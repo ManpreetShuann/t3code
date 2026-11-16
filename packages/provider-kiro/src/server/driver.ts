@@ -3,6 +3,7 @@ import { KiroSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -28,6 +29,7 @@ import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapt
 import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import type { KiroAdapterDriverEnv } from "./adapter.ts";
 import { KiroProviderCapabilities } from "./constants.ts";
+import { kiroUsageReader } from "./usage.ts";
 import {
   buildInitialKiroProviderSnapshot,
   checkKiroProviderStatus,
@@ -67,7 +69,7 @@ export type KiroDriverEnv =
   | SecureRandom.SecureRandom
   | ProviderHost.ProviderHost;
 
-export const KiroDriver: ProviderDriver<KiroSettings, KiroDriverEnv> = {
+export const KiroDriver: ProviderDriver<KiroSettings, KiroDriverEnv, Path.Path> = {
   driverKind: DRIVER_KIND,
   metadata: {
     displayName: "Kiro",
@@ -75,6 +77,7 @@ export const KiroDriver: ProviderDriver<KiroSettings, KiroDriverEnv> = {
   },
   configSchema: KiroSettings,
   defaultConfig: (): KiroSettings => decodeKiroSettings({}),
+  usage: kiroUsageReader,
   create: Effect.fn("KiroDriver.create")(function* ({
     instanceId,
     displayName,
