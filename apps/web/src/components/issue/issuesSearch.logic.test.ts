@@ -1,7 +1,48 @@
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 
-import { issueListTargets } from "./issuesSearch.logic";
+import { issueFilterProjects, issueListTargets, issuesSearchFromUrl } from "./issuesSearch.logic";
+
+describe("issuesSearchFromUrl", () => {
+  it("replaces a malformed filter instead of letting the raw value through", () => {
+    // The router lays the validated keys over the raw search, so a key left out keeps its raw value.
+    const raw = { label: true, order: "oldest", assignee: "   ", host: true };
+    const search = { ...raw, ...issuesSearchFromUrl(raw) };
+    expect(search.host).toBeUndefined();
+    expect(search.label).toBeUndefined();
+    expect(search.assignee).toBeUndefined();
+    expect(search.order).toBeUndefined();
+    expect(issuesSearchFromUrl({ label: "bug" }).label).toEqual(["bug"]);
+    expect(issuesSearchFromUrl({ label: ["bug", " ui "], order: "created" })).toMatchObject({
+      label: ["bug", "ui"],
+      order: "created",
+    });
+    expect(
+      issuesSearchFromUrl({
+        who: "assigned-or-authored",
+        issueType: [" Bug ", "Task"],
+        assignee: "Avery",
+        assigneeId: "jira-account-id",
+      }),
+    ).toMatchObject({
+      who: "assigned-or-authored",
+      issueType: ["Bug", "Task"],
+      assignee: "Avery",
+      assigneeId: "jira-account-id",
+    });
+    expect(
+      issuesSearchFromUrl({ hideProjects: [["env", "web"], ["env"], "api", ["env", 3]] })
+        .hideProjects,
+    ).toEqual([
+      ["env", "web"],
+      ["env", "3"],
+    ]);
+  });
+
+  it("cuts a long search before an emoji the limit would split", () => {
+    expect(issuesSearchFromUrl({ q: `${"a".repeat(199)}😀 rest` }).q).toBe("a".repeat(199));
+  });
+});
 
 describe("issueListTargets", () => {
   it("leaves hidden projects out and skips an environment with every project hidden", () => {

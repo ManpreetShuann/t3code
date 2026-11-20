@@ -117,6 +117,129 @@ describe("createIssueCommentPager", () => {
       registry.dispose();
     }
   });
+
+  it("discards loaded and late older pages after refreshing unchanged detail", async () => {
+    const value = { comments: [comment("newest")], commentsCursor: "first" };
+    const detail = Atom.make(AsyncResult.success(value));
+    const pager = createIssueCommentPager(detail);
+    const registry = AtomRegistry.make();
+    const unmount = registry.mount(pager.view);
+    const pending = Promise.withResolvers<AsyncResult.Success<IssueCommentsPage>>();
+    try {
+      await pager.loadOlder(registry, async () =>
+        AsyncResult.success({ comments: [comment("older")], nextCursor: "second" }),
+      );
+      const inFlight = pager.loadOlder(registry, () => pending.promise);
+      await pager.refresh(registry, async () => {
+        registry.set(detail, AsyncResult.waiting(registry.get(detail)));
+        registry.set(detail, AsyncResult.success(value));
+      });
+      const afterRefresh = registry.get(pager.view);
+
+      pending.resolve(AsyncResult.success({ comments: [comment("oldest")], nextCursor: null }));
+      await inFlight;
+
+      expect(afterRefresh.comments.map(({ id }) => id)).toEqual(["newest"]);
+      const settled = registry.get(pager.view);
+      expect(settled.comments.map(({ id }) => id)).toEqual(["newest"]);
+      expect(settled.nextCursor).toBe("first");
+      expect(settled.canLoadOlder).toBe(true);
+    } finally {
+      unmount();
+      registry.dispose();
+    }
+  });
+});
+
+describe("createMergedIssueCandidatesAtoms", () => {
+  it("keeps distinct Jira accounts and uses the latest page's continuation", () => {
+    const registry = AtomRegistry.make();
+    const scope = {
+      projectId: ProjectId.make("jira"),
+      tracker: IssueTrackerKind.make("jira"),
+      host: "atlassian.net",
+      scope: "ENG",
+    };
+    const environmentId = EnvironmentId.make("issues");
+    const merged = createMergedIssueCandidatesAtoms(
+      ({ input }) =>
+        Atom.make(
+          Effect.succeed({
+            labels: [],
+            assignees: [
+              {
+                id: `account-${input.offset ?? 0}`,
+                login: "Same Name",
+                name: "Same Name",
+                avatarUrl: null,
+                tracker: "jira" as const,
+              },
+            ],
+            hasMore: input.offset === undefined,
+            truncated: input.offset === undefined,
+          }),
+        ),
+      String,
+    );
+    const first = { environmentId, input: scope };
+    const last = { environmentId, input: { ...scope, offset: 100 } };
+    try {
+      expect(registry.get(merged.atom([first])).hasMore).toBe(true);
+      const result = registry.get(merged.atom([first, last]));
+      expect(result.assignees.map(({ id }) => id)).toEqual(["account-0", "account-100"]);
+      expect(result.hasMore).toBe(false);
+      expect(result.truncated).toBe(false);
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it("retries only failed scopes that are not already reloading", () => {
+    const registry = AtomRegistry.make();
+    const target = (scope: string) => ({
+      environmentId: EnvironmentId.make("issues"),
+      input: {
+        projectId: ProjectId.make(scope),
+        tracker: IssueTrackerKind.make("github"),
+        host: "github.com",
+        scope,
+      },
+    });
+    const targets = [target("acme/healthy"), target("acme/flaky")];
+    const requests: string[] = [];
+    const candidates = Atom.family((scope: string) =>
+      Atom.make(
+        Effect.suspend(() => {
+          requests.push(scope);
+          if (scope === "acme/healthy") {
+            return Effect.succeed({ labels: [], assignees: [], truncated: false });
+          }
+          return requests.length === 2 ? Effect.fail("Repository unavailable") : Effect.never;
+        }),
+      ),
+    );
+    const merged = createMergedIssueCandidatesAtoms(
+      (t) => candidates(t.input.scope),
+      () => "Repository unavailable",
+    );
+    const view = merged.atom(targets);
+    const unmount = registry.mount(view);
+    try {
+      expect(registry.get(view)).toMatchObject({
+        error: "Repository unavailable",
+        isPending: false,
+      });
+
+      merged.retry(registry, targets);
+      expect(registry.get(view).isPending).toBe(true);
+      merged.retry(registry, targets);
+
+      expect(requests).toEqual(["acme/healthy", "acme/flaky", "acme/flaky"]);
+    } finally {
+      unmount();
+      registry.dispose();
+    }
+  });
 });
 
 describe("createMergedIssueListAtoms", () => {

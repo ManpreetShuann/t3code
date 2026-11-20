@@ -24,6 +24,8 @@ export interface IssueListPreferences {
   /** `label`, `assignee` and `order` for the same reason: the pull-request page has `labels` and `sort`. */
   readonly label?: ReadonlyArray<string> | undefined;
   readonly assignee?: string | undefined;
+  readonly assigneeId?: string | undefined;
+  readonly issueType?: ReadonlyArray<string> | undefined;
   readonly order?: "created" | undefined;
 }
 
@@ -61,6 +63,8 @@ export const IssueListPreferencesSchema = Schema.Struct({
   q: Schema.optional(BoundedPreference),
   label: Schema.optional(Schema.Array(BoundedPreference).check(Schema.isMaxLength(LABELS_MAX))),
   assignee: Schema.optional(BoundedPreference),
+  assigneeId: Schema.optional(BoundedPreference),
+  issueType: Schema.optional(Schema.Array(BoundedPreference).check(Schema.isMaxLength(20))),
   order: Schema.optional(Schema.Literal("created")),
 });
 const decodePreferences = Schema.decodeUnknownOption(IssueListPreferencesSchema);
@@ -80,6 +84,8 @@ export function issueListPreferences(search: {
   readonly q?: string | undefined;
   readonly label?: ReadonlyArray<string> | undefined;
   readonly assignee?: string | undefined;
+  readonly assigneeId?: string | undefined;
+  readonly issueType?: ReadonlyArray<string> | undefined;
   readonly order?: "created" | undefined;
 }): IssueListPreferences {
   const host = search.host ? boundIssueFilterText(search.host) : "";
@@ -95,10 +101,12 @@ export function issueListPreferences(search: {
     ...(search.hideProjects?.length
       ? { hideProjects: search.hideProjects.slice(0, ISSUE_LIST_MAX_EXCLUDED_PROJECTS) }
       : {}),
-    ...(host ? { host } : {}),
-    ...(q ? { q } : {}),
-    ...(label?.length ? { label } : {}),
-    ...(assignee ? { assignee } : {}),
+    ...(search.host ? { host: bounded(search.host) } : {}),
+    ...(search.q ? { q: bounded(search.q) } : {}),
+    ...(search.label?.length ? { label: search.label.slice(0, LABELS_MAX).map(bounded) } : {}),
+    ...(search.issueType?.length ? { issueType: search.issueType.slice(0, 20).map(bounded) } : {}),
+    ...(search.assigneeId ? { assigneeId: bounded(search.assigneeId) } : {}),
+    ...(search.assignee ? { assignee: bounded(search.assignee) } : {}),
     ...(search.order ? { order: search.order } : {}),
   };
 }

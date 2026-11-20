@@ -622,6 +622,85 @@ describe("IssueService with a standalone tracker", () => {
     }),
   );
 
+  it.effect("rejects a URL from another workspace with the same team and issue key", () =>
+    Effect.gen(function* () {
+      const service = yield* makeService({
+        projects: [project({ id: "web" })],
+        trackers: [fakeStandaloneTracker()],
+        bindings: { web: { tracker: LINEAR, scope: "ENG" } },
+      });
+      expect(
+        yield* service.resolveUrl("https://linear.app/acme/issue/ENG-1/old-title"),
+      ).toMatchObject({ key: "ENG-1", writable: true });
+      const otherWorkspace = "https://linear.app/other-workspace/issue/ENG-1/old-title";
+      // Bound or not, the link must name the workspace the environment's credential reaches.
+      const unbound = yield* makeService({
+        projects: [project({ id: "notes" })],
+        trackers: [fakeStandaloneTracker()],
+      });
+      const refusal = {
+        _tag: "Failure",
+        failure: {
+          _tag: "IssueOperationError",
+          operation: "resolveUrl",
+          reason: "not-found",
+          detail: "This issue URL does not belong to the connected workspace.",
+        },
+      };
+      expect(yield* service.resolveUrl(otherWorkspace).pipe(Effect.result)).toMatchObject(refusal);
+      expect(
+        yield* unbound.resolveUrl(otherWorkspace, "notes" as ProjectId).pipe(Effect.result),
+      ).toMatchObject(refusal);
+    }),
+  );
+
+  it.effect("applies Jira-specific list filters only to Jira scopes", () =>
+    Effect.gen(function* () {
+      const jira = IssueTrackerKind.make("jira");
+      const gitScopes: string[] = [];
+      const jiraTracker = fakeStandaloneTracker({
+        listIssues: (input) =>
+          Effect.sync(() => {
+            expect(input).toMatchObject({
+              scope: "ENG",
+              jiraInvolvement: "assigned-or-authored",
+              issueTypes: ["Task"],
+              assigneeId: "jira-account",
+            });
+            return { items: [issue("ENG-1")], nextCursor: null };
+          }),
+      });
+      const jiraApi: StandaloneIssueTrackerApi = {
+        ...jiraTracker,
+        kind: jira,
+        standalone: { ...jiraTracker.standalone, tracker: jira, host: "atlassian.net" },
+      };
+      const service = yield* makeService({
+        projects: [project({ id: "web", repository: "acme/web" })],
+        trackers: [
+          jiraApi,
+          fakeTracker({
+            listIssues: (input) =>
+              Effect.sync(() => {
+                gitScopes.push(input.scope);
+                return { items: [], nextCursor: null };
+              }),
+          }),
+        ],
+        bindings: { web: { tracker: jira, scope: "ENG" } },
+      });
+      const result = yield* service.list({
+        state: "open",
+        involvement: "assigned-or-authored",
+        issueTypes: ["Task"],
+        assigneeId: "jira-account",
+      });
+      expect(result.entries).toMatchObject([{ tracker: jira, key: "ENG-1" }]);
+      expect(gitScopes).toEqual([]);
+      expect(result.trackers.map(({ tracker }) => tracker)).toEqual([jira, GITHUB]);
+    }),
+  );
+
   it.effect("lists a bound project's standalone scopes beside its git host and serves them", () =>
     Effect.gen(function* () {
       const listed: string[] = [];
