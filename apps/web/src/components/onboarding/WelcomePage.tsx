@@ -50,7 +50,6 @@ import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { usePersistEnvironmentProviderInstanceMutation } from "../../hooks/useSettings";
 import { useCloudLinkState } from "../../cloud/cloudLinkState";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
-import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
@@ -88,12 +87,7 @@ import { newProjectId, randomUUID } from "../../lib/utils";
 import { agentSessionImport } from "../../state/agentSessions";
 import { readProjects, useProjects, waitForProject } from "../../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
-import {
-  managedInstanceLocks,
-  managedTelemetryOffMessage,
-  useManagedPolicy,
-} from "../../state/managedPolicy";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { useManagedPolicy } from "../../state/managedPolicy";
 import { useProjectScans } from "../../onboarding/useProjectScans";
 import { projectEnvironment } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
@@ -370,91 +364,10 @@ export function WelcomePage({
                 </Button>
               </div>
             </div>
-            <TelemetryNotice environmentId={environmentId} />
           </div>
         </div>
       </div>
     </SidebarInset>
-  );
-}
-
-/** A bright first sentence and a muted second one, as on the phone's Welcome. */
-function WelcomeHeadline({
-  readyCount,
-  label,
-  action,
-}: {
-  readonly readyCount: number;
-  // Another computer's name; the primary computer needs none.
-  readonly label: string | null;
-  // Sits at the end of the headline, such as Set up all.
-  readonly action: ReactNode;
-}) {
-  const gt = useGT();
-  const [bright, muted] =
-    readyCount > 0
-      ? [
-          gt`You're set.`,
-          gt`${plural(
-            { count: readyCount },
-            {
-              one: part`${{ count: readyCount }} agent ready.`,
-              other: part`${{ count: readyCount }} agents ready.`,
-            },
-          )}`,
-        ]
-      : [
-          label === null
-            ? gt`Set up your agents.`
-            : gt`Set up your agents on ${{ computer: label }}.`,
-          gt`Install, sign in, paste a code.`,
-        ];
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-        {bright} <span className="text-muted-foreground">{muted}</span>
-      </h1>
-      {action}
-    </div>
-  );
-}
-
-function TelemetryNotice({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  const messages = useMessages();
-  const telemetryOff = managedTelemetryOffMessage(useManagedPolicy(environmentId), messages);
-  return (
-    <p className="mt-auto pt-12 text-2xs leading-relaxed text-muted-foreground/70">
-      {telemetryOff === undefined ? (
-        <T>
-          T3 Code collects pseudonymous product usage data to improve the app. To opt out, see the{" "}
-          <a
-            className="underline decoration-current/40 underline-offset-2 hover:text-muted-foreground"
-            href={PRIVACY_POLICY_URL}
-            target="_blank"
-            rel="noreferrer noopener"
-          >
-            privacy policy
-          </a>
-          .
-        </T>
-      ) : (
-        <>
-          {telemetryOff}{" "}
-          <T>
-            See the{" "}
-            <a
-              className="underline decoration-current/40 underline-offset-2 hover:text-muted-foreground"
-              href={PRIVACY_POLICY_URL}
-              target="_blank"
-              rel="noreferrer noopener"
-            >
-              privacy policy
-            </a>
-            .
-          </T>
-        </>
-      )}
-    </p>
   );
 }
 

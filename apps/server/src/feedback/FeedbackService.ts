@@ -1,7 +1,6 @@
 import * as NodeOS from "node:os";
 
 import type { ThreadId } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -9,12 +8,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import * as ToolFailures from "../mcp/ToolFailures.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Projects from "../project/ProjectService.ts";
-import * as Providers from "../provider/ProviderRegistry.ts";
 import * as Settings from "../serverSettings.ts";
-import { providerDimensions } from "../telemetry/ProviderDimensions.ts";
 import {
   FEEDBACK_AWAITING_APPROVAL_NOTE,
   type FeedbackAwaitingApproval,
@@ -79,11 +75,9 @@ const make = Effect.fn("FeedbackService.make")(function* (
 ) {
   const threads = yield* Threads.ThreadManagementService;
   const projects = yield* Projects.ProjectService;
-  const providers = yield* Providers.ProviderRegistry;
   const settings = yield* Settings.ServerSettingsService;
   const random = yield* SecureRandom.SecureRandom;
   const store = yield* Store.FeedbackStore;
-  const failures = yield* ToolFailures.ToolFailures;
 
   const submit = Effect.fn("FeedbackService.submit")(function* (
     input: FeedbackInput,
@@ -136,7 +130,6 @@ const make = Effect.fn("FeedbackService.make")(function* (
     };
     const id = yield* random.uuidV7();
     const runId = thread?.activeRunId ?? null;
-    const providerList = yield* providers.getProviders;
     if (!input.userRequested) {
       return yield* store.store({
         id,
@@ -144,14 +137,6 @@ const make = Effect.fn("FeedbackService.make")(function* (
         source: caller.source,
         threadId: caller.threadId ?? null,
         runId,
-        errorCode:
-          caller.threadId === undefined
-            ? undefined
-            : failures.latest(caller.threadId, subject, yield* Clock.currentTimeMillis),
-        dimensions:
-          caller.source === "mcp" && thread !== undefined
-            ? providerDimensions(providerList, thread.modelSelection)
-            : {},
       });
     }
 
