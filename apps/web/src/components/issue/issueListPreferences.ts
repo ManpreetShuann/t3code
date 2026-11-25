@@ -27,6 +27,7 @@ export interface IssueListPreferences {
   readonly assignee?: string | undefined;
   readonly assigneeId?: string | undefined;
   readonly issueType?: ReadonlyArray<string> | undefined;
+  readonly states?: ReadonlyArray<string> | undefined;
   readonly order?: "created" | undefined;
 }
 
@@ -56,6 +57,7 @@ export const IssueListPreferencesSchema = Schema.Struct({
   assignee: Schema.optional(BoundedPreference),
   assigneeId: Schema.optional(BoundedPreference),
   issueType: Schema.optional(Schema.Array(BoundedPreference).check(Schema.isMaxLength(20))),
+  states: Schema.optional(Schema.Array(BoundedPreference).check(Schema.isMaxLength(20))),
   order: Schema.optional(Schema.Literal("created")),
 });
 const decodePreferences = Schema.decodeUnknownOption(IssueListPreferencesSchema);
@@ -77,6 +79,7 @@ export function issueListPreferences(search: {
   readonly assignee?: string | undefined;
   readonly assigneeId?: string | undefined;
   readonly issueType?: ReadonlyArray<string> | undefined;
+  readonly states?: ReadonlyArray<string> | undefined;
   readonly order?: "created" | undefined;
 }): IssueListPreferences {
   return {
@@ -89,6 +92,7 @@ export function issueListPreferences(search: {
     ...(search.q ? { q: bounded(search.q) } : {}),
     ...(search.label?.length ? { label: search.label.slice(0, LABELS_MAX).map(bounded) } : {}),
     ...(search.issueType?.length ? { issueType: search.issueType.slice(0, 20).map(bounded) } : {}),
+    ...(search.states?.length ? { states: search.states.slice(0, 20).map(bounded) } : {}),
     ...(search.assigneeId ? { assigneeId: bounded(search.assigneeId) } : {}),
     ...(search.assignee ? { assignee: bounded(search.assignee) } : {}),
     ...(search.order ? { order: search.order } : {}),
