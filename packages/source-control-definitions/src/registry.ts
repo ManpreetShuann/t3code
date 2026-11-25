@@ -17,7 +17,7 @@ export { canonicalizePullRequestUrl as canonicalizeGitCafePullRequestUrl } from 
  * claim before GitHub's, which a nested project path can also match. TanStack Source is a
  * private beta: every reader knows its URLs, and only a server with its flag on offers the forge.
  */
-export function makeBuiltInSourceControlDefinitions(options: { readonly tanStackSource: boolean }) {
+function makeBuiltInSourceControlDefinitions(options: { readonly tanStackSource: boolean }) {
   const tanStackSource = options.tanStackSource ? [TanStackSource.definition] : [];
   return makeSourceControlDefinitionRegistry(
     [
