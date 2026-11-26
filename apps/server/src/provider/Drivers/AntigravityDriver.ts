@@ -416,11 +416,10 @@ export const AntigravityDriver: ProviderDriver<
       gcpProject: settings.gcpProject,
       gcpLocation: settings.gcpLocation,
     };
-    const authConfigIssue = antigravityAuthConfigIssue(auth);
-    const processEnvironment = yield* withVendorCliInstallPath(
-      yield* mergeProviderInstanceEnvironment(environment),
-    );
-    const hostPlatform = yield* HostProcess.Platform;
+    const processEnvironment = yield* mergeProviderInstanceEnvironment(environment);
+    const usesGateway = Boolean(processEnvironment.AGY_LLM_GATEWAY_URL?.trim());
+    const authConfigIssue = usesGateway ? null : antigravityAuthConfigIssue(auth);
+    const profileAuth = usesGateway ? { ...auth, apiKey: "" } : auth;
     const userHome = resolveAntigravityUserHome(
       hostPlatform,
       processEnvironment,
@@ -648,7 +647,7 @@ export const AntigravityDriver: ProviderDriver<
       const profile = yield* prepareAntigravityProfile({
         profileDirectory,
         baseEnv: processEnvironment,
-        auth,
+        auth: profileAuth,
         userHome,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -689,7 +688,7 @@ export const AntigravityDriver: ProviderDriver<
           profile,
           cwd,
           baseEnv,
-          auth,
+          auth: profileAuth,
           logFile,
         }),
       };
@@ -767,6 +766,7 @@ export const AntigravityDriver: ProviderDriver<
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
         authMethod: auth.authMethod,
+        usesGateway,
         childProcessSpawner: spawner,
         spawn,
         profileMcpNames,
@@ -860,7 +860,7 @@ export const AntigravityDriver: ProviderDriver<
     const codeLogin = Effect.fn("AntigravityDriver.codeLogin")(function* (input: {
       readonly onAuthorizationUrl: (url: string) => Effect.Effect<void, AcpErrors.AcpError>;
     }) {
-      if (auth.authMethod !== "oauth-personal") return undefined;
+      if (usesGateway || auth.authMethod !== "oauth-personal") return undefined;
       const cwd = yield* fileSystem
         .makeTempDirectoryScoped({ prefix: "t3-antigravity-login-" })
         .pipe(
@@ -977,7 +977,7 @@ export const AntigravityDriver: ProviderDriver<
           Effect.andThen(publishCatalog(started, runtime)),
         ),
       onSignedOut: Effect.suspend(() => provider.onSignedOut),
-      usesBrowser: antigravityAuthUsesBrowser(auth.authMethod),
+      usesBrowser: !usesGateway && antigravityAuthUsesBrowser(auth.authMethod),
       codeLogin,
     });
 
@@ -1147,7 +1147,9 @@ export const AntigravityDriver: ProviderDriver<
       usageAccess,
       clearUsage: usage.clear,
       readAccountEmail: usage.accountEmail,
-      auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
+      auth: usesGateway
+        ? { type: "customEndpoint", label: "Custom API endpoint" }
+        : { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
       ...(rememberedRuntimeModes ? { rememberedRuntimeModes } : {}),
       rememberRuntimeModes: (modes) =>
         writeFileStringAtomically({
@@ -1285,7 +1287,9 @@ export const AntigravityDriver: ProviderDriver<
             new ProviderDriverError({
               driver: DRIVER,
               instanceId,
-              detail: "Antigravity model refresh timed out. Try again or check Google sign-in.",
+              detail: usesGateway
+                ? "Antigravity model refresh timed out. Check the gateway connection."
+                : "Antigravity model refresh timed out. Try again or check Google sign-in.",
             }),
           ),
       }),
@@ -1304,7 +1308,9 @@ export const AntigravityDriver: ProviderDriver<
               driver: DRIVER,
               instanceId,
               detail: isAntigravitySignInRequiredError(cause)
-                ? "Sign in to Antigravity in provider settings before refreshing models."
+                ? usesGateway
+                  ? "Antigravity gateway authentication failed. Check the gateway credentials."
+                  : "Sign in to Antigravity in provider settings before refreshing models."
                 : cause._tag === "ProviderSetupError" &&
                     (cause.operation === "configure" ||
                       cause.operation === "resolve" ||
@@ -1356,7 +1362,19 @@ export const AntigravityDriver: ProviderDriver<
             ),
       orchestrationAdapter,
       textGeneration,
-      auth: authFlow.controller,
+      auth: usesGateway
+        ? {
+            ...authFlow.controller,
+            logout: () =>
+              Effect.fail(
+                new ProviderSetupError({
+                  instanceId,
+                  operation: "logout",
+                  detail: "Remove the gateway environment variables to disconnect Antigravity.",
+                }),
+              ),
+          }
+        : authFlow.controller,
       invalidateCaches: installation.invalidateUpdateCheck,
       refreshModels,
     } satisfies ProviderInstance;
