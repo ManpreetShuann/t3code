@@ -14,6 +14,7 @@ export const KIRO_AGENT_CONFIG_ID = "mode";
  */
 export const KIRO_SUPPORTED_RUNTIME_MODES = [
   "approval-required",
+  "auto",
   "full-access",
 ] as const satisfies ReadonlyArray<RuntimeMode>;
 
