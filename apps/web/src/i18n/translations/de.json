@@ -48278,5 +48278,10 @@
   "47af22965b46eba6": "Search statuses",
   "204167c06dc9fb6e": "Status",
   "895218ec22f425cc": "No statuses found",
-  "2310b6e0e3e609bb": "The statuses could not be read"
+  "2310b6e0e3e609bb": "The statuses could not be read",
+  "ca97b6934f016952": "Die CPU ist überlastet (Last {load} auf {cpuCount} Kernen).",
+  "c8dcfbe1c803db3c": "Waiting on: {name}",
+  "036aa12ad4bd9922": "Waiting on {count} required checks",
+  "f079556d67367fe7": "Ordner-Threads zweizeilig anzeigen: den Titel, darunter Branch, Pull Request und Agent.",
+  "b480281b3791b685": "Wähle, was die Karte mit Thread-Details anzeigt. Du kannst auch mit der rechten Maustaste auf die Karte klicken."
 }
