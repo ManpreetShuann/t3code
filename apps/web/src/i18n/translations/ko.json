@@ -45243,5 +45243,10 @@
   "47af22965b46eba6": "Search statuses",
   "204167c06dc9fb6e": "Status",
   "895218ec22f425cc": "No statuses found",
-  "2310b6e0e3e609bb": "The statuses could not be read"
+  "2310b6e0e3e609bb": "The statuses could not be read",
+  "ca97b6934f016952": "CPU가 과부하 상태입니다(코어 {cpuCount}개에서 부하 {load}).",
+  "c8dcfbe1c803db3c": "Waiting on: {name}",
+  "036aa12ad4bd9922": "Waiting on {count} required checks",
+  "f079556d67367fe7": "폴더 스레드를 두 줄로 표시합니다. 첫 줄은 제목, 둘째 줄은 브랜치, 풀 리퀘스트, 에이전트입니다.",
+  "b480281b3791b685": "스레드 세부 정보 카드에 표시할 항목을 선택합니다. 카드를 마우스 오른쪽 버튼으로 클릭해도 됩니다."
 }

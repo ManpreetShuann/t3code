@@ -56294,5 +56294,10 @@
   "47af22965b46eba6": "Search statuses",
   "204167c06dc9fb6e": "Status",
   "895218ec22f425cc": "No statuses found",
-  "2310b6e0e3e609bb": "The statuses could not be read"
+  "2310b6e0e3e609bb": "The statuses could not be read",
+  "ca97b6934f016952": "Процессор перегружен (нагрузка {load} на {cpuCount} ядер).",
+  "c8dcfbe1c803db3c": "Waiting on: {name}",
+  "036aa12ad4bd9922": "Waiting on {count} required checks",
+  "f079556d67367fe7": "Показывать треды в папках в две строки: заголовок, затем ветка, пул-реквест и агент.",
+  "b480281b3791b685": "Выберите, что показывает карточка сведений о треде. Можно также нажать на карточку правой кнопкой."
 }
