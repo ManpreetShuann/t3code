@@ -49113,5 +49113,16 @@
   "c8dcfbe1c803db3c": "Waiting on: {name}",
   "036aa12ad4bd9922": "Waiting on {count} required checks",
   "f079556d67367fe7": "Show folder threads on two lines: the title, then the branch, pull request, and agent.",
-  "b480281b3791b685": "Choose what the thread details card shows. You can also right-click the card."
+  "b480281b3791b685": "Choose what the thread details card shows. You can also right-click the card.",
+  "ae32c462968b0f93": "Unable to copy screenshot",
+  "8188ba79577edefb": "Cursor account",
+  "a4c62f9830ae17c9": "How we handle your data.",
+  "0eb2482f1e689569": "telemetry analytics usage data tracking legal",
+  "461acc49f173eb0b": "Pin thread",
+  "845c5d64893a2cd1": "Reads its session history, and its sign-in to ask xAI for your credits.",
+  "a7990527035b13c7": "Asks Cursor for your account's usage, using the API key you gave T3 Code.",
+  "5ab44a24beb33aa7": "{tokens} tokens have no known price",
+  "2a57181a9d128463": "{share} of cost · {tokens} tokens",
+  "16929a241a6bc9e3": "{total, plural, one {removed code, showing {shown} of {total} diff lines} other {removed code, showing {shown} of {total} diff lines}}",
+  "f21833072d416544": "{total, plural, one {showing {shown} of {total} diff lines} other {showing {shown} of {total} diff lines}}"
 }

@@ -48903,5 +48903,16 @@
   "c8dcfbe1c803db3c": "Waiting on: {name}",
   "036aa12ad4bd9922": "Waiting on {count} required checks",
   "f079556d67367fe7": "Muestra los hilos de las carpetas en dos líneas: el título y, debajo, la rama, la pull request y el agente.",
-  "b480281b3791b685": "Elige qué muestra la tarjeta de detalles del hilo. También puedes hacer clic derecho en la tarjeta."
+  "b480281b3791b685": "Elige qué muestra la tarjeta de detalles del hilo. También puedes hacer clic derecho en la tarjeta.",
+  "ae32c462968b0f93": "No se puede copiar la captura de pantalla",
+  "8188ba79577edefb": "Cuenta de Cursor",
+  "a4c62f9830ae17c9": "Cómo tratamos tus datos.",
+  "0eb2482f1e689569": "telemetría analítica datos de uso seguimiento legal",
+  "461acc49f173eb0b": "Fijar hilo",
+  "845c5d64893a2cd1": "Lee su historial de sesiones y su inicio de sesión para consultar a xAI tus créditos.",
+  "a7990527035b13c7": "Consulta a Cursor el uso de tu cuenta con la clave de API que diste a T3 Code.",
+  "5ab44a24beb33aa7": "{tokens} tokens no tienen precio conocido",
+  "2a57181a9d128463": "{share} del coste · {tokens} tokens",
+  "16929a241a6bc9e3": "{total, plural, one {código eliminado, se muestra {shown} de {total} línea del diff} other {código eliminado, se muestran {shown} de {total} líneas del diff}}",
+  "f21833072d416544": "{total, plural, one {se muestra {shown} de {total} línea del diff} other {se muestran {shown} de {total} líneas del diff}}"
 }

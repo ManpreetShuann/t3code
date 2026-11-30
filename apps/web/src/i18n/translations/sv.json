@@ -48829,5 +48829,16 @@
   "c8dcfbe1c803db3c": "Waiting on: {name}",
   "036aa12ad4bd9922": "Waiting on {count} required checks",
   "f079556d67367fe7": "Visa trådar i mappar på två rader: titeln, sedan gren, pull request och agent.",
-  "b480281b3791b685": "Välj vad kortet med tråddetaljer visar. Du kan också högerklicka på kortet."
+  "b480281b3791b685": "Välj vad kortet med tråddetaljer visar. Du kan också högerklicka på kortet.",
+  "ae32c462968b0f93": "Det gick inte att kopiera skärmbilden",
+  "8188ba79577edefb": "Cursor-konto",
+  "a4c62f9830ae17c9": "Hur vi hanterar dina data.",
+  "0eb2482f1e689569": "telemetri analys användningsdata spårning juridiskt",
+  "461acc49f173eb0b": "Fäst tråd",
+  "845c5d64893a2cd1": "Läser sessionshistoriken och inloggningen för att fråga xAI om dina krediter.",
+  "a7990527035b13c7": "Frågar Cursor om kontots användning med API-nyckeln du gav T3 Code.",
+  "5ab44a24beb33aa7": "{tokens} token har inget känt pris",
+  "2a57181a9d128463": "{share} av kostnaden · {tokens} token",
+  "16929a241a6bc9e3": "{total, plural, one {borttagen kod, visar {shown} av {total} diff-rad} other {borttagen kod, visar {shown} av {total} diff-rader}}",
+  "f21833072d416544": "{total, plural, one {visar {shown} av {total} diff-rad} other {visar {shown} av {total} diff-rader}}"
 }
