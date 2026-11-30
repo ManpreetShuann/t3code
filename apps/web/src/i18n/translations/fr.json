@@ -48107,5 +48107,16 @@
   "c8dcfbe1c803db3c": "Waiting on: {name}",
   "036aa12ad4bd9922": "Waiting on {count} required checks",
   "f079556d67367fe7": "Affiche les fils des dossiers sur deux lignes : le titre, puis la branche, la pull request et l’agent.",
-  "b480281b3791b685": "Choisissez ce qu’affiche la carte de détails du fil. Vous pouvez aussi faire un clic droit sur la carte."
+  "b480281b3791b685": "Choisissez ce qu’affiche la carte de détails du fil. Vous pouvez aussi faire un clic droit sur la carte.",
+  "ae32c462968b0f93": "Impossible de copier la capture d’écran",
+  "8188ba79577edefb": "Compte Cursor",
+  "a4c62f9830ae17c9": "Comment nous traitons vos données.",
+  "0eb2482f1e689569": "télémétrie analytique données d’utilisation suivi mentions légales",
+  "461acc49f173eb0b": "Épingler le fil",
+  "845c5d64893a2cd1": "Lit son historique de sessions, ainsi que sa connexion pour demander à xAI vos crédits.",
+  "a7990527035b13c7": "Demande à Cursor l’utilisation de votre compte, avec la clé d’API fournie à T3 Code.",
+  "5ab44a24beb33aa7": "{tokens} tokens n’ont pas de prix connu",
+  "2a57181a9d128463": "{share} du coût · {tokens} tokens",
+  "16929a241a6bc9e3": "{total, plural, one {code supprimé, {shown} ligne de diff affichée sur {total}} other {code supprimé, {shown} lignes de diff affichées sur {total}}}",
+  "f21833072d416544": "{total, plural, one {{shown} ligne de diff affichée sur {total}} other {{shown} lignes de diff affichées sur {total}}}"
 }
