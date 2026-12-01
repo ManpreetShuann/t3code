@@ -429,7 +429,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         "initialize",
         "session/new",
       ]);
-      const launch = h.launches.find((item) => item.tempDirectory !== undefined);
+      const launch = h.launches.find((item) => item.environment.AGY_LLM_GATEWAY_URL !== undefined);
       expect(launch?.environment.AGY_LLM_GATEWAY_URL).toBe("http://127.0.0.1:4141");
       expect(launch?.environment.AGY_LLM_GATEWAY_API_KEY).toBe("gateway-key");
       expect(launch?.environment.AGY_LLM_GATEWAY_WIRE_PROTOCOL).toBe("genai");

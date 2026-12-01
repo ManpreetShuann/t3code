@@ -403,7 +403,6 @@ export const AntigravityDriver: ProviderDriver<
           cwd,
           baseEnv,
           auth: profileAuth,
-          runtimeTempDirectory,
         }),
       };
     });
