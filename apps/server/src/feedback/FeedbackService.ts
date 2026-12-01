@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Projects from "../project/ProjectService.ts";
+import * as Providers from "../provider/ProviderRegistry.ts";
 import * as Settings from "../serverSettings.ts";
 import {
   FEEDBACK_AWAITING_APPROVAL_NOTE,
@@ -75,6 +76,7 @@ const make = Effect.fn("FeedbackService.make")(function* (
 ) {
   const threads = yield* Threads.ThreadManagementService;
   const projects = yield* Projects.ProjectService;
+  const providers = yield* Providers.ProviderRegistry;
   const settings = yield* Settings.ServerSettingsService;
   const random = yield* SecureRandom.SecureRandom;
   const store = yield* Store.FeedbackStore;
@@ -130,6 +132,7 @@ const make = Effect.fn("FeedbackService.make")(function* (
     };
     const id = yield* random.uuidV7();
     const runId = thread?.activeRunId ?? null;
+    const providerList = yield* providers.getProviders;
     if (!input.userRequested) {
       return yield* store.store({
         id,
