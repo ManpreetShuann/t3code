@@ -73,7 +73,7 @@ const INVOLVEMENT = {
   assigned: msg("Assigned to you"),
   authored: msg("Opened by you"),
   mentioned: msg("Mentioning you"),
-} as const satisfies Partial<Record<IssueInvolvement, string>>;
+} as const satisfies Partial<Record<IssueInvolvement, string | Msg>>;
 const SORTS = {
   updated: msg("Recently updated"),
   created: msg({ context: "sort order" })`Newest`,
@@ -232,7 +232,7 @@ export function IssuesScreen(
   const showIssueTypes = hasJira || issueTypes.length > 0;
   const multipleInvolvement = hasJira || involvement === "assigned-or-authored";
   const involvementChoices = (field?: string) =>
-    (Object.entries(INVOLVEMENT) as Array<[keyof typeof INVOLVEMENT, string]>).map(
+    (Object.entries(INVOLVEMENT) as Array<[keyof typeof INVOLVEMENT, string | Msg]>).map(
       ([id, title]) => ({
         id: field ? `${field}:${id}` : id,
         title: messages(title),
@@ -299,7 +299,7 @@ export function IssuesScreen(
             },
             {
               id: "involvement",
-              title: gt("Involvement"),
+              title: gt`Involvement`,
               subactions: involvementChoices("involvement"),
             },
             {
@@ -312,8 +312,8 @@ export function IssuesScreen(
                     id: "issue-types",
                     title:
                       issueTypes.length === 0
-                        ? gt("Issue types…")
-                        : gt("Issue types ({count})…", { count: issueTypes.length }),
+                        ? gt`Issue types…`
+                        : gt`Issue types ${{ count: issueTypes.length }}…`,
                   },
                 ]
               : []),
@@ -461,7 +461,7 @@ export function IssuesScreen(
               <ListFilterMenu
                 label={involvementLabel}
                 active={involvement !== "all"}
-                accessibilityLabel={gt("Filter by involvement")}
+                accessibilityLabel={gt`Filter by involvement`}
                 actions={involvementChoices()}
                 onSelect={(id) => {
                   selectInvolvement(id as IssueInvolvement);
@@ -489,16 +489,16 @@ export function IssuesScreen(
                 <Chip
                   label={
                     issueTypes.length === 0
-                      ? gt("Issue types")
+                      ? gt`Issue types`
                       : issueTypes.length === 1
                         ? issueTypes[0]!
-                        : gt("Issue types {count}", { count: issueTypes.length })
+                        : gt`Issue types ${{ count: issueTypes.length }}`
                   }
                   selected={issueTypes.length > 0}
                   trailingIcon="chevron.down"
                   glass
                   colorScheme={themeAppearance}
-                  accessibilityLabel={gt("Filter by issue type")}
+                  accessibilityLabel={gt`Filter by issue type`}
                   onPress={() =>
                     navigation.navigate("IssueFilterSearch", {
                       kind: "issue-types",

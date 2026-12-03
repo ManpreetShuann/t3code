@@ -121,7 +121,7 @@ export function IssueFiltersMenu(props: {
           <MenuSub>
             <MenuSubTrigger>
               <UserIcon aria-hidden className="size-3.5" />
-              <span className="flex-1">{gt("Involvement")}</span>
+              <span className="flex-1">{gt`Involvement`}</span>
               <span className="min-w-0 max-w-32 truncate text-xs text-muted-foreground">
                 {props.involvementOptions
                   .filter(({ value }) => issueInvolvementSelected(props.involvement, value))
@@ -149,7 +149,7 @@ export function IssueFiltersMenu(props: {
           </MenuSub>
         ) : (
           <PullRequestFilterRadioSubmenu
-            label={gt("Involvement")}
+            label={gt`Involvement`}
             value={props.involvement}
             options={props.involvementOptions}
             onChange={props.onInvolvement}
@@ -212,8 +212,7 @@ export function IssueFiltersMenu(props: {
                   <T>Issue types</T>
                 </span>
                 <span className="min-w-0 max-w-32 truncate text-xs text-muted-foreground">
-                  {props.issueTypes.join(", ") ||
-                    gt({ context: "no issue type filter" })`Any`}
+                  {props.issueTypes.join(", ") || gt({ context: "no issue type filter" })`Any`}
                 </span>
               </MenuSubTrigger>
               <MenuSubPopup>
@@ -262,11 +261,7 @@ export function IssueFiltersMenu(props: {
                 </span>
               </MenuSubTrigger>
               <MenuSubPopup>
-                <StateChoices
-                  scopes={jiraScopes}
-                  value={props.states}
-                  onChange={props.onStates}
-                />
+                <StateChoices scopes={jiraScopes} value={props.states} onChange={props.onStates} />
               </MenuSubPopup>
             </MenuSub>
           </MenuPrimitive.FilterProvider>
@@ -531,8 +526,8 @@ function StateChoices(props: {
         busy={known.isPending}
         value={query}
         onChange={(event) => setQuery(event.currentTarget.value)}
-        placeholder={gt("Search statuses")}
-        aria-label={gt("Search statuses")}
+        placeholder={gt`Search statuses`}
+        aria-label={gt`Search statuses`}
       />
       {visible.length === 0 && !known.isPending ? (
         <MenuItem disabled>

@@ -128,7 +128,7 @@ export function IssueCandidatesSheet(props: {
           ListFooterComponent={
             props.onLoadMore ? (
               <View className="items-start py-4">
-                <Button label={gt("Load more")} size="compact" onPress={props.onLoadMore} />
+                <Button label={gt`Load more`} size="compact" onPress={props.onLoadMore} />
               </View>
             ) : props.truncated ? (
               <Text className="py-4 text-xs text-foreground-muted">

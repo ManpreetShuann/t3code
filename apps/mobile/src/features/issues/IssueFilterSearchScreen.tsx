@@ -84,7 +84,7 @@ export function IssueFilterSearchScreen({
             selected: filters.labels.includes(label.name),
           })),
         ...(exactLabel
-          ? [{ key: term, title: gt('Use label "{name}"', { name: term }), selected: false }]
+          ? [{ key: term, title: gt`Use label "${{ name: term }}"`, selected: false }]
           : []),
       ]
     : issueTypes
