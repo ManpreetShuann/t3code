@@ -953,7 +953,7 @@ export function IssueDetailPanel({
         </PullRequestSection>
 
         {detail.subtasks && detail.subtasks.length > 0 ? (
-          <PullRequestSection key={`subtasks:${detail.url}`} title={gt("Subtasks")}>
+          <PullRequestSection key={`subtasks:${detail.url}`} title={gt`Subtasks`}>
             <div className="flex flex-col gap-1">
               {detail.subtasks.map((sub) => {
                 const subState = sub.state ? issueStatePresentation(sub.state) : null;
@@ -988,7 +988,7 @@ export function IssueDetailPanel({
         ) : null}
 
         {detail.linkedIssues && detail.linkedIssues.length > 0 ? (
-          <PullRequestSection key={`linked-issues:${detail.url}`} title={gt("Linked issues")}>
+          <PullRequestSection key={`linked-issues:${detail.url}`} title={gt`Linked issues`}>
             <div className="flex flex-col gap-1">
               {detail.linkedIssues.map((link) => {
                 const linkState = link.state ? issueStatePresentation(link.state) : null;
@@ -1019,7 +1019,7 @@ export function IssueDetailPanel({
         ) : null}
 
         {detail.attachments && detail.attachments.length > 0 ? (
-          <PullRequestSection key={`attachments:${detail.url}`} title={gt("Attachments")}>
+          <PullRequestSection key={`attachments:${detail.url}`} title={gt`Attachments`}>
             <div className="flex flex-col gap-1">
               {detail.attachments.map((file) => (
                 <a

@@ -92,9 +92,12 @@ vi.mock(import("~/state/issues"), async (original) => {
         { id: "1", login: "alice", name: null, avatarUrl: null },
         { id: "2", login: "julius", name: null, avatarUrl: null },
       ],
+      issueTypes: [],
+      states: [],
       error: null,
       isPending: false,
       truncated: false,
+      hasMore: false,
     }),
   };
 });
@@ -362,7 +365,12 @@ describe("IssueFiltersMenu keyboard focus", () => {
         scopes={[]}
         labels={[]}
         onLabels={onLabels}
+        issueTypes={[]}
+        onIssueTypes={() => {}}
+        states={[]}
+        onStates={() => {}}
         assignee={undefined}
+        assigneeId={undefined}
         onAssignee={onAssignee}
         projects={[]}
         hiddenProjects={new Set()}
@@ -434,7 +442,12 @@ describe("IssueFiltersMenu keyboard focus", () => {
         scopes={[]}
         labels={[]}
         onLabels={() => {}}
+        issueTypes={[]}
+        onIssueTypes={() => {}}
+        states={[]}
+        onStates={() => {}}
         assignee={undefined}
+        assigneeId={undefined}
         onAssignee={() => {}}
         projects={projects}
         hiddenProjects={new Set()}

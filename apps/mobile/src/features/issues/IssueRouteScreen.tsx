@@ -823,14 +823,14 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
                       }
                     />
                     {detail.parent ? (
-                      <IssueRelationsSection title={gt("Parent")} items={[detail.parent]} />
+                      <IssueRelationsSection title={gt`Parent`} items={[detail.parent]} />
                     ) : null}
                     {detail.subtasks && detail.subtasks.length > 0 ? (
-                      <IssueRelationsSection title={gt("Subtasks")} items={detail.subtasks} />
+                      <IssueRelationsSection title={gt`Subtasks`} items={detail.subtasks} />
                     ) : null}
                     {detail.linkedIssues && detail.linkedIssues.length > 0 ? (
                       <IssueRelationsSection
-                        title={gt("Linked issues")}
+                        title={gt`Linked issues`}
                         items={detail.linkedIssues}
                       />
                     ) : null}

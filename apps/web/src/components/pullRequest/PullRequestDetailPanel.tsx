@@ -1533,8 +1533,8 @@ export function PullRequestDetailPanel({
     (pendingRequiredChecks.length === 0
       ? null
       : pendingRequiredChecks.length === 1
-        ? gt("Waiting on: {name}", { name: pendingRequiredChecks[0]!.name })
-        : gt("Waiting on {count} required checks", { count: pendingRequiredChecks.length }));
+        ? gt`Waiting on: ${{ name: pendingRequiredChecks[0]!.name }}`
+        : gt`Waiting on ${{ count: pendingRequiredChecks.length }} required checks`);
   const showsDraftToggle =
     detail?.state === "open" &&
     can(detail.isDraft ? "ready" : "draft") &&
