@@ -474,3 +474,18 @@ real T3 user state are not changed by these passes.
 - Bounded fixture tests exercise both directions, a wrong-state conflict,
   repeated commands, and persistence. Original running-session behavior,
   archive navigation/Undo, deletion, and graphical acceptance remain open.
+
+### Persist synthetic ACP turns in native project threads
+
+- Opt-in mode connects the selected native project thread to a built-in
+  in-memory ACP test peer. It sends only literal text; no external model,
+  provider credentials, project files, tools, or processes are used.
+- The Rust catalog migrates its dedicated SQLite metadata store. It commits
+  user and reply together only after a successful synthetic turn, scopes
+  durable retries to the thread, and returns bounded history pages. Archive
+  prevents new turns and preserves history. A turn cannot commit across an
+  archive and restore cycle.
+- Checks use two generated threads, repeated sends, older-page cursors,
+  archive, and restart. Native headless transport reloads the persisted
+  messages without printing them. This does not verify graphical behavior,
+  production streaming or cancellation, real ACP, or the original RPC.

@@ -17,11 +17,16 @@ use uuid::{Uuid, Variant, Version};
 pub const STORE_FILE: &str = "native-projects.sqlite";
 const APPLICATION_ID: u32 = 0x5433_504d; // T3PM
 const INITIAL_VERSION: u32 = 1;
-const VERSION: u32 = 2;
+const ARCHIVE_VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const MAX_PROJECTS: u64 = 32;
 const MAX_THREADS: u64 = 256;
 const MAX_COMMANDS: u64 = 4096;
 const MAX_TITLE_BYTES: usize = 160;
+
+#[path = "native_project_chat.rs"]
+mod chat;
+pub use chat::{ChatPage, ChatPreparation, ChatRequest, ChatTurn};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoreError {
@@ -272,12 +277,18 @@ impl ProjectStore {
                 ) STRICT;",
             )?;
             add_archive_column(&tx)?;
+            chat::create_schema(&tx)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else {
             match identity(&tx)? {
                 (APPLICATION_ID, VERSION) => {}
                 (APPLICATION_ID, INITIAL_VERSION) => {
                     add_archive_column(&tx)?;
+                    chat::create_schema(&tx)?;
+                    tx.pragma_update(None, "user_version", VERSION)?;
+                }
+                (APPLICATION_ID, ARCHIVE_VERSION) => {
+                    chat::create_schema(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 _ => return Err(StoreError::Storage),
@@ -463,8 +474,8 @@ impl ProjectStore {
                 }
                 let after = archive.then_some(sequence);
                 if tx.execute(
-                    "UPDATE threads SET archived_sequence = ?2 WHERE id = ?1",
-                    params![thread_id, after],
+                    "UPDATE threads SET archived_sequence = ?2, chat_generation = ?3 WHERE id = ?1",
+                    params![thread_id, after, sequence],
                 )? != 1
                 {
                     return Err(StoreError::Storage);
@@ -519,6 +530,7 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
         || (header[60..64] != VERSION.to_be_bytes()
+            && header[60..64] != ARCHIVE_VERSION.to_be_bytes()
             && header[60..64] != INITIAL_VERSION.to_be_bytes())
         || header[68..72] != APPLICATION_ID.to_be_bytes()
     {

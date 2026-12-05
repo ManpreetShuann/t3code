@@ -101,3 +101,16 @@ Use `--headless` to check the client/server connection without a display.
 Within a project, select a thread to archive it. Archived threads are
 shown separately under the same project. Select one to restore it.
 This metadata-only archive never deletes a thread or touches a workspace.
+
+### Send a synthetic ACP message in a project thread
+
+```sh
+bash tools/run_native_projects.sh --synthetic-chat
+```
+
+Create or select a thread. Opt-in chat runs only a built-in in-memory ACP
+test peer, not an external model, tool, account or workspace. The native
+window labels the mode. User and fixture messages are stored together
+in the selected thread; closed or archived threads retain their history.
+Supply a dedicated `--state-dir` to keep the preview records across
+launches. Do not use an existing T3 workspace or credential.

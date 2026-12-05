@@ -7,7 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::project_data::{self, Command, Receipt, Snapshot};
+use crate::{
+    project_chat_data::{self, ChatPage, ChatRequest, ChatTurn},
+    project_data::{self, Command, Receipt, Snapshot},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tungstenite::{
@@ -17,6 +20,8 @@ use tungstenite::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(3);
+// Includes the fixture deadline and two bounded SQLite operations.
+const PROJECT_CHAT_TIMEOUT: Duration = Duration::from_secs(8);
 pub const MAX_DRAFT_BYTES: usize = 512;
 const SEND_ID: &str = "native-send";
 const THREAD_ID: &str = "launch-check-thread";
@@ -113,6 +118,7 @@ pub struct Session {
     writable: bool,
     acp_drafts_writable: bool,
     project_metadata_write: bool,
+    project_synthetic_chat: bool,
 }
 
 /// Separate local read-only capability. The bearer never becomes a test
@@ -348,10 +354,14 @@ struct Ticket {
 }
 
 fn http_agent() -> ureq::Agent {
+    http_agent_with_timeout(TIMEOUT)
+}
+
+fn http_agent_with_timeout(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
-        .timeout_global(Some(TIMEOUT))
+        .timeout_global(Some(timeout))
         .build()
         .into()
 }
@@ -361,6 +371,19 @@ fn encode_acp_draft(value: &Value) -> PreviewResult<Vec<u8>> {
         .ok()
         .filter(|body| body.len() <= ACP_DRAFT_REQUEST_LIMIT && value.is_object())
         .ok_or("Use a valid test ACP draft no larger than 1 KiB.")
+}
+
+fn project_chat_http_error(error: ureq::Error) -> &'static str {
+    match error {
+        ureq::Error::StatusCode(400) => "The server rejected this synthetic chat request.",
+        ureq::Error::StatusCode(401 | 403) => "This session cannot access synthetic chat.",
+        ureq::Error::StatusCode(404) => "This native thread is not available for synthetic chat.",
+        ureq::Error::StatusCode(409) => {
+            "This thread is archived, the synthetic turn conflicts, or chat reached its limit."
+        }
+        ureq::Error::StatusCode(413) => "The synthetic chat request is too large.",
+        _ => "Could not reach synthetic chat. Try again.",
+    }
 }
 
 fn project_http_error(error: ureq::Error) -> &'static str {
@@ -813,6 +836,7 @@ impl Session {
             writable: has("orchestration:operate"),
             acp_drafts_writable: has(ACP_DRAFT_SCOPE),
             project_metadata_write: has(project_data::SCOPE),
+            project_synthetic_chat: has(project_chat_data::SCOPE),
         })
     }
 
@@ -826,6 +850,79 @@ impl Session {
 
     pub fn can_edit_projects(&self) -> bool {
         self.project_metadata_write
+    }
+
+    pub fn can_chat_projects(&self) -> bool {
+        self.project_synthetic_chat
+    }
+
+    fn project_chat_origin(&self) -> PreviewResult<String> {
+        if !self.server.ip().is_loopback() || self.server.port() == 0 {
+            return Err("Use a loopback synthetic chat server.");
+        }
+        if !self.can_chat_projects() {
+            return Err("Synthetic chat is not enabled in this session.");
+        }
+        Ok(format!("http://{}", self.server))
+    }
+
+    pub fn project_chat_history(
+        &self,
+        thread_id: &str,
+        before: Option<u64>,
+    ) -> PreviewResult<ChatPage> {
+        let origin = self.project_chat_origin()?;
+        let path = project_chat_data::thread_turns_path(thread_id)?;
+        if before.is_some_and(|ordinal| !(1..=project_chat_data::MAX_ORDINAL).contains(&ordinal)) {
+            return Err("The synthetic chat history cursor is invalid.");
+        }
+        let request = http_agent()
+            .get(format!("{origin}{path}"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie);
+        let request = if let Some(before) = before {
+            request.query("before", before.to_string())
+        } else {
+            request
+        };
+        let mut response = request.call().map_err(project_chat_http_error)?;
+        if response.status().as_u16() != 200 {
+            return Err(project_chat_data::INVALID_HISTORY);
+        }
+        let page: ChatPage = response
+            .body_mut()
+            .with_config()
+            .limit(project_chat_data::MAX_PAGE_BYTES)
+            .read_json()
+            .map_err(|_| project_chat_data::INVALID_HISTORY)?;
+        page.checked(before)
+    }
+
+    pub fn project_chat_send(
+        &self,
+        thread_id: &str,
+        request: &ChatRequest,
+    ) -> PreviewResult<ChatTurn> {
+        let origin = self.project_chat_origin()?;
+        let path = project_chat_data::thread_turns_path(thread_id)?;
+        let body = request.encoded()?;
+        let mut response = http_agent_with_timeout(PROJECT_CHAT_TIMEOUT)
+            .post(format!("{origin}{path}"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .header("Content-Type", "application/json")
+            .send(&body[..])
+            .map_err(project_chat_http_error)?;
+        if response.status().as_u16() != 200 {
+            return Err(project_chat_data::INVALID_TURN);
+        }
+        let turn: ChatTurn = response
+            .body_mut()
+            .with_config()
+            .limit(project_chat_data::MAX_TURN_BYTES)
+            .read_json()
+            .map_err(|_| project_chat_data::INVALID_TURN)?;
+        turn.checked(request)
     }
 
     fn project_origin(&self) -> PreviewResult<String> {
@@ -2297,6 +2394,7 @@ mod tests {
             writable: false,
             acp_drafts_writable: true,
             project_metadata_write: false,
+            project_synthetic_chat: false,
         };
         let draft = Draft::new("sample".into()).unwrap();
         let denied = "This test session cannot send ACP turns.";
@@ -2314,6 +2412,7 @@ mod tests {
             writable: true,
             acp_drafts_writable: false,
             project_metadata_write: false,
+            project_synthetic_chat: false,
         };
         assert!(session.can_send());
         assert!(!session.can_save_acp_drafts());
@@ -2400,6 +2499,7 @@ mod tests {
             writable: false,
             acp_drafts_writable: true,
             project_metadata_write: false,
+            project_synthetic_chat: false,
         };
         for name in ["", " name", "x\n", "a\t b", too_long.as_str()] {
             assert_eq!(
@@ -2664,6 +2764,7 @@ mod tests {
             writable: false,
             acp_drafts_writable: false,
             project_metadata_write: false,
+            project_synthetic_chat: false,
         };
         for path in [
             "src/lib.rs",

@@ -30,6 +30,9 @@ struct Args {
     /// Enable only native project/thread metadata in a dedicated private state directory.
     #[arg(long, requires = "state_dir", conflicts_with_all = ["readiness_secret", "test_thread_fixture", "test_turn_submit", "test_acp_drafts", "test_web_startup", "probe_codex_app_server", "probe_mock_codex_turn", "probe_mock_codex_interrupt", "probe_acp_agent", "workspace_root"])]
     native_project_metadata: bool,
+    /// Enable the in-memory synthetic ACP peer for native project chat. No provider is launched.
+    #[arg(long, requires = "native_project_metadata")]
+    enable_synthetic_project_chat: bool,
     #[arg(long, env = "T3_NATIVE_DESKTOP_READINESS_SECRET", hide = true)]
     readiness_secret: Option<String>,
     /// Enable a synthetic, read-only transcript in a disposable environment.
@@ -101,6 +104,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             args.state_dir
                 .as_deref()
                 .expect("clap requires a state directory"),
+            args.enable_synthetic_project_chat,
         )
         .await;
     }
@@ -287,6 +291,7 @@ fn project_state_dir(path: &Path) -> io::Result<PathBuf> {
 async fn serve_project_metadata(
     listen: SocketAddr,
     state_path: &Path,
+    synthetic_chat: bool,
 ) -> Result<(), Box<dyn Error>> {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err("Native project metadata is supported on Linux and macOS.".into());
@@ -318,6 +323,11 @@ async fn serve_project_metadata(
     };
     let auth =
         BrowserAuth::new(listener.local_addr()?, id, Some(&nonce))?.with_project_metadata(store)?;
+    let auth = if synthetic_chat {
+        auth.with_synthetic_project_chat()?
+    } else {
+        auth
+    };
     eprintln!(
         "Listening on http://{} (Rust preview, loopback only)",
         listener.local_addr()?

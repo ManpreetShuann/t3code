@@ -4,6 +4,7 @@ mod composer;
 mod files_panel;
 mod fixture_acp_ui;
 mod project_app;
+mod project_chat_data;
 mod project_data;
 mod provider_ui;
 mod quick_switch;
@@ -42,6 +43,9 @@ struct Args {
     /// Verify the native metadata client without opening a window or printing records.
     #[arg(long, conflicts_with_all = ["check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_projects: bool,
+    /// Check persisted synthetic history for an existing native thread without printing text.
+    #[arg(long, value_name = "THREAD_ID", requires = "check_native_projects")]
+    check_native_project_chat: Option<String>,
     /// Choose a native theme for this launch.
     #[arg(long, value_enum, default_value = "dark")]
     appearance: Appearance,
@@ -3897,8 +3901,19 @@ fn main() {
         };
         let result = project_session().and_then(|session| {
             if args.check_native_projects {
-                session.project_snapshot()?;
-                println!("Loaded native project and thread metadata.");
+                if let Some(thread_id) = args.check_native_project_chat.as_deref() {
+                    if session
+                        .project_chat_history(thread_id, None)?
+                        .turns
+                        .is_empty()
+                    {
+                        return Err("The synthetic project thread has no persisted history.");
+                    }
+                    println!("Loaded persisted synthetic ACP thread history.");
+                } else {
+                    session.project_snapshot()?;
+                    println!("Loaded native project and thread metadata.");
+                }
             } else {
                 project_app::run(session, args.appearance);
             }

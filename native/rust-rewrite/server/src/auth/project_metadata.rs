@@ -3,13 +3,15 @@
 //! constructs a path, launches a provider, or implements the old RPC wire.
 
 use std::{
-    sync::Arc,
+    collections::HashSet,
+    future::pending,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use axum::{
     Extension, Json, Router,
-    extract::{FromRequest, Request, State},
+    extract::{DefaultBodyLimit, FromRequest, Path, Request, State},
     http::{HeaderMap, StatusCode, Uri, header::ORIGIN},
     middleware::{self, Next},
     response::Response,
@@ -19,10 +21,18 @@ use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{BrowserAuth, authenticated_session, no_store, unique_header};
-use crate::native_project_store::{Command, ProjectStore, StoreError};
+use crate::{
+    acp_transport::PromptStopReason,
+    fixture_acp_peer::run_fixture_turn,
+    native_project_store::{ChatPreparation, ChatRequest, Command, ProjectStore, StoreError},
+};
 
 const SNAPSHOT_PATH: &str = "/api/native-projects";
 const DISPATCH_PATH: &str = "/api/native-projects/dispatch";
+const TURNS_PATH: &str = "/api/native-projects/threads/{thread_id}/turns";
+const MAX_TURN_TIME: Duration = Duration::from_secs(3);
+const MAX_TURN_REPLY: usize = 1024;
+const MAX_CHAT_BODY: usize = 2048;
 const MAX_ACTIVE_REQUESTS: usize = 4;
 const MAX_BODY_TIME: Duration = Duration::from_secs(3);
 
@@ -30,6 +40,8 @@ pub(super) fn routes() -> Router<BrowserAuth> {
     Router::new()
         .route(SNAPSHOT_PATH, get(snapshot))
         .route(DISPATCH_PATH, post(dispatch))
+        .route(TURNS_PATH, get(history).post(send_turn))
+        .layer(Extension(Arc::new(ActiveThreads::default())))
         .layer(Extension(Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS))))
         .layer(middleware::from_fn(no_cache))
 }
@@ -75,6 +87,7 @@ enum Failure {
     Oversize,
     Timeout,
     Busy,
+    FixtureFailed,
     Store(StoreError),
 }
 
@@ -97,6 +110,7 @@ impl Failure {
             Self::Store(StoreError::NotFound) => (StatusCode::NOT_FOUND, "metadata_not_found"),
             Self::Store(StoreError::Conflict) => (StatusCode::CONFLICT, "metadata_conflict"),
             Self::Store(StoreError::Limit) => (StatusCode::CONFLICT, "metadata_limit"),
+            Self::FixtureFailed => (StatusCode::BAD_GATEWAY, "synthetic_turn_failed"),
             Self::Store(StoreError::Storage) | Self::Busy => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "metadata_busy_or_unavailable",
@@ -179,6 +193,151 @@ async fn dispatch(
         Err(_) => return Failure::Timeout.response(),
     };
     store_request(access, move |store| store.dispatch(command)).await
+}
+
+#[derive(Default)]
+struct ActiveThreads(Mutex<HashSet<String>>);
+
+struct PendingTurn {
+    threads: Arc<ActiveThreads>,
+    id: String,
+}
+
+impl ActiveThreads {
+    fn start(self: Arc<Self>, id: String) -> Result<PendingTurn, Failure> {
+        if !self.0.lock().map_err(|_| Failure::Busy)?.insert(id.clone()) {
+            return Err(Failure::Busy);
+        }
+        Ok(PendingTurn { threads: self, id })
+    }
+}
+
+impl Drop for PendingTurn {
+    fn drop(&mut self) {
+        if let Ok(mut entries) = self.threads.0.lock() {
+            entries.remove(&self.id);
+        }
+    }
+}
+
+fn authorize_chat(
+    auth: &BrowserAuth,
+    headers: &HeaderMap,
+    write: bool,
+    slots: Arc<Semaphore>,
+) -> Result<(Arc<ProjectStore>, OwnedSemaphorePermit), Failure> {
+    if !auth.synthetic_project_chat {
+        return Err(Failure::Disabled);
+    }
+    let store = authorized(auth, headers, write)?;
+    let permit = slots.try_acquire_owned().map_err(|_| Failure::Busy)?;
+    Ok((store, permit))
+}
+
+fn before_cursor(query: Option<&str>) -> Result<Option<u64>, Failure> {
+    query
+        .map(|query| {
+            let value = query.strip_prefix("before=").ok_or(Failure::Invalid)?;
+            if value.is_empty()
+                || value.len() > 2
+                || value.starts_with('0')
+                || !value.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return Err(Failure::Invalid);
+            }
+            value.parse::<u64>().map_err(|_| Failure::Invalid)
+        })
+        .transpose()
+}
+
+async fn history(
+    State(auth): State<BrowserAuth>,
+    Extension(slots): Extension<Arc<Semaphore>>,
+    Path(thread_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let access = match authorize_chat(&auth, &headers, false, slots) {
+        Ok(access) => access,
+        Err(error) => return error.response(),
+    };
+    let before = match before_cursor(uri.query()) {
+        Ok(cursor) => cursor,
+        Err(error) => return error.response(),
+    };
+    store_request(access, move |store| store.chat_history(&thread_id, before)).await
+}
+
+async fn send_turn(
+    State(auth): State<BrowserAuth>,
+    Extension(slots): Extension<Arc<Semaphore>>,
+    Extension(threads): Extension<Arc<ActiveThreads>>,
+    Path(thread_id): Path<String>,
+    mut request: Request,
+) -> Response {
+    let (store, permit) = match authorize_chat(&auth, request.headers(), true, slots) {
+        Ok(access) => access,
+        Err(error) => return error.response(),
+    };
+    if request.uri().query().is_some() {
+        return Failure::Invalid.response();
+    }
+    DefaultBodyLimit::max(MAX_CHAT_BODY).apply(&mut request);
+    let input = match tokio::time::timeout(
+        MAX_BODY_TIME,
+        Json::<ChatRequest>::from_request(request, &()),
+    )
+    .await
+    {
+        Ok(Ok(Json(input))) => input,
+        Ok(Err(error)) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return Failure::Oversize.response();
+        }
+        Ok(Err(_)) => return Failure::Invalid.response(),
+        Err(_) => return Failure::Timeout.response(),
+    };
+    let turn = match threads.start(thread_id.clone()) {
+        Ok(turn) => turn,
+        Err(error) => return error.response(),
+    };
+    let probe_store = store.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let result = probe_store.prepare_chat(&thread_id, &input);
+        (result, thread_id, input, permit, turn)
+    })
+    .await;
+    let (thread_id, input, permit, turn, generation) = match prepared {
+        Ok((Ok(ChatPreparation::Replay(turn)), _, _, _, _)) => return no_store(Json(turn)),
+        Ok((Ok(ChatPreparation::Pending(generation)), thread_id, input, permit, turn)) => {
+            (thread_id, input, permit, turn, generation)
+        }
+        Ok((Err(error), _, _, _, _)) => return Failure::Store(error).response(),
+        Err(_) => return Failure::Busy.response(),
+    };
+
+    // The requester controls only bounded literal text passed to the
+    // in-memory fixture, never paths, credentials, programs or providers.
+    let mut reply = String::new();
+    let mut overflow = false;
+    let done = tokio::time::timeout(
+        MAX_TURN_TIME,
+        run_fixture_turn(&input.text, pending(), |chunk| {
+            if reply.len().saturating_add(chunk.len()) > MAX_TURN_REPLY {
+                overflow = true;
+            } else {
+                reply.push_str(chunk);
+            }
+        }),
+    )
+    .await;
+    if overflow || !matches!(done, Ok(Ok(PromptStopReason::EndTurn))) {
+        return Failure::FixtureFailed.response();
+    }
+    store_request((store, permit), move |store| {
+        let _turn = turn;
+        store.commit_chat(&thread_id, &input, &reply, generation)
+    })
+    .await
 }
 
 #[cfg(test)]

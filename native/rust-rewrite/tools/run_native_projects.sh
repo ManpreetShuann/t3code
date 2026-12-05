@@ -6,10 +6,11 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory]
+Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
-The preview creates and renames metadata only, not directories or chats.
+No project directories or providers are opened. --synthetic-chat sends
+plain text to an in-memory test peer, with local transcript storage.
 HELP
 }
 
@@ -20,9 +21,11 @@ build=1
 mode=--native-projects
 appearance_args=()
 cargo_extra=()
+server_args=()
 while (($#)); do
     case "$1" in
         --headless) mode=--check-native-projects ;;
+        --synthetic-chat) server_args=(--enable-synthetic-project-chat) ;;
         --no-build) build=0 ;;
         --offline) cargo_extra=(--offline) ;;
         --appearance=dark|--appearance=light|--appearance=system)

@@ -36,6 +36,12 @@ const SCOPES: &[&str] = &["orchestration:read"];
 const FIXTURE_OPERATE_SCOPES: &[&str] = &["orchestration:read", "orchestration:operate"];
 const PROJECT_METADATA_WRITE_SCOPE: &str = "native-projects:write";
 const PROJECT_METADATA_SCOPES: &[&str] = &["orchestration:read", PROJECT_METADATA_WRITE_SCOPE];
+const PROJECT_CHAT_SCOPE: &str = "native-projects:synthetic-chat";
+const PROJECT_CHAT_SCOPES: &[&str] = &[
+    "orchestration:read",
+    PROJECT_METADATA_WRITE_SCOPE,
+    PROJECT_CHAT_SCOPE,
+];
 const FIXTURE_ACP_WRITE_SCOPE: &str = "native-test:acp-drafts:write";
 const FIXTURE_ACP_SCOPES: &[&str] = &["orchestration:read", FIXTURE_ACP_WRITE_SCOPE];
 const FIXTURE_BOTH_SCOPES: &[&str] = &[
@@ -52,6 +58,7 @@ pub struct BrowserAuth {
     test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
     test_web_startup: bool,
     project_metadata: Option<Arc<crate::native_project_store::ProjectStore>>,
+    synthetic_project_chat: bool,
     test_acp_chat: Option<Arc<acp_chat::Turns>>,
 }
 
@@ -81,11 +88,14 @@ struct Session {
     fixture_operate: bool,
     fixture_acp_write: bool,
     project_metadata_write: bool,
+    synthetic_project_chat: bool,
 }
 
 impl Session {
     fn response(&self) -> BrowserSession {
-        let scopes = if self.project_metadata_write {
+        let scopes = if self.synthetic_project_chat {
+            PROJECT_CHAT_SCOPES
+        } else if self.project_metadata_write {
             PROJECT_METADATA_SCOPES
         } else {
             match (self.fixture_operate, self.fixture_acp_write) {
@@ -141,6 +151,7 @@ impl BrowserAuth {
             test_acp_drafts: None,
             test_web_startup: false,
             project_metadata: None,
+            synthetic_project_chat: false,
             test_acp_chat: None,
             shared: Arc::new(Shared {
                 authority: address.to_string(),
@@ -187,6 +198,17 @@ impl BrowserAuth {
             ));
         }
         self.project_metadata = Some(Arc::new(store));
+        Ok(self)
+    }
+
+    pub fn with_synthetic_project_chat(mut self) -> io::Result<Self> {
+        if self.project_metadata.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Synthetic project chat requires native project metadata.",
+            ));
+        }
+        self.synthetic_project_chat = true;
         Ok(self)
     }
 
@@ -424,6 +446,7 @@ async fn create_session(
             .is_some_and(|store| store.writable),
         fixture_acp_write: auth.test_acp_drafts.is_some(),
         project_metadata_write: auth.project_metadata.is_some(),
+        synthetic_project_chat: auth.synthetic_project_chat,
     };
     let response = session.response();
     // Check and consume under the same lock so two requests cannot use one nonce.
@@ -476,6 +499,7 @@ mod tests {
             fixture_operate: false,
             fixture_acp_write: false,
             project_metadata_write: false,
+            synthetic_project_chat: false,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:1234"));

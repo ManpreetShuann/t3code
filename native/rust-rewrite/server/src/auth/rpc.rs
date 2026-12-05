@@ -930,6 +930,7 @@ mod tests {
                 fixture_operate: false,
                 fixture_acp_write: false,
                 project_metadata_write: false,
+                synthetic_project_chat: false,
             }),
             bootstrap: None,
             tickets: vec![],

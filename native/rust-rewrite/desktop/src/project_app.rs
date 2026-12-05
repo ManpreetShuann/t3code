@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::{
     appearance::{self, Appearance, Palette},
     composer::{self, Composer, SendRequested},
+    project_chat_data::{self, ChatPage, ChatRequest, ChatTurn},
     project_data::{self, Command, Snapshot},
     thread::Session,
 };
@@ -99,6 +100,48 @@ struct Edit {
     kind: EditKind,
 }
 
+const MAX_SHOWN_TURNS: usize = 128;
+
+#[derive(Default)]
+struct ProjectChat {
+    thread_id: Option<String>,
+    epoch: u64,
+    turns: Vec<ChatTurn>,
+    before: Option<u64>,
+    initialized: bool,
+    loading: bool,
+    writing: bool,
+    pending: Option<ChatRequest>,
+    history_error: Option<&'static str>,
+    send_error: Option<&'static str>,
+}
+
+impl ProjectChat {
+    fn install_page(&mut self, page: ChatPage, older: bool) -> Result<(), &'static str> {
+        if older {
+            if self.turns.len() + page.turns.len() > MAX_SHOWN_TURNS
+                || page
+                    .turns
+                    .last()
+                    .zip(self.turns.first())
+                    .is_some_and(|(older_turn, current)| older_turn.ordinal >= current.ordinal)
+                || page
+                    .before
+                    .zip(self.before)
+                    .is_some_and(|(next, prior)| next >= prior)
+            {
+                return Err("The older history page did not match the current transcript.");
+            }
+            self.turns.splice(..0, page.turns);
+        } else {
+            self.turns = page.turns;
+        }
+        self.before = page.before;
+        self.initialized = true;
+        Ok(())
+    }
+}
+
 struct ProjectView {
     session: Session,
     snapshot: Option<Snapshot>,
@@ -109,6 +152,12 @@ struct ProjectView {
     // Retain the exact command and candidate ID after an unconfirmed request.
     pending: Option<(Command, Selection)>,
     input: Entity<Composer>,
+    chat_input: Entity<Composer>,
+    chat: ProjectChat,
+    chat_drafts: BTreeMap<String, String>,
+    chat_send_focus: FocusHandle,
+    chat_history_focus: FocusHandle,
+    chat_reload_focus: FocusHandle,
     busy: bool,
     stale: bool,
     error: Option<&'static str>,
@@ -160,11 +209,17 @@ impl ProjectView {
         }
         self.snapshot = Some(snapshot);
         self.stale = false;
+        self.sync_chat(cx);
         Ok(())
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.edit.is_some() || self.pending.is_some() {
+        if self.busy
+            || self.edit.is_some()
+            || self.pending.is_some()
+            || self.chat.writing
+            || self.chat.pending.is_some()
+        {
             return;
         }
         self.busy = true;
@@ -197,6 +252,8 @@ impl ProjectView {
             && !self.stale
             && self.edit.is_none()
             && self.pending.is_none()
+            && !self.chat.writing
+            && self.chat.pending.is_none()
     }
 
     fn selected_title(&self) -> Option<&str> {
@@ -376,13 +433,317 @@ impl ProjectView {
         cx.notify();
     }
 
+    fn sync_chat(&mut self, cx: &mut Context<Self>) {
+        let next = self
+            .session
+            .can_chat_projects()
+            .then(|| self.selected_thread().map(|thread| thread.id.clone()))
+            .flatten();
+        if next == self.chat.thread_id {
+            return;
+        }
+        if let Some(previous) = self.chat.thread_id.take() {
+            let draft = self.chat_input.read(cx).draft();
+            if draft.is_empty() {
+                self.chat_drafts.remove(&previous);
+            } else {
+                self.chat_drafts.insert(previous, draft.to_owned());
+            }
+        }
+        let draft = next
+            .as_ref()
+            .and_then(|id| self.chat_drafts.get(id))
+            .cloned()
+            .unwrap_or_default();
+        self.chat_input.update(cx, |input, cx| {
+            input.set_pending(false, false, cx);
+            input.set_draft(&draft, cx);
+        });
+        self.chat = ProjectChat {
+            thread_id: next,
+            epoch: self.chat.epoch.wrapping_add(1),
+            ..ProjectChat::default()
+        };
+        self.load_chat(false, cx);
+    }
+
+    fn load_chat(&mut self, older: bool, cx: &mut Context<Self>) {
+        if self.chat.loading || self.chat.writing || self.chat.pending.is_some() {
+            return;
+        }
+        let Some(thread_id) = self.chat.thread_id.clone() else {
+            return;
+        };
+        let before = if older {
+            let Some(cursor) = self.chat.before else {
+                return;
+            };
+            if self.chat.turns.len() >= MAX_SHOWN_TURNS {
+                return;
+            }
+            Some(cursor)
+        } else {
+            None
+        };
+        self.chat.loading = true;
+        self.chat.history_error = None;
+        let epoch = self.chat.epoch;
+        let session = self.session.clone();
+        let request = cx
+            .background_executor()
+            .spawn(async move { session.project_chat_history(&thread_id, before) });
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.chat.epoch != epoch {
+                    return;
+                }
+                view.chat.loading = false;
+                view.chat.history_error = result
+                    .and_then(|page| view.chat.install_page(page, older))
+                    .err();
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn send_chat(&mut self, cx: &mut Context<Self>) {
+        if self.busy
+            || self.stale
+            || self.edit.is_some()
+            || self.pending.is_some()
+            || !self.chat.initialized
+            || self.chat.loading
+            || self.chat.writing
+            || !self
+                .selected_thread()
+                .is_some_and(|thread| thread.archived_sequence.is_none())
+        {
+            return;
+        }
+        if self.chat.pending.is_none() {
+            let input = self.chat_input.read(cx);
+            if !input.can_send() {
+                return;
+            }
+            let text = input.draft();
+            if let Err(error) = project_chat_data::validate_text(text) {
+                self.chat.send_error = Some(error);
+                cx.notify();
+                return;
+            }
+            self.chat.pending = Some(ChatRequest {
+                command_id: new_id(),
+                text: text.to_owned(),
+            });
+        }
+        let (Some(thread_id), Some(request)) =
+            (self.chat.thread_id.clone(), self.chat.pending.clone())
+        else {
+            return;
+        };
+        self.chat.writing = true;
+        self.chat.send_error = None;
+        self.chat_input
+            .update(cx, |input, cx| input.set_pending(true, false, cx));
+        let epoch = self.chat.epoch;
+        let session = self.session.clone();
+        let request = cx
+            .background_executor()
+            .spawn(async move { session.project_chat_send(&thread_id, &request) });
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.chat.epoch != epoch {
+                    return;
+                }
+                view.chat.writing = false;
+                match result {
+                    Ok(_) => {
+                        // The server confirmed storage; recover only with reads,
+                        // even if fetching the latest history now fails.
+                        view.chat.pending = None;
+                        view.chat.initialized = false;
+                        view.chat_input
+                            .update(cx, |input, cx| input.set_pending(false, true, cx));
+                        view.load_chat(false, cx);
+                    }
+                    Err(error) => {
+                        view.chat.send_error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn reload_chat_without_retrying(&mut self, cx: &mut Context<Self>) {
+        if self.chat.writing || self.chat.pending.is_none() {
+            return;
+        }
+        self.chat.pending = None;
+        self.chat.send_error = None;
+        self.chat.initialized = false;
+        self.chat_input
+            .update(cx, |input, cx| input.set_pending(false, true, cx));
+        self.load_chat(false, cx);
+    }
+
+    fn render_chat(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        self.chat.thread_id.as_ref()?;
+        let archived = self.selected_thread()?.archived_sequence.is_some();
+        let palette = appearance::current(cx);
+        let pending = self.chat.pending.is_some();
+        let can_send = !archived
+            && !self.stale
+            && self.chat.initialized
+            && !self.chat.loading
+            && !self.chat.writing
+            && !self.busy;
+        let send = (can_send && !pending).then(|| {
+            control(
+                palette,
+                "project-chat-send",
+                "Send".into(),
+                &self.chat_send_focus,
+                window,
+                cx,
+                |view, _, cx| view.send_chat(cx),
+            )
+        });
+        let retry = (can_send && pending).then(|| {
+            control(
+                palette,
+                "project-chat-retry",
+                "Retry same message".into(),
+                &self.chat_send_focus,
+                window,
+                cx,
+                |view, _, cx| view.send_chat(cx),
+            )
+        });
+        let recover = (pending && !self.chat.writing).then(|| {
+            control(
+                palette,
+                "project-chat-recover",
+                "Reload without retrying".into(),
+                &self.chat_reload_focus,
+                window,
+                cx,
+                |view, _, cx| view.reload_chat_without_retrying(cx),
+            )
+        });
+        let history = (!self.chat.loading && !self.chat.writing && !pending)
+            .then(|| {
+                let older = self.chat.initialized
+                    && self.chat.before.is_some()
+                    && self.chat.turns.len() < MAX_SHOWN_TURNS;
+                let error = self.chat.history_error.is_some();
+                (older || error).then(|| {
+                    control(
+                        palette,
+                        "project-chat-history",
+                        if error {
+                            "Retry history".into()
+                        } else {
+                            "Load older messages".into()
+                        },
+                        &self.chat_history_focus,
+                        window,
+                        cx,
+                        move |view, _, cx| view.load_chat(older, cx),
+                    )
+                })
+            })
+            .flatten();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_sm().text_color(rgb(palette.muted)).child(
+                    "Synthetic ACP preview. No real provider, account, or workspace access.",
+                ))
+                .children(
+                    archived.then(|| div().text_sm().child("Archived threads are read-only.")),
+                )
+                .children(
+                    self.chat
+                        .loading
+                        .then(|| div().text_sm().child("Loading transcript…")),
+                )
+                .children(
+                    self.chat
+                        .history_error
+                        .map(|error| div().text_sm().text_color(rgb(palette.error)).child(error)),
+                )
+                .children(history)
+                .children(
+                    (self.chat.initialized && self.chat.turns.is_empty()).then(|| {
+                        div()
+                            .text_sm()
+                            .text_color(rgb(palette.muted))
+                            .child("No messages yet.")
+                    }),
+                )
+                .children(self.chat.turns.iter().map(|turn| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(palette.composer_surface))
+                        .child(div().text_sm().text_color(rgb(palette.muted)).child("You"))
+                        .child(div().child(turn.text.clone()))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(palette.muted))
+                                .child("Synthetic ACP"),
+                        )
+                        .child(div().child(turn.reply.clone()))
+                }))
+                .children((!archived).then(|| div().child(self.chat_input.clone())))
+                .children(
+                    self.chat
+                        .send_error
+                        .map(|error| div().text_sm().text_color(rgb(palette.error)).child(error)),
+                )
+                .children(pending.then(|| {
+                    div().text_sm().child(if self.chat.writing {
+                        "Sending…"
+                    } else {
+                        "Send was not confirmed. Retry keeps the same request ID."
+                    })
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(send)
+                        .children(retry)
+                        .children(recover),
+                ),
+        )
+    }
+
     fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
         if !self.busy
             && self.edit.is_none()
             && self.pending.is_none()
+            && !self.chat.writing
+            && self.chat.pending.is_none()
+            && !self.chat_input.read(cx).is_composing()
             && self.row_focus.contains_key(&selection)
         {
             self.selection = Some(selection);
+            self.sync_chat(cx);
             cx.notify();
         }
     }
@@ -578,7 +939,12 @@ impl Render for ProjectView {
                     .gap_2()
                     .child(appearance::selector(cx, window, &self.appearance_focus))
                     .children(
-                        (!self.busy && self.edit.is_none() && self.pending.is_none()).then(|| {
+                        (!self.busy
+                            && self.edit.is_none()
+                            && self.pending.is_none()
+                            && !self.chat.writing
+                            && self.chat.pending.is_none())
+                        .then(|| {
                             control(
                                 palette,
                                 "native-catalog-reload",
@@ -624,6 +990,11 @@ impl Render for ProjectView {
                     .p_2()
                     .children(self.list(window, cx)),
             );
+        let chat = if self.edit.is_none() && self.pending.is_none() && !self.busy {
+            self.render_chat(window, cx)
+        } else {
+            None
+        };
         let selected_title = self.selected_title().map(str::to_owned);
         let is_thread = matches!(self.selection, Some(Selection::Thread(_)));
         let can_create_thread = can_edit && self.selected_project().is_some();
@@ -646,7 +1017,11 @@ impl Render for ProjectView {
             .flex_col()
             .gap_3()
             .child(div().text_sm().text_color(rgb(palette.muted))
-                .child("Native metadata preview. No messages, workspace access, or providers."))
+                .child(if self.session.can_chat_projects() {
+                    "Native projects and synthetic chat preview."
+                } else {
+                    "Native metadata preview. No messages, workspace access, or providers."
+                }))
             .children(self.error.map(|error| {
                 div().text_sm().text_color(rgb(palette.error)).child(error)
             }))
@@ -693,7 +1068,7 @@ impl Render for ProjectView {
                             "Select a project or thread".into()
                         }
                     })))
-                    .children(is_thread.then(|| div().child("This thread has metadata only; chat is not connected.")))
+                    .children((is_thread && !self.session.can_chat_projects()).then(|| div().child("This thread has metadata only; chat is not connected.")))
                     .children((archive_label == Some("Restore thread")).then(|| div().text_sm().child("Archived thread")))
                     .child(div().flex().flex_wrap().gap_2()
                         .children(can_create_thread.then(|| control(
@@ -718,7 +1093,8 @@ impl Render for ProjectView {
                             palette, "native-catalog-archive", label.into(), &self.archive_focus,
                             window, cx, |view, window, cx| view.toggle_archive(window, cx),
                         ))))
-            }));
+            }))
+            .children(chat);
         div()
             .id("native-project-catalog")
             .flex()
@@ -762,9 +1138,26 @@ pub fn run(session: Session, appearance: Appearance) {
                         },
                     )
                     .detach();
+                    let chat_input = cx.new(|cx| {
+                        Composer::with_placeholder("Type a synthetic message…", false, cx)
+                    });
+                    cx.subscribe_in(
+                        &chat_input,
+                        window,
+                        |view: &mut ProjectView, _, _: &SendRequested, _, cx| {
+                            view.send_chat(cx);
+                        },
+                    )
+                    .detach();
                     let mut view = ProjectView {
                         session,
                         input,
+                        chat_input,
+                        chat: ProjectChat::default(),
+                        chat_drafts: BTreeMap::new(),
+                        chat_send_focus: cx.focus_handle(),
+                        chat_history_focus: cx.focus_handle(),
+                        chat_reload_focus: cx.focus_handle(),
                         snapshot: None,
                         min_sequence: 0,
                         selection: None,
@@ -801,6 +1194,28 @@ pub fn run(session: Session, appearance: Appearance) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_older_page_keeps_order_and_rejects_an_overlapping_tail() {
+        let turn = |ordinal| ChatTurn {
+            ordinal,
+            command_id: format!("turn-{ordinal}"),
+            text: "Question".into(),
+            reply: "Synthetic reply".into(),
+        };
+        let page = |ordinals: &[u64], before| ChatPage {
+            turns: ordinals.iter().map(|ordinal| turn(*ordinal)).collect(),
+            before,
+        };
+        let mut chat = ProjectChat::default();
+        chat.install_page(page(&[3, 4], Some(3)), false).unwrap();
+        assert!(chat.install_page(page(&[2, 3], Some(2)), true).is_err());
+        assert_eq!(chat.turns, vec![turn(3), turn(4)]);
+        assert_eq!(chat.before, Some(3));
+        chat.install_page(page(&[1, 2], None), true).unwrap();
+        assert_eq!(chat.turns, vec![turn(1), turn(2), turn(3), turn(4)]);
+        assert_eq!(chat.before, None);
+    }
 
     #[test]
     fn archive_selects_parent_and_restore_selects_the_same_thread() {
