@@ -23,7 +23,7 @@ real T3 user state are not changed by these passes.
   There are no live provider/settings updates yet, and the existing full
   desktop/web/mobile clients have not been verified against Rust.
 - **Synthetic thread stream:** An opt-in, authenticated `orchestration.subscribeThread`
-  returns a fixed transcript snapshot, replays one synthetic assistant item,
+  returns a fixed transcript snapshot, replays fixed synthetic turn items,
   returns an optional synchronization marker, and handles cancellation and an
   unknown thread. The fork's original TypeScript schema decoded the payloads
   from a live Rust WebSocket. No model runs, live transcript changes, or
@@ -32,6 +32,12 @@ real T3 user state are not changed by these passes.
   transcript through the real loopback authentication and RPC transport.
   Its headless smoke command exercises the same client. This is a client/data
   check, not evidence of rendering or a visual score.
-- **Next:** Capture original and native chat states with shared synthetic
-  data, and extend the test chat path toward provider execution and durable
-  history. Do not score a visual comparison before both windows run.
+- **Shared screenshot seed:** The native client now uses the original desktop
+  smoke test's “Release launch check” thread, with both user and assistant
+  messages in the same order. The fixture export is reproducible and checked
+  against the original database. The Rust runtime embeds the export and does
+  not open SQLite for this preview. The virtual display could not start in
+  the current cloud environment, so there are still no paired captures.
+- **Next:** Capture both launch windows on a graphical Linux test machine with
+  the same fixture, theme, fonts, scale and viewport. In parallel, continue
+  toward provider execution and durable history. No visual score yet.

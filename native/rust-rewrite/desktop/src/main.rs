@@ -166,8 +166,13 @@ impl Render for Preview {
                 .children(thread.messages.iter().cloned().map(|message| {
                     div()
                         .my_2()
-                        .child(div().text_sm().text_color(rgb(0x9faec2)).child("Assistant"))
-                        .child(message)
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(0x9faec2))
+                                .child(message.author),
+                        )
+                        .child(message.text)
                 }))
                 .into_any_element(),
         };
@@ -224,7 +229,7 @@ fn main() {
             Ok(transcript) => {
                 println!("{}", transcript.title);
                 for message in transcript.messages {
-                    println!("{message}");
+                    println!("{}", message.text);
                 }
                 return;
             }

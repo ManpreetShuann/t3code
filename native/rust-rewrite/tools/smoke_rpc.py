@@ -19,7 +19,7 @@ from websockets.sync.client import connect
 
 def check_thread(socket, verify_original_schema):
     payload = {
-        "threadId": "rust-fixture-thread",
+        "threadId": "launch-check-thread",
         "requestCompletionMarker": True,
         "acceptBoundedSnapshot": True,
         "acceptCompactTurnItems": True,
@@ -51,29 +51,34 @@ def check_thread(socket, verify_original_schema):
     initial = subscribe("fixture", payload)
     assert initial["_tag"] == "Chunk"
     snapshot, marker = initial["values"]
-    assert snapshot["kind"] == "snapshot" and snapshot["snapshotSequence"] == 1
+    assert snapshot["kind"] == "snapshot" and snapshot["snapshotSequence"] == 2
     assert marker == {"kind": "synchronized"}
-    item = snapshot["projection"]["visibleTurnItems"][0]["item"]
-    assert item["text"] == "This is a deterministic Rust test transcript."
+    user, assistant = [row["item"] for row in snapshot["projection"]["visibleTurnItems"]]
+    assert user["text"] == "Does the release open?"
+    assert assistant["text"] == "The release opens and shows this thread."
     cancel("fixture")
 
     replay = subscribe("reconnect", {**payload, "afterSequence": 0})
-    event, replay_marker = replay["values"]
-    assert event["kind"] == "event" and event["sequence"] == 1
-    assert event["event"]["payload"] == item
+    first, event, replay_marker = replay["values"]
+    assert (first["kind"], first["sequence"], first["event"]["payload"]) == ("event", 1, user)
+    assert (event["kind"], event["sequence"], event["event"]["payload"]) == ("event", 2, assistant)
     assert replay_marker == marker
     cancel("reconnect")
 
-    idle = subscribe("idle", {**payload, "afterSequence": 1})
+    partial = subscribe("partial", {**payload, "afterSequence": 1})
+    assert partial["values"] == [event, marker]
+    cancel("partial")
+
+    idle = subscribe("idle", {**payload, "afterSequence": 2})
     assert idle["values"] == [marker]
     cancel("idle")
 
-    fallback = subscribe("ahead", {**payload, "afterSequence": 2})
+    fallback = subscribe("ahead", {**payload, "afterSequence": 3})
     assert fallback["values"] == [snapshot, marker]
     cancel("ahead")
 
     send("Request", id="idle-no-marker", tag="orchestration.subscribeThread",
-         payload={"threadId": payload["threadId"], "afterSequence": 1})
+         payload={"threadId": payload["threadId"], "afterSequence": 2})
     send("Ping")
     assert recv() == {"_tag": "Pong"}
     cancel("idle-no-marker")
@@ -81,7 +86,7 @@ def check_thread(socket, verify_original_schema):
     if verify_original_schema:
         checker = Path(__file__).with_name("verify-thread-schema.mjs")
         subprocess.run(["node", str(checker)], input=json.dumps({
-            "input": payload, "values": [snapshot, event, marker], "error": error,
+            "input": payload, "values": [snapshot, first, event, marker], "error": error,
         }), text=True, check=True, timeout=15)
 
 def run(binary, verify_original_schema=False):

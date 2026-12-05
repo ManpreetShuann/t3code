@@ -29,8 +29,9 @@ def check(server, desktop, fixture):
                 if fixture:
                     assert result.returncode == 0, result.stderr
                     assert result.stdout.splitlines() == [
-                        "Rust test transcript",
-                        "This is a deterministic Rust test transcript.",
+                        "Release launch check",
+                        "Does the release open?",
+                        "The release opens and shows this thread.",
                     ]
                 else:
                     assert result.returncode != 0 and not result.stdout

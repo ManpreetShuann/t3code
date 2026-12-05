@@ -12,6 +12,24 @@ The reference is the fork's `manpreets-code` at `02d727552763da9f5440b9c96271f81
 
 Regenerate or verify the index from this directory with `python3 tools/inventory.py` or `python3 tools/inventory.py --check`.
 
+## First reference state: populated launch thread
+
+The pinned original branch already includes a disposable SQLite fixture at
+`scripts/fixtures/desktop-launch/statev2.sqlite`. The original
+`scripts/smoke-desktop-app.ts` shows how to launch Electron with a copy in
+a temporary T3 home, disable auto-update, and open “Release launch check”.
+Use that same setup for capture. Wait until “The release opens and shows this
+thread.” is visible; a screenshot of the setup/error window is not evidence.
+
+The Rust test-thread mode serves an embedded JSON export of that fixture's
+two turn items. Run `python3 tools/export_launch_fixture.py --check` to verify
+the JSON and source hash against the checked-in SQLite fixture. The export is
+synthetic, not a procedure for importing user databases. See the README for
+starting the native server and desktop. Verify both messages and their order
+in each app before capturing. This establishes matching transcript content;
+the surrounding sidebar, title bar, composer, typography, and window geometry
+still need work and must not be hidden or masked to boost the score.
+
 ## Scoring a capture pair
 
 Install the pinned tools in a virtual environment:

@@ -1,11 +1,23 @@
 //! An opt-in, read-only thread used by compatibility and desktop tests.
 //! It never reads real data, runs a provider, or writes a transcript.
+use std::sync::LazyLock;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const THREAD: &str = "rust-fixture-thread";
-const TIME: &str = "2026-01-01T00:00:00.000Z";
-const HIGH_WATER: u64 = 1;
+const THREAD: &str = "launch-check-thread";
+const DATA: &str = include_str!("../../fixtures/launch-thread.json");
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LaunchThread {
+    thread: Value,
+    turn_items: Vec<Value>,
+}
+
+static LAUNCH_THREAD: LazyLock<LaunchThread> = LazyLock::new(|| {
+    serde_json::from_str(DATA).expect("checked-in launch fixture must be valid JSON")
+});
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,16 +76,24 @@ impl Subscribe {
                 "message": "The requested thread is not in the Rust fixture.",
             }));
         }
+        let sequence = LAUNCH_THREAD.turn_items.len() as u64;
         let mut items = match self.after_sequence {
-            Some(cursor) if cursor == HIGH_WATER => Vec::new(),
-            Some(cursor) if cursor < HIGH_WATER => vec![json!({
-                "kind": "event", "sequence": HIGH_WATER,
-                "event": {
-                    "id": "rust-fixture-event", "threadId": THREAD, "occurredAt": TIME,
-                    "type": "turn-item.updated", "payload": assistant_item(),
-                },
-            })],
-            _ => vec![snapshot()],
+            Some(cursor) if cursor <= sequence => LAUNCH_THREAD
+                .turn_items
+                .iter()
+                .enumerate()
+                .skip(cursor as usize)
+                .map(|(index, item)| {
+                    json!({
+                        "kind": "event", "sequence": index + 1,
+                        "event": {
+                            "id": item["id"], "threadId": THREAD, "occurredAt": item["updatedAt"],
+                            "type": "turn-item.updated", "payload": item,
+                        },
+                    })
+                })
+                .collect(),
+            _ => vec![snapshot(sequence)],
         };
         if self.request_completion_marker == Some(true) {
             items.push(json!({"kind": "synchronized"}));
@@ -82,44 +102,28 @@ impl Subscribe {
     }
 }
 
-fn assistant_item() -> Value {
+fn snapshot(sequence: u64) -> Value {
+    let thread = &LAUNCH_THREAD.thread;
+    let items = &LAUNCH_THREAD.turn_items;
+    let visible: Vec<_> = items
+        .iter()
+        .enumerate()
+        .map(|(position, item)| {
+            json!({
+                "position": position, "visibility": "local", "sourceThreadId": THREAD,
+                "sourceItemId": item["id"], "item": item,
+            })
+        })
+        .collect();
     json!({
-        "id": "rust-fixture-item", "type": "assistant_message", "threadId": THREAD,
-        "runId": null, "nodeId": null, "providerThreadId": null, "providerTurnId": null,
-        "nativeItemRef": null, "parentItemId": null, "ordinal": 1, "status": "completed",
-        "title": null, "startedAt": null, "completedAt": TIME, "updatedAt": TIME,
-        "messageId": "rust-fixture-message", "text": "This is a deterministic Rust test transcript.",
-        "streaming": false,
-    })
-}
-
-fn snapshot() -> Value {
-    let item = assistant_item();
-    json!({
-        "kind": "snapshot", "snapshotSequence": HIGH_WATER,
+        "kind": "snapshot", "snapshotSequence": sequence,
         "projection": {
-            "thread": {
-                "createdBy": "user", "creationSource": "web", "id": THREAD,
-                "projectId": "rust-fixture-project", "title": "Rust test transcript",
-                "providerInstanceId": "codex",
-                "modelSelection": {"instanceId": "codex", "model": "gpt-5-codex"},
-                "runtimeMode": "approval-required", "interactionMode": "default",
-                "branch": null, "worktreePath": null, "activeProviderThreadId": null,
-                "lineage": {
-                    "parentThreadId": null, "relationshipToParent": null, "rootThreadId": THREAD,
-                },
-                "forkedFrom": null, "createdAt": TIME, "updatedAt": TIME,
-                "archivedAt": null, "deletedAt": null,
-            },
+            "thread": thread,
             "runs": [], "attempts": [], "nodes": [], "subagents": [], "providerSessions": [],
             "providerThreads": [], "providerTurns": [], "runtimeRequests": [], "messages": [],
-            "plans": [], "turnItems": [item],
-            "visibleTurnItems": [{
-                "position": 0, "visibility": "local", "sourceThreadId": THREAD,
-                "sourceItemId": item["id"], "item": item,
-            }],
+            "plans": [], "turnItems": items, "visibleTurnItems": visible,
             "checkpointScopes": [], "checkpoints": [], "contextHandoffs": [],
-            "contextTransfers": [], "updatedAt": TIME,
+            "contextTransfers": [], "updatedAt": thread["updatedAt"],
         },
     })
 }

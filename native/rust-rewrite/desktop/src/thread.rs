@@ -15,12 +15,18 @@ use tungstenite::{
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 const RPC_ID: &str = "native-preview";
-const THREAD_ID: &str = "rust-fixture-thread";
+const THREAD_ID: &str = "launch-check-thread";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transcript {
     pub title: String,
-    pub messages: Vec<String>,
+    pub messages: Vec<TranscriptMessage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptMessage {
+    pub author: &'static str,
+    pub text: String,
 }
 
 type PreviewResult<T> = Result<T, &'static str>;
@@ -164,12 +170,22 @@ fn decode(frame: &Value) -> PreviewResult<Transcript> {
         .as_array()
         .ok_or(invalid)?
         .iter()
-        .filter(|row| row["item"]["type"] == "assistant_message")
-        .map(|row| {
-            row["item"]["text"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or(invalid)
+        .filter_map(|row| {
+            let item = &row["item"];
+            let author = match item["type"].as_str() {
+                Some("user_message") => "You",
+                Some("assistant_message") => "Assistant",
+                _ => return None,
+            };
+            Some(
+                item["text"]
+                    .as_str()
+                    .map(|text| TranscriptMessage {
+                        author,
+                        text: text.to_owned(),
+                    })
+                    .ok_or(invalid),
+            )
         })
         .collect::<PreviewResult<_>>()?;
     Ok(Transcript { title, messages })
@@ -191,7 +207,10 @@ mod tests {
             decode(&frame).unwrap(),
             Transcript {
                 title: "Example".into(),
-                messages: vec!["Hello".into()]
+                messages: vec![TranscriptMessage {
+                    author: "Assistant",
+                    text: "Hello".into()
+                }]
             }
         );
         frame["values"][0]["projection"]["visibleTurnItems"][0]["item"]["text"] = json!(15);

@@ -57,7 +57,8 @@ cancellation, but no live change notifications yet.
 ## Synthetic thread for local testing
 
 With `--test-thread-fixture`, the authenticated `orchestration.subscribeThread`
-stream recognizes `rust-fixture-thread`. It has a fixed assistant message,
+stream recognizes `launch-check-thread`. It has the user and assistant messages from the original
+desktop smoke fixture,
 supports an initial snapshot or replay from a cursor, and accepts cancellation.
 An ahead-of-stream cursor gets a fresh snapshot; a cursor at the current
 sequence has nothing to replay. The fixture accepts the client's optional
@@ -71,7 +72,7 @@ live event source. The option is disabled by default.
 Use a disposable server with `--test-thread-fixture` and pass the same
 fresh `T3_NATIVE_DESKTOP_BOOTSTRAP` environment value to the desktop with
 `--test-thread`. The desktop uses the local session exchange and a one-use
-RPC ticket to load the synthetic assistant message on a background worker.
+RPC ticket to load the two synthetic messages on a background worker.
 It will not connect to a non-loopback host, use a proxy, or follow redirects.
 Only one client can redeem the credential; restart the disposable server with
 a new credential between attempts. The ordinary discovery preview still

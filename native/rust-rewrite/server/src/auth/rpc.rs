@@ -389,7 +389,7 @@ mod tests {
             json!({"_tag":"Request", "id":"fixture", "tag":"orchestration.subscribeThread", "payload":payload})
                 .to_string()
         };
-        let valid = json!({"threadId":"rust-fixture-thread"});
+        let valid = json!({"threadId":"launch-check-thread"});
         assert!(
             Connection::default()
                 .handle_message(&frame(valid.clone()))
