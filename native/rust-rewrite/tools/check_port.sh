@@ -103,6 +103,7 @@ if (( run_desktop )); then
         exit 1
     fi
     python3 tools/smoke_native_thread.py "$server" "$desktop"
+    python3 tools/smoke_thread_find.py "$server" "$desktop"
     if [[ -f tools/smoke_desktop_composer.py ]]; then
         python3 tools/smoke_desktop_composer.py "$server" "$desktop"
     fi

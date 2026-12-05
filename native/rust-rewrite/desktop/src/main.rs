@@ -7,6 +7,8 @@ mod provider_ui;
 mod quick_switch;
 mod sidebar;
 mod thread;
+mod thread_find;
+mod thread_find_ui;
 mod transcript_actions;
 mod transcript_markup;
 mod workspace_app;
@@ -71,6 +73,9 @@ struct Args {
     /// Verify fixture Files metadata, content and diff without opening a window.
     #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_acp_chat"])]
     check_test_files: bool,
+    /// Verify find on a disposable loaded transcript without opening a window.
+    #[arg(long, conflicts_with_all = ["local_workspace", "check_local_workspace", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "test_acp_chat", "check_test_acp_chat", "send_test_message"])]
+    check_test_thread_find: bool,
     /// Use the temporary synthetic ACP stream in the fixture composer.
     #[arg(long, requires = "test_thread", conflicts_with = "check_test_acp_chat")]
     test_acp_chat: bool,
@@ -111,6 +116,12 @@ struct Preview {
     quick_switch_query: Entity<composer::Composer>,
     quick_switch_return_focus: Option<FocusHandle>,
     _quick_switch_open_trigger: gpui::Subscription,
+    thread_find_open: bool,
+    thread_find: thread_find::State,
+    thread_find_input: Entity<composer::Composer>,
+    thread_find_controls: [FocusHandle; 3],
+    thread_find_open_focus: FocusHandle,
+    thread_find_return_focus: Option<FocusHandle>,
     files_open: bool,
     files_request: u64,
     files_toggle_focus: FocusHandle,
@@ -240,7 +251,7 @@ impl Preview {
                     Ok((session, snapshot, sidebar, acp_chat_enabled)) => {
                         view.acp_chat_enabled = acp_chat_enabled;
                         view.sidebar = Some(sidebar);
-                        view.transcript_scroll.scroll_to_bottom();
+                        view.scroll_thread_to_end();
                         TestThread::Ready(session, snapshot)
                     }
                     Err(error) => TestThread::Unavailable(error),
@@ -296,7 +307,7 @@ impl Preview {
         if let TestThread::Ready(_, current) = &mut self.test_thread
             && current.read_if_current(next)
         {
-            self.transcript_scroll.scroll_to_bottom();
+            self.scroll_thread_to_end();
         }
     }
 
@@ -535,7 +546,7 @@ impl Preview {
                                 if refresh_saved {
                                     view.refresh_saved_acp_reply(session.clone(), cx);
                                 }
-                                view.transcript_scroll.scroll_to_bottom();
+                                view.scroll_thread_to_end();
                                 cx.notify();
                                 return None;
                             }
@@ -566,7 +577,7 @@ impl Preview {
                         cx.notify();
                         return None;
                     }
-                    view.transcript_scroll.scroll_to_bottom();
+                    view.scroll_thread_to_end();
                     cx.notify();
                     if view.acp_stop == Stop::Requested {
                         view.acp_stop = Stop::AwaitingConfirmation;
@@ -2397,6 +2408,113 @@ impl Preview {
             }))
     }
 
+    fn open_thread_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.test_thread, TestThread::Ready(_, _))
+            || self.quick_switch_open
+            || self.files_open
+            || self.acp_draft.is_some()
+            || !matches!(self.registry_screen, RegistryScreen::Closed)
+            || !matches!(self.provider_screen, ProviderScreen::Closed)
+            || self.composer.read(cx).is_composing()
+            || self.thread_find_input.read(cx).is_composing()
+        {
+            return false;
+        }
+        if !self.thread_find_open {
+            self.thread_find_return_focus = window.focused(cx);
+            self.thread_find_open = true;
+        }
+        self.thread_find_input
+            .update(cx, |input, cx| input.select_for_find(cx));
+        self.thread_find_input.read(cx).focus(window);
+        cx.notify();
+        true
+    }
+
+    fn render_thread_find_toggle(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let palette = appearance::current(cx);
+        Self::registry_control(
+            palette,
+            "open-native-thread-find",
+            "Find",
+            &self.thread_find_open_focus,
+            window,
+        )
+        .flex_shrink_0()
+        .bg(rgb(palette.composer_surface))
+        .on_click(cx.listener(|view, _, window, cx| {
+            view.open_thread_find(window, cx);
+        }))
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            if activation_key(event)
+                && event.keystroke.modifiers.number_of_modifiers() == 0
+                && view.open_thread_find(window, cx)
+            {
+                cx.stop_propagation();
+            }
+        }))
+        .into_any_element()
+    }
+
+    fn close_thread_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.thread_find_open || self.thread_find_input.read(cx).is_composing() {
+            return;
+        }
+        self.thread_find_open = false;
+        self.thread_find = thread_find::State::default();
+        self.thread_find_input
+            .update(cx, |input, cx| input.set_draft("", cx));
+        self.thread_find_return_focus
+            .take()
+            .unwrap_or_else(|| self.transcript_focus.clone())
+            .focus(window);
+        cx.notify();
+    }
+
+    fn step_thread_find(&mut self, backwards: bool, cx: &mut Context<Self>) {
+        if self.thread_find_open
+            && !self.thread_find_input.read(cx).is_composing()
+            && self.thread_find.step(backwards)
+        {
+            self.reveal_find_hit();
+            cx.notify();
+        }
+    }
+
+    fn update_thread_find(&mut self, cx: &Context<Self>) {
+        if !self.thread_find_open || self.thread_find_input.read(cx).is_composing() {
+            return;
+        }
+        let TestThread::Ready(_, transcript) = &self.test_thread else {
+            return;
+        };
+        let query = self.thread_find_input.read(cx).draft();
+        let rows = transcript
+            .messages
+            .iter()
+            .map(|message| (message.id(), message.text.as_str()));
+        if self.thread_find.refresh(query, rows) {
+            self.reveal_find_hit();
+        }
+    }
+
+    fn reveal_find_hit(&self) {
+        if let Some(hit) = self.thread_find.current() {
+            // The status note is the first child of the scroll handle.
+            self.transcript_scroll.scroll_to_item(hit.row_index + 1);
+        }
+    }
+
+    fn scroll_thread_to_end(&self) {
+        if !self.thread_find_open {
+            self.transcript_scroll.scroll_to_bottom();
+        }
+    }
+
     fn quick_switch_thread_title(&self) -> Option<&str> {
         match &self.test_thread {
             TestThread::Ready(_, transcript) => Some(&transcript.title),
@@ -2606,6 +2724,12 @@ impl Preview {
     }
 }
 
+fn thread_find_chord(keystroke: &gpui::Keystroke) -> bool {
+    keystroke.key == "f"
+        && keystroke.modifiers.secondary()
+        && keystroke.modifiers.number_of_modifiers() == 1
+}
+
 fn quick_switch_chord(keystroke: &gpui::Keystroke) -> bool {
     keystroke.key == "k"
         && keystroke.modifiers.secondary()
@@ -2685,6 +2809,17 @@ impl Render for Preview {
             ),
         };
         self.sync_transcript_copy_focus(cx);
+        self.update_thread_find(cx);
+        let find_bar = self.thread_find_open.then(|| {
+            thread_find_ui::bar(
+                self.thread_find_input.clone(),
+                self.thread_find.label(),
+                self.thread_find.has_matches(),
+                &self.thread_find_controls,
+                window,
+                cx,
+            )
+        });
         let thread_panel = match &self.test_thread {
             TestThread::Disabled => div()
                 .child("Connection preview only. Agent sessions are not wired up.")
@@ -2700,16 +2835,10 @@ impl Render for Preview {
                 .flex_1()
                 .min_h_0()
                 .px(px(lane_gutter))
+                .flex().flex_col().gap_3().py_3()
                 .child(
-                    div()
-                        .w_full()
-                        .max_w(px(LAYOUT.lane_max))
-                        .mx_auto()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .py_3()
-                        .child(div().text_xs().text_color(rgb(palette.muted)).child(
+                    div().w_full().max_w(px(LAYOUT.lane_max)).mx_auto()
+                    .text_xs().text_color(rgb(palette.muted)).child(
                             if self.acp_chat && self.acp_chat_enabled {
                                 "Synthetic ACP chat. Completed test replies are saved; stopped replies are temporary."
                             } else if self.acp_chat {
@@ -2719,9 +2848,12 @@ impl Render for Preview {
                             } else {
                                 "Read-only synthetic transcript. No provider is running."
                             },
-                        ))
-                        .children(thread.messages.iter().cloned().map(|message| {
+                        )
+                )
+                .children(thread.messages.iter().cloned().map(|message| {
                             let user = message.author == "You";
+                            let find_active = self.thread_find_open && self.thread_find.current()
+                                .is_some_and(|hit| hit.message_id == message.id());
                             let copy = self.render_transcript_copy(&message, window, cx);
                             let message_body = div()
                                 .min_w_0()
@@ -2738,7 +2870,12 @@ impl Render for Preview {
                                     transcript_markup::render(&message.text, palette)
                                 })
                                 .children(copy.map(|button| div().flex().pt_1().child(button)));
-                            let row = div().flex().w_full();
+                            let row = div().flex().w_full().flex_shrink_0().max_w(px(LAYOUT.lane_max)).mx_auto()
+                                .rounded_lg().border_1().border_color(if find_active {
+                                    rgb(palette.action)
+                                } else {
+                                    rgba(0)
+                                });
                             if user {
                                 row.justify_end().child(
                                     message_body
@@ -2751,10 +2888,10 @@ impl Render for Preview {
                                 row.child(message_body.py_2())
                             }
                         }))
-                        .children(self.acp_chat.then(|| {
-                            fixture_acp_ui::turn(palette, self.acp_turn.as_ref(), thread, self.sending)
-                        }).flatten()),
-                )
+                .children(self.acp_chat.then(|| {
+                    fixture_acp_ui::turn(palette, self.acp_turn.as_ref(), thread, self.sending)
+                        .map(|turn| div().w_full().flex_shrink_0().max_w(px(LAYOUT.lane_max)).mx_auto().child(turn))
+                }).flatten())
                 .into_any_element(),
         };
         let live_panel = matches!(self.test_thread, TestThread::Ready(_, _)).then(|| {
@@ -2927,6 +3064,7 @@ impl Render for Preview {
                         .children(live_panel)
                         .children(history_panel),
                 )
+                .children(find_bar)
                 .child(thread_panel)
                 .children(composer_panel);
             let files = self.files_open.then(|| {
@@ -2946,6 +3084,28 @@ impl Render for Preview {
                 }
             });
             let chat = root
+                .id("native-chat-view")
+                .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                    if !view.thread_find_open
+                        || view.files_open
+                        || event.is_held
+                        || view.thread_find_input.read(cx).is_composing()
+                    {
+                        return;
+                    }
+                    let key = &event.keystroke;
+                    if key.key == "escape" && key.modifiers.number_of_modifiers() == 0 {
+                        view.close_thread_find(window, cx);
+                        cx.stop_propagation();
+                    } else if key.key == "enter"
+                        && key.modifiers.shift
+                        && key.modifiers.number_of_modifiers() == 1
+                        && view.thread_find_input.read(cx).is_focused(window)
+                    {
+                        view.step_thread_find(true, cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .min_w_0()
                 .flex_1()
                 .child(
@@ -2967,6 +3127,9 @@ impl Render for Preview {
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .truncate()
                                 .child(title),
+                        )
+                        .children(
+                            (!self.files_open).then(|| self.render_thread_find_toggle(window, cx)),
                         )
                         .child(self.render_files_toggle(window, cx))
                         .child(refresh),
@@ -3244,6 +3407,35 @@ fn headless_acp_drafts(server: SocketAddr) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn headless_thread_find(server: SocketAddr) -> Result<(), &'static str> {
+    let session = test_session(server)?;
+    let transcript = session.transcript()?;
+    let mut state = thread_find::State::default();
+    let rows = || {
+        transcript
+            .messages
+            .iter()
+            .map(|message| (message.id(), message.text.as_str()))
+    };
+    state.refresh("RELEASE", rows());
+    if state.label() != "1/2"
+        || state.current().map(|hit| hit.row_index) != Some(0)
+        || !state.step(false)
+        || state.label() != "2/2"
+        || state.current().map(|hit| hit.row_index) != Some(1)
+        || !state.step(false)
+        || state.label() != "1/2"
+    {
+        return Err("The test transcript did not return the expected find matches.");
+    }
+    state.refresh("unmatched synthetic lookup", rows());
+    if state.label() != "0/0" || state.has_matches() {
+        return Err("The test transcript did not return the expected empty find result.");
+    }
+    println!("Native thread find verified loaded-message matches and navigation.");
+    Ok(())
+}
+
 fn headless_files(server: SocketAddr) -> Result<(), &'static str> {
     let session = test_session(server)?;
     let rows = session.workspace_entries()?;
@@ -3315,6 +3507,13 @@ fn main() {
                 eprintln!("{error}");
                 std::process::exit(1);
             }
+        }
+        return;
+    }
+    if args.check_test_thread_find {
+        if let Err(error) = headless_thread_find(args.server) {
+            eprintln!("{error}");
+            std::process::exit(1);
         }
         return;
     }
@@ -3508,6 +3707,23 @@ fn main() {
                         },
                     )
                     .detach();
+                    let thread_find_input = cx.new(|cx| {
+                        composer::Composer::with_placeholder("Find in thread…", true, cx)
+                    });
+                    cx.observe(&thread_find_input, |view: &mut Preview, _, cx| {
+                        if view.thread_find_open {
+                            view.update_thread_find(cx);
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                    cx.subscribe(
+                        &thread_find_input,
+                        |view: &mut Preview, _, _: &composer::SendRequested, cx| {
+                            view.step_thread_find(false, cx);
+                        },
+                    )
+                    .detach();
                     // The first keystroke may precede any focused element.
                     // Keep the opener tied to this window and weak view; the
                     // focused picker handles closing and movement itself.
@@ -3515,15 +3731,20 @@ fn main() {
                     let weak_preview = cx.weak_entity();
                     let quick_switch_open_trigger =
                         cx.intercept_keystrokes(move |event, window, cx| {
-                            if window.window_handle().window_id() == quick_switch_window
-                                && quick_switch_chord(&event.keystroke)
-                            {
-                                let opened = weak_preview
+                            if window.window_handle().window_id() != quick_switch_window {
+                                return;
+                            }
+                            let opened = if quick_switch_chord(&event.keystroke) {
+                                weak_preview
                                     .update(cx, |view, cx| view.open_quick_switch(window, cx))
-                                    .unwrap_or(false);
-                                if opened {
-                                    cx.stop_propagation();
-                                }
+                            } else if thread_find_chord(&event.keystroke) {
+                                weak_preview
+                                    .update(cx, |view, cx| view.open_thread_find(window, cx))
+                            } else {
+                                return;
+                            };
+                            if opened.unwrap_or(false) {
+                                cx.stop_propagation();
                             }
                         });
                     let files_panel = cx.new(files_panel::Panel::new);
@@ -3553,6 +3774,12 @@ fn main() {
                         quick_switch_query,
                         quick_switch_return_focus: None,
                         _quick_switch_open_trigger: quick_switch_open_trigger,
+                        thread_find_open: false,
+                        thread_find: thread_find::State::default(),
+                        thread_find_input,
+                        thread_find_controls: std::array::from_fn(|_| cx.focus_handle()),
+                        thread_find_open_focus: cx.focus_handle(),
+                        thread_find_return_focus: None,
                         files_open: false,
                         files_request: 0,
                         files_toggle_focus: cx.focus_handle(),

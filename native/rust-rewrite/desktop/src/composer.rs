@@ -150,6 +150,10 @@ impl Composer {
         self.focus.focus(window);
     }
 
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     pub fn is_composing(&self) -> bool {
         self.marked.is_some()
     }
@@ -166,6 +170,13 @@ impl Composer {
         self.marked = None;
         self.layout = None;
         cx.notify();
+    }
+
+    /// Re-select the current Find query without replacing text or interrupting IME.
+    pub fn select_for_find(&mut self, cx: &mut Context<Self>) {
+        if selection_shortcut(self.locked, self.marked.is_some()) == SelectionShortcut::Edit {
+            self.select_entire_draft(cx);
+        }
     }
 
     pub fn can_send(&self) -> bool {
@@ -216,9 +227,12 @@ impl Composer {
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        if !self.take_selection_shortcut(cx) {
-            return;
+        if self.take_selection_shortcut(cx) {
+            self.select_entire_draft(cx);
         }
+    }
+
+    fn select_entire_draft(&mut self, cx: &mut Context<Self>) {
         self.anchor = 0;
         self.caret = self.text.len();
         cx.notify();

@@ -57,7 +57,10 @@ It applies to the chat, Files and Providers; it is not saved across launches.
 Committed messages have a **Copy message** button for their original text.
 
 Press **Ctrl+K** (Linux) or **Cmd+K** (macOS) to switch between the seeded
-thread and Providers. The local picker does not search message text.
+thread and Providers. To search the loaded chat, open **Find** or press
+**Ctrl+F** (Linux) / **Cmd+F** (macOS). Enter moves to the next result,
+Shift+Enter goes back, and Escape closes Find. The active message is outlined.
+This searches only loaded messages, not the whole server history.
 
 Open **Files** in the chat header to expand folders and select a file in the
 seeded project. **Content** shows numbered source lines, and **Diff** shows

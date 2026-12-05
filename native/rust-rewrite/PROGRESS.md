@@ -369,3 +369,18 @@ real T3 user state are not changed by these passes.
 - Palette and contrast tests plus headless option and launcher checks
   passed. Rendering, interaction and 95% per-capture similarity still
   require matched screenshots on a graphical host.
+
+
+### Native find in the loaded thread
+
+- Find searches committed messages already loaded in the GPUI conversation.
+  The typed query matches case-insensitively and the count tracks
+  occurrences, bounded with an explicit capped indicator. Previous/next
+  wraps and an active result follows its message when earlier rows load.
+- Ctrl/Cmd+F opens or refocuses Find, Enter and Shift+Enter navigate, and
+  Escape returns focus. The active row is outlined and requested into
+  view; streaming status does not intentionally move the view to the
+  bottom while Find is open.
+- The headless loopback check exercises the same matcher on the Rust
+  server transcript. Original server-wide thread search, inline occurrence
+  highlight, rich-content search and graphical interaction remain open.
