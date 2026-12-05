@@ -195,6 +195,9 @@ struct Preview {
     history_pending: bool,
     history_error: Option<&'static str>,
     sidebar: Option<Result<sidebar::Sidebar, &'static str>>,
+    sidebar_visible: bool,
+    sidebar_focus: FocusHandle,
+    sidebar_toggle_focus: FocusHandle,
     project_expanded: bool,
     project_focus: FocusHandle,
     sidebar_thread_focus: FocusHandle,
@@ -2443,11 +2446,69 @@ impl Preview {
         .detach();
     }
 
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.test_thread, TestThread::Ready(_, _))
+            || self.quick_switch_open
+            || self.acp_draft.is_some()
+            || !matches!(self.registry_screen, RegistryScreen::Closed)
+            || !matches!(self.provider_screen, ProviderScreen::Closed)
+            || self.composer.read(cx).is_composing()
+            || self.thread_find_input.read(cx).is_composing()
+        {
+            return false;
+        }
+        if self.sidebar_visible && self.sidebar_focus.contains_focused(window, cx) {
+            self.sidebar_toggle_focus.focus(window);
+        }
+        self.sidebar_visible = !self.sidebar_visible;
+        cx.notify();
+        true
+    }
+
+    fn render_sidebar_toggle(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let palette = appearance::current(cx);
+        #[cfg(target_os = "macos")]
+        const SHORTCUT: &str = "⌘B";
+        #[cfg(not(target_os = "macos"))]
+        const SHORTCUT: &str = "Ctrl+B";
+        Self::registry_control(
+            palette,
+            "native-sidebar-toggle",
+            if self.sidebar_visible {
+                "Hide sidebar"
+            } else {
+                "Show sidebar"
+            },
+            &self.sidebar_toggle_focus,
+            window,
+        )
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(palette.muted))
+                .child(SHORTCUT),
+        )
+        .on_click(cx.listener(|view, _, window, cx| {
+            view.toggle_sidebar(window, cx);
+        }))
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            if activation_key(event) && view.toggle_sidebar(window, cx) {
+                cx.stop_propagation();
+            }
+        }))
+        .into_any_element()
+    }
+
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let palette = appearance::current(cx);
         let width =
             (f32::from(window.viewport_size().width) * 0.32).clamp(100., LAYOUT.sidebar_default);
         let root = div()
+            .track_focus(&self.sidebar_focus)
             .w(px(width))
             .flex_shrink_0()
             .h_full()
@@ -2959,6 +3020,13 @@ fn quick_switch_chord(keystroke: &gpui::Keystroke) -> bool {
         && keystroke.modifiers.number_of_modifiers() == 1
 }
 
+fn sidebar_toggle_chord(event: &KeyDownEvent) -> bool {
+    !event.is_held
+        && event.keystroke.key == "b"
+        && event.keystroke.modifiers.secondary()
+        && event.keystroke.modifiers.number_of_modifiers() == 1
+}
+
 fn activation_key(event: &KeyDownEvent) -> bool {
     !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
@@ -3343,6 +3411,7 @@ impl Render for Preview {
                         .px(px(header_gutter))
                         .border_b_1()
                         .border_color(rgba(palette.border_rgba))
+                        .child(self.render_sidebar_toggle(window, cx))
                         .child(
                             div()
                                 .min_w_0()
@@ -3370,7 +3439,22 @@ impl Render for Preview {
             div()
                 .size_full()
                 .flex()
-                .child(self.render_sidebar(window, cx))
+                .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                    // Find and Files have their own input roles. A future
+                    // registered rich-editor keybinding also runs before
+                    // this unbound-key handler in GPUI.
+                    if !view.thread_find_open
+                        && !view.files_open
+                        && sidebar_toggle_chord(event)
+                        && view.toggle_sidebar(window, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }))
+                .children(
+                    self.sidebar_visible
+                        .then(|| self.render_sidebar(window, cx)),
+                )
                 .child(chat)
         } else {
             root.gap_4()
@@ -4167,6 +4251,9 @@ fn main() {
                         history_pending: false,
                         history_error: None,
                         sidebar: None,
+                        sidebar_visible: true,
+                        sidebar_focus: cx.focus_handle(),
+                        sidebar_toggle_focus: cx.focus_handle(),
                         project_expanded: true,
                         project_focus: cx.focus_handle(),
                         sidebar_thread_focus: cx.focus_handle(),
@@ -4315,5 +4402,30 @@ mod approved_files_tests {
             ])
             .is_ok()
         );
+    }
+}
+
+#[cfg(test)]
+mod sidebar_toggle_tests {
+    use super::{KeyDownEvent, sidebar_toggle_chord};
+    use gpui::Keystroke;
+
+    #[test]
+    fn sidebar_accepts_only_unrepeated_platform_modifier_b() {
+        let check = |raw, is_held| {
+            sidebar_toggle_chord(&KeyDownEvent {
+                keystroke: Keystroke::parse(raw).unwrap(),
+                is_held,
+            })
+        };
+        assert!(check("secondary-b", false));
+        assert!(!check("secondary-b", true));
+        for other in ["b", "secondary-alt-b", "secondary-shift-b", "secondary-k"] {
+            assert!(!check(other, false));
+        }
+        #[cfg(target_os = "macos")]
+        assert!(!check("ctrl-b", false));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!check("cmd-b", false));
     }
 }

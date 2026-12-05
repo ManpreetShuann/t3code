@@ -435,3 +435,12 @@ real T3 user state are not changed by these passes.
   draft label is edited or cleared, without exposing config in the list API.
 - The draft stays disabled. The original full color picker, saved provider
   picker accents and live ACP execution are not implemented by this slice.
+
+### Collapse the main native sidebar
+
+- A persistent native chat header control and Ctrl/Cmd+B toggle the
+  project and thread sidebar without resetting chat state. If a
+  focused sidebar control would disappear, focus moves to the toggle.
+- Keyboard tests cover the exact shortcut, modifiers, and key repeat.
+  The toggle is per-window for this preview; restoring visibility across
+  launches and graphical accessibility and focus checks remain open.
