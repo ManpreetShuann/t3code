@@ -21,11 +21,13 @@ import sys
 import time
 
 root = Path(os.environ["HARNESS_ROOT"])
-assert len(sys.argv) == 8, sys.argv
 assert sys.argv[1:4] == ["--listen", "127.0.0.1:0", "--state-dir"]
 assert Path(sys.argv[4]).parent.parent == root / "scratch"
-assert sys.argv[5:] == ["--test-thread-fixture", "--test-turn-submit", "--test-acp-drafts"]
-assert os.environ["T3_NATIVE_TEST_ACP_CHAT"] == "1"
+writable_flags = ["--test-turn-submit", "--test-acp-drafts"]
+read_only = bool(os.environ.get("HARNESS_READ_ONLY"))
+assert sys.argv[5:] == ["--test-thread-fixture"] + ([] if read_only else writable_flags)
+assert os.environ.get("T3_NATIVE_TEST_ACP_CHAT") == (None if read_only else "1")
+assert "T3_NATIVE_TEST_KEYBINDINGS" not in os.environ
 assert os.environ["T3_NATIVE_TEST_PROVIDER_CATALOG"] == "1"
 assert os.environ["T3_NATIVE_DESKTOP_BOOTSTRAP"] == "ab" * 32
 assert "T3_NATIVE_DESKTOP_READINESS_SECRET" not in os.environ
@@ -43,7 +45,8 @@ from pathlib import Path
 import sys
 import time
 
-assert sys.argv[1:] == ["--server", "127.0.0.1:32329", "--check-test-acp-chat"]
+flag = "--print-test-thread" if os.environ.get("HARNESS_READ_ONLY") else "--check-test-acp-chat"
+assert sys.argv[1:] == ["--server", "127.0.0.1:32329", flag]
 assert os.environ["T3_NATIVE_DESKTOP_BOOTSTRAP"] == "ab" * 32
 root = Path(os.environ["HARNESS_ROOT"])
 pid = root / "desktop.pid"
@@ -74,6 +77,8 @@ class PreviewLauncherTest(unittest.TestCase):
             "HARNESS_ROOT": str(self.root),
             "T3_NATIVE_DESKTOP_READINESS_SECRET": "ignored-inherited-test-value",
             "T3_NATIVE_DESKTOP_BOOTSTRAP": "not-the-test-nonce",
+            "T3_NATIVE_TEST_ACP_CHAT": "should-never-inherit",
+            "T3_NATIVE_TEST_KEYBINDINGS": "should-never-inherit",
         }
         self.stub("server/debug/t3-native-server", SERVER)
         self.stub("desktop/debug/t3-native-desktop", DESKTOP)
@@ -116,6 +121,15 @@ class PreviewLauncherTest(unittest.TestCase):
         status, out, err = self.run_launcher()
         self.assertEqual((status, err), (0, ""))
         self.assertIn("synthetic ACP only", out)
+        self.assertNotIn(NONCE, out + err)
+        self.assert_clean("server.pid", "desktop.pid")
+
+    def test_read_only_headless_never_grants_write_modes(self):
+        # Option order must not select the wrong native client.
+        self.command.insert(2, "--read-only")
+        status, out, err = self.run_launcher(HARNESS_READ_ONLY="1")
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn("read-only sample thread", out)
         self.assertNotIn(NONCE, out + err)
         self.assert_clean("server.pid", "desktop.pid")
 

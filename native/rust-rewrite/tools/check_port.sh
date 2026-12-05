@@ -104,6 +104,8 @@ if (( run_desktop )); then
     python3 tools/smoke_acp_chat.py "$server" --desktop "$desktop"
     CARGO_TARGET_DIR="$server_target" T3_DESKTOP_TARGET_DIR="$desktop_target" \
         bash tools/run_preview.sh --headless --no-build
+    CARGO_TARGET_DIR="$server_target" T3_DESKTOP_TARGET_DIR="$desktop_target" \
+        bash tools/run_preview.sh --headless --read-only --no-build
 fi
 
 echo 'Rust port checks passed. This does not measure visual parity.'

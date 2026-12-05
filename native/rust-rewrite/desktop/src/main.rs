@@ -96,6 +96,8 @@ struct Preview {
     acp_chat_enabled: bool,
     acp_profile: thread::AcpFixtureProfile,
     acp_profile_focus: [FocusHandle; 3],
+    acp_model: thread::AcpFixtureModel,
+    acp_model_focus: [FocusHandle; 2],
     acp_turn: Option<thread::AcpTurnSnapshot>,
     acp_stop: fixture_acp_ui::Stop,
     acp_stop_focus: FocusHandle,
@@ -302,12 +304,14 @@ impl Preview {
         let draft = match self.pending.take() {
             Some(draft)
                 if draft.text == text
-                    && (!self.acp_chat || draft.acp_profile() == self.acp_profile) =>
+                    && (!self.acp_chat
+                        || (draft.acp_profile() == self.acp_profile
+                            && draft.acp_model() == self.acp_model)) =>
             {
                 draft
             }
             _ => match if self.acp_chat {
-                thread::Draft::for_acp_profile(text.to_owned(), self.acp_profile)
+                thread::Draft::for_acp_choice(text.to_owned(), self.acp_profile, self.acp_model)
             } else {
                 thread::Draft::new(text.to_owned())
             } {
@@ -491,6 +495,15 @@ impl Preview {
         }
     }
 
+    fn choose_acp_model(&mut self, model: thread::AcpFixtureModel, cx: &mut Context<Self>) {
+        if self.acp_chat_enabled && !self.sending && self.acp_model != model {
+            self.acp_model = model;
+            self.pending = None;
+            self.send_error = None;
+            cx.notify();
+        }
+    }
+
     fn render_acp_profiles(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .flex()
@@ -552,6 +565,64 @@ impl Preview {
                     },
                 ),
             ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(DARK.muted))
+                    .child("Fixture model"),
+            )
+            .child(
+                div().flex().flex_wrap().gap_2().children(
+                    fixture_acp_ui::MODELS.into_iter().enumerate().map(
+                        |(index, (model, name, _))| {
+                            let active = self.acp_model == model;
+                            if self.sending {
+                                return div()
+                                    .px_2()
+                                    .py_1()
+                                    .text_sm()
+                                    .text_color(rgb(DARK.muted))
+                                    .child(if active {
+                                        format!("{name} (selected)")
+                                    } else {
+                                        name.into()
+                                    })
+                                    .into_any_element();
+                            }
+                            Self::registry_control(
+                                ("acp-fixture-model", index),
+                                name,
+                                &self.acp_model_focus[index],
+                                window,
+                            )
+                            .bg(rgb(if active {
+                                DARK.action
+                            } else {
+                                DARK.composer_surface
+                            }))
+                            .text_color(rgb(if active {
+                                DARK.action_foreground
+                            } else {
+                                DARK.muted
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .children(active.then(|| div().child("(selected)")))
+                            .on_click(
+                                cx.listener(move |view, _, _, cx| view.choose_acp_model(model, cx)),
+                            )
+                            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                                if activation_key(event) {
+                                    view.choose_acp_model(model, cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .into_any_element()
+                        },
+                    ),
+                ),
+            )
     }
 
     fn request_acp_stop(&mut self, cx: &mut Context<Self>) {
@@ -2342,6 +2413,8 @@ fn main() {
                         acp_chat_enabled: false,
                         acp_profile: thread::AcpFixtureProfile::default(),
                         acp_profile_focus: std::array::from_fn(|_| cx.focus_handle()),
+                        acp_model: thread::AcpFixtureModel::default(),
+                        acp_model_focus: std::array::from_fn(|_| cx.focus_handle()),
                         acp_turn: None,
                         acp_stop: fixture_acp_ui::Stop::None,
                         acp_stop_focus: cx.focus_handle(),

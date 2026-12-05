@@ -241,3 +241,19 @@ real T3 user state are not changed by these passes.
 - In the native demo, synthetic ACP refusals, output limits and request limits
   have distinct friendly status messages and do not save failed partials.
   Simple Markdown web link labels render as inert text with no navigation.
+
+### Selectable ACP preview and original thread loading
+
+- The native preview offers two bounded fixture model choices on New, Load
+  and Resume, exercising the actual negotiated ACP config update. A retry
+  cannot silently change the model bound to its turn ID. The headless UI
+  client exercises both choices across all three profiles and Stop, and HTTP
+  smoke checks restart receipts. No live model is available.
+- The unchanged TypeScript runtime now loads the seeded thread via original
+  bounded HTTP and RPC clients, verifies exact message identities, and resumes
+  from a partial cursor without a full duplicate snapshot. Only Node transport
+  is verified; no web/mobile UI or historical multi-turn pagination claim.
+- The launcher adds a read-only mode that cannot grant test chat or draft
+  writes. Composer editing defers to marked IME input. The workspace file-tree
+  projection covers supplied records, sorting and search but has no app route
+  or live filesystem integration yet.

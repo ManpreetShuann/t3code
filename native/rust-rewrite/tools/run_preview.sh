@@ -5,8 +5,9 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_preview.sh [--headless] [--offline] [--no-build]
-  --headless  Exercise the same ACP Send/Stop client without opening a window.
+Usage: bash tools/run_preview.sh [--headless] [--read-only] [--offline] [--no-build]
+  --headless  Check the same desktop client without opening a window.
+  --read-only Browse the sample thread and Providers without test writes.
   --offline   Build using dependencies already in the local Cargo cache.
   --no-build  Use already-built debug binaries from this same checkout.
 See PREVIEW.md for prerequisites and preview limitations.
@@ -15,13 +16,14 @@ HELP
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
-desktop_args=(--test-thread --test-acp-chat)
 cargo_extra=()
 build=1
 headless=0
+read_only=0
 for arg in "$@"; do
     case "$arg" in
-        --headless) desktop_args=(--check-test-acp-chat); headless=1 ;;
+        --headless) headless=1 ;;
+        --read-only) read_only=1 ;;
         --offline) cargo_extra+=(--offline) ;;
         --no-build) build=0 ;;
         -h|--help) usage; exit 0 ;;
@@ -86,16 +88,35 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-unset T3_NATIVE_DESKTOP_READINESS_SECRET
+unset T3_NATIVE_DESKTOP_READINESS_SECRET T3_NATIVE_TEST_KEYBINDINGS \
+    T3_NATIVE_TEST_ACP_CHAT T3_NATIVE_TEST_PROVIDER_CATALOG
 T3_NATIVE_DESKTOP_BOOTSTRAP="$(openssl rand -hex 32)"
 [[ "$T3_NATIVE_DESKTOP_BOOTSTRAP" =~ ^[0-9a-f]{64}$ ]]
 export T3_NATIVE_DESKTOP_BOOTSTRAP
 
+server_args=(--test-thread-fixture)
+preview_label='T3 native preview: read-only sample thread and registry.'
+if (( read_only )); then
+    if (( headless )); then
+        desktop_args=(--print-test-thread)
+    else
+        desktop_args=(--test-thread)
+    fi
+else
+    export T3_NATIVE_TEST_ACP_CHAT=1
+    server_args+=(--test-turn-submit --test-acp-drafts)
+    preview_label='T3 native preview: synthetic ACP only. No accounts or real project data.'
+    if (( headless )); then
+        desktop_args=(--check-test-acp-chat)
+    else
+        desktop_args=(--test-thread --test-acp-chat)
+    fi
+fi
+
 # Let the OS choose a free loopback port atomically. Read only the address
 # printed by this server, in its private log; a preexisting listener can't pass.
-T3_NATIVE_TEST_ACP_CHAT=1 T3_NATIVE_TEST_PROVIDER_CATALOG=1 \
-    "$server" --listen 127.0.0.1:0 --state-dir "$scratch/state" \
-    --test-thread-fixture --test-turn-submit --test-acp-drafts \
+T3_NATIVE_TEST_PROVIDER_CATALOG=1 \
+    "$server" --listen 127.0.0.1:0 --state-dir "$scratch/state" "${server_args[@]}" \
     >"$scratch/server.log" 2>&1 &
 server_pid=$!
 addr=
@@ -111,7 +132,7 @@ if [[ -z "$addr" ]]; then
     exit 1
 fi
 
-printf '%s\n' 'T3 native preview: synthetic ACP only. No accounts or real project data.'
+printf '%s\n' "$preview_label"
 "$desktop" --server "$addr" "${desktop_args[@]}" &
 desktop_pid=$!
 status=0

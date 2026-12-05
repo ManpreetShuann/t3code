@@ -95,7 +95,10 @@ session factory. The adapter supplies the fixture cookie and Origin to Node’s
 WebSocket implementation as a browser would; it never injects a ticket or
 calls remote auth. The original runtime reaches ready, initial config, probe,
 shell snapshot and lifecycle welcome on a real local socket, then repeats
-the exchange on a fresh connection. The contract smoke separately verifies
+the exchange on a fresh connection. It also loads the exact seeded messages
+through the original bounded HTTP helper and typed RPC client, then resumes
+the thread from a partial cursor without duplicating its user message.
+The contract smoke separately verifies
 signed-out/sign-in responses, negative Origin, mutations and ticket paths,
 and shell snapshot/reconnect contents. The lifecycle fixture sends one welcome
 per subscription but does not synthesize the subsequent server-ready event.

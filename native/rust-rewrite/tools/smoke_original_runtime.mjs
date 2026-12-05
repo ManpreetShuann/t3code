@@ -19,6 +19,21 @@ import { fetchRemoteEnvironmentDescriptor } from "../../../packages/client-runti
 import { PrimaryEnvironmentAuth, SshEnvironmentGateway } from "../../../packages/client-runtime/src/platform/capabilities.ts";
 import { layerRemoteHttpClient } from "../../../packages/client-runtime/src/rpc/http.ts";
 import { make as makeSessionFactory } from "../../../packages/client-runtime/src/rpc/session.ts";
+import { fetchEnvironmentBoundedThreadSnapshot } from "../../../packages/client-runtime/src/state/boundedThreadSnapshotHttp.ts";
+import { boundedSnapshotProjection } from "../../../packages/shared/src/orchestrationV2BoundedSnapshot.ts";
+
+const threadId = "launch-check-thread";
+const expectedItems = [
+  ["migration:v1:turn-item:launch-check-user", "launch-check-user", "user_message", "Does the release open?"],
+  ["migration:v1:turn-item:launch-check-assistant", "launch-check-assistant", "assistant_message", "The release opens and shows this thread."],
+];
+const itemIdentity = (item) => [item.id, item.messageId, item.type, item.text];
+function assertProjection(projection) {
+  assert.equal(projection.thread.id, threadId);
+  assert.equal(projection.thread.title, "Release launch check");
+  assert.deepEqual(projection.turnItems.map(itemIdentity), expectedItems);
+  assert.deepEqual(projection.visibleTurnItems.map(({ item }) => itemIdentity(item)), expectedItems);
+}
 
 const require = createRequire(new URL("../../../packages/contracts/package.json", import.meta.url));
 const fromEffect = (module) => import(pathToFileURL(require.resolve(`effect/${module}`)).href);
@@ -92,7 +107,7 @@ try {
     assert.equal(prepared.httpAuthorization, null);
     stage = "original session ready and initial config";
     const factory = yield* makeSessionFactory({});
-    const connect = Effect.scoped(Effect.gen(function* () {
+    const connect = (afterSequence) => Effect.scoped(Effect.gen(function* () {
       const session = yield* factory.connect(prepared);
       yield* session.ready;
       const config = yield* session.initialConfig;
@@ -104,12 +119,42 @@ try {
       const lifecycle = yield* session.client[WS_METHODS.subscribeServerLifecycle]({}).pipe(Stream.runHead);
       const welcome = Option.getOrThrow(lifecycle);
       assert.equal(welcome.type, "welcome");
-      assert.equal(welcome.payload.bootstrapThreadId, "launch-check-thread");
+      assert.equal(welcome.payload.bootstrapThreadId, threadId);
       assert.equal(welcome.payload.environment.environmentId, descriptor.environmentId);
-      return { sequence: welcome.sequence, threadId: welcome.payload.bootstrapThreadId };
+      stage = "original bounded thread HTTP";
+      const bounded = yield* fetchEnvironmentBoundedThreadSnapshot({
+        prepared, threadId, signer: Option.none(),
+      });
+      assertProjection(bounded.projection);
+      assert.equal(bounded.hasMoreHistory, false);
+      assert.equal(bounded.historyCursor, null);
+      assert.equal(bounded.snapshotSequence, expectedItems.length);
+
+      stage = afterSequence === undefined ? "original thread snapshot RPC" : "original thread reconnect replay RPC";
+      const threadStream = session.client[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
+        threadId, ...(afterSequence === undefined ? {} : { afterSequence }),
+        requestCompletionMarker: true, acceptBoundedSnapshot: true,
+        acceptDeferredWork: true, acceptCompactTurnItems: true,
+        acceptDedupedBodies: true, acceptCompactIds: true,
+      });
+      const [firstItem, end] = yield* threadStream.pipe(Stream.take(2), Stream.runCollect);
+      assert.deepEqual(end, { kind: "synchronized" });
+      if (afterSequence === undefined) {
+        assert.equal(firstItem.kind, "snapshot");
+        assert.equal(firstItem.snapshotSequence, bounded.snapshotSequence);
+        // Use the same pinned expansion helper as the original thread reducer.
+        assertProjection(boundedSnapshotProjection(firstItem));
+      } else {
+        assert.equal(firstItem.kind, "event");
+        assert.equal(firstItem.sequence, bounded.snapshotSequence);
+        assert.equal(firstItem.event.threadId, threadId);
+        assert.equal(firstItem.event.type, "turn-item.updated");
+        assert.deepEqual(itemIdentity(firstItem.event.payload), expectedItems.at(-1));
+      }
+      return { welcomeSequence: welcome.sequence, threadSequence: bounded.snapshotSequence };
     }));
-    const first = yield* connect;
-    const retry = yield* connect;
+    const first = yield* connect();
+    const retry = yield* connect(first.threadSequence - 1);
     assert.deepEqual(retry, first);
   }).pipe(
     Effect.provideService(PrimaryEnvironmentAuth, { bearerToken: Effect.succeed(Option.none()) }),
@@ -119,13 +164,20 @@ try {
     Effect.provideService(ConnectionProfileStore, forbidden),
     Effect.provideService(Socket.WebSocketConstructor, SocketConstructor),
     Effect.provide(layerRemoteHttpClient((url, options) => {
-      assert.equal(new URL(typeof url === "string" ? url : url.url ?? url.href).origin, base);
-      return fetch(url, { ...options, redirect: "error" });
+      const target = new URL(typeof url === "string" ? url : url.url ?? url.href);
+      assert.equal(target.origin, base);
+      const request = new Request(url, { ...options, redirect: "error" });
+      if (target.pathname === `/api/orchestration/threads/${threadId}/bounded`) {
+        assert.equal(request.method, "GET");
+        request.headers.set("Cookie", cookie);
+        request.headers.set("Origin", base);
+      }
+      return fetch(request);
     })),
     Effect.timeout("10 seconds"),
   );
   await Effect.runPromise(run);
-  console.log("Unchanged TypeScript resolver and RPC session passed ready, probe, config, shell, and welcome across two fresh connections to Rust.");
+  console.log("Unchanged TypeScript resolver and RPC session passed startup, bounded thread playback, and synchronized reconnect replay against Rust.");
 } catch (error) {
   // Bound diagnostics without exposing ephemeral credentials or transport headers.
   console.error(`Original runtime smoke failed at ${stage}: ${error?.name ?? "Error"}.`);

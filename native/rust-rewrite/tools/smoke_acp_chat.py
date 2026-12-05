@@ -127,7 +127,7 @@ def opt_in_and_auth(binary, scratch):
             assert expect(request, 200, "GET", headers=cookie) == {"enabled": True}
 
             # A caller cannot pass an executable, environment, or any other
-            # input besides the turn ID, fixture profile, and inert text. Never echo a
+            # input besides the turn ID, fixture profile/model, and inert text. Never echo a
             # rejected input in error payloads.
             error = expect(request, 400, "POST", body={**turn, "command": SENTINEL}, headers=write)
             assert SENTINEL not in json.dumps(error)
@@ -261,57 +261,70 @@ def restore_profiles(binary, scratch):
         "current-resume": "ACP current resume fixture: ",
     }
     for profile, prefix in profiles.items():
-        root = scratch / profile
-        root.mkdir()
-        turn_id = f"{profile}--{uuid.uuid4()}"
-        turn_path = PATH + "/" + turn_id
-        prompt = "continue after the synthetic ACP session is restored"
-        body = {"id": turn_id, "text": prompt, "profile": profile}
-        with server(binary, root, True, True) as (address, nonce):
-            request = client(address)
-            origin = f"http://{address}"
-            cookie = login(request, nonce, origin)
-            write = {**cookie, "Content-Type": "application/json", "Origin": origin}
-            expect(request, 401, "POST", body=body, headers={**write, "Cookie": ""})
-            other_profile = next(name for name in profiles if name != profile)
-            for invalid in (
-                {**body, "profile": SENTINEL},
-                {**body, "profile": other_profile},
-                {**body, "profile": "current-new"},
-                {**body, "id": str(uuid.uuid4())},
-                {**body, "command": SENTINEL},
-            ):
-                failure = expect(request, 400, "POST", body=invalid, headers=write)
-                assert SENTINEL not in json.dumps(failure)
-            expect(request, 404, "GET", turn_path, headers=cookie)
-            accepted = expect(request, 202, "POST", body=body, headers=write)
-            snapshot(accepted, turn_id, {"running"})
+        for model in ("alternate", "baseline"):
+            check_restore_choice(binary, scratch, profiles, profile, prefix, model)
 
-            def read_turn():
-                return snapshot(
-                    expect(request, 200, "GET", turn_path, headers=cookie),
-                    turn_id, {"running", "completed", "cancelled", "failed"},
-                )
 
-            final = wait_until(
-                read_turn, lambda item: item["status"] != "running",
-                f"{profile} fixture turn completion",
+def check_restore_choice(binary, scratch, profiles, profile, prefix, model):
+    root = scratch / f"{profile}-{model}"
+    root.mkdir()
+    id_prefix = "baseline--" if model == "baseline" else ""
+    marker = "[Baseline] " if model == "baseline" else ""
+    turn_id = f"{id_prefix}{profile}--{uuid.uuid4()}"
+    turn_path = PATH + "/" + turn_id
+    prompt = "continue after the synthetic ACP session is restored"
+    body = {"id": turn_id, "text": prompt, "profile": profile}
+    if model == "baseline":
+        body["model"] = model
+    wrong_model = "alternate" if model == "baseline" else "baseline"
+    with server(binary, root, True, True) as (address, nonce):
+        request = client(address)
+        origin = f"http://{address}"
+        cookie = login(request, nonce, origin)
+        write = {**cookie, "Content-Type": "application/json", "Origin": origin}
+        expect(request, 401, "POST", body=body, headers={**write, "Cookie": ""})
+        other_profile = next(name for name in profiles if name != profile)
+        for invalid in (
+            {**body, "profile": SENTINEL},
+            {**body, "profile": other_profile},
+            {**body, "profile": "current-new"},
+            {**body, "model": SENTINEL},
+            {**body, "model": wrong_model},
+            {**body, "id": str(uuid.uuid4())},
+            {**body, "command": SENTINEL},
+        ):
+            failure = expect(request, 400, "POST", body=invalid, headers=write)
+            assert SENTINEL not in json.dumps(failure)
+        expect(request, 404, "GET", turn_path, headers=cookie)
+        accepted = expect(request, 202, "POST", body=body, headers=write)
+        snapshot(accepted, turn_id, {"running"})
+
+        def read_turn():
+            return snapshot(
+                expect(request, 200, "GET", turn_path, headers=cookie),
+                turn_id, {"running", "completed", "cancelled", "failed"},
             )
-            assert final == {"id": turn_id, "status": "completed", "text": prefix + prompt}
-            check_thread(request, address, cookie, turn_id, prompt, final["text"])
 
-        # Reopen the same fixture DB: the exact same profile and ID must not
-        # run the peer again, duplicate the turn, or lose its distinctive reply.
-        with server(binary, root, True, True) as (address, nonce):
-            request = client(address)
-            origin = f"http://{address}"
-            cookie = login(request, nonce, origin)
-            write = {**cookie, "Content-Type": "application/json", "Origin": origin}
-            assert expect(request, 200, "GET", turn_path, headers=cookie) == final
-            assert expect(request, 202, "POST", body=body, headers=write) == final
-            error = expect(request, 409, "POST", body={**body, "text": SENTINEL}, headers=write)
-            assert SENTINEL not in json.dumps(error)
-            check_thread(request, address, cookie, turn_id, prompt, final["text"])
+        final = wait_until(
+            read_turn, lambda item: item["status"] != "running",
+            f"{profile} fixture turn completion",
+        )
+        assert final == {"id": turn_id, "status": "completed", "text": prefix + marker + prompt}
+        check_thread(request, address, cookie, turn_id, prompt, final["text"])
+
+    # Reopen the same fixture DB: the exact same profile, model, and ID
+    # must not run the peer again, duplicate it, or lose its reply.
+    with server(binary, root, True, True) as (address, nonce):
+        request = client(address)
+        origin = f"http://{address}"
+        cookie = login(request, nonce, origin)
+        write = {**cookie, "Content-Type": "application/json", "Origin": origin}
+        assert expect(request, 200, "GET", turn_path, headers=cookie) == final
+        assert expect(request, 202, "POST", body=body, headers=write) == final
+        expect(request, 400, "POST", body={**body, "model": wrong_model}, headers=write)
+        error = expect(request, 409, "POST", body={**body, "text": SENTINEL}, headers=write)
+        assert SENTINEL not in json.dumps(error)
+        check_thread(request, address, cookie, turn_id, prompt, final["text"])
 
 
 def smoke(binary):

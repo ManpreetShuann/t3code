@@ -195,11 +195,29 @@ impl AcpFixtureProfile {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AcpFixtureModel {
+    #[default]
+    Alternate,
+    Baseline,
+}
+
+impl AcpFixtureModel {
+    fn id_prefix(self) -> &'static str {
+        match self {
+            Self::Alternate => "",
+            Self::Baseline => "baseline--",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Draft {
     id: String,
     pub text: String,
     acp_profile: AcpFixtureProfile,
+    acp_model: AcpFixtureModel,
 }
 
 impl Draft {
@@ -208,18 +226,36 @@ impl Draft {
     }
 
     pub fn for_acp_profile(text: String, acp_profile: AcpFixtureProfile) -> PreviewResult<Self> {
+        Self::for_acp_choice(text, acp_profile, AcpFixtureModel::default())
+    }
+
+    pub fn for_acp_choice(
+        text: String,
+        acp_profile: AcpFixtureProfile,
+        acp_model: AcpFixtureModel,
+    ) -> PreviewResult<Self> {
         if text.trim().is_empty() || text.len() > MAX_DRAFT_BYTES {
             return Err("Use a nonblank message no longer than 512 bytes.");
         }
         Ok(Self {
-            id: format!("{}{}", acp_profile.id_prefix(), uuid::Uuid::new_v4()),
+            id: format!(
+                "{}{}{}",
+                acp_model.id_prefix(),
+                acp_profile.id_prefix(),
+                uuid::Uuid::new_v4()
+            ),
             text,
             acp_profile,
+            acp_model,
         })
     }
 
     pub fn acp_profile(&self) -> AcpFixtureProfile {
         self.acp_profile
+    }
+
+    pub fn acp_model(&self) -> AcpFixtureModel {
+        self.acp_model
     }
 }
 
@@ -271,11 +307,22 @@ fn valid_acp_turn_id(id: &str) -> bool {
         AcpFixtureProfile::CurrentResume,
     ]
     .into_iter()
-    .any(|profile| valid_acp_turn_id_for_profile(id, profile))
+    .any(|profile| {
+        [AcpFixtureModel::Alternate, AcpFixtureModel::Baseline]
+            .into_iter()
+            .any(|model| valid_acp_turn_id_for_choice(id, profile, model))
+    })
 }
 
-fn valid_acp_turn_id_for_profile(id: &str, profile: AcpFixtureProfile) -> bool {
-    let Some(id) = id.strip_prefix(profile.id_prefix()) else {
+fn valid_acp_turn_id_for_choice(
+    id: &str,
+    profile: AcpFixtureProfile,
+    model: AcpFixtureModel,
+) -> bool {
+    let Some(id) = id
+        .strip_prefix(model.id_prefix())
+        .and_then(|id| id.strip_prefix(profile.id_prefix()))
+    else {
         return false;
     };
     if id.len() != 36 {
@@ -300,7 +347,8 @@ fn acp_turn_http_error(error: ureq::Error) -> &'static str {
 
 fn acp_turn_payload(draft: &Draft) -> PreviewResult<Vec<u8>> {
     let profile = draft.acp_profile();
-    if !valid_acp_turn_id_for_profile(&draft.id, profile)
+    let model = draft.acp_model();
+    if !valid_acp_turn_id_for_choice(&draft.id, profile, model)
         || draft.text.trim().is_empty()
         || draft.text.len() > MAX_DRAFT_BYTES
     {
@@ -309,6 +357,9 @@ fn acp_turn_payload(draft: &Draft) -> PreviewResult<Vec<u8>> {
     let mut value = json!({"id": &draft.id, "text": &draft.text});
     if profile != AcpFixtureProfile::CurrentNew {
         value["profile"] = json!(profile);
+    }
+    if model != AcpFixtureModel::Alternate {
+        value["model"] = json!(model);
     }
     serde_json::to_vec(&value)
         .ok()
@@ -501,7 +552,7 @@ impl Session {
 
     fn fixture_acp_snapshot(&self, draft: &Draft, cancel: bool) -> PreviewResult<AcpTurnSnapshot> {
         let origin = self.acp_turn_origin()?;
-        if !valid_acp_turn_id_for_profile(&draft.id, draft.acp_profile()) {
+        if !valid_acp_turn_id_for_choice(&draft.id, draft.acp_profile(), draft.acp_model()) {
             return Err("The ACP test turn ID is invalid.");
         }
         let url = format!("{origin}{ACP_TURN_ENDPOINT}/{}", draft.id);
@@ -1276,6 +1327,31 @@ mod tests {
     }
 
     #[test]
+    fn fixture_model_selection_binds_payload_and_replay_identity() {
+        let baseline = Draft::for_acp_choice(
+            "hello".into(),
+            AcpFixtureProfile::LegacyLoad,
+            AcpFixtureModel::Baseline,
+        )
+        .unwrap();
+        assert!(baseline.id.starts_with("baseline--legacy-load--"));
+        assert!(valid_acp_turn_id(&baseline.id));
+        let payload: Value = serde_json::from_slice(&acp_turn_payload(&baseline).unwrap()).unwrap();
+        assert_eq!(payload["profile"], "legacy-load");
+        assert_eq!(payload["model"], "baseline");
+        let retargeted = Draft {
+            acp_model: AcpFixtureModel::Alternate,
+            ..baseline
+        };
+        assert!(acp_turn_payload(&retargeted).is_err());
+        let default: Value = serde_json::from_slice(
+            &acp_turn_payload(&Draft::new("hello".into()).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(default.get("model").is_none());
+    }
+
+    #[test]
     fn fixture_profiles_bind_wire_names_to_stable_durable_ids() {
         let text = "unchanged";
         for (profile, expected, prefix) in [
@@ -1296,9 +1372,10 @@ mod tests {
             assert!(valid_acp_turn_id(&draft.id));
             let uuid = draft.id.strip_prefix(prefix).unwrap();
             assert_eq!(uuid.len(), 36);
-            assert!(valid_acp_turn_id_for_profile(
+            assert!(valid_acp_turn_id_for_choice(
                 uuid,
-                AcpFixtureProfile::CurrentNew
+                AcpFixtureProfile::CurrentNew,
+                AcpFixtureModel::Alternate,
             ));
             let encoded: Value =
                 serde_json::from_slice(&acp_turn_payload(&draft).unwrap()).unwrap();

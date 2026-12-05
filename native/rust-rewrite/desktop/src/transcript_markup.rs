@@ -112,6 +112,18 @@ fn setext_level(line: &str) -> Option<usize> {
     }
 }
 
+/// CommonMark trims a trailing hash run only when whitespace separates it
+/// from the heading label. Glued, escaped or followed hashes remain text.
+fn atx_label(text: &str) -> &str {
+    let text = text.trim_end_matches([' ', '\t']);
+    let before_hashes = text.trim_end_matches('#');
+    if before_hashes.len() < text.len() && before_hashes.ends_with([' ', '\t']) {
+        before_hashes.trim_matches([' ', '\t'])
+    } else {
+        text.trim_start_matches([' ', '\t'])
+    }
+}
+
 fn block_line(line: &str) -> Block<'_> {
     let Some((rest, _)) = left_indented(line) else {
         return Block::Text(line);
@@ -134,7 +146,7 @@ fn block_line(line: &str) -> Block<'_> {
     {
         return Block::Heading {
             level: heading,
-            text: text.trim(),
+            text: atx_label(&rest[heading..]),
         };
     }
     let digits = rest
@@ -819,6 +831,34 @@ mod tests {
         assert_eq!(
             parse("Not yet a heading"),
             [Block::Text("Not yet a heading")]
+        );
+    }
+
+    #[test]
+    fn atx_headings_strip_only_whitespace_separated_closing_hashes() {
+        let cases = [
+            ("## Résumé ###", 2, "Résumé"),
+            (
+                "   ### Heading whose label ends in # ###  ",
+                3,
+                "Heading whose label ends in #",
+            ),
+            ("## C#", 2, "C#"),
+            ("## ###", 2, ""),
+            ("## title \t##\t", 2, "title"),
+            (r"## title \##", 2, r"title \##"),
+            ("## title ## suffix", 2, "title ## suffix"),
+        ];
+        for (source, level, text) in cases {
+            assert_eq!(parse(source), [Block::Heading { level, text }]);
+        }
+        assert_eq!(parse("##glued ###"), [Block::Text("##glued ###")]);
+        assert_eq!(
+            parse("```\n## literal ###\n```"),
+            [Block::Code {
+                language: None,
+                lines: vec!["## literal ###"],
+            }]
         );
     }
 

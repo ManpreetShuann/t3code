@@ -30,6 +30,37 @@ const SEEDED_HISTORY: &str = "Previously completed fixture introduction.";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
+pub enum FixtureModel {
+    #[default]
+    Alternate,
+    Baseline,
+}
+
+impl FixtureModel {
+    pub const fn id_prefix(self) -> &'static str {
+        match self {
+            Self::Alternate => "",
+            Self::Baseline => "baseline--",
+        }
+    }
+
+    fn value(self) -> &'static str {
+        match self {
+            Self::Alternate => ALT_MODEL,
+            Self::Baseline => DEFAULT_MODEL,
+        }
+    }
+
+    fn initial(self) -> &'static str {
+        match self {
+            Self::Alternate => DEFAULT_MODEL,
+            Self::Baseline => ALT_MODEL,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum FixtureProfile {
     #[default]
     CurrentNew,
@@ -124,6 +155,16 @@ pub async fn run_fixture_profile(
     profile: FixtureProfile,
     text: &str,
     cancel: impl Future<Output = ()> + Send,
+    on_chunk: impl FnMut(&str) + Send,
+) -> Result<PromptStopReason, TransportError> {
+    run_fixture_model(profile, FixtureModel::default(), text, cancel, on_chunk).await
+}
+
+pub async fn run_fixture_model(
+    profile: FixtureProfile,
+    model: FixtureModel,
+    text: &str,
+    cancel: impl Future<Output = ()> + Send,
     mut on_chunk: impl FnMut(&str) + Send,
 ) -> Result<PromptStopReason, TransportError> {
     let (client, peer) = duplex(4096);
@@ -180,7 +221,7 @@ pub async fn run_fixture_profile(
             &session,
             next_id(2),
             FIXTURE_OPTION,
-            OptionValue::Select(ALT_MODEL),
+            OptionValue::Select(model.value()),
         )
         .await?;
         client
@@ -190,7 +231,7 @@ pub async fn run_fixture_profile(
             .await
     };
 
-    let (stop, ()) = tokio::try_join!(client_turn, fixture_peer(peer, profile, cwd))?;
+    let (stop, ()) = tokio::try_join!(client_turn, fixture_peer(peer, profile, model, cwd))?;
     Ok(stop)
 }
 
@@ -259,6 +300,7 @@ async fn update_fixture_option<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
 async fn fixture_peer(
     duplex: impl AsyncRead + AsyncWrite + Unpin,
     profile: FixtureProfile,
+    model: FixtureModel,
     cwd: &str,
 ) -> Result<(), TransportError> {
     let (read, write) = split(duplex);
@@ -295,14 +337,14 @@ async fn fixture_peer(
         )
         .await?;
     }
-    let mut result = json!({"configOptions": profile.config_options(DEFAULT_MODEL)});
+    let mut result = json!({"configOptions": profile.config_options(model.initial())});
     if profile == FixtureProfile::CurrentNew {
         result["sessionId"] = json!(SESSION);
     }
     writer.write_frame(&Frame::Success { id, result }).await?;
     let (id, params) = expect_request(&mut reader, "session/set_config_option").await?;
     let mut expected =
-        json!({"sessionId": SESSION, "configId": FIXTURE_OPTION, "value": ALT_MODEL});
+        json!({"sessionId": SESSION, "configId": FIXTURE_OPTION, "value": model.value()});
     if profile.generation() == ProtocolGeneration::V2 {
         expected["type"] = json!("id");
     }
@@ -312,7 +354,7 @@ async fn fixture_peer(
     writer
         .write_frame(&Frame::Success {
             id,
-            result: json!({"configOptions": profile.config_options(ALT_MODEL)}),
+            result: json!({"configOptions": profile.config_options(model.value())}),
         })
         .await?;
     let (id, params) = expect_request(&mut reader, "session/prompt").await?;
@@ -330,7 +372,12 @@ async fn fixture_peer(
             })
             .await?;
     }
-    write_chunk(&mut writer, profile, profile.reply_prefix()).await?;
+    let baseline = format!("{}[Baseline] ", profile.reply_prefix());
+    let prefix = match model {
+        FixtureModel::Alternate => profile.reply_prefix(),
+        FixtureModel::Baseline => baseline.as_str(),
+    };
+    write_chunk(&mut writer, profile, prefix).await?;
 
     let wait_cancel = expect_cancel(&mut reader);
     tokio::pin!(wait_cancel);

@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     acp_transport::PromptStopReason,
-    fixture_acp_peer::{FixtureProfile, run_fixture_profile},
+    fixture_acp_peer::{FixtureModel, FixtureProfile, run_fixture_model},
 };
 
 const MAX_TURNS: usize = 32;
@@ -78,12 +78,14 @@ struct Input {
     text: String,
     #[serde(default)]
     profile: FixtureProfile,
+    #[serde(default)]
+    model: FixtureModel,
 }
 
 impl Input {
     fn valid(&self) -> bool {
         valid_id(&self.id)
-            && profile_matches_id(self.profile, &self.id)
+            && choice_matches_id(self.profile, self.model, &self.id)
             && self.text.len() <= MAX_PROMPT
             && !self.text.trim().is_empty()
     }
@@ -97,21 +99,27 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-// Make the test profile part of the stable turn ID. This prevents a retry
+// Make the test profile and explicit model part of the stable turn ID. This prevents a retry
 // from switching protocol paths when the persisted receipt survives a restart,
 // without modifying the pinned transcript or the old default ID format.
-fn profile_matches_id(profile: FixtureProfile, id: &str) -> bool {
+fn choice_matches_id(profile: FixtureProfile, model: FixtureModel, id: &str) -> bool {
+    // An older Alternate ID remains valid unless its prefix belongs to the
+    // explicit Baseline namespace. Deliberately reserve that namespace now.
+    if model == FixtureModel::Alternate && id.starts_with(FixtureModel::Baseline.id_prefix()) {
+        return false;
+    }
+    let Some(id) = id.strip_prefix(model.id_prefix()) else {
+        return false;
+    };
     match profile {
-        FixtureProfile::CurrentNew => {
+        FixtureProfile::CurrentNew if model == FixtureModel::Alternate => {
             !id.starts_with("legacy-load--") && !id.starts_with("current-resume--")
         }
-        FixtureProfile::LegacyLoad | FixtureProfile::CurrentResume => {
-            id.strip_prefix(profile.id_prefix()).is_some_and(|suffix| {
-                Uuid::parse_str(suffix).is_ok_and(|uuid| {
-                    uuid.get_version_num() == 4 && uuid.hyphenated().to_string() == suffix
-                })
+        _ => id.strip_prefix(profile.id_prefix()).is_some_and(|suffix| {
+            Uuid::parse_str(suffix).is_ok_and(|uuid| {
+                uuid.get_version_num() == 4 && uuid.hyphenated().to_string() == suffix
             })
-        }
+        }),
     }
 }
 
@@ -277,8 +285,9 @@ async fn drive(
     let mut overflow = false;
     let result = tokio::time::timeout(
         DEADLINE,
-        run_fixture_profile(
+        run_fixture_model(
             input.profile,
+            input.model,
             &input.text,
             async {
                 if signal.await.is_err() {
@@ -455,6 +464,7 @@ mod tests {
             id: id.into(),
             text: text.into(),
             profile: FixtureProfile::CurrentNew,
+            model: FixtureModel::Alternate,
         }
     }
 
@@ -486,17 +496,60 @@ mod tests {
     }
 
     #[test]
+    fn baseline_turn_id_binds_model_and_profile_before_receipt_lookup() {
+        let uuid = "b1e7398b-5c6f-4662-ac13-2beb4d8858d2";
+        for profile in [
+            FixtureProfile::CurrentNew,
+            FixtureProfile::LegacyLoad,
+            FixtureProfile::CurrentResume,
+        ] {
+            let id = format!("baseline--{}{uuid}", profile.id_prefix());
+            let mut chosen = input(&id, "hello");
+            chosen.profile = profile;
+            chosen.model = FixtureModel::Baseline;
+            assert!(chosen.valid());
+            chosen.model = FixtureModel::Alternate;
+            assert!(!chosen.valid());
+            assert!(!choice_matches_id(
+                profile,
+                FixtureModel::Baseline,
+                &format!("baseline--{}invalid", profile.id_prefix())
+            ));
+        }
+        assert!(
+            serde_json::from_str::<Input>(
+                r#"{"id":"legacy","text":"hello","model":"external-model"}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn rejects_mismatched_fixture_profiles_without_changing_default_ids() {
         let id = "legacy-load--b1e7398b-5c6f-4662-ac13-2beb4d8858d2";
-        assert!(profile_matches_id(FixtureProfile::LegacyLoad, id));
-        assert!(!profile_matches_id(FixtureProfile::CurrentNew, id));
-        assert!(!profile_matches_id(FixtureProfile::CurrentResume, id));
-        assert!(!profile_matches_id(
+        assert!(choice_matches_id(
             FixtureProfile::LegacyLoad,
+            FixtureModel::Alternate,
+            id
+        ));
+        assert!(!choice_matches_id(
+            FixtureProfile::CurrentNew,
+            FixtureModel::Alternate,
+            id
+        ));
+        assert!(!choice_matches_id(
+            FixtureProfile::CurrentResume,
+            FixtureModel::Alternate,
+            id
+        ));
+        assert!(!choice_matches_id(
+            FixtureProfile::LegacyLoad,
+            FixtureModel::Alternate,
             "legacy-load--invalid"
         ));
-        assert!(profile_matches_id(
+        assert!(choice_matches_id(
             FixtureProfile::CurrentNew,
+            FixtureModel::Alternate,
             "fixture-stream"
         ));
         let input: Input = serde_json::from_str(r#"{"id":"legacy","text":"hello"}"#).unwrap();

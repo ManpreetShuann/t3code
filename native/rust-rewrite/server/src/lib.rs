@@ -15,6 +15,7 @@ pub mod keybinding_config;
 pub mod lifecycle_fixture;
 pub mod settings_client_patch;
 pub mod settings_read_fixture;
+pub mod workspace_tree;
 
 use std::{fs, io, path::Path};
 

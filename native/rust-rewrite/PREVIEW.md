@@ -10,6 +10,10 @@ bash tools/run_preview.sh
 
 The command builds the Rust server and GPUI app using locked dependencies,
 starts a server on a free local-only port, and opens a window on that server.
+Add `--read-only` to browse the seeded thread and sample registry without
+enabling Send or draft writes. With `--headless --read-only`, the desktop
+client prints the seeded transcript and exits.
+
 No Electron, Bun, Node, login, API key, or original T3 data is required. First
 builds download Rust crates and can take several minutes; reruns reuse builds.
 
@@ -37,7 +41,9 @@ builds download Rust crates and can take several minutes; reruns reuse builds.
    click **Send**. Try **Stop** while a reply is still streaming.
 2. Try **Current New**, **Legacy Load**, and **Current Resume**. These
    exercise deterministic ACP test sessions, including seeded history;
-   they don't resume your original T3 sessions.
+   they don't resume your original T3 sessions. Try **Fixture Alternate** and
+   **Fixture Baseline** to exercise different negotiated ACP options; both are
+   deterministic test choices, not live models.
 3. In **Providers**, browse/search the sample ACP Registry or try saving a
    disabled configuration draft. Nothing is installed or executed. Never
    enter secrets or real provider credentials.

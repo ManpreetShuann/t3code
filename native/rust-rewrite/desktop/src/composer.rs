@@ -192,16 +192,32 @@ impl Composer {
         cx.notify();
     }
 
+    fn take_selection_shortcut(&self, cx: &mut Context<Self>) -> bool {
+        match selection_shortcut(self.locked, self.marked.is_some()) {
+            SelectionShortcut::Edit => true,
+            SelectionShortcut::Ime => {
+                // Let the platform handle the key while the IME has marked text.
+                cx.propagate();
+                false
+            }
+            SelectionShortcut::Locked => false,
+        }
+    }
+
     fn line_edge(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
-        if self.locked {
+        if !self.take_selection_shortcut(cx) {
             return;
         }
-        let Some(position) = line_target(&self.text, end, self.marked.is_some()) else {
-            // Leave the marked range and candidate key events to the IME.
-            cx.propagate();
+        self.move_to(line_target(&self.text, end), extend, cx);
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        if !self.take_selection_shortcut(cx) {
             return;
-        };
-        self.move_to(position, extend, cx);
+        }
+        self.anchor = 0;
+        self.caret = self.text.len();
+        cx.notify();
     }
 
     fn adjacent(&self, forward: bool) -> usize {
@@ -220,6 +236,9 @@ impl Composer {
     }
 
     fn arrow(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
+        if !self.take_selection_shortcut(cx) {
+            return;
+        }
         let selected = self.selection();
         let position = if !extend && !selected.is_empty() {
             if forward {
@@ -234,13 +253,7 @@ impl Composer {
     }
 
     fn word_edit(&mut self, forward: bool, extend: bool, erase: bool, cx: &mut Context<Self>) {
-        if self.locked {
-            return;
-        }
-        if self.marked.is_some() {
-            // While the user is composing, don't move the marked selection
-            // or delete text underneath the platform IME.
-            cx.propagate();
+        if !self.take_selection_shortcut(cx) {
             return;
         }
         let selected = self.selection();
@@ -286,7 +299,7 @@ impl Composer {
     }
 
     fn erase(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.locked {
+        if !self.take_selection_shortcut(cx) {
             return;
         }
         let mut range = self.selection();
@@ -331,9 +344,24 @@ fn moved_selection(anchor: usize, position: usize, extend: bool) -> (usize, usiz
     (if extend { anchor } else { position }, position)
 }
 
-fn line_target(text: &str, end: bool, marked: bool) -> Option<usize> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SelectionShortcut {
+    Edit,
+    Ime,
+    Locked,
+}
+
+fn selection_shortcut(locked: bool, marked: bool) -> SelectionShortcut {
+    match (locked, marked) {
+        (true, _) => SelectionShortcut::Locked,
+        (false, true) => SelectionShortcut::Ime,
+        (false, false) => SelectionShortcut::Edit,
+    }
+}
+
+fn line_target(text: &str, end: bool) -> usize {
     // The native preview is single line; offsets are UTF-8 byte positions.
-    (!marked).then_some(if end { text.len() } else { 0 })
+    if end { text.len() } else { 0 }
 }
 
 fn word_target(text: &str, caret: usize, forward: bool, next_start: bool) -> usize {
@@ -535,10 +563,7 @@ impl Render for Composer {
             .on_action(cx.listener(|input, _: &End, _, cx| input.line_edge(true, false, cx)))
             .on_action(cx.listener(|input, _: &SelectHome, _, cx| input.line_edge(false, true, cx)))
             .on_action(cx.listener(|input, _: &SelectEnd, _, cx| input.line_edge(true, true, cx)))
-            .on_action(cx.listener(|input, _: &SelectAll, _, cx| {
-                input.move_to(0, false, cx);
-                input.move_to(input.text.len(), true, cx);
-            }))
+            .on_action(cx.listener(|input, _: &SelectAll, _, cx| input.select_all(cx)))
             .on_action(cx.listener(|input, _: &Backspace, _, cx| input.erase(false, cx)))
             .on_action(cx.listener(|input, _: &Delete, _, cx| input.erase(true, cx)))
             .on_action(cx.listener(|input, _: &Copy, _, cx| input.copy(false, cx)))
@@ -626,26 +651,31 @@ impl Render for Composer {
 
 #[cfg(test)]
 mod tests {
-    use super::{from_utf16, line_target, moved_selection, word_target};
+    use super::{
+        SelectionShortcut, from_utf16, line_target, moved_selection, selection_shortcut,
+        word_target,
+    };
 
     #[test]
     fn line_edges_collapse_or_extend_selection_on_utf8_boundaries() {
         let text = " é🦀";
         let anchor = " é".len();
         for (end, expected) in [(false, 0), (true, text.len())] {
-            let target = line_target(text, end, false).unwrap();
+            let target = line_target(text, end);
             assert_eq!(target, expected);
             assert!(text.is_char_boundary(target));
             assert_eq!(moved_selection(anchor, target, false), (target, target));
             assert_eq!(moved_selection(anchor, target, true), (anchor, target));
         }
-        assert_eq!(line_target("", true, false), Some(0));
+        assert_eq!(line_target("", true), 0);
     }
 
     #[test]
-    fn line_navigation_does_not_override_marked_ime_selection() {
-        assert_eq!(line_target("あ", false, true), None);
-        assert_eq!(line_target("あ", true, true), None);
+    fn selection_shortcuts_respect_marked_ime_and_read_only_state() {
+        assert_eq!(selection_shortcut(false, false), SelectionShortcut::Edit);
+        assert_eq!(selection_shortcut(false, true), SelectionShortcut::Ime);
+        assert_eq!(selection_shortcut(true, false), SelectionShortcut::Locked);
+        assert_eq!(selection_shortcut(true, true), SelectionShortcut::Locked);
     }
 
     #[test]

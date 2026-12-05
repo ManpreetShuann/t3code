@@ -6,7 +6,10 @@ use std::{
 
 use crate::{
     appearance::DARK,
-    thread::{AcpFixtureProfile, AcpTurnSnapshot, AcpTurnStatus, Draft, Session, Transcript},
+    thread::{
+        AcpFixtureModel, AcpFixtureProfile, AcpTurnSnapshot, AcpTurnStatus, Draft, Session,
+        Transcript,
+    },
     transcript_markup,
 };
 use gpui::{Div, div, prelude::*, rgb, rgba};
@@ -113,22 +116,33 @@ pub const PROFILES: [(AcpFixtureProfile, &str, &str); 3] = [
     ),
 ];
 
+pub const MODELS: [(AcpFixtureModel, &str, &str); 2] = [
+    (AcpFixtureModel::Alternate, "Fixture Alternate", ""),
+    (AcpFixtureModel::Baseline, "Fixture Baseline", "[Baseline] "),
+];
+
 pub fn headless_check(session: &Session) -> Result<(), &'static str> {
     if !session.fixture_acp_enabled() {
         return Err("The server did not enable synthetic ACP chat.");
     }
-    let mut completed_replies = Vec::with_capacity(PROFILES.len());
+    let mut completed_replies = Vec::with_capacity(PROFILES.len() * MODELS.len());
     for (profile, _, prefix) in PROFILES {
-        let prompt = "Read this fixed test prompt.";
-        let draft = Draft::for_acp_profile(prompt.into(), profile)?;
-        let starting = Operation::Start.execute(session, &draft)?;
-        let completed = poll(session, &draft, starting)?;
-        if completed.status != AcpTurnStatus::Completed
-            || completed.text.strip_prefix(prefix) != Some(prompt)
-        {
-            return Err("The ACP test profile did not return its expected reply.");
+        for (model, _, marker) in MODELS {
+            let prompt = "Read this fixed test prompt.";
+            let draft = Draft::for_acp_choice(prompt.into(), profile, model)?;
+            let starting = Operation::Start.execute(session, &draft)?;
+            let completed = poll(session, &draft, starting)?;
+            if completed.status != AcpTurnStatus::Completed
+                || completed
+                    .text
+                    .strip_prefix(prefix)
+                    .and_then(|text| text.strip_prefix(marker))
+                    != Some(prompt)
+            {
+                return Err("The ACP test profile/model did not return its expected reply.");
+            }
+            completed_replies.push(completed);
         }
-        completed_replies.push(completed);
     }
     let saved = session.transcript()?;
     let saved_matches = |transcript: &Transcript| {
@@ -139,9 +153,10 @@ pub fn headless_check(session: &Session) -> Result<(), &'static str> {
     if !saved_matches(&saved) {
         return Err("An ACP profile reply was missing from the saved test thread.");
     }
-    let stop_draft = Draft::for_acp_profile(
+    let stop_draft = Draft::for_acp_choice(
         "Stop this fixed synthetic turn.".into(),
         AcpFixtureProfile::CurrentResume,
+        AcpFixtureModel::Baseline,
     )?;
     if Operation::Start.execute(session, &stop_draft)?.status != AcpTurnStatus::Running {
         return Err("The restored ACP test turn could not start before the stop check.");
