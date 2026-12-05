@@ -399,3 +399,15 @@ real T3 user state are not changed by these passes.
   after loading older entries. No user database is touched.
 - This covers all history of the disposable test thread, not the original's
   general search RPC, rich results, or database migration.
+
+
+### Follow system appearance in GPUI
+
+- Native session appearance offers explicit Dark, Light and System.
+  System resolves the current light/dark value reported by GPUI and listens
+  for platform appearance changes without reloading the window. Manual
+  choices ignore platform updates; the default remains Dark.
+- The two preview launchers accept `--appearance=system`. The app does
+  not change system settings or save a preference across launches.
+  Platform notifications, visible effects, and screenshot comparison
+  require a graphical host and have not been verified here.

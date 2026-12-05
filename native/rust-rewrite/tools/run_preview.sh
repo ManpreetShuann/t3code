@@ -5,10 +5,10 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_preview.sh [--headless] [--read-only] [--appearance=dark|light] [--offline] [--no-build]
+Usage: bash tools/run_preview.sh [--headless] [--read-only] [--appearance=dark|light|system] [--offline] [--no-build]
   --headless  Check the same desktop client without opening a window.
   --read-only Browse the sample thread and Providers without test writes.
-  --appearance=dark|light Select the native theme (default: dark).
+  --appearance=dark|light|system Select the native theme (default: dark).
   --offline   Build using dependencies already in the local Cargo cache.
   --no-build  Use already-built debug binaries from this same checkout.
 See PREVIEW.md for prerequisites and preview limitations.
@@ -26,8 +26,11 @@ for arg in "$@"; do
     case "$arg" in
         --headless) headless=1 ;;
         --read-only) read_only=1 ;;
-        --appearance=dark|--appearance=light)
+        --appearance=dark|--appearance=light|--appearance=system)
             appearance_args=(--appearance "${arg#*=}") ;;
+        --appearance=*)
+            echo 'Appearance must be dark, light, or system.' >&2
+            exit 2 ;;
         --offline) cargo_extra+=(--offline) ;;
         --no-build) build=0 ;;
         -h|--help) usage; exit 0 ;;

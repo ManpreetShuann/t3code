@@ -16,7 +16,7 @@ struct WorkspaceView {
     client: LocalWorkspace,
     panel: Entity<Panel>,
     reload_focus: FocusHandle,
-    appearance_focus: FocusHandle,
+    appearance_focus: [FocusHandle; 3],
     generation: u64,
 }
 
@@ -109,18 +109,19 @@ impl Render for WorkspaceView {
                     .border_b_1()
                     .border_color(rgba(palette.border_rgba))
                     .flex()
+                    .flex_wrap()
+                    .flex_shrink_0()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .child("Approved local project")
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
+                            .items_center()
                             .gap_2()
-                            .child(appearance::toggle_control(
-                                cx,
-                                window,
-                                &self.appearance_focus,
-                            ))
+                            .child(appearance::selector(cx, window, &self.appearance_focus))
                             .child(reload),
                     ),
             )
@@ -159,6 +160,7 @@ pub fn run(client: LocalWorkspace, appearance: Appearance) {
                 ..Default::default()
             },
             move |window, cx| {
+                appearance::follow_window(window, cx);
                 cx.new(|cx| {
                     let panel = cx.new(Panel::new_local);
                     cx.subscribe_in(
@@ -182,7 +184,7 @@ pub fn run(client: LocalWorkspace, appearance: Appearance) {
                         client,
                         panel,
                         reload_focus: cx.focus_handle(),
-                        appearance_focus: cx.focus_handle(),
+                        appearance_focus: std::array::from_fn(|_| cx.focus_handle()),
                         generation: 0,
                     };
                     view.reload(window, cx);

@@ -6,7 +6,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 
 usage() {
-    printf '%s\n' 'Usage: bash tools/run_local_workspace.sh [--headless] [--appearance=dark|light] [--no-build] /absolute/project relative/source [relative/source ...]'
+    printf '%s\n' 'Usage: bash tools/run_local_workspace.sh [--headless] [--appearance=dark|light|system] [--no-build] /absolute/project relative/source [relative/source ...]'
 }
 headless=0
 build=1
@@ -14,8 +14,11 @@ appearance_args=()
 while (($#)); do
     case "$1" in
         --headless) headless=1; shift ;;
-        --appearance=dark|--appearance=light)
+        --appearance=dark|--appearance=light|--appearance=system)
             appearance_args=(--appearance "${1#*=}"); shift ;;
+        --appearance=*)
+            echo 'Appearance must be dark, light, or system.' >&2
+            exit 2 ;;
         --no-build) build=0; shift ;;
         -h|--help) usage; exit 0 ;;
         --) shift; break ;;

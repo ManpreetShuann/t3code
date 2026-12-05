@@ -93,9 +93,11 @@ if (( run_desktop )); then
     desktop="$desktop_target/debug/t3-native-desktop"
     default_appearance="$("$desktop" --check-appearance)"
     light_appearance="$("$desktop" --check-appearance --appearance light)"
+    system_appearance="$("$desktop" --check-appearance --appearance system)"
     if [[ "$default_appearance" != 'Native appearance: dark' ||
-          "$light_appearance" != 'Native appearance: light' ]]; then
-        echo 'Native appearance check did not report default dark and explicit light.' >&2
+          "$light_appearance" != 'Native appearance: light' ||
+          "$system_appearance" != 'Native appearance: system' ]]; then
+        echo 'Native appearance check did not report default dark, explicit light, and system.' >&2
         exit 1
     fi
     if "$desktop" --check-appearance --appearance invalid >/dev/null 2>&1; then
@@ -116,7 +118,7 @@ if (( run_desktop )); then
     python3 tools/smoke_desktop_acp_drafts.py "$server" "$desktop"
     python3 tools/smoke_acp_chat.py "$server" --desktop "$desktop"
     CARGO_TARGET_DIR="$server_target" T3_DESKTOP_TARGET_DIR="$desktop_target" \
-        bash tools/run_preview.sh --headless --no-build
+        bash tools/run_preview.sh --headless --appearance=system --no-build
     CARGO_TARGET_DIR="$server_target" T3_DESKTOP_TARGET_DIR="$desktop_target" \
         bash tools/run_preview.sh --headless --read-only --appearance=light --no-build
 fi

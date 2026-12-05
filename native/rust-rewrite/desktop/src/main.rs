@@ -161,7 +161,7 @@ struct Preview {
     provider_selected: usize,
     provider_request: u64,
     providers_focus: FocusHandle,
-    appearance_focus: FocusHandle,
+    appearance_focus: [FocusHandle; 3],
     back_focus: FocusHandle,
     provider_row_focus: Vec<FocusHandle>,
     registry_screen: RegistryScreen,
@@ -2317,11 +2317,7 @@ impl Preview {
             );
         let root = root
             .child(self.provider_link(window, cx))
-            .child(appearance::toggle_control(
-                cx,
-                window,
-                &self.appearance_focus,
-            ));
+            .child(appearance::selector(cx, window, &self.appearance_focus));
         let Some(result) = &self.sidebar else {
             return root.child(div().text_xs().child("Loading projects…"));
         };
@@ -3245,11 +3241,7 @@ impl Render for Preview {
                                 .child(format!("http://{}", self.server)),
                         ),
                 )
-                .child(appearance::toggle_control(
-                    cx,
-                    window,
-                    &self.appearance_focus,
-                ))
+                .child(appearance::selector(cx, window, &self.appearance_focus))
                 .child(refresh)
                 .child(thread_panel)
         };
@@ -3602,6 +3594,7 @@ fn main() {
         let name = match args.appearance {
             Appearance::Dark => "dark",
             Appearance::Light => "light",
+            Appearance::System => "system",
         };
         println!("Native appearance: {name}");
         return;
@@ -3765,6 +3758,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
+                appearance::follow_window(window, cx);
                 cx.new(|cx| {
                     let composer = cx.new(composer::Composer::new);
                     let acp_label =
@@ -3938,7 +3932,7 @@ fn main() {
                         provider_selected: 0,
                         provider_request: 0,
                         providers_focus: cx.focus_handle(),
-                        appearance_focus: cx.focus_handle(),
+                        appearance_focus: std::array::from_fn(|_| cx.focus_handle()),
                         back_focus: cx.focus_handle(),
                         provider_row_focus: Vec::new(),
                         registry_screen: RegistryScreen::Closed,

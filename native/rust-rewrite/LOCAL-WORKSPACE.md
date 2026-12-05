@@ -52,8 +52,9 @@ bash tools/run_local_workspace.sh /absolute/path/to/project README.md src/main.r
 Use only files you intend to open in the preview. Do not list credentials
 or private configuration. The viewer displays relative paths from your
 manifest, lets you find and open a file, and renders numbered text.
-Add `--appearance=light` before the directory to start in light mode, or
-use the theme button in the viewer for the current session. Reload
+Add `--appearance=light` or `--appearance=system` before the directory,
+or use **Dark**, **Light**, or **System** in the viewer for the current
+session. These options do not change the desktop system setting. Reload
 re-reads the manifest view; reopening a file reads the current bytes at its
 approved path. There is no directory scan, editing, Git diff, terminal,
 provider, or import of your original T3 state in this mode.

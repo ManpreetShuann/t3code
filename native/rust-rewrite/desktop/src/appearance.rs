@@ -3,7 +3,8 @@
 //! semantic sRGB projections, not a theme engine or screenshot evidence.
 
 use gpui::{
-    App, FocusHandle, Global, IntoElement, KeyDownEvent, Window, div, prelude::*, rgb, rgba,
+    App, FocusHandle, Global, IntoElement, KeyDownEvent, Window, WindowAppearance, div, prelude::*,
+    rgb, rgba,
 };
 
 /// Opaque 0xRRGGBB unless a field name ends in `_rgba` (0xRRGGBBAA).
@@ -96,82 +97,157 @@ pub(crate) enum Appearance {
     #[default]
     Dark,
     Light,
+    System,
 }
 
 impl Appearance {
+    /// Before a native window exists, use the unchanged deterministic default
+    /// for System. The window samples its actual appearance before painting.
     pub(crate) const fn palette(self) -> Palette {
+        self.resolve(WindowAppearance::Dark)
+    }
+
+    const fn resolve(self, window: WindowAppearance) -> Palette {
         match self {
             Self::Dark => DARK,
             Self::Light => LIGHT,
+            Self::System => match window {
+                WindowAppearance::Light | WindowAppearance::VibrantLight => LIGHT,
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => DARK,
+            },
         }
     }
 }
 
-struct ActiveAppearance(Appearance);
-impl Global for ActiveAppearance {}
-
-pub(crate) fn install(cx: &mut App, appearance: Appearance) {
-    cx.set_global(ActiveAppearance(appearance));
+#[derive(Clone, Copy)]
+struct ActiveAppearance {
+    selected: Appearance,
+    palette: Palette,
 }
 
-fn selected(cx: &App) -> Appearance {
-    cx.try_global::<ActiveAppearance>()
-        .map_or(Appearance::default(), |active| active.0)
-}
-
-pub(crate) fn current(cx: &App) -> Palette {
-    selected(cx).palette()
-}
-
-fn toggle(cx: &mut App, window: &mut Window) {
-    let next = opposite(selected(cx));
-    install(cx, next);
-    // Some subviews, notably the composer and Files, are cached independently.
-    window.refresh();
-}
-
-const fn opposite(mode: Appearance) -> Appearance {
-    match mode {
-        Appearance::Dark => Appearance::Light,
-        Appearance::Light => Appearance::Dark,
+impl Default for ActiveAppearance {
+    fn default() -> Self {
+        Self {
+            selected: Appearance::default(),
+            palette: DARK,
+        }
     }
 }
 
-pub(crate) fn toggle_control(cx: &App, window: &Window, focus: &FocusHandle) -> impl IntoElement {
-    let mode = selected(cx);
-    let palette = mode.palette();
-    div()
-        .id("switch-native-appearance")
-        .track_focus(focus)
-        .tab_stop(true)
-        .min_w_0()
-        .px_2()
-        .py_1()
-        .text_xs()
-        .rounded_md()
-        .border_1()
-        .border_color(if focus.is_focused(window) {
-            rgb(palette.action)
-        } else {
-            rgba(0)
-        })
-        .text_color(rgb(palette.foreground))
-        .bg(rgb(palette.composer_surface))
-        .cursor_pointer()
-        .child(match mode {
-            Appearance::Dark => "Light theme",
-            Appearance::Light => "Dark theme",
-        })
-        .on_click(|_, window, cx| toggle(cx, window))
-        .on_key_down(|event: &KeyDownEvent, window, cx| {
-            if !event.is_held
-                && event.keystroke.modifiers.number_of_modifiers() == 0
-                && matches!(event.keystroke.key.as_str(), "enter" | "space")
-            {
-                toggle(cx, window);
-                cx.stop_propagation();
-            }
-        })
+impl Global for ActiveAppearance {}
+
+pub(crate) fn install(cx: &mut App, appearance: Appearance) {
+    cx.set_global(ActiveAppearance {
+        selected: appearance,
+        palette: appearance.palette(),
+    });
+}
+
+fn active(cx: &App) -> ActiveAppearance {
+    cx.try_global::<ActiveAppearance>()
+        .copied()
+        .unwrap_or_default()
+}
+
+pub(crate) fn current(cx: &App) -> Palette {
+    active(cx).palette
+}
+
+fn select(cx: &mut App, window: &mut Window, selected: Appearance) {
+    if active(cx).selected == selected {
+        return;
+    }
+    cx.set_global(ActiveAppearance {
+        selected,
+        palette: selected.resolve(window.appearance()),
+    });
+    // Even if the effective palette is unchanged, the selection marker has
+    // changed. This also refreshes separately cached composer and Files views.
+    window.refresh();
+}
+
+fn sync_system(window: &mut Window, cx: &mut App) {
+    let previous = active(cx);
+    if previous.selected == Appearance::System {
+        let palette = previous.selected.resolve(window.appearance());
+        if palette != previous.palette {
+            cx.set_global(ActiveAppearance {
+                palette,
+                ..previous
+            });
+            window.refresh();
+        }
+    }
+}
+
+/// Start tracking the OS preference for this preview window. The observer is
+/// attached to this window's lifetime and explicit Light/Dark stay unchanged.
+pub(crate) fn follow_window(window: &mut Window, cx: &mut App) {
+    sync_system(window, cx);
+    window.observe_window_appearance(sync_system).detach();
+}
+
+pub(crate) fn selector(cx: &App, window: &Window, focus: &[FocusHandle; 3]) -> impl IntoElement {
+    let active = active(cx);
+    let palette = active.palette;
+    div().flex().flex_wrap().items_center().gap_1().children(
+        [
+            (Appearance::Dark, "native-appearance-dark", "Dark"),
+            (Appearance::Light, "native-appearance-light", "Light"),
+            (Appearance::System, "native-appearance-system", "System"),
+        ]
+        .into_iter()
+        .zip(focus)
+        .map(|((mode, id, label), focus)| {
+            let chosen = mode == active.selected;
+            let focused = focus.is_focused(window);
+            let click_focus = focus.clone();
+            div()
+                .id(id)
+                .track_focus(focus)
+                .tab_stop(true)
+                .px_2()
+                .py_1()
+                .text_xs()
+                .rounded_md()
+                .border_1()
+                .border_color(if focused {
+                    // Contrast on both chosen and unchosen button surfaces.
+                    rgb(if chosen {
+                        palette.action_foreground
+                    } else {
+                        palette.action
+                    })
+                } else {
+                    rgba(0)
+                })
+                .text_color(rgb(if chosen {
+                    palette.action_foreground
+                } else {
+                    palette.foreground
+                }))
+                .bg(rgb(if chosen {
+                    palette.action
+                } else {
+                    palette.composer_surface
+                }))
+                .cursor_pointer()
+                .child(label)
+                .on_click(move |_, window, cx| {
+                    window.focus(&click_focus);
+                    select(cx, window, mode);
+                })
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if !event.is_held
+                        && event.keystroke.modifiers.number_of_modifiers() == 0
+                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        select(cx, window, mode);
+                        cx.stop_propagation();
+                    }
+                })
+        }),
+    )
 }
 
 /// Logical pixels at the original default 16px root size (before display scaling).
@@ -282,7 +358,16 @@ mod tests {
 
 #[cfg(test)]
 #[test]
-fn appearance_toggle_round_trips_without_persisting() {
-    assert_eq!(opposite(Appearance::Dark), Appearance::Light);
-    assert_eq!(opposite(opposite(Appearance::Light)), Appearance::Light);
+fn system_follows_native_light_dark_and_vibrant_variants() {
+    for (platform, palette) in [
+        (WindowAppearance::Light, LIGHT),
+        (WindowAppearance::VibrantLight, LIGHT),
+        (WindowAppearance::Dark, DARK),
+        (WindowAppearance::VibrantDark, DARK),
+    ] {
+        assert_eq!(Appearance::System.resolve(platform), palette);
+        assert_eq!(Appearance::Light.resolve(platform), LIGHT);
+        assert_eq!(Appearance::Dark.resolve(platform), DARK);
+    }
+    assert_eq!(Appearance::System.palette(), DARK);
 }
