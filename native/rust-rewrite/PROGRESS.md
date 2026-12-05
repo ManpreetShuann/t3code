@@ -41,7 +41,12 @@ real T3 user state are not changed by these passes.
   SQLite database, loads it at startup without overwriting stored rows, and
   serves the existing authenticated snapshot/replay from that data. The native
   client reloaded a committed synthetic record after a real server restart.
-  Neither writes from the client nor migration of user data are implemented.
-- **Next:** Add a deterministic test turn on the Rust backend and persist its
-  results with an authenticated, narrowly scoped test flow. Screenshot
-  captures still require a graphical test environment.
+  This does not migrate user data.
+- **Test turn submission:** An explicitly writable fixture session accepts one
+  original `message.dispatch` subset. The prompt, deterministic reply, and
+  retry receipt commit in one SQLite transaction. The live check verified
+  read-only denial, conflicting and identical retries, restart, and replay
+  through the original schema. No real provider or full dispatch support.
+- **Next:** Deliver newly committed test turns to open subscribers and wire
+  the native composer. Screenshot captures still require a functioning
+  graphical test environment.

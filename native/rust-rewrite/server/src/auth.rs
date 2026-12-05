@@ -29,12 +29,13 @@ const BOOTSTRAP_TTL: Duration = Duration::from_secs(300);
 const SESSION_TTL: Duration = Duration::from_secs(3600);
 const COOKIE_METHOD: &str = "browser-session-cookie";
 const SCOPES: &[&str] = &["orchestration:read"];
+const FIXTURE_OPERATE_SCOPES: &[&str] = &["orchestration:read", "orchestration:operate"];
 
 #[derive(Clone)]
 pub struct BrowserAuth {
     shared: Arc<Shared>,
     config: Option<Arc<rpc::ConfigSource>>,
-    test_thread: Option<Arc<thread_fixture::LaunchThread>>,
+    test_thread: Option<Arc<thread_fixture::FixtureStore>>,
 }
 
 struct Shared {
@@ -60,14 +61,20 @@ struct Session {
     digest: [u8; 32],
     deadline: Instant,
     expires_at: String,
+    fixture_operate: bool,
 }
 
 impl Session {
     fn response(&self) -> BrowserSession {
+        let scopes = if self.fixture_operate {
+            FIXTURE_OPERATE_SCOPES
+        } else {
+            SCOPES
+        };
         BrowserSession {
             authenticated: true,
-            scopes: SCOPES,
-            permissions: SCOPES,
+            scopes,
+            permissions: scopes,
             session_method: COOKIE_METHOD,
             expires_at: self.expires_at.clone(),
         }
@@ -137,8 +144,11 @@ impl BrowserAuth {
     pub fn with_test_thread_fixture(
         mut self,
         state_dir: &Path,
+        writable: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        self.test_thread = Some(Arc::new(thread_fixture::LaunchThread::open(state_dir)?));
+        self.test_thread = Some(Arc::new(thread_fixture::FixtureStore::open(
+            state_dir, writable,
+        )?));
         Ok(self)
     }
 
@@ -306,6 +316,10 @@ async fn create_session(
         digest: Sha256::digest(token).into(),
         deadline: now + SESSION_TTL,
         expires_at,
+        fixture_operate: auth
+            .test_thread
+            .as_ref()
+            .is_some_and(|store| store.writable),
     };
     let response = session.response();
     // Check and consume under the same lock so two requests cannot use one nonce.
@@ -355,6 +369,7 @@ mod tests {
             digest: Sha256::digest(token).into(),
             deadline: Instant::now() - Duration::from_secs(1),
             expires_at: "1970-01-01T00:00:00Z".into(),
+            fixture_operate: false,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:1234"));

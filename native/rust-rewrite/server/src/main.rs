@@ -25,6 +25,9 @@ struct Args {
     /// Enable a synthetic, read-only transcript in a disposable environment.
     #[arg(long)]
     test_thread_fixture: bool,
+    /// Allow a signed-in test client to send plain text to the fixed echo fixture.
+    #[arg(long, requires = "test_thread_fixture")]
+    test_turn_submit: bool,
 }
 
 fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
@@ -64,6 +67,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.clone().into()),
     };
+    if args.test_turn_submit && credential.is_none() {
+        return Err(
+            "Test turn submission requires an explicit desktop bootstrap credential.".into(),
+        );
+    }
     let state_dir = args.state_dir.canonicalize()?;
     let auth = BrowserAuth::new(listener.local_addr()?, id, credential)?.with_server_config(
         state.descriptor.clone(),
@@ -71,7 +79,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         state_dir.clone(),
     );
     let auth = if args.test_thread_fixture {
-        auth.with_test_thread_fixture(&state_dir)?
+        auth.with_test_thread_fixture(&state_dir, args.test_turn_submit)?
     } else {
         auth
     };

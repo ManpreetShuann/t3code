@@ -1,17 +1,25 @@
-//! An opt-in, read-only thread used by compatibility and desktop tests.
+//! An opt-in synthetic thread used by compatibility and desktop tests.
 //! Storage is isolated from real T3 state and no provider runs.
-use std::{error::Error, io, path::Path, time::Duration};
+use std::{
+    error::Error,
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const THREAD: &str = "launch-check-thread";
 const DATA: &str = include_str!("../../fixtures/launch-thread.json");
 const DB_NAME: &str = "native-fixture.sqlite";
 const APP_ID: i64 = 0x5433_4658; // T3FX
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const MAX_ITEMS: usize = 128;
 const MAX_RECORD_BYTES: usize = 8192;
 const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024;
@@ -25,18 +33,19 @@ pub(super) struct LaunchThread {
     turn_items: Vec<Value>,
 }
 
-impl LaunchThread {
-    pub(super) fn open(state_dir: &Path) -> StoreResult<Self> {
-        // A separate file prevents loading any original server database. No-follow
-        // also prevents a symlink using the fixture filename from redirecting us.
-        let mut db = Connection::open_with_flags(
-            state_dir.join(DB_NAME),
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
-        db.busy_timeout(Duration::from_secs(3))?;
-        db.pragma_update(None, "trusted_schema", false)?;
+pub(super) struct FixtureStore {
+    path: PathBuf,
+    pub(super) writable: bool,
+}
+
+impl FixtureStore {
+    pub(super) fn open(state_dir: &Path, writable: bool) -> StoreResult<Self> {
+        let store = Self {
+            path: state_dir.join(DB_NAME),
+            writable,
+        };
+        let mut db =
+            store.connect(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let application: i64 = tx.pragma_query_value(None, "application_id", |row| row.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -46,8 +55,10 @@ impl LaunchThread {
                     row.get::<_, i64>(0)
                 })? == 0 =>
             {
-                seed(&tx)?
+                seed(&tx)?;
+                migrate_receipts(&tx)?;
             }
+            (APP_ID, 1) => migrate_receipts(&tx)?,
             (APP_ID, SCHEMA_VERSION) => {}
             _ => {
                 return Err(invalid(
@@ -55,10 +66,196 @@ impl LaunchThread {
                 ));
             }
         }
-        let data = load(&tx)?;
+        load(&tx)?;
         tx.commit()?;
-        Ok(data)
+        Ok(store)
     }
+
+    fn connect(&self, flags: OpenFlags) -> StoreResult<Connection> {
+        let db = Connection::open_with_flags(&self.path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        db.busy_timeout(Duration::from_secs(3))?;
+        db.pragma_update(None, "trusted_schema", false)?;
+        Ok(db)
+    }
+
+    fn read(&self) -> StoreResult<LaunchThread> {
+        let mut db = self.connect(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = db.transaction()?;
+        verify_schema(&tx)?;
+        let launch = load(&tx)?;
+        tx.commit()?;
+        Ok(launch)
+    }
+
+    fn append(&self, command: &TestCommand) -> StoreResult<u64> {
+        if !self.writable {
+            return Err(invalid("The test transcript is read-only."));
+        }
+        let mut db = self.connect(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        verify_schema(&tx)?;
+        if let Some((message_id, text, seq)) = tx
+            .query_row(
+                "SELECT message_id, text, seq FROM fixture_receipt WHERE id = ?1",
+                [&command.command_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, u64>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+        {
+            if message_id != command.message_id || text != command.text {
+                return Err(invalid(
+                    "Command ID already used for a different test message.",
+                ));
+            }
+            return Ok(seq);
+        }
+        let mut launch = load(&tx)?;
+        if launch
+            .turn_items
+            .iter()
+            .any(|item| item["messageId"] == command.message_id)
+        {
+            return Err(invalid("Message ID already exists in the test transcript."));
+        }
+        let time = OffsetDateTime::now_utc().format(&Rfc3339)?;
+        let seq = launch.turn_items.len() + 1;
+        let user = test_message(&command.message_id, seq, &command.text, &time, false);
+        let reply = test_message(
+            &format!("fixture-reply:{}", command.command_id),
+            seq + 1,
+            &format!("Fixture reply: {}", command.text),
+            &time,
+            true,
+        );
+        for (index, item) in [user, reply].into_iter().enumerate() {
+            tx.execute(
+                "INSERT INTO fixture_turn_item (seq, body) VALUES (?1, ?2)",
+                params![seq + index, item.to_string()],
+            )?;
+        }
+        launch.thread["updatedAt"] = json!(time);
+        tx.execute(
+            "UPDATE fixture_thread SET body = ?1 WHERE id = ?2",
+            params![launch.thread.to_string(), THREAD],
+        )?;
+        tx.execute(
+            "INSERT INTO fixture_receipt (id, message_id, text, seq) VALUES (?1, ?2, ?3, ?4)",
+            params![command.command_id, command.message_id, command.text, seq],
+        )?;
+        // Among other things, this rejects an overfull transcript atomically.
+        load(&tx)?;
+        tx.commit()?;
+        Ok(seq as u64)
+    }
+}
+
+fn verify_schema(tx: &Transaction<'_>) -> StoreResult<()> {
+    let application: i64 = tx.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if (application, version) != (APP_ID, SCHEMA_VERSION) {
+        return Err(invalid(
+            "Refusing a foreign or unsupported test transcript database.",
+        ));
+    }
+    Ok(())
+}
+
+fn migrate_receipts(tx: &Transaction<'_>) -> StoreResult<()> {
+    tx.execute_batch(
+        "CREATE TABLE fixture_receipt (
+            id TEXT PRIMARY KEY NOT NULL,
+            message_id TEXT NOT NULL UNIQUE,
+            text TEXT NOT NULL,
+            seq INTEGER NOT NULL CHECK (seq > 0)
+         ) STRICT;",
+    )?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct TestCommand {
+    #[serde(rename = "type")]
+    kind: String,
+    thread_id: String,
+    command_id: String,
+    message_id: String,
+    text: String,
+    created_by: String,
+    creation_source: String,
+    attachments: Vec<Value>,
+    dispatch_mode: DispatchMode,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum DispatchMode {
+    #[serde(rename = "start_immediately")]
+    StartImmediately,
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"-_".contains(&ch))
+}
+
+impl TestCommand {
+    pub(super) fn submit(self, store: &FixtureStore) -> Result<u64, Value> {
+        let error = |message: &str| {
+            json!({
+                "_tag": "OrchestrationV2DispatchCommandError",
+                "commandId": self.command_id, "commandType": self.kind, "message": message,
+            })
+        };
+        if self.kind != "message.dispatch"
+            || self.thread_id != THREAD
+            || self.created_by != "user"
+            || self.creation_source != "web"
+            || !valid_id(&self.command_id)
+            || !valid_id(&self.message_id)
+            || self.text.trim().is_empty()
+            || self.text.len() > 512
+            || !self.attachments.is_empty()
+            || !matches!(self.dispatch_mode, DispatchMode::StartImmediately)
+        {
+            return Err(error(
+                "Only a short plain-text message to the local test thread is supported.",
+            ));
+        }
+        store.append(&self).map_err(|_| {
+            error("Could not save the test turn (duplicate conflict, capacity, or storage error).")
+        })
+    }
+}
+
+fn test_message(id: &str, seq: usize, text: &str, time: &str, assistant: bool) -> Value {
+    let mut message = json!({
+        "id": format!("fixture-item:{id}"), "threadId": THREAD, "messageId": id,
+        "runId": null, "nodeId": null, "providerThreadId": null, "providerTurnId": null,
+        "nativeItemRef": null, "parentItemId": null, "ordinal": seq, "status": "completed",
+        "title": null, "startedAt": time, "completedAt": time, "updatedAt": time, "text": text,
+    });
+    if assistant {
+        message["type"] = json!("assistant_message");
+        message["streaming"] = json!(false);
+    } else {
+        message["type"] = json!("user_message");
+        message["createdBy"] = json!("user");
+        message["creationSource"] = json!("web");
+        message["inputIntent"] = json!("turn_start");
+        message["attachments"] = json!([]);
+    }
+    message
 }
 
 fn invalid(message: &'static str) -> Box<dyn Error> {
@@ -84,7 +281,6 @@ fn seed(tx: &Transaction<'_>) -> StoreResult<()> {
         insert.execute(params![index + 1, item.to_string()])?;
     }
     tx.pragma_update(None, "application_id", APP_ID)?;
-    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
 
@@ -185,7 +381,7 @@ where
 }
 
 impl Subscribe {
-    pub(super) fn initial_items(self, launch: &LaunchThread) -> Result<Vec<Value>, Value> {
+    pub(super) fn initial_items(self, store: &FixtureStore) -> Result<Vec<Value>, Value> {
         if self.thread_id != THREAD {
             return Err(json!({
                 "_tag": "OrchestrationV2GetThreadProjectionError",
@@ -193,6 +389,12 @@ impl Subscribe {
                 "message": "The requested thread is not in the Rust fixture.",
             }));
         }
+        let launch = store.read().map_err(|_| {
+            json!({
+                "_tag": "OrchestrationV2GetThreadProjectionError", "threadId": self.thread_id,
+                "message": "The stored test transcript could not be read.",
+            })
+        })?;
         let sequence = launch.turn_items.len() as u64;
         let mut items = match self.after_sequence {
             Some(cursor) if cursor <= sequence => launch
@@ -210,7 +412,7 @@ impl Subscribe {
                     })
                 })
                 .collect(),
-            _ => vec![snapshot(launch, sequence)],
+            _ => vec![snapshot(&launch, sequence)],
         };
         if self.request_completion_marker == Some(true) {
             items.push(json!({"kind": "synchronized"}));
@@ -253,7 +455,12 @@ mod tests {
     fn seed_is_transactional_and_reopening_does_not_replace_rows() {
         let state = tempfile::tempdir().unwrap();
         assert_eq!(
-            LaunchThread::open(state.path()).unwrap().turn_items.len(),
+            FixtureStore::open(state.path(), false)
+                .unwrap()
+                .read()
+                .unwrap()
+                .turn_items
+                .len(),
             2
         );
         let db = Connection::open(state.path().join(DB_NAME)).unwrap();
@@ -272,12 +479,33 @@ mod tests {
             [body.to_string()],
         )
         .unwrap();
-        let data = LaunchThread::open(state.path()).unwrap();
+        let data = FixtureStore::open(state.path(), false)
+            .unwrap()
+            .read()
+            .unwrap();
         assert_eq!(data.turn_items.len(), 2);
         assert_eq!(data.turn_items[1]["text"], "Synthetic change persisted");
         db.execute("DELETE FROM fixture_turn_item WHERE seq = 1", [])
             .unwrap();
-        assert!(LaunchThread::open(state.path()).is_err());
+        assert!(FixtureStore::open(state.path(), false).is_err());
+    }
+
+    #[test]
+    fn upgrades_v1_fixture_without_reseeding() {
+        let state = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(state.path().join(DB_NAME)).unwrap();
+        let tx = db.transaction().unwrap();
+        seed(&tx).unwrap();
+        tx.pragma_update(None, "user_version", 1).unwrap();
+        let before = load(&tx).unwrap().turn_items;
+        tx.commit().unwrap();
+        let store = FixtureStore::open(state.path(), true).unwrap();
+        assert_eq!(store.read().unwrap().turn_items, before);
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
     }
 
     #[cfg(unix)]
@@ -287,7 +515,7 @@ mod tests {
         let target = state.path().join("untouched");
         std::fs::write(&target, b"not a fixture").unwrap();
         std::os::unix::fs::symlink(&target, state.path().join(DB_NAME)).unwrap();
-        assert!(LaunchThread::open(state.path()).is_err());
+        assert!(FixtureStore::open(state.path(), false).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"not a fixture");
     }
 
@@ -297,7 +525,7 @@ mod tests {
         let db = Connection::open(state.path().join(DB_NAME)).unwrap();
         db.execute("CREATE TABLE unrelated (id INTEGER)", [])
             .unwrap();
-        assert!(LaunchThread::open(state.path()).is_err());
+        assert!(FixtureStore::open(state.path(), false).is_err());
         assert_eq!(
             db.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row
                 .get::<_, u32>(0))
@@ -307,6 +535,6 @@ mod tests {
         db.pragma_update(None, "application_id", APP_ID).unwrap();
         db.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
             .unwrap();
-        assert!(LaunchThread::open(state.path()).is_err());
+        assert!(FixtureStore::open(state.path(), false).is_err());
     }
 }

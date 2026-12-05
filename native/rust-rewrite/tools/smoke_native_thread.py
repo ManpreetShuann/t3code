@@ -17,12 +17,14 @@ TRANSCRIPT = [
 
 
 @contextmanager
-def server_for(server, state, fixture):
+def server_for(server, state, fixture, writable=False):
     nonce = secrets.token_hex(32)
     env = {**os.environ, "T3_NATIVE_DESKTOP_BOOTSTRAP": nonce}
     args = [server.resolve(), "--listen", "127.0.0.1:0", "--state-dir", state]
     if fixture:
         args.append("--test-thread-fixture")
+    if writable:
+        args.append("--test-turn-submit")
     with subprocess.Popen(args, env=env, stderr=subprocess.PIPE, text=True) as proc:
         try:
             line = proc.stderr.readline()

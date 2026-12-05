@@ -111,7 +111,7 @@ async fn upgrade(
         return denied();
     }
     let digest: [u8; 32] = Sha256::digest(ticket).into();
-    let (expiry, configuration) = {
+    let (expiry, configuration, fixture_operate) = {
         let Ok(mut state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
         };
@@ -125,6 +125,7 @@ async fn upgrade(
         };
         let parent = session.id;
         let expiry = session.deadline;
+        let fixture_operate = session.fixture_operate;
         let Some(index) = state.tickets.iter().position(|ticket| {
             ticket.parent == parent
                 && ticket.deadline > now
@@ -137,7 +138,7 @@ async fn upgrade(
             .config
             .as_ref()
             .map(|source| source.snapshot(descriptor(&state, &auth.shared.cookie_name, now)));
-        (expiry, configuration)
+        (expiry, configuration, fixture_operate)
     };
     let test_thread = auth.test_thread;
     no_store(
@@ -147,7 +148,7 @@ async fn upgrade(
             .on_upgrade(move |mut socket| async move {
                 let close = tokio::time::timeout_at(
                     expiry.into(),
-                    serve(&mut socket, configuration, test_thread),
+                    serve(&mut socket, configuration, test_thread, fixture_operate),
                 )
                 .await
                 .unwrap_or(Some("Session expired"));
@@ -199,26 +200,44 @@ struct Connection {
     configuration: Option<Value>,
     config_subscription: Option<Value>,
     thread_subscription: Option<Value>,
-    test_thread: Option<Arc<thread_fixture::LaunchThread>>,
+    test_thread: Option<Arc<thread_fixture::FixtureStore>>,
+    fixture_operate: bool,
 }
 
 async fn serve(
     socket: &mut WebSocket,
     configuration: Option<Value>,
-    test_thread: Option<Arc<thread_fixture::LaunchThread>>,
+    test_thread: Option<Arc<thread_fixture::FixtureStore>>,
+    fixture_operate: bool,
 ) -> Option<&'static str> {
     let mut connection = Connection {
         configuration,
         test_thread,
+        fixture_operate,
         ..Default::default()
     };
     while let Some(Ok(frame)) = socket.recv().await {
         let message = match frame {
-            Message::Text(text) => match connection.handle_message(text.as_str()) {
-                Ok(Some(reply)) => Message::Text(reply.to_string().into()),
-                Ok(None) => continue,
-                Err(()) => return Some("Unsupported or malformed RPC frame"),
-            },
+            Message::Text(text) => {
+                let reply = if connection.test_thread.is_some() {
+                    // A fixture request can touch SQLite and must not block the async reactor.
+                    let (state, reply) = tokio::task::spawn_blocking(move || {
+                        let reply = connection.handle_message(text.as_str());
+                        (connection, reply)
+                    })
+                    .await
+                    .ok()?;
+                    connection = state;
+                    reply
+                } else {
+                    connection.handle_message(text.as_str())
+                };
+                match reply {
+                    Ok(Some(reply)) => Message::Text(reply.to_string().into()),
+                    Ok(None) => continue,
+                    Err(()) => return Some("Unsupported or malformed RPC frame"),
+                }
+            }
             Message::Binary(_) => return Some("Expected a JSON RPC text frame"),
             Message::Close(_) => return None,
             Message::Ping(_) | Message::Pong(_) => continue,
@@ -286,6 +305,17 @@ impl Connection {
                     "values": [{"version": 1, "type": "snapshot", "config": config}],
                 })))
             }
+            Some("orchestration.dispatchCommand") if self.fixture_operate => {
+                let input = serde_json::from_value::<thread_fixture::TestCommand>(
+                    request["payload"].clone(),
+                )
+                .map_err(|_| ())?;
+                let reply = match input.submit(self.test_thread.as_deref().ok_or(())?) {
+                    Ok(sequence) => success(id, json!({"sequence": sequence})),
+                    Err(error) => failure(id, error),
+                };
+                Ok(Some(reply))
+            }
             Some("orchestration.subscribeThread")
                 if self.test_thread.is_some() && self.thread_subscription.is_none() =>
             {
@@ -301,10 +331,7 @@ impl Connection {
                             })
                         }))
                     }
-                    Err(error) => Ok(Some(json!({
-                        "_tag": "Exit", "requestId": id,
-                        "exit": {"_tag": "Failure", "cause": [{"_tag": "Fail", "error": error}]},
-                    }))),
+                    Err(error) => Ok(Some(failure(id, error))),
                 }
             }
             _ => Err(()),
@@ -317,6 +344,13 @@ fn rpc_id<'a>(frame: &'a Value, key: &str) -> Result<&'a Value, ()> {
         .get(key)
         .filter(|id| id.is_string() || id.is_i64() || id.is_u64())
         .ok_or(())
+}
+
+fn failure(id: &Value, error: Value) -> Value {
+    json!({
+        "_tag": "Exit", "requestId": id,
+        "exit": {"_tag": "Failure", "cause": [{"_tag": "Fail", "error": error}]},
+    })
 }
 
 fn success(id: &Value, value: Value) -> Value {
@@ -399,7 +433,7 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let mut connection = Connection {
             test_thread: Some(Arc::new(
-                thread_fixture::LaunchThread::open(state.path()).unwrap(),
+                thread_fixture::FixtureStore::open(state.path(), false).unwrap(),
             )),
             ..Default::default()
         };

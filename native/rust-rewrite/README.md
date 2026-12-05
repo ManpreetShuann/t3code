@@ -28,7 +28,7 @@ nonce is valid for five minutes and is consumed on the first successful
 `POST /api/auth/browser-session` with JSON `{"credential":"..."}`. The response
 contains an HttpOnly, SameSite=Strict cookie restricted to the current host,
 which `GET /api/auth/session` uses to report the session. Only
-`orchestration:read` is granted; there are no writable orchestration operations.
+`orchestration:read` is granted by default.
 The session expires after one hour or at process exit, whichever comes first.
 The server requires the listening IP/port in the Host header and any Origin
 header to match that loopback address. Keep it local; do not forward it or
@@ -68,8 +68,8 @@ payloads. When enabled, the Rust server creates `native-fixture.sqlite` in
 its disposable state directory and seeds the thread in a transaction. It
 reads those rows again on startup and refuses an unrelated or newer schema.
 This does not import or migrate the original T3 database. The option stays
-disabled by default, and there is no provider, client write, or live event
-source yet.
+disabled by default; the preview is read-only unless test sends are also
+enabled.
 
 ### Native preview
 
@@ -85,7 +85,23 @@ works without test sign-in.
 Build both binaries, then run
 `python3 tools/smoke_native_thread.py target/debug/t3-native-server desktop/target/debug/t3-native-desktop`.
 That test exercises the same transcript loader as the GPUI window, including
-a server restart, without requiring a display. The fixture has no composer, provider, or persistent data.
+a server restart, without requiring a display. The fixture has no composer or real provider.
+
+### Optional test send
+
+In a disposable environment only, add `--test-turn-submit` alongside
+`--test-thread-fixture` and the fresh desktop bootstrap credential. This gives
+the one local session an operate scope for a single subset of the original
+`orchestration.dispatchCommand`: immediate plain-text `message.dispatch` to
+`launch-check-thread`, without attachments or extra options. It stores the
+message and a deterministic echo reply together in one transaction. Retrying
+the same command does not append duplicates, even after a restart.
+
+There is no real provider, filesystem access, or general write RPC support.
+The preview has no send UI yet. Resubscribe to see new test messages; an
+already-open subscription will not receive them live in this slice.
+Run the real-socket check with
+`python3 tools/smoke_fixture_turn.py target/debug/t3-native-server --verify-original-schema`.
 
 ## Compatibility checklist
 
