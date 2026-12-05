@@ -372,6 +372,23 @@ impl Session {
         Ok(snapshot)
     }
 
+    pub fn sidebar(&self) -> PreviewResult<crate::sidebar::Sidebar> {
+        let origin = format!("http://{}", self.server);
+        let body: Value = http_agent()
+            .get(format!("{origin}/api/orchestration/shell"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .header("X-T3-Orchestration-Protocol", "2")
+            .call()
+            .map_err(|_| "Could not load the local fixture sidebar.")?
+            .body_mut()
+            .with_config()
+            .limit(32 * 1024)
+            .read_json()
+            .map_err(|_| "The server returned invalid fixture sidebar data.")?;
+        crate::sidebar::decode(body, THREAD_ID)
+    }
+
     pub fn transcript(&self) -> PreviewResult<Transcript> {
         decode_snapshot(&self.get_thread_route("bounded", "compactTurnItems", "1")?)
     }

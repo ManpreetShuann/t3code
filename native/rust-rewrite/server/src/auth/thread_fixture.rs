@@ -580,6 +580,32 @@ impl FixtureStore {
         Ok(snapshot)
     }
 
+    pub(super) fn live_shell(&self, cursor: u64) -> Result<(u64, Vec<Value>), Value> {
+        let launch = self.read().map_err(|_| shell_read_error())?;
+        let sequence = launch.turn_items.len() as u64;
+        if sequence < cursor {
+            return Err(shell_read_error());
+        }
+        if sequence == cursor {
+            return Ok((sequence, Vec::new()));
+        }
+        // This fixture only appends turns. Coalesce durable changes to the newest
+        // thread summary instead of inventing intermediate shell state or leaking work.
+        let location = if launch.thread["archivedAt"].is_null() {
+            "active"
+        } else {
+            "archive"
+        };
+        let item = if launch.thread["deletedAt"].is_null() {
+            json!({"kind":"thread.updated", "sequence":sequence, "location":location,
+                   "thread":shell_thread(&launch)})
+        } else {
+            json!({"kind":"thread.removed", "sequence":sequence, "location":location,
+                   "threadId":THREAD})
+        };
+        Ok((sequence, vec![item]))
+    }
+
     pub(super) fn bounded_snapshot(
         &self,
         thread: &str,
@@ -628,6 +654,72 @@ impl FixtureStore {
             "nextCursor": page_cursor(&launch, start), "hasMoreHistory": start > 0,
         }))
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ShellSubscribe {
+    #[serde(default, deserialize_with = "optional_value")]
+    after_sequence: Option<u64>,
+    #[serde(default, deserialize_with = "optional_value")]
+    http_snapshot_fallback: Option<bool>,
+    #[serde(default, deserialize_with = "optional_value")]
+    known_project_identities: Option<String>,
+    #[serde(default, deserialize_with = "optional_value")]
+    request_completion_marker: Option<bool>,
+    #[serde(
+        default,
+        rename = "omitIdleSubagents",
+        deserialize_with = "optional_value"
+    )]
+    _omit_idle_subagents: Option<bool>,
+    #[serde(default, deserialize_with = "optional_value")]
+    omit_older_settled: Option<bool>,
+}
+
+impl ShellSubscribe {
+    pub(super) fn valid(&self) -> bool {
+        self.http_snapshot_fallback != Some(false)
+    }
+
+    pub(super) fn initial_items(
+        self,
+        store: &FixtureStore,
+    ) -> Result<(u64, Vec<Value>, bool), Value> {
+        let mut snapshot = store
+            .shell_snapshot(self.omit_older_settled == Some(true))
+            .map_err(|_| shell_read_error())?;
+        let sequence = snapshot["snapshotSequence"]
+            .as_u64()
+            .ok_or_else(shell_read_error)?;
+        let digest = snapshot
+            .as_object_mut()
+            .and_then(|obj| obj.remove("projectIdentities"));
+        let known = self
+            .known_project_identities
+            .as_deref()
+            .is_some_and(|known| digest.as_ref().and_then(Value::as_str) == Some(known));
+        let exact_head = self.after_sequence == Some(sequence);
+        if self.after_sequence.is_some() && !exact_head && self.http_snapshot_fallback == Some(true)
+        {
+            return Ok((sequence, vec![json!({"kind":"snapshot-required"})], true));
+        }
+        // Older shell projections aren't stored. For an exact-head resume with the
+        // same project identities, no replay is needed; otherwise send full state.
+        let mut values = if exact_head && known {
+            Vec::new()
+        } else {
+            vec![json!({"kind":"snapshot", "snapshot":snapshot})]
+        };
+        if self.request_completion_marker == Some(true) {
+            values.push(json!({"kind":"synchronized"}));
+        }
+        Ok((sequence, values, false))
+    }
+}
+
+fn shell_read_error() -> Value {
+    json!({"_tag":"OrchestrationV2GetShellSnapshotError", "message":"Could not load the test workspace shell."})
 }
 
 fn shell_thread(launch: &LaunchThread) -> Value {

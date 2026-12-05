@@ -36,6 +36,9 @@ struct Args {
     /// Verify an in-memory synthetic Codex protocol turn, then exit.
     #[arg(long, conflicts_with_all = ["probe_codex_app_server", "test_thread_fixture", "test_turn_submit"])]
     probe_mock_codex_turn: bool,
+    /// Verify cancellation of an in-memory synthetic Codex protocol turn, then exit.
+    #[arg(long, conflicts_with_all = ["probe_codex_app_server", "probe_mock_codex_turn", "test_thread_fixture", "test_turn_submit"])]
+    probe_mock_codex_interrupt: bool,
 }
 
 fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
@@ -63,6 +66,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let deltas = provider_probe::probe_mock_turn().await?;
         println!(
             "Synthetic Codex protocol turn completed ({deltas} deltas); no executable or provider was used."
+        );
+        return Ok(());
+    }
+    if args.probe_mock_codex_interrupt {
+        let deltas = provider_probe::probe_mock_interrupt().await?;
+        println!(
+            "Synthetic Codex protocol turn interrupted ({deltas} delta); no executable or provider was used."
         );
         return Ok(());
     }

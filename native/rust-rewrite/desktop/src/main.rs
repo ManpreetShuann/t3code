@@ -1,5 +1,6 @@
 mod appearance;
 mod composer;
+mod sidebar;
 mod thread;
 
 use std::{
@@ -12,8 +13,8 @@ use std::{
 use appearance::{DARK, LAYOUT};
 use clap::Parser;
 use gpui::{
-    App, Application, Bounds, Context, Entity, ScrollHandle, Task, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, rgba, size,
+    App, Application, Bounds, Context, Entity, FocusHandle, KeyDownEvent, ScrollHandle, Task,
+    Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
 };
 use t3_native_protocol::{ENVIRONMENT_PATH, EnvironmentDescriptor};
 
@@ -34,6 +35,9 @@ struct Args {
     /// Verify bounded and older test history around a synthetic send.
     #[arg(long, conflicts_with_all = ["print_test_thread", "watch_test_message"])]
     check_test_history: bool,
+    /// Print the authenticated fixture sidebar for a headless smoke test.
+    #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history"])]
+    print_test_sidebar: bool,
     /// Send synthetic plain text before printing the updated transcript.
     #[arg(long, requires = "print_test_thread")]
     send_test_message: Option<String>,
@@ -71,6 +75,11 @@ struct Preview {
     send_error: Option<&'static str>,
     history_pending: bool,
     history_error: Option<&'static str>,
+    sidebar: Option<Result<sidebar::Sidebar, &'static str>>,
+    project_expanded: bool,
+    project_focus: FocusHandle,
+    sidebar_thread_focus: FocusHandle,
+    transcript_focus: FocusHandle,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -102,13 +111,15 @@ impl Preview {
         let request = cx.background_executor().spawn(async move {
             let session = test_session(server)?;
             let snapshot = session.transcript()?;
-            Ok((session, snapshot))
+            let sidebar = session.sidebar();
+            Ok((session, snapshot, sidebar))
         });
         cx.spawn(async move |view, cx| {
             let result = request.await;
             let _ = view.update(cx, |view, cx| {
                 view.test_thread = match result {
-                    Ok((session, snapshot)) => {
+                    Ok((session, snapshot, sidebar)) => {
+                        view.sidebar = Some(sidebar);
                         view.transcript_scroll.scroll_to_bottom();
                         TestThread::Ready(session, snapshot)
                     }
@@ -254,6 +265,142 @@ impl Preview {
         .detach();
     }
 
+    fn refresh_sidebar(&mut self, cx: &mut Context<Self>) {
+        let TestThread::Ready(session, _) = &self.test_thread else {
+            return;
+        };
+        let session = session.clone();
+        let request = cx
+            .background_executor()
+            .spawn(async move { session.sidebar() });
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                // Avoid discarding a working sidebar on a transient refresh failure.
+                if result.is_ok() || !matches!(view.sidebar, Some(Ok(_))) {
+                    view.sidebar = Some(result);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let width =
+            (f32::from(window.viewport_size().width) * 0.32).clamp(100., LAYOUT.sidebar_default);
+        let root = div()
+            .w(px(width))
+            .flex_shrink_0()
+            .h_full()
+            .bg(rgb(DARK.sidebar))
+            .text_color(rgb(DARK.sidebar_foreground))
+            .border_r_1()
+            .border_color(rgba(DARK.border_rgba))
+            .px(px(LAYOUT.sidebar_inset))
+            .py_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .px_2()
+                    .text_xs()
+                    .text_color(rgb(DARK.sidebar_muted))
+                    .child("Projects"),
+            );
+        let Some(result) = &self.sidebar else {
+            return root.child(div().text_xs().child("Loading projects…"));
+        };
+        let data = match result {
+            Ok(data) => data,
+            Err(error) => {
+                return root.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(DARK.sidebar_muted))
+                        .child(*error),
+                );
+            }
+        };
+        let expanded = self.project_expanded;
+        let project_outline = if self.project_focus.is_focused(window) {
+            rgb(DARK.action)
+        } else {
+            rgba(0)
+        };
+        let project = div()
+            .id("fixture-project")
+            .track_focus(&self.project_focus)
+            .tab_stop(true)
+            .flex()
+            .items_center()
+            .w_full()
+            .gap_2()
+            .px(px(LAYOUT.sidebar_row_inset))
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(project_outline)
+            .cursor_pointer()
+            .text_sm()
+            .child(if expanded { "▾" } else { "▸" })
+            .child(div().min_w_0().truncate().child(data.project_title.clone()))
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.project_expanded = !view.project_expanded;
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                if activation_key(event) {
+                    view.project_expanded = !view.project_expanded;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }));
+        let thread = data.thread_title.clone().filter(|_| expanded).map(|title| {
+            let active_outline = if self.sidebar_thread_focus.is_focused(window) {
+                rgb(DARK.action)
+            } else {
+                rgba(0)
+            };
+            div()
+                .id("fixture-thread")
+                .track_focus(&self.sidebar_thread_focus)
+                .tab_stop(true)
+                .ml_2()
+                .min_w_0()
+                .px(px(LAYOUT.sidebar_row_inset))
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(active_outline)
+                .bg(rgb(DARK.sidebar_active))
+                .cursor_pointer()
+                .text_sm()
+                .truncate()
+                .child(title)
+                // There is exactly one verified fixture thread. Selecting it
+                // moves keyboard focus to the existing chat rather than re-login.
+                .on_click(cx.listener(|view, _, window, _| view.transcript_focus.focus(window)))
+                .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                    if activation_key(event) {
+                        view.transcript_focus.focus(window);
+                        cx.stop_propagation();
+                    }
+                }))
+        });
+        let empty = data.thread_title.is_none() && expanded;
+        root.child(project)
+            .children(thread)
+            .children(empty.then(|| {
+                div()
+                    .px_2()
+                    .text_xs()
+                    .text_color(rgb(DARK.sidebar_muted))
+                    .child("No active test thread")
+            }))
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.connection = Connection::Connecting;
         cx.notify();
@@ -276,6 +423,10 @@ impl Preview {
         })
         .detach();
     }
+}
+
+fn activation_key(event: &KeyDownEvent) -> bool {
+    !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
 
 fn read_environment(server: SocketAddr) -> Result<EnvironmentDescriptor, ureq::Error> {
@@ -339,6 +490,8 @@ impl Render for Preview {
             TestThread::Unavailable(error) => div().child(*error).into_any_element(),
             TestThread::Ready(session, thread) => div()
                 .id("synthetic-thread")
+                .track_focus(&self.transcript_focus)
+                .tab_stop(true)
                 .overflow_y_scroll()
                 .track_scroll(&self.transcript_scroll)
                 .flex_1()
@@ -504,6 +657,7 @@ impl Render for Preview {
             .on_click(cx.listener(move |view, _, _, cx| {
                 if can_refresh && !matches!(view.connection, Connection::Connecting) {
                     view.refresh(cx);
+                    view.refresh_sidebar(cx);
                 }
             }))
             .child("Refresh connection");
@@ -514,37 +668,45 @@ impl Render for Preview {
             .flex()
             .flex_col();
         if let Some(title) = fixture_title {
-            root.child(
-                div()
-                    .h(px(LAYOUT.topbar_height))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px(px(header_gutter))
-                    .border_b_1()
-                    .border_color(rgba(DARK.border_rgba))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(refresh),
-            )
-            .child(
-                div()
-                    .px(px(lane_gutter))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .children(live_panel)
-                    .children(history_panel),
-            )
-            .child(thread_panel)
-            .children(composer_panel)
+            let chat = root
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .h(px(LAYOUT.topbar_height))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px(px(header_gutter))
+                        .border_b_1()
+                        .border_color(rgba(DARK.border_rgba))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(title),
+                        )
+                        .child(refresh),
+                )
+                .child(
+                    div()
+                        .px(px(lane_gutter))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(live_panel)
+                        .children(history_panel),
+                )
+                .child(thread_panel)
+                .children(composer_panel);
+            div()
+                .size_full()
+                .flex()
+                .child(self.render_sidebar(window, cx))
+                .child(chat)
         } else {
             root.gap_4()
                 .p_8()
@@ -695,6 +857,21 @@ fn headless_history(server: SocketAddr) -> Result<(), &'static str> {
 
 fn main() {
     let args = Args::parse();
+    if args.print_test_sidebar {
+        match test_session(args.server).and_then(|session| session.sidebar()) {
+            Ok(data) => println!(
+                "{}",
+                serde_json::json!({
+                    "sequence":data.sequence, "project":data.project_title, "thread":data.thread_title,
+                })
+            ),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.check_test_history {
         if let Err(error) = headless_history(args.server) {
             eprintln!("{error}");
@@ -765,6 +942,11 @@ fn main() {
                         send_error: None,
                         history_pending: false,
                         history_error: None,
+                        sidebar: None,
+                        project_expanded: true,
+                        project_focus: cx.focus_handle(),
+                        sidebar_thread_focus: cx.focus_handle(),
+                        transcript_focus: cx.focus_handle(),
                     };
                     view.refresh(cx);
                     if args.test_thread {

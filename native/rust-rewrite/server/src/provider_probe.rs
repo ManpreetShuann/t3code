@@ -246,6 +246,7 @@ const MOCK_ITEM: &str = "fixture-item";
 const MOCK_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_TURN_FRAMES: usize = 64;
 const MAX_REPLY: usize = 16 * 1024;
+const INTERRUPT_ID: u64 = 4;
 
 pub async fn probe_mock_turn() -> io::Result<usize> {
     let (text, count) = mock_roundtrip(MockResponse::Complete).await?;
@@ -255,10 +256,24 @@ pub async fn probe_mock_turn() -> io::Result<usize> {
     Ok(count)
 }
 
+pub async fn probe_mock_interrupt() -> io::Result<usize> {
+    let (partial, count) =
+        mock_roundtrip(MockResponse::Interrupt(InterruptScenario::Acknowledged)).await?;
+    if partial != "Synthetic" || count != 1 {
+        return Err(invalid(
+            "The interrupted synthetic reply did not match its fixture.",
+        ));
+    }
+    Ok(count)
+}
+
 async fn mock_roundtrip(scenario: MockResponse) -> io::Result<(String, usize)> {
     let (client, peer) = tokio::io::duplex(8192);
     let (result, ()) = timeout(MOCK_TIMEOUT, async {
-        tokio::try_join!(run_mock_client(client), mock_peer(peer, scenario))
+        tokio::try_join!(
+            run_mock_client(client, matches!(scenario, MockResponse::Interrupt(_))),
+            mock_peer(peer, scenario)
+        )
     })
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Synthetic turn did not complete."))??;
@@ -288,7 +303,7 @@ async fn read_response(reader: &mut (impl AsyncBufRead + Unpin), id: u64) -> io:
         .ok_or_else(|| invalid("The synthetic peer returned an invalid RPC result."))
 }
 
-async fn run_mock_client(stream: DuplexStream) -> io::Result<(String, usize)> {
+async fn run_mock_client(stream: DuplexStream, interrupt: bool) -> io::Result<(String, usize)> {
     let (read, mut write) = tokio::io::split(stream);
     let mut read = BufReader::new(read);
     handshake(&mut write, &mut read).await?;
@@ -329,20 +344,43 @@ async fn run_mock_client(stream: DuplexStream) -> io::Result<(String, usize)> {
     if response["turn"]["status"] != "inProgress" {
         return Err(invalid("The synthetic peer did not start the turn."));
     }
-    read_turn(&mut read, thread, turn).await
+    read_turn(&mut read, &mut write, thread, turn, interrupt).await
 }
 
 async fn read_turn(
     read: &mut (impl AsyncBufRead + Unpin),
+    write: &mut (impl AsyncWrite + Unpin),
     thread: &str,
     turn: &str,
+    interrupt: bool,
 ) -> io::Result<(String, usize)> {
     let mut reply = String::new();
     let mut item_id: Option<String> = None;
     let mut deltas = 0;
     let mut started = false;
+    let mut interrupt_sent = false;
+    let mut interrupt_acknowledged = false;
+    let mut interrupted = false;
     for _ in 0..MAX_TURN_FRAMES {
         let envelope = next_envelope(read).await?;
+        if interrupt_sent
+            && envelope.id == Some(json!(INTERRUPT_ID))
+            && envelope.method.is_none()
+            && envelope.params.is_none()
+            && envelope.error.is_none()
+            && envelope.result.as_ref().is_some_and(Value::is_object)
+        {
+            if interrupt_acknowledged {
+                return Err(invalid(
+                    "The synthetic peer acknowledged the interruption twice.",
+                ));
+            }
+            interrupt_acknowledged = true;
+            if interrupted {
+                return Ok((reply, deltas));
+            }
+            continue;
+        }
         if envelope.id.is_some() || envelope.result.is_some() || envelope.error.is_some() {
             return Err(invalid(
                 "The synthetic turn received an unsupported callback or response.",
@@ -364,7 +402,9 @@ async fn read_turn(
             {
                 started = true;
             }
-            Some("item/agentMessage/delta") if started && params["turnId"] == turn => {
+            Some("item/agentMessage/delta")
+                if started && !interrupted && params["turnId"] == turn =>
+            {
                 let item = params["itemId"]
                     .as_str()
                     .filter(|s| !s.is_empty())
@@ -384,9 +424,29 @@ async fn read_turn(
                 }
                 reply.push_str(delta);
                 deltas += 1;
+                if interrupt && !interrupt_sent {
+                    send(write, &interrupt_request(thread, turn)).await?;
+                    interrupt_sent = true;
+                }
             }
             Some("turn/completed") if started && params["turn"]["id"] == turn => {
                 let completed = &params["turn"];
+                if interrupt {
+                    if !interrupt_sent
+                        || interrupted
+                        || completed["status"] != "interrupted"
+                        || !completed["items"].is_array()
+                    {
+                        return Err(invalid(
+                            "The synthetic peer did not report a correlated interrupted turn.",
+                        ));
+                    }
+                    interrupted = true;
+                    if interrupt_acknowledged {
+                        return Ok((reply, deltas));
+                    }
+                    continue;
+                }
                 if completed["status"] != "completed" {
                     return Err(invalid(
                         "The synthetic peer reported an unsuccessful terminal status.",
@@ -421,12 +481,89 @@ async fn read_turn(
 #[derive(Clone, Copy)]
 enum MockResponse {
     Complete,
+    Interrupt(InterruptScenario),
     #[cfg(test)]
     Callback,
     #[cfg(test)]
     WrongTurn,
     #[cfg(test)]
     Failed,
+}
+
+#[derive(Clone, Copy)]
+enum InterruptScenario {
+    Acknowledged,
+    #[cfg(test)]
+    TerminalFirst,
+    #[cfg(test)]
+    WrongRequestId,
+    #[cfg(test)]
+    WrongTerminalTurn,
+    #[cfg(test)]
+    CompletedInstead,
+    #[cfg(test)]
+    MissingResponse,
+}
+
+fn interrupt_request(thread: &str, turn: &str) -> Value {
+    json!({"id": INTERRUPT_ID, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}})
+}
+
+async fn mock_interrupt_peer(
+    read: &mut (impl AsyncBufRead + Unpin),
+    write: &mut (impl AsyncWrite + Unpin),
+    scenario: InterruptScenario,
+) -> io::Result<()> {
+    send(
+        write,
+        &json!({"method":"item/agentMessage/delta","params":{
+            "threadId":MOCK_THREAD,"turnId":MOCK_TURN,"itemId":MOCK_ITEM,"delta":"Synthetic",
+        }}),
+    )
+    .await?;
+    let request: Value = serde_json::from_slice(&read_frame(read).await?)
+        .map_err(|_| invalid("The synthetic client sent an invalid interrupt RPC frame."))?;
+    if request
+        != json!({"id":4,"method":"turn/interrupt","params":{
+            "threadId":MOCK_THREAD,"turnId":MOCK_TURN,
+        }})
+    {
+        return Err(invalid(
+            "The synthetic client did not request the expected interruption.",
+        ));
+    }
+
+    let (ack, turn, status, terminal_first) = match scenario {
+        InterruptScenario::Acknowledged => (Some(INTERRUPT_ID), MOCK_TURN, "interrupted", false),
+        #[cfg(test)]
+        InterruptScenario::TerminalFirst => (Some(INTERRUPT_ID), MOCK_TURN, "interrupted", true),
+        #[cfg(test)]
+        InterruptScenario::WrongRequestId => {
+            (Some(INTERRUPT_ID + 1), MOCK_TURN, "interrupted", false)
+        }
+        #[cfg(test)]
+        InterruptScenario::WrongTerminalTurn => {
+            (Some(INTERRUPT_ID), "other-turn", "interrupted", false)
+        }
+        #[cfg(test)]
+        InterruptScenario::CompletedInstead => (Some(INTERRUPT_ID), MOCK_TURN, "completed", false),
+        #[cfg(test)]
+        InterruptScenario::MissingResponse => (None, MOCK_TURN, "interrupted", true),
+    };
+    if !terminal_first && let Some(id) = ack {
+        send(write, &json!({"id":id,"result":{}})).await?;
+    }
+    send(
+        write,
+        &json!({"method":"turn/completed","params":{"threadId":MOCK_THREAD,"turn":{
+            "id":turn,"status":status,"items":[],"itemsView":"notLoaded","error":null,
+        }}}),
+    )
+    .await?;
+    if terminal_first && let Some(id) = ack {
+        send(write, &json!({"id":id,"result":{}})).await?;
+    }
+    Ok(())
 }
 
 async fn mock_peer(stream: DuplexStream, scenario: MockResponse) -> io::Result<()> {
@@ -476,6 +613,9 @@ async fn mock_peer(stream: DuplexStream, scenario: MockResponse) -> io::Result<(
     .await?;
     let turn_id = match scenario {
         MockResponse::Complete => MOCK_TURN,
+        MockResponse::Interrupt(interruption) => {
+            return mock_interrupt_peer(&mut read, &mut write, interruption).await;
+        }
         #[cfg(test)]
         MockResponse::WrongTurn => "unexpected-turn",
         #[cfg(test)]
@@ -573,6 +713,37 @@ mod tests {
             (MockResponse::Failed, "unsuccessful terminal status"),
         ] {
             let error = mock_roundtrip(response).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn confirms_mock_interruption_in_both_acknowledgement_orders() {
+        assert_eq!(probe_mock_interrupt().await.unwrap(), 1);
+        let (text, count) =
+            mock_roundtrip(MockResponse::Interrupt(InterruptScenario::TerminalFirst))
+                .await
+                .unwrap();
+        assert_eq!((text.as_str(), count), ("Synthetic", 1));
+    }
+
+    #[tokio::test]
+    async fn rejects_unconfirmed_or_mismatched_interrupts() {
+        for (scenario, expected) in [
+            (
+                InterruptScenario::WrongRequestId,
+                "unsupported callback or response",
+            ),
+            (InterruptScenario::WrongTerminalTurn, "out-of-order"),
+            (
+                InterruptScenario::CompletedInstead,
+                "correlated interrupted turn",
+            ),
+            (InterruptScenario::MissingResponse, "closed its pipe"),
+        ] {
+            let error = mock_roundtrip(MockResponse::Interrupt(scenario))
+                .await
+                .unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");
         }
     }

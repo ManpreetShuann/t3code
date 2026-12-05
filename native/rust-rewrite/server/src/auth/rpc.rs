@@ -336,15 +336,17 @@ impl ConfigSource {
 struct Connection {
     configuration: Option<Value>,
     config_subscription: Option<Value>,
-    thread_subscription: Option<ThreadSubscription>,
+    thread_subscription: Option<Subscription>,
+    shell_subscription: Option<Subscription>,
     test_thread: Option<Arc<thread_fixture::FixtureStore>>,
     fixture_operate: bool,
 }
 
-struct ThreadSubscription {
+struct Subscription {
     id: Value,
     cursor: u64,
     awaiting_ack: bool,
+    finish_after_ack: bool,
 }
 
 async fn serve(
@@ -355,6 +357,7 @@ async fn serve(
 ) -> Option<&'static str> {
     // Register before any snapshot read so commits during initialization cannot be missed.
     let mut updates = test_thread.as_ref().map(|store| store.watch_updates());
+    let mut shell_updates = test_thread.as_ref().map(|store| store.watch_updates());
     let mut connection = Connection {
         configuration,
         test_thread,
@@ -366,8 +369,26 @@ async fn serve(
             .thread_subscription
             .as_ref()
             .is_some_and(|sub| !sub.awaiting_ack);
+        let poll_shell = connection
+            .shell_subscription
+            .as_ref()
+            .is_some_and(|sub| !sub.awaiting_ack && !sub.finish_after_ack);
         let frame = tokio::select! {
             frame = socket.recv() => frame,
+            changed = async {
+                shell_updates.as_mut().expect("fixture shell has a watcher").changed().await
+            }, if poll_shell => {
+                if changed.is_err() { return None; }
+                let (state, reply) = tokio::task::spawn_blocking(move || {
+                    let reply = connection.catch_up_shell();
+                    (connection, reply)
+                }).await.ok()?;
+                connection = state;
+                if let Some(reply) = reply {
+                    socket.send(Message::Text(reply.to_string().into())).await.ok()?;
+                }
+                continue;
+            }
             changed = async {
                 // The branch is disabled without an active subscription; a
                 // subscription can only exist on a fixture-enabled connection.
@@ -418,6 +439,21 @@ async fn serve(
 }
 
 impl Connection {
+    fn catch_up_shell(&mut self) -> Option<Value> {
+        let sub = self.shell_subscription.as_mut()?;
+        match self.test_thread.as_ref()?.live_shell(sub.cursor) {
+            Ok((sequence, values)) => {
+                sub.cursor = sequence;
+                sub.awaiting_ack = !values.is_empty();
+                (!values.is_empty()).then(|| chunk(&sub.id, values))
+            }
+            Err(error) => {
+                let sub = self.shell_subscription.take()?;
+                Some(failure(&sub.id, error))
+            }
+        }
+    }
+
     fn catch_up_thread(&mut self) -> Option<Value> {
         let sub = self.thread_subscription.as_mut()?;
         match self.test_thread.as_ref()?.live_items(sub.cursor) {
@@ -449,6 +485,14 @@ impl Connection {
                     {
                         sub.awaiting_ack = false;
                     }
+                    if let Some(sub) = self.shell_subscription.as_mut().filter(|sub| &sub.id == id)
+                    {
+                        if sub.finish_after_ack {
+                            self.shell_subscription = None;
+                            return Ok(Some(success(id, Value::Null)));
+                        }
+                        sub.awaiting_ack = false;
+                    }
                     return Ok(None);
                 }
                 if self.config_subscription.as_ref() == Some(id) {
@@ -459,6 +503,12 @@ impl Connection {
                     .is_some_and(|sub| &sub.id == id)
                 {
                     self.thread_subscription = None;
+                } else if self
+                    .shell_subscription
+                    .as_ref()
+                    .is_some_and(|sub| &sub.id == id)
+                {
+                    self.shell_subscription = None;
                 } else {
                     return Ok(None);
                 }
@@ -476,6 +526,10 @@ impl Connection {
         if self.config_subscription.as_ref() == Some(id)
             || self
                 .thread_subscription
+                .as_ref()
+                .is_some_and(|sub| &sub.id == id)
+            || self
+                .shell_subscription
                 .as_ref()
                 .is_some_and(|sub| &sub.id == id)
         {
@@ -527,6 +581,30 @@ impl Connection {
                     },
                 ))
             }
+            Some("orchestration.subscribeShell")
+                if self.test_thread.is_some() && self.shell_subscription.is_none() =>
+            {
+                let input = serde_json::from_value::<thread_fixture::ShellSubscribe>(
+                    request["payload"].clone(),
+                )
+                .map_err(|_| ())?;
+                if !input.valid() {
+                    return Err(());
+                }
+                match input.initial_items(self.test_thread.as_deref().ok_or(())?) {
+                    Ok((cursor, items, finish_after_ack)) => {
+                        let awaiting_ack = !items.is_empty();
+                        self.shell_subscription = Some(Subscription {
+                            id: id.clone(),
+                            cursor,
+                            awaiting_ack,
+                            finish_after_ack,
+                        });
+                        Ok(awaiting_ack.then(|| chunk(id, items)))
+                    }
+                    Err(error) => Ok(Some(failure(id, error))),
+                }
+            }
             Some("orchestration.subscribeThread")
                 if self.test_thread.is_some() && self.thread_subscription.is_none() =>
             {
@@ -536,10 +614,11 @@ impl Connection {
                 match input.initial_items(self.test_thread.as_deref().ok_or(())?) {
                     Ok((cursor, items)) => {
                         let awaiting_ack = !items.is_empty();
-                        self.thread_subscription = Some(ThreadSubscription {
+                        self.thread_subscription = Some(Subscription {
                             id: id.clone(),
                             cursor,
                             awaiting_ack,
+                            finish_after_ack: false,
                         });
                         Ok(awaiting_ack.then(|| chunk(id, items)))
                     }

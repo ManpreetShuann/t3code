@@ -86,6 +86,15 @@ real T3 user state are not changed by these passes.
 - **Dark chat styling:** The preview uses source-derived dark colors, a
   52px thread header, a centered transcript/composer and a distinct user bubble.
   This is a layout iteration, not a scored comparison or theme system.
-- **Next:** Connect the native sidebar to the shell data and verify paired
-  captures on a graphical host. Real provider turns and original web/mobile
-  startup remain open.
+- **Native fixture sidebar:** The native preview now loads its synthetic
+  project and thread through the authenticated shell endpoint. It does not
+  list real projects, open paths, or mutate project state.
+- **Fixture shell stream:** The authenticated original shell subscription
+  serves an initial snapshot and committed thread-summary changes. It
+  coalesces summaries for slow subscribers, with no historical shell replay.
+- **Mock cancellation:** The in-memory Codex diagnostic also verifies an
+  explicit interruption and terminal notification for the matching turn.
+  No live provider or tool execution.
+- **Next:** Expand original-client compatibility and workspace navigation, and
+  compare paired app screenshots on a graphical host. Real provider turns and
+  original web/mobile startup remain open.

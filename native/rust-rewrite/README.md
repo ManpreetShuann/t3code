@@ -122,8 +122,11 @@ discard already loaded rows on reconnect.
 
 The authenticated `GET /api/orchestration/shell` endpoint returns the
 synthetic project's sidebar metadata and thread summary. It returns a fresh
-snapshot, not incremental shell updates. It does not scan project directories
-or read real projects; the native sidebar isn't wired to this endpoint yet.
+snapshot. The native sidebar uses this endpoint to list its one synthetic
+project and thread with no real project access, filesystem scanning, or
+project mutations. The fixture also serves `orchestration.subscribeShell`
+for a snapshot and newer thread summaries over WebSocket. It has no
+historical shell replay; older cursors need a fresh snapshot.
 
 ## Provider protocol diagnostics
 
@@ -139,6 +142,10 @@ turn or tool is supported by the subprocess diagnostic.
 thread creation, turn start, streamed text and completion. It does not
 launch an executable or call a provider. It exits before opening a listener
 or a state directory and is not wired into the composer.
+`t3-native-server --probe-mock-codex-interrupt` checks the distinct mock
+cancellation path by interrupting an in-progress turn and matching its
+terminal notification to that turn. This is a protocol test, not live
+provider cancellation.
 
 ## Compatibility checklist
 
