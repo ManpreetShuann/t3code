@@ -32,7 +32,7 @@ which `GET /api/auth/session` uses to report the session. Only
 The session expires after one hour or at process exit, whichever comes first.
 The server requires the listening IP/port in the Host header and any Origin
 header to match that loopback address. Keep it local; do not forward it or
-reuse the nonce. The GPUI connection preview does not sign in yet.
+reuse the nonce. The GPUI preview only signs in when explicitly started in test-thread mode.
 
 The browser session can mint a 30-second single-use RPC ticket with
 `POST /api/auth/websocket-ticket/rpc`. Connect over
@@ -66,11 +66,27 @@ decoder check in `tools/smoke_rpc.py --verify-original-schema` covers these
 payloads. This is test data only: there is no provider, persistence or new
 live event source. The option is disabled by default.
 
+### Native preview
+
+Use a disposable server with `--test-thread-fixture` and pass the same
+fresh `T3_NATIVE_DESKTOP_BOOTSTRAP` environment value to the desktop with
+`--test-thread`. The desktop uses the local session exchange and a one-use
+RPC ticket to load the synthetic assistant message on a background worker.
+It will not connect to a non-loopback host, use a proxy, or follow redirects.
+Only one client can redeem the credential; restart the disposable server with
+a new credential between attempts. The ordinary discovery preview still
+works without test sign-in.
+
+Build both binaries, then run
+`python3 tools/smoke_native_thread.py target/debug/t3-native-server desktop/target/debug/t3-native-desktop`.
+That test exercises the same transcript loader as the GPUI window, without
+requiring a display. The fixture has no composer, provider, or persistent data.
+
 ## Compatibility checklist
 
 - **Implemented:** `/.well-known/t3/environment` wire shape, persistent environment identity, optional HMAC desktop readiness proof, the local cookie-based slice of `/api/auth/browser-session` and `/api/auth/session`, and authenticated probe, initial configuration and test-thread streams. The descriptor intentionally does not advertise general orchestration protocol support.
-- **Next:** use the synthetic thread to wire up a native chat preview; legacy cookie import, bearer/DPoP, pairing, and remote auth remain unported. Follow the contracts from `apps/server/src/auth` and `packages/contracts/src/environmentHttp.ts`. Use synthetic clients to compare responses, error semantics and capability flags before enabling remote binds.
-- **One thread end to end:** port a provider adapter, persistence and reconnect/replay semantics before wiring native chat. Extend the read-only fixture with deterministic provider execution. Keep provider CLIs as subprocesses rather than rewriting their runtimes.
+- **Next:** capture and review the original and native chat windows; legacy cookie import, bearer/DPoP, pairing, and remote auth remain unported. Follow the contracts from `apps/server/src/auth` and `packages/contracts/src/environmentHttp.ts`. Use synthetic clients to compare responses, error semantics and capability flags before enabling remote binds.
+- **One thread end to end:** port a provider adapter, persistence and live reconnect/replay semantics before enabling real chat. Extend the read-only fixture with deterministic provider execution. Keep provider CLIs as subprocesses rather than rewriting their runtimes.
 - **Parity:** migrate provider settings and integrations, history and database migrations, Git/worktrees and source control, terminal/PTY, attachments/previews, jobs/MCP, remote/relay and native update, packaging and signing. Keep the existing web/mobile wire contracts and test them against the Rust server before switching.
 - **Cutover:** compare release builds on the same hardware and data: cold launch to first usable window, steady idle aggregate process RSS, long-thread scrolling/frame times, and p95 request-to-render latency with a deterministic provider. Measure real-provider latency separately. No performance gain is claimed from this preview.
 

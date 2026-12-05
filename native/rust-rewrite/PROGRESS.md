@@ -28,6 +28,10 @@ real T3 user state are not changed by these passes.
   unknown thread. The fork's original TypeScript schema decoded the payloads
   from a live Rust WebSocket. No model runs, live transcript changes, or
   persistence are implemented in this slice.
-- **Next:** Wire a native chat preview to the fixture stream and capture
-  original launch/chat states with the same fixture data. Do not count a visual
-  comparison before both sides run.
+- **Native test transcript:** The optional GPUI preview loads the synthetic
+  transcript through the real loopback authentication and RPC transport.
+  Its headless smoke command exercises the same client. This is a client/data
+  check, not evidence of rendering or a visual score.
+- **Next:** Capture original and native chat states with shared synthetic
+  data, and extend the test chat path toward provider execution and durable
+  history. Do not score a visual comparison before both windows run.

@@ -1,3 +1,5 @@
+mod thread;
+
 use std::{net::SocketAddr, time::Duration};
 
 use clap::Parser;
@@ -12,6 +14,12 @@ use t3_native_protocol::{ENVIRONMENT_PATH, EnvironmentDescriptor};
 struct Args {
     #[arg(long, default_value = "127.0.0.1:43831", value_parser = loopback)]
     server: SocketAddr,
+    /// Load the synthetic test transcript in the native window.
+    #[arg(long, conflicts_with = "print_test_thread")]
+    test_thread: bool,
+    /// Exercise the same test transcript client without starting GPUI.
+    #[arg(long)]
+    print_test_thread: bool,
 }
 
 fn loopback(raw: &str) -> Result<SocketAddr, String> {
@@ -36,9 +44,42 @@ enum Connection {
 struct Preview {
     server: SocketAddr,
     connection: Connection,
+    test_thread: TestThread,
+}
+
+enum TestThread {
+    Disabled,
+    Loading,
+    Ready(thread::Transcript),
+    Unavailable(&'static str),
+}
+
+fn read_test_thread(server: SocketAddr) -> Result<thread::Transcript, &'static str> {
+    let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
+        .map_err(|_| "Set a fresh test bootstrap credential before opening the preview.")?;
+    thread::read(server, &nonce)
 }
 
 impl Preview {
+    fn load_test_thread(&mut self, cx: &mut Context<Self>) {
+        self.test_thread = TestThread::Loading;
+        let server = self.server;
+        let request = cx
+            .background_executor()
+            .spawn(async move { read_test_thread(server) });
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                view.test_thread = match result {
+                    Ok(snapshot) => TestThread::Ready(snapshot),
+                    Err(error) => TestThread::Unavailable(error),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.connection = Connection::Connecting;
         cx.notify();
@@ -101,6 +142,35 @@ impl Render for Preview {
                 "Start t3-native-server, then try again.".into(),
             ),
         };
+        let thread_panel = match &self.test_thread {
+            TestThread::Disabled => div()
+                .child("Connection preview only. Agent sessions are not wired up.")
+                .into_any_element(),
+            TestThread::Loading => div().child("Loading test transcript…").into_any_element(),
+            TestThread::Unavailable(error) => div().child(*error).into_any_element(),
+            TestThread::Ready(thread) => div()
+                .id("synthetic-thread")
+                .overflow_y_scroll()
+                .flex_1()
+                .min_h_0()
+                .bg(rgb(0x1b2430))
+                .rounded_lg()
+                .p_4()
+                .child(div().text_xl().child(thread.title.clone()))
+                .child(
+                    div()
+                        .text_sm()
+                        .mb_4()
+                        .child("Read-only synthetic transcript. No provider is running."),
+                )
+                .children(thread.messages.iter().cloned().map(|message| {
+                    div()
+                        .my_2()
+                        .child(div().text_sm().text_color(rgb(0x9faec2)).child("Assistant"))
+                        .child(message)
+                }))
+                .into_any_element(),
+        };
         let can_refresh = !matches!(self.connection, Connection::Connecting);
         div()
             .size_full()
@@ -143,19 +213,33 @@ impl Render for Preview {
                     }))
                     .child("Refresh connection"),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(0x9faec2))
-                    .child("Connection preview only. Agent sessions are not wired up yet."),
-            )
+            .child(thread_panel)
     }
 }
 
 fn main() {
     let args = Args::parse();
+    if args.print_test_thread {
+        match read_test_thread(args.server) {
+            Ok(transcript) => {
+                println!("{}", transcript.title);
+                for message in transcript.messages {
+                    println!("{message}");
+                }
+                return;
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    }
     Application::new().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(580.), px(330.)), cx);
+        let bounds = Bounds::centered(
+            None,
+            size(px(580.), px(if args.test_thread { 520. } else { 330. })),
+            cx,
+        );
         let result = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -166,8 +250,12 @@ fn main() {
                     let mut view = Preview {
                         server: args.server,
                         connection: Connection::default(),
+                        test_thread: TestThread::Disabled,
                     };
                     view.refresh(cx);
+                    if args.test_thread {
+                        view.load_test_thread(cx);
+                    }
                     view
                 })
             },
