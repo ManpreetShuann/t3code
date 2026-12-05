@@ -291,3 +291,19 @@ real T3 user state are not changed by these passes.
   scan, arbitrary path or content access, Git action, or remote exposure.
   The CLI smoke exercises the native transport rather than a graphical
   window. Full file, diff and terminal workflows are not verified.
+
+
+### Native file content and diff previews
+
+- Selecting a file in the GPUI Files panel loads its sample text on the
+  background worker and shows line numbers. The Content and Diff tabs
+  distinguish loading, errors and unchanged files. A late response cannot
+  overwrite the newly selected file or a reopened panel.
+- The Rust server supplies only embedded content for exact sample paths.
+  The same read session and loopback guard as the tree apply. The native
+  client checks path agreement and bounds the response before display.
+  The headless smoke reads the exact sample README, its unified diff and
+  an unchanged nested file. No user filesystem access, Git operation,
+  patch application or graphical capture is part of this slice.
+- Next: wire real, constrained project selection and add the original
+  per-file diff navigation; keep the opt-in preview isolated.

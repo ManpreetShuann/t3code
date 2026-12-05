@@ -54,7 +54,7 @@ struct Args {
     /// Check temporary ACP draft save/list through the same client, without GPUI.
     #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry"])]
     check_test_acp_drafts: bool,
-    /// Verify the fixture Files metadata through the native client without opening a window.
+    /// Verify fixture Files metadata, content and diff without opening a window.
     #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_acp_chat"])]
     check_test_files: bool,
     /// Use the temporary synthetic ACP stream in the fixture composer.
@@ -691,6 +691,37 @@ impl Preview {
         })
         .detach();
         cx.notify();
+    }
+
+    fn load_workspace_preview(
+        &mut self,
+        event: &files_panel::PreviewRequested,
+        cx: &mut Context<Self>,
+    ) {
+        let TestThread::Ready(session, _) = &self.test_thread else {
+            return;
+        };
+        if !self.files_open {
+            return;
+        }
+        let session = session.clone();
+        let path = event.path.clone();
+        let request_id = event.request_id;
+        let generation = self.files_request;
+        let task = cx
+            .background_executor()
+            .spawn(async move { session.workspace_preview(&path) });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.files_open && view.files_request == generation {
+                    view.files_panel.update(cx, |panel, cx| {
+                        panel.set_preview_result(request_id, result, cx)
+                    });
+                }
+            });
+        })
+        .detach();
     }
 
     fn close_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2509,7 +2540,7 @@ impl Render for Preview {
                     .border_color(rgba(DARK.border_rgba))
                     .child(self.files_panel.clone());
                 if dock_files {
-                    pane.w(px(288.)).flex_shrink_0()
+                    pane.w(px(340.)).flex_shrink_0()
                 } else {
                     pane.flex_1()
                 }
@@ -2794,7 +2825,26 @@ fn headless_files(server: SocketAddr) -> Result<(), &'static str> {
     {
         return Err("The fixture did not return the expected Files metadata.");
     }
+    let preview = session.workspace_preview("README.md")?;
+    let unchanged = session.workspace_preview("src/lib.rs")?;
+    if preview.path != "README.md"
+        || preview.text != "# Sample project\n\nPreview workspace for native T3 Code.\n"
+        || preview.diff.as_deref()
+            != Some(concat!(
+                "diff --git a/README.md b/README.md\n",
+                "--- a/README.md\n+++ b/README.md\n",
+                "@@ -1 +1,3 @@\n # Sample project\n+\n",
+                "+Preview workspace for native T3 Code.\n",
+            ))
+        || unchanged.path != "src/lib.rs"
+        || unchanged.text.is_empty()
+        || unchanged.diff.is_some()
+        || session.workspace_preview("../outside").is_ok()
+    {
+        return Err("The fixture did not return the expected file content and diff.");
+    }
     println!("Read fixture Files metadata through the native client.");
+    println!("Verified fixture file content and a unified diff through the native client.");
     Ok(())
 }
 
@@ -3002,6 +3052,14 @@ fn main() {
                         window,
                         |view: &mut Preview, _, _: &files_panel::CloseRequested, window, cx| {
                             view.close_files_panel(window, cx);
+                        },
+                    )
+                    .detach();
+                    cx.subscribe_in(
+                        &files_panel,
+                        window,
+                        |view: &mut Preview, _, event: &files_panel::PreviewRequested, _, cx| {
+                            view.load_workspace_preview(event, cx);
                         },
                     )
                     .detach();

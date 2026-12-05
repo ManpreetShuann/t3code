@@ -29,6 +29,9 @@ const ACP_TURN_TEXT_LIMIT: usize = 16 * 1024;
 const ACP_TURN_REPLY_LIMIT: u64 = 128 * 1024;
 const ACP_TURN_REQUEST_LIMIT: usize = 4 * 1024;
 const WORKSPACE_ENDPOINT: &str = "/api/native-test/workspace-tree";
+const WORKSPACE_PREVIEW_ENDPOINT: &str = "/api/native-test/workspace-preview";
+const WORKSPACE_PREVIEW_TEXT_LIMIT: usize = 8 * 1024;
+const WORKSPACE_PREVIEW_DIFF_LIMIT: usize = 16 * 1024;
 const WORKSPACE_REPLY_LIMIT: u64 = 64 * 1024;
 const WORKSPACE_ENTRY_LIMIT: usize = 256;
 const WORKSPACE_PATH_LIMIT: usize = 1_024;
@@ -103,6 +106,15 @@ pub struct WorkspaceEntry {
 #[serde(deny_unknown_fields)]
 struct WorkspaceEntries {
     entries: Vec<WorkspaceEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspacePreview {
+    pub path: String,
+    pub text: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub diff: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -454,6 +466,43 @@ fn validate_workspace_entries(entries: Vec<WorkspaceEntry>) -> PreviewResult<Vec
         return Err(INVALID_WORKSPACE);
     }
     Ok(entries)
+}
+
+// This is an identifier for a baked-in sample, never a local path.
+fn known_workspace_preview(path: &str) -> bool {
+    matches!(
+        path,
+        "src/lib.rs"
+            | "src/main.rs"
+            | "tests/preview.rs"
+            | "Cargo.toml"
+            | "README.md"
+            | "target/demo.txt"
+    )
+}
+
+fn validate_workspace_preview(
+    path: &str,
+    preview: WorkspacePreview,
+) -> PreviewResult<WorkspacePreview> {
+    fn safe_text(value: &str, limit: usize) -> bool {
+        value.len() <= limit
+            && !value
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    }
+
+    if !known_workspace_preview(path)
+        || preview.path != path
+        || !safe_text(&preview.text, WORKSPACE_PREVIEW_TEXT_LIMIT)
+        || preview
+            .diff
+            .as_ref()
+            .is_some_and(|diff| !safe_text(diff, WORKSPACE_PREVIEW_DIFF_LIMIT))
+    {
+        return Err(INVALID_WORKSPACE);
+    }
+    Ok(preview)
 }
 
 impl Session {
@@ -992,6 +1041,39 @@ impl Session {
             .read_json()
             .map_err(|_| INVALID_WORKSPACE)?;
         validate_workspace_entries(wire.entries)
+    }
+
+    pub fn workspace_preview(&self, path: &str) -> PreviewResult<WorkspacePreview> {
+        if !self.server.ip().is_loopback() || self.server.port() == 0 {
+            return Err("Use a loopback test workspace server.");
+        }
+        if !known_workspace_preview(path) {
+            return Err("Only the sample workspace files can be previewed.");
+        }
+        let origin = format!("http://{}", self.server);
+        let mut response = http_agent()
+            .get(format!("{origin}{WORKSPACE_PREVIEW_ENDPOINT}"))
+            .header("Cookie", &self.cookie)
+            .header("Origin", &origin)
+            .query("path", path)
+            .call()
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(404) => "This sample file is not available.",
+                ureq::Error::StatusCode(401 | 403) => {
+                    "The test session cannot read workspace files."
+                }
+                _ => "Could not load the sample file preview.",
+            })?;
+        if response.status().as_u16() != 200 {
+            return Err("The server did not return a sample file preview.");
+        }
+        let wire: WorkspacePreview = response
+            .body_mut()
+            .with_config()
+            .limit(WORKSPACE_REPLY_LIMIT)
+            .read_json()
+            .map_err(|_| INVALID_WORKSPACE)?;
+        validate_workspace_preview(path, wire)
     }
 
     pub fn transcript(&self) -> PreviewResult<Transcript> {
@@ -1737,6 +1819,87 @@ mod tests {
             validate_workspace_entries(excessive),
             Err(INVALID_WORKSPACE)
         );
+    }
+
+    #[test]
+    fn validates_workspace_preview_shape_bounds_and_controls() {
+        fn parse(json: &str) -> Result<WorkspacePreview, serde_json::Error> {
+            serde_json::from_str(json)
+        }
+
+        let expected = parse(r#"{"path":"README.md","text":"Title\né\tend\r\n","diff":null}"#)
+            .expect("strict preview envelope");
+        assert_eq!(
+            validate_workspace_preview("README.md", expected.clone()),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            validate_workspace_preview("Cargo.toml", expected.clone()),
+            Err(INVALID_WORKSPACE)
+        );
+        for invalid in [
+            r#"{"path":"README.md","text":"text"}"#,
+            r#"{"path":"README.md","text":"text","diff":1}"#,
+            r#"{"path":"README.md","text":"text","diff":null,"extra":true}"#,
+            r#"{"path":"README.md","text":"text","diff":null,"diff":null}"#,
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
+        for value in [
+            WorkspacePreview {
+                text: "x".repeat(WORKSPACE_PREVIEW_TEXT_LIMIT + 1),
+                ..expected.clone()
+            },
+            WorkspacePreview {
+                text: "text\x1b".into(),
+                ..expected.clone()
+            },
+            WorkspacePreview {
+                diff: Some("x".repeat(WORKSPACE_PREVIEW_DIFF_LIMIT + 1)),
+                ..expected.clone()
+            },
+            WorkspacePreview {
+                diff: Some("diff\u{0085}".into()),
+                ..expected
+            },
+        ] {
+            assert_eq!(
+                validate_workspace_preview("README.md", value),
+                Err(INVALID_WORKSPACE)
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_preview_rejects_nonfixture_paths_without_connecting() {
+        let session = Session {
+            server: "127.0.0.1:9".parse().unwrap(),
+            cookie: "test-cookie".into(),
+            writable: false,
+            acp_drafts_writable: false,
+        };
+        for path in [
+            "src/lib.rs",
+            "src/main.rs",
+            "tests/preview.rs",
+            "Cargo.toml",
+            "README.md",
+            "target/demo.txt",
+        ] {
+            assert!(known_workspace_preview(path), "{path}");
+        }
+        for path in [
+            "",
+            "src",
+            "../README.md",
+            "README.md&path=README.md",
+            "unknown.txt",
+        ] {
+            assert_eq!(
+                session.workspace_preview(path),
+                Err("Only the sample workspace files can be previewed.")
+            );
+        }
     }
 
     #[test]

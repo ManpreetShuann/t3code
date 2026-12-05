@@ -53,8 +53,11 @@ Press **Ctrl+K** (Linux) or **Cmd+K** (macOS) to switch between the seeded
 thread and Providers. The local picker does not search message text.
 
 Open **Files** in the chat header to expand folders and select a file in the
-seeded project. This sample lists names and metadata only. It does not scan
-your machine or open real files.
+seeded project. **Content** shows numbered source lines, and **Diff** shows
+the sample change to `README.md`. Unchanged files have no diff. In the
+panel, use Up/Down and Enter to select a file and Left/Right to switch
+between Content and Diff. The preview does not scan your machine or open
+real files.
 
 Close the app (or press Ctrl-C in the launcher terminal) to stop the
 server and remove the temporary transcript, drafts, and private server log.
