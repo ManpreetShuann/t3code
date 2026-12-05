@@ -133,6 +133,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     } else {
         auth
     };
+    let auth = if args.test_turn_submit
+        && std::env::var_os("T3_NATIVE_TEST_ACP_CHAT").is_some_and(|value| value == "1")
+    {
+        auth.with_test_acp_chat()?
+    } else {
+        auth
+    };
     eprintln!(
         "Listening on http://{} (Rust preview, loopback only)",
         listener.local_addr()?

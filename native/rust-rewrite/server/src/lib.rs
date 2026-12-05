@@ -4,6 +4,8 @@ pub mod acp_instance_store;
 pub mod acp_registry_settings;
 pub mod acp_transport;
 pub mod auth;
+pub mod fixture_acp_peer;
+pub mod git_diff_summary;
 pub mod git_patch_preview;
 pub mod git_refs;
 pub mod git_review;

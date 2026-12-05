@@ -162,12 +162,20 @@ real T3 user state are not changed by these passes.
 - **ACP cancellation transport:** Explicit interruption sends a single ACP
   cancellation notification, accepts remaining text, and waits for the peer's
   actual terminal outcome. Controlled stream tests cover races and timeout;
-  interruption is not wired to the composer or a live provider.
+  no live-provider interruption has been verified.
 - **More parity groundwork:** Native transcript task markers and strikethrough
   are read-only. The original TypeScript client-settings scope and patch subset
   share test cases with Rust. A pure Git diff helper slices and bounds supplied
   PR patches; no API retrieval is connected.
-- **Next:** Create a test-only native chat path through the controlled ACP
-  peer with cancel and reconnect evidence, and begin original settings RPC
-  startup verification. Real provider turns, web/mobile startup and paired
-  visual captures remain open.
+- **Native ACP fixture chat:** The explicit ACP test mode connects the
+  native composer to a deterministic in-memory ACP v2 peer through an
+  authenticated loopback adapter. It shows partial text and supports Stop.
+  The bounded run state is transient, separate from the saved thread. It
+  never starts a provider executable or touches real credentials.
+- **More review UI groundwork:** Transcript dividers and simple Setext titles
+  render as native blocks. The Git review tree projects file statuses and
+  ordered directory changes from supplied paths, with no Git or forge calls.
+- **Next:** Integrate the ACP turn lifecycle with durable thread events and
+  original reconnect behavior, then exercise provider selection and resume.
+  Real provider turns, full original web/mobile startup and paired visual
+  captures remain open.

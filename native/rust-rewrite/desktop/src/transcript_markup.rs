@@ -30,6 +30,7 @@ enum Alignment {
 enum Block<'a> {
     Text(&'a str),
     Blank,
+    Divider,
     Quote(&'a str),
     Heading {
         level: usize,
@@ -83,12 +84,42 @@ fn closes_fence(line: &str, marker: u8, count: usize) -> bool {
     })
 }
 
+/// CommonMark thematic breaks use three or more matching marks with
+/// optional ASCII spaces or tabs; shorter or mixed runs remain prose.
+fn thematic_break(rest: &str) -> bool {
+    let mut marks = rest.bytes().filter(|byte| !matches!(byte, b' ' | b'\t'));
+    let Some(marker @ (b'-' | b'*' | b'_')) = marks.next() else {
+        return false;
+    };
+    if marks.next() != Some(marker) || marks.next() != Some(marker) {
+        return false;
+    }
+    marks.all(|other| other == marker)
+}
+
+fn setext_level(line: &str) -> Option<usize> {
+    let (rest, _) = left_indented(line)?;
+    let underline = rest.trim_end_matches([' ', '\t']);
+    let first = *underline.as_bytes().first()?;
+    if !underline.bytes().all(|byte| byte == first) {
+        return None;
+    }
+    match first {
+        b'=' => Some(1),
+        b'-' => Some(2),
+        _ => None,
+    }
+}
+
 fn block_line(line: &str) -> Block<'_> {
     let Some((rest, _)) = left_indented(line) else {
         return Block::Text(line);
     };
     if rest.trim().is_empty() {
         return Block::Blank;
+    }
+    if !rest.starts_with('\t') && thematic_break(rest) {
+        return Block::Divider;
     }
     if let Some(quote) = rest.strip_prefix('>')
         && !quote.starts_with('>')
@@ -210,6 +241,23 @@ fn parse(input: &str) -> Vec<Block<'_>> {
         let Some((indent, marker, count, info)) = fence(line) else {
             let block = block_line(line);
             if matches!(block, Block::Text(_))
+                && let Some((label, _)) = left_indented(line)
+                && !label.starts_with('\t')
+                && let Some(level) = lines.peek().and_then(|line| setext_level(line))
+                && setext_level(line).is_none()
+            {
+                let underline = lines.next().expect("peeked underline");
+                if matches!(blocks.last(), Some(Block::Text(_))) {
+                    // Multi-line Setext paragraphs are not coalesced here.
+                    // Keep the source instead of mislabeling its last line.
+                    blocks.extend([block, Block::Text(underline)]);
+                } else {
+                    blocks.push(Block::Heading {
+                        level,
+                        text: label.trim(),
+                    });
+                }
+            } else if matches!(block, Block::Text(_))
                 && let Some(header) = table_cells(line)
                 && let Some(delimiter) = lines.peek().and_then(|line| table_cells(line))
                 && header.len() == delimiter.len()
@@ -587,6 +635,12 @@ pub(crate) fn render(input: &str) -> AnyElement {
                     .child(InlineLine(text.to_owned()))
                     .into_any_element(),
                 Block::Blank => div().h(px(6.)).into_any_element(),
+                Block::Divider => div()
+                    .w_full()
+                    .my_2()
+                    .border_b_1()
+                    .border_color(rgb(DARK.muted))
+                    .into_any_element(),
                 Block::Heading { level, text } => div()
                     .text_size(px(match level {
                         1 => 22.,
@@ -642,6 +696,62 @@ mod tests {
             .into_iter()
             .map(|span| (span.text, span.style))
             .collect()
+    }
+
+    #[test]
+    fn thematic_breaks_accept_only_matching_marks_outside_fences() {
+        assert_eq!(
+            parse("  ---\n * * *\t\n\t___\n _ _ _\n- * -\n\n```diff\n---\n+++\n```"),
+            [
+                Block::Divider,
+                Block::Divider,
+                Block::Text("\t___"),
+                Block::Divider,
+                Block::ListItem {
+                    marker: "-",
+                    text: "* -"
+                },
+                Block::Blank,
+                Block::Code {
+                    language: Some("diff"),
+                    lines: vec!["---", "+++"]
+                }
+            ],
+        );
+        assert_eq!(parse("--\n..."), [Block::Text("--"), Block::Text("...")]);
+    }
+
+    #[test]
+    fn setext_headings_precede_dividers_without_absorbing_partial_prose() {
+        assert_eq!(
+            parse("Title\n===\n\nHeading **two**\n---\n\n---\n3.14 partial"),
+            [
+                Block::Heading {
+                    level: 1,
+                    text: "Title"
+                },
+                Block::Blank,
+                Block::Heading {
+                    level: 2,
+                    text: "Heading **two**"
+                },
+                Block::Blank,
+                Block::Divider,
+                Block::Text("3.14 partial"),
+            ],
+        );
+        assert_eq!(
+            parse("multi-line\nheading\n---"),
+            [
+                Block::Text("multi-line"),
+                Block::Text("heading"),
+                Block::Text("---")
+            ],
+        );
+        assert_eq!(
+            parse("Not yet a heading"),
+            [Block::Text("Not yet a heading")]
+        );
     }
 
     #[test]

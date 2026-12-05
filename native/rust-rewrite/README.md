@@ -148,7 +148,7 @@ RPC. The catalog contains only synthetic entries, is searchable offline, and
 does not fetch an agent, icon or package. The native setup draft demonstrates
 selection and validation; the opt-in fixture below can save a disabled draft
 without changing provider settings.
-ACP transport is not connected to the desktop's composer.
+Only the explicitly enabled ACP fixture below is connected to the composer.
 
 ## Provider protocol diagnostics
 
@@ -227,3 +227,18 @@ inert draft. The runner exercises the server routes and native client's shared
 save/list transport headlessly, not the actual rendered button. These routes are not the original
 settings API. They do not configure or launch a provider. The scratch
 database is independent of T3 user settings and removed on clean exit.
+
+
+## Disposable ACP chat
+
+For test data only, run the Rust server with a fresh bootstrap nonce, a fresh
+state directory, `--test-thread-fixture --test-turn-submit`, and
+`T3_NATIVE_TEST_ACP_CHAT=1`. Start the native app with the same nonce and
+`--test-thread --test-acp-chat`. This mode does not fall back to echo when ACP
+is unavailable. The composer can send a short prompt, display partial text, and
+request Stop. Cancellation is reported only after the peer confirms it.
+
+These turns come from the Rust transport exchanging ACP v2 frames with a
+deterministic in-memory peer. They are separate from the saved fixture thread,
+disappear at server exit, and do not access an executable, registry, network
+provider, or real credentials. The test API is not an original T3 contract.

@@ -23,6 +23,10 @@ const ACP_DRAFT_ENDPOINT: &str = "/api/native-test/acp-drafts";
 const ACP_DRAFT_REQUEST_LIMIT: usize = 1024;
 const ACP_DRAFT_REPLY_LIMIT: u64 = 64 * 1024;
 const ACP_DRAFT_COUNT_LIMIT: usize = 32;
+const ACP_TURN_ENDPOINT: &str = "/api/native-test/acp-turns";
+const ACP_TURN_TEXT_LIMIT: usize = 16 * 1024;
+const ACP_TURN_REPLY_LIMIT: u64 = 128 * 1024;
+const ACP_TURN_REQUEST_LIMIT: usize = 4 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transcript {
@@ -102,6 +106,47 @@ struct SavedAcpDrafts {
     drafts: Vec<SavedAcpDraft>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum AcpTurnStatus {
+    Running,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AcpTurnSnapshot {
+    id: String,
+    pub text: String,
+    pub status: AcpTurnStatus,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FixtureAcpCapability {
+    enabled: bool,
+}
+
+impl AcpTurnSnapshot {
+    fn decode(response: &mut ureq::Body, id: &str) -> PreviewResult<Self> {
+        let snapshot: Self = response
+            .with_config()
+            .limit(ACP_TURN_REPLY_LIMIT)
+            .read_json()
+            .map_err(|_| "The server returned an invalid ACP test turn.")?;
+        snapshot.validate(id)
+    }
+
+    fn validate(self, id: &str) -> PreviewResult<Self> {
+        if self.id != id || self.text.len() > ACP_TURN_TEXT_LIMIT {
+            return Err("The server returned an invalid ACP test turn.");
+        }
+        Ok(self)
+    }
+}
+
 #[derive(Clone)]
 pub struct Draft {
     id: String,
@@ -159,6 +204,40 @@ fn valid_acp_instance_id(id: &str) -> bool {
     id.len() <= 64
         && bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn valid_acp_turn_id(id: &str) -> bool {
+    if id.len() != 36 {
+        return false;
+    }
+    uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
+        uuid.get_version() == Some(uuid::Version::Random) && id == uuid.hyphenated().to_string()
+    })
+}
+
+fn acp_turn_http_error(error: ureq::Error) -> &'static str {
+    match error {
+        ureq::Error::StatusCode(400) => "The server rejected this ACP test turn.",
+        ureq::Error::StatusCode(401 | 403) => "The test session cannot access ACP turns.",
+        ureq::Error::StatusCode(404) => "This ACP test turn is unavailable.",
+        ureq::Error::StatusCode(409) => "The server cannot start or cancel this ACP test turn.",
+        ureq::Error::StatusCode(413) => "The ACP test message is too large.",
+        ureq::Error::StatusCode(429) => "The server is handling too many ACP test turns.",
+        _ => "Could not reach the ACP test turn service.",
+    }
+}
+
+fn acp_turn_payload(draft: &Draft) -> PreviewResult<Vec<u8>> {
+    if !valid_acp_turn_id(&draft.id)
+        || draft.text.trim().is_empty()
+        || draft.text.len() > MAX_DRAFT_BYTES
+    {
+        return Err("Use a valid ACP test draft no longer than 512 bytes.");
+    }
+    serde_json::to_vec(&json!({"id": &draft.id, "text": &draft.text}))
+        .ok()
+        .filter(|body| body.len() <= ACP_TURN_REQUEST_LIMIT)
+        .ok_or("The ACP test message is too large.")
 }
 
 fn validate_saved_acp_drafts(drafts: Vec<SavedAcpDraft>) -> PreviewResult<Vec<SavedAcpDraft>> {
@@ -288,6 +367,93 @@ impl Session {
             .read_json()
             .map_err(|_| "The server returned an invalid test ACP draft list.")?;
         validate_saved_acp_drafts(reply.drafts)
+    }
+
+    fn acp_turn_origin(&self) -> PreviewResult<String> {
+        if !self.can_send() {
+            return Err("This test session cannot send ACP turns.");
+        }
+        Ok(format!("http://{}", self.server))
+    }
+
+    pub fn fixture_acp_enabled(&self) -> bool {
+        let Ok(origin) = self.acp_turn_origin() else {
+            return false;
+        };
+        let agent = http_agent();
+        let Ok(mut response) = agent
+            .get(format!("{origin}{ACP_TURN_ENDPOINT}"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .call()
+        else {
+            return false;
+        };
+        response.status().as_u16() == 200
+            && response
+                .body_mut()
+                .with_config()
+                .limit(1024)
+                .read_json::<FixtureAcpCapability>()
+                .is_ok_and(|value| value.enabled)
+    }
+
+    pub fn start_fixture_acp(&self, draft: &Draft) -> PreviewResult<AcpTurnSnapshot> {
+        let origin = self.acp_turn_origin()?;
+        let body = acp_turn_payload(draft)?;
+        let agent = http_agent();
+        let mut response = agent
+            .post(format!("{origin}{ACP_TURN_ENDPOINT}"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .header("Content-Type", "application/json")
+            .send(&body[..])
+            .map_err(acp_turn_http_error)?;
+        if response.status().as_u16() != 202 {
+            return Err("The server did not confirm the ACP test turn.");
+        }
+        AcpTurnSnapshot::decode(response.body_mut(), &draft.id)
+    }
+
+    pub fn read_fixture_acp(&self, draft: &Draft) -> PreviewResult<AcpTurnSnapshot> {
+        self.fixture_acp_snapshot(draft, false)
+    }
+
+    pub fn cancel_fixture_acp(&self, draft: &Draft) -> PreviewResult<AcpTurnSnapshot> {
+        self.fixture_acp_snapshot(draft, true)
+    }
+
+    fn fixture_acp_snapshot(&self, draft: &Draft, cancel: bool) -> PreviewResult<AcpTurnSnapshot> {
+        let origin = self.acp_turn_origin()?;
+        if !valid_acp_turn_id(&draft.id) {
+            return Err("The ACP test turn ID is invalid.");
+        }
+        let url = format!("{origin}{ACP_TURN_ENDPOINT}/{}", draft.id);
+        let agent = http_agent();
+        let (expected, result) = if cancel {
+            (
+                202,
+                agent
+                    .post(format!("{url}/cancel"))
+                    .header("Origin", &origin)
+                    .header("Cookie", &self.cookie)
+                    .send_empty(),
+            )
+        } else {
+            (
+                200,
+                agent
+                    .get(&url)
+                    .header("Origin", &origin)
+                    .header("Cookie", &self.cookie)
+                    .call(),
+            )
+        };
+        let mut response = result.map_err(acp_turn_http_error)?;
+        if response.status().as_u16() != expected {
+            return Err("The server returned an invalid ACP test turn.");
+        }
+        AcpTurnSnapshot::decode(response.body_mut(), &draft.id)
     }
 
     fn socket(&self) -> PreviewResult<WebSocket<TcpStream>> {
@@ -933,6 +1099,87 @@ mod tests {
         assert!(valid_cursor("abcd_123-4"));
         assert!(!valid_cursor("a&extra=param"));
         assert!(!valid_cursor(&"a".repeat(4097)));
+    }
+
+    #[test]
+    fn fixture_acp_turn_ids_and_text_are_bounded_and_literal() {
+        let draft = Draft::new(format!("x{}", "\u{1}".repeat(511))).unwrap();
+        assert!(valid_acp_turn_id(&draft.id));
+        let body = acp_turn_payload(&draft).unwrap();
+        assert!(body.len() > 1024 && body.len() <= ACP_TURN_REQUEST_LIMIT);
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["id"], draft.id);
+        assert_eq!(value["text"], draft.text);
+        for id in [
+            "/../bad",
+            "%2f",
+            &draft.id.to_uppercase(),
+            "00000000-0000-0000-0000-000000000000",
+        ] {
+            assert!(!valid_acp_turn_id(id));
+        }
+        assert!(
+            acp_turn_payload(&Draft {
+                text: "x".repeat(513),
+                ..draft.clone()
+            })
+            .is_err()
+        );
+        assert!(
+            acp_turn_payload(&Draft {
+                id: "invalid".into(),
+                ..draft
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn fixture_acp_turn_snapshots_validate_identity_status_and_text_size() {
+        let read = |status: &str, text: String| {
+            serde_json::from_value::<AcpTurnSnapshot>(
+                json!({"id":"fixture","text":text,"status":status}),
+            )
+        };
+        for (wire, typed) in [
+            ("running", AcpTurnStatus::Running),
+            ("completed", AcpTurnStatus::Completed),
+            ("cancelled", AcpTurnStatus::Cancelled),
+            ("failed", AcpTurnStatus::Failed),
+        ] {
+            let snapshot = read(wire, "streamed text".into()).unwrap();
+            assert_eq!(snapshot.clone().validate("fixture").unwrap().status, typed);
+            assert!(snapshot.validate("wrong").is_err());
+        }
+        assert!(read("expired", String::new()).is_err());
+        assert!(
+            read("running", "a".repeat(ACP_TURN_TEXT_LIMIT + 1))
+                .unwrap()
+                .validate("fixture")
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<AcpTurnSnapshot>(json!({
+                "id":"fixture","text":"","status":"failed","details":"must not reflect this"
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn fixture_acp_turns_are_unavailable_without_the_chat_operate_scope() {
+        let session = Session {
+            server: "127.0.0.1:1".parse().unwrap(),
+            cookie: format!("t3_native_fixture={}", "a".repeat(64)),
+            writable: false,
+            acp_drafts_writable: true,
+        };
+        let draft = Draft::new("sample".into()).unwrap();
+        let denied = "This test session cannot send ACP turns.";
+        assert!(!session.fixture_acp_enabled());
+        assert_eq!(session.start_fixture_acp(&draft), Err(denied));
+        assert_eq!(session.read_fixture_acp(&draft), Err(denied));
+        assert_eq!(session.cancel_fixture_acp(&draft), Err(denied));
     }
 
     #[test]

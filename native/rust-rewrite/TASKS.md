@@ -11,7 +11,7 @@ and [provider](PROVIDER-PARITY.md) ledgers for what counts as parity.
 | ID | Task | Owner / state | File boundary and evidence |
 | --- | --- | --- | --- |
 | RUST-GIT-02 | Parse local Git numstat for the status pipeline | Held for optional external contribution; no dependency on this handoff | New `server/src/git_numstat.rs`, `server/tests/git_numstat.rs`, optional new `server/fixtures/git-numstat-*`, and `tasks/RUST-GIT-02.md` only. See the brief below. |
-| RUST-ACP-01 | Connect ACP setup and sessions to the native provider flow | Dot; in progress | Rust ACP runtime, server provider RPC, and native Providers screens. Native draft create/list in fixture mode and controlled ACP streaming/cancel primitives implemented; original settings, composer integration and real sessions remain open. |
+| RUST-ACP-01 | Connect ACP setup and sessions to the native provider flow | Dot; in progress | Rust ACP runtime, server provider RPC, and native Providers screens. Native draft create/list and transient composer streaming/Stop work against a fixture peer; original settings, durable turn state and real sessions remain open. |
 | RUST-UI-01 | Collect comparable launch-thread screenshots and review controls | Dot; blocked on a working graphical host | Follow [CAPTURE.md](CAPTURE.md). Preserve matching fixture, dimensions, scale, theme, fonts and interaction state. Headless tests are not visual evidence. |
 | RUST-COMPAT-01 | Verify pinned web/mobile client startup on Rust | Unassigned; not ready to claim without coordination | Identify and test missing startup contracts with disposable state. Coordinate server-auth and client-fixture files first. |
 

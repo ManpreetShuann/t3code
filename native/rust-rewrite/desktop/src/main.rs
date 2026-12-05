@@ -1,6 +1,7 @@
 mod acp_draft;
 mod appearance;
 mod composer;
+mod fixture_acp_ui;
 mod provider_ui;
 mod sidebar;
 mod thread;
@@ -50,6 +51,12 @@ struct Args {
     /// Check temporary ACP draft save/list through the same client, without GPUI.
     #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry"])]
     check_test_acp_drafts: bool,
+    /// Use the temporary synthetic ACP stream in the fixture composer.
+    #[arg(long, requires = "test_thread", conflicts_with = "check_test_acp_chat")]
+    test_acp_chat: bool,
+    /// Verify a completed synthetic ACP turn and a confirmed stop without opening GPUI.
+    #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts"])]
+    check_test_acp_chat: bool,
     /// Send synthetic plain text before printing the updated transcript.
     #[arg(long, requires = "print_test_thread")]
     send_test_message: Option<String>,
@@ -85,6 +92,11 @@ struct Preview {
     pending: Option<thread::Draft>,
     sending: bool,
     send_error: Option<&'static str>,
+    acp_chat: bool,
+    acp_chat_enabled: bool,
+    acp_turn: Option<thread::AcpTurnSnapshot>,
+    acp_stop: fixture_acp_ui::Stop,
+    acp_stop_focus: FocusHandle,
     history_pending: bool,
     history_error: Option<&'static str>,
     sidebar: Option<Result<sidebar::Sidebar, &'static str>>,
@@ -163,17 +175,20 @@ impl Preview {
     fn load_test_thread(&mut self, cx: &mut Context<Self>) {
         self.test_thread = TestThread::Loading;
         let server = self.server;
+        let acp_chat = self.acp_chat;
         let request = cx.background_executor().spawn(async move {
             let session = test_session(server)?;
             let snapshot = session.transcript()?;
             let sidebar = session.sidebar();
-            Ok((session, snapshot, sidebar))
+            let acp_chat_enabled = acp_chat && session.fixture_acp_enabled();
+            Ok((session, snapshot, sidebar, acp_chat_enabled))
         });
         cx.spawn(async move |view, cx| {
             let result = request.await;
             let _ = view.update(cx, |view, cx| {
                 view.test_thread = match result {
-                    Ok((session, snapshot, sidebar)) => {
+                    Ok((session, snapshot, sidebar, acp_chat_enabled)) => {
+                        view.acp_chat_enabled = acp_chat_enabled;
                         view.sidebar = Some(sidebar);
                         view.transcript_scroll.scroll_to_bottom();
                         TestThread::Ready(session, snapshot)
@@ -275,7 +290,10 @@ impl Preview {
         let TestThread::Ready(session, _) = &self.test_thread else {
             return;
         };
-        if self.sending || !session.can_send() || !self.composer.read(cx).can_send() {
+        if self.sending
+            || !self.can_send_test_message(session)
+            || !self.composer.read(cx).can_send()
+        {
             return;
         }
         let text = self.composer.read(cx).draft();
@@ -296,6 +314,10 @@ impl Preview {
         self.composer
             .update(cx, |input, cx| input.set_pending(true, false, cx));
         let session = session.clone();
+        if self.acp_chat {
+            self.start_acp_turn(session, draft, cx);
+            return;
+        }
         let request = cx
             .background_executor()
             .spawn(async move { session.send_and_read(&draft) });
@@ -318,6 +340,120 @@ impl Preview {
             });
         })
         .detach();
+    }
+
+    fn can_send_test_message(&self, session: &thread::Session) -> bool {
+        if self.acp_chat {
+            self.acp_chat_enabled
+        } else {
+            session.can_send()
+        }
+    }
+
+    fn start_acp_turn(
+        &mut self,
+        session: thread::Session,
+        draft: thread::Draft,
+        cx: &mut Context<Self>,
+    ) {
+        self.acp_turn = None;
+        self.acp_stop = fixture_acp_ui::Stop::None;
+        cx.notify();
+        let background = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let mut operation = fixture_acp_ui::Operation::Start;
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let handle = session.clone();
+                let turn = draft.clone();
+                let response = background.spawn(async move { operation.execute(&handle, &turn) }).await;
+                let now = Instant::now();
+                let state = view.update(cx, |view, cx| {
+                    use fixture_acp_ui::{Operation, Stop};
+                    use thread::AcpTurnStatus;
+                    match response {
+                        Ok(snapshot) => {
+                            let status = snapshot.status;
+                            view.acp_turn = Some(snapshot);
+                            if status != AcpTurnStatus::Running {
+                                view.pending = None;
+                                view.sending = false;
+                                view.send_error = None;
+                                view.acp_stop = Stop::None;
+                                let confirmed = matches!(status, AcpTurnStatus::Completed | AcpTurnStatus::Cancelled);
+                                view.composer.update(cx, |input, cx| input.set_pending(false, confirmed, cx));
+                                view.transcript_scroll.scroll_to_bottom();
+                                cx.notify();
+                                return None;
+                            }
+                            if operation == Operation::Stop {
+                                view.acp_stop = Stop::AwaitingConfirmation;
+                            }
+                        }
+                        Err(error) if operation == Operation::Stop => {
+                            // The reply may have been lost; only a terminal
+                            // snapshot confirms that the turn actually stopped.
+                            view.send_error = Some(error);
+                            view.acp_stop = Stop::None;
+                        }
+                        Err(error) => {
+                            view.send_error = Some(error);
+                            view.sending = false;
+                            view.acp_stop = Stop::None;
+                            view.composer.update(cx, |input, cx| input.set_pending(false, false, cx));
+                            cx.notify();
+                            return None;
+                        }
+                    }
+                    if now >= deadline {
+                        view.send_error = Some("The ACP test turn did not confirm its outcome. Send the same text to reconnect.");
+                        view.sending = false;
+                        view.acp_stop = Stop::None;
+                        view.composer.update(cx, |input, cx| input.set_pending(false, false, cx));
+                        cx.notify();
+                        return None;
+                    }
+                    view.transcript_scroll.scroll_to_bottom();
+                    cx.notify();
+                    if view.acp_stop == Stop::Requested {
+                        view.acp_stop = Stop::AwaitingConfirmation;
+                        Some(Operation::Stop)
+                    } else {
+                        Some(Operation::Read)
+                    }
+                });
+                match state {
+                    Ok(Some(next)) => {
+                        operation = next;
+                        if operation == fixture_acp_ui::Operation::Read {
+                            background.timer(Duration::from_millis(80)).await;
+                            // A click while waiting takes precedence over the next read.
+                            match view.update(cx, |view, _| {
+                                if view.acp_stop == fixture_acp_ui::Stop::Requested {
+                                    view.acp_stop = fixture_acp_ui::Stop::AwaitingConfirmation;
+                                    true
+                                } else {
+                                    false
+                                }
+                            }) {
+                                Ok(true) => operation = fixture_acp_ui::Operation::Stop,
+                                Ok(false) => (),
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        }).detach();
+    }
+
+    fn request_acp_stop(&mut self, cx: &mut Context<Self>) {
+        if self.acp_chat && self.sending && self.acp_stop == fixture_acp_ui::Stop::None {
+            self.acp_stop = fixture_acp_ui::Stop::Requested;
+            self.send_error = None;
+            cx.notify();
+        }
     }
 
     fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1496,7 +1632,11 @@ impl Render for Preview {
                         .gap_3()
                         .py_3()
                         .child(div().text_xs().text_color(rgb(DARK.muted)).child(
-                            if session.can_send() {
+                            if self.acp_chat && self.acp_chat_enabled {
+                                "Synthetic ACP chat. Replies come from an in-memory test peer and are not saved."
+                            } else if self.acp_chat {
+                                "Synthetic ACP chat is unavailable. Enable the test mode on the server; no fallback is used."
+                            } else if session.can_send() {
                                 "Synthetic chat. Test replies only, no provider is running."
                             } else {
                                 "Read-only synthetic transcript. No provider is running."
@@ -1530,7 +1670,10 @@ impl Render for Preview {
                             } else {
                                 row.child(message_body.py_2())
                             }
-                        })),
+                        }))
+                        .children(self.acp_chat.then(|| {
+                            fixture_acp_ui::turn(self.acp_turn.as_ref(), self.sending)
+                        }).flatten()),
                 )
                 .into_any_element(),
         };
@@ -1587,8 +1730,26 @@ impl Render for Preview {
             _ => None,
         };
         let composer_panel = match &self.test_thread {
-            TestThread::Ready(session, _) if session.can_send() => {
+            TestThread::Ready(session, _) if self.can_send_test_message(session) => {
                 let enabled = !self.sending && self.composer.read(cx).can_send();
+                let stop = (self.acp_chat && self.sending).then(|| {
+                    let has_requested = self.acp_stop != fixture_acp_ui::Stop::None;
+                    Self::registry_control(
+                        "stop-test-acp",
+                        if has_requested { "Stopping…" } else { "Stop" },
+                        &self.acp_stop_focus,
+                        window,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.request_acp_stop(cx)))
+                    .on_key_down(cx.listener(
+                        |view, event: &KeyDownEvent, _, cx| {
+                            if activation_key(event) {
+                                view.request_acp_stop(cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                });
                 Some(
                     div().px(px(lane_gutter)).pb_3().child(
                         div()
@@ -1628,7 +1789,8 @@ impl Render for Preview {
                                             } else {
                                                 "Send"
                                             }),
-                                    ),
+                                    )
+                                    .children(stop),
                             )
                             .children(self.send_error.map(|error| {
                                 div().text_sm().text_color(rgb(0xfca5a5)).child(error)
@@ -1904,6 +2066,15 @@ fn headless_acp_drafts(server: SocketAddr) -> Result<(), &'static str> {
 
 fn main() {
     let args = Args::parse();
+    if args.check_test_acp_chat {
+        let result =
+            test_session(args.server).and_then(|session| fixture_acp_ui::headless_check(&session));
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.check_test_acp_drafts {
         if let Err(error) = headless_acp_drafts(args.server) {
             eprintln!("{error}");
@@ -2060,6 +2231,11 @@ fn main() {
                         pending: None,
                         sending: false,
                         send_error: None,
+                        acp_chat: args.test_acp_chat,
+                        acp_chat_enabled: false,
+                        acp_turn: None,
+                        acp_stop: fixture_acp_ui::Stop::None,
+                        acp_stop_focus: cx.focus_handle(),
                         history_pending: false,
                         history_error: None,
                         sidebar: None,

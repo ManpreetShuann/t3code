@@ -1,3 +1,4 @@
+mod acp_chat;
 mod acp_fixture;
 mod rpc;
 mod thread_fixture;
@@ -45,6 +46,7 @@ pub struct BrowserAuth {
     config: Option<Arc<rpc::ConfigSource>>,
     test_thread: Option<Arc<thread_fixture::FixtureStore>>,
     test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
+    test_acp_chat: Option<Arc<acp_chat::Turns>>,
 }
 
 struct Shared {
@@ -126,6 +128,7 @@ impl BrowserAuth {
             config: None,
             test_thread: None,
             test_acp_drafts: None,
+            test_acp_chat: None,
             shared: Arc::new(Shared {
                 authority: address.to_string(),
                 origin: format!("http://{address}"),
@@ -203,6 +206,7 @@ pub fn routes(state: BrowserAuth) -> Router {
         .route(AUTH_BROWSER_SESSION_PATH, post(create_session))
         .merge(rpc::routes())
         .merge(acp_fixture::routes())
+        .merge(acp_chat::routes())
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .with_state(state)
 }
