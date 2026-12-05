@@ -1,4 +1,6 @@
 //! Focusable, single-line GPUI test composer using the platform text-input handler.
+
+use crate::appearance::{DARK, LAYOUT};
 use std::ops::Range;
 
 use gpui::{
@@ -308,7 +310,7 @@ impl EntityInputHandler for Composer {
 }
 
 impl Render for Composer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let paint_entity = entity.clone();
         div()
@@ -321,10 +323,14 @@ impl Render for Composer {
             .h(px(38.))
             .p_2()
             .overflow_hidden()
-            .rounded_md()
+            .rounded(px(LAYOUT.composer_radius))
             .border_1()
-            .border_color(rgb(0x415673))
-            .bg(rgb(0x11151c))
+            .border_color(rgba(if self.focus.is_focused(window) {
+                (DARK.action << 8) | 0xff
+            } else {
+                DARK.composer_outline_rgba
+            }))
+            .bg(rgb(DARK.composer_surface))
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(
                 MouseButton::Left,
@@ -381,7 +387,7 @@ impl Render for Composer {
                             len: text.len(),
                             font: style.font(),
                             color: if empty {
-                                rgb(0x9faec2).into()
+                                rgb(DARK.muted).into()
                             } else {
                                 style.color
                             },
@@ -419,7 +425,7 @@ impl Render for Composer {
                                     point(a.min(b), bounds.top()),
                                     point(a.max(b), bounds.bottom()),
                                 ),
-                                rgba(0x456398aa),
+                                rgba(DARK.selection_rgba),
                             ));
                         }
                         let _ = line.paint(origin, window.line_height(), window, cx);
@@ -430,7 +436,7 @@ impl Render for Composer {
                                     point(left, bounds.top()),
                                     size(px(1.), bounds.size.height),
                                 ),
-                                rgb(0xe7edf7),
+                                rgb(DARK.foreground),
                             ));
                         }
                         paint_entity

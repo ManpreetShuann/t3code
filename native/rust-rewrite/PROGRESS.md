@@ -77,6 +77,15 @@ real T3 user state are not changed by these passes.
 - **Graphical capture workflow:** The Linux capture guide and receipt utility
   pair matching application screenshots and validate their hashes, revision and
   fixture metadata before scoring. No actual app captures yet.
-- **Next:** Use bounded snapshots/pages in the native transcript UI, improve
-  the native desktop shell, and capture both apps on a working graphical host.
-  Real provider turns and original web/mobile startup remain open.
+- **Native older history:** The preview starts with a bounded snapshot and
+  offers earlier fixture rows on demand. Older rows and the live replay
+  sequence are tracked separately; a fresh snapshot does not evict loaded rows.
+- **Sidebar data:** The authenticated shell endpoint returns a read-only
+  project and thread snapshot from the fixture, not real directories or users.
+  Native navigation still needs to consume this data.
+- **Dark chat styling:** The preview uses source-derived dark colors, a
+  52px thread header, a centered transcript/composer and a distinct user bubble.
+  This is a layout iteration, not a scored comparison or theme system.
+- **Next:** Connect the native sidebar to the shell data and verify paired
+  captures on a graphical host. Real provider turns and original web/mobile
+  startup remain open.

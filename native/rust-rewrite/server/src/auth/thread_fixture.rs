@@ -14,6 +14,7 @@ use rusqlite::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::Digest;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::watch;
 
@@ -536,6 +537,49 @@ enum HistoryView {
 }
 
 impl FixtureStore {
+    pub(super) fn shell_snapshot(&self, omit_older_settled: bool) -> Result<Value, HistoryError> {
+        let launch = self.read().map_err(|_| HistoryError::Storage)?;
+        let sequence = launch.turn_items.len();
+        // Values come from the original launch-check fixture. The workspace path is
+        // only an inert display field; it is never opened, probed, or resolved.
+        let project = json!({
+            "id": "launch-check-project",
+            "title": "Launch Check",
+            "workspaceRoot": "/tmp/t3-launch-check-workspace",
+            "repositoryIdentity": null,
+            "defaultModelSelection": {"instanceId": "codex", "model": "gpt-5.4"},
+            "scripts": [],
+            "createdAt": "2026-10-27T10:00:00.000Z",
+            "updatedAt": "2026-10-27T10:01:00.000Z",
+        });
+        let project_identities = URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(
+            serde_json::to_vec(&json!([project["id"], null])).map_err(|_| HistoryError::Storage)?,
+        ));
+        let thread = shell_thread(&launch);
+        let (active, archived) = if !launch.thread["deletedAt"].is_null() {
+            (Vec::new(), Vec::new())
+        } else if launch.thread["archivedAt"].is_null() {
+            (vec![thread], Vec::new())
+        } else {
+            (Vec::new(), vec![thread])
+        };
+        let mut snapshot = json!({
+            "schemaVersion": 2, "snapshotSequence": sequence,
+            "projects": [project], "projectIdentities": project_identities,
+            "threads": active, "archivedThreads": archived,
+        });
+        if omit_older_settled {
+            // The sole fixture thread is neither settled nor a subagent.
+            let now = OffsetDateTime::now_utc()
+                .format(&Rfc3339)
+                .map_err(|_| HistoryError::Storage)?;
+            snapshot["olderSettled"] = json!({
+                "before": now, "asOfSequence": sequence, "counts": [],
+            });
+        }
+        Ok(snapshot)
+    }
+
     pub(super) fn bounded_snapshot(
         &self,
         thread: &str,
@@ -584,6 +628,54 @@ impl FixtureStore {
             "nextCursor": page_cursor(&launch, start), "hasMoreHistory": start > 0,
         }))
     }
+}
+
+fn shell_thread(launch: &LaunchThread) -> Value {
+    let latest_user = launch
+        .turn_items
+        .iter()
+        .rev()
+        .find(|item| item["type"] == "user_message");
+    let latest_message = launch.turn_items.last().map(|item| {
+        json!({
+            "id": item["messageId"], "text": item["text"], "updatedAt": item["updatedAt"],
+            "role": if item["type"] == "user_message" { "user" } else { "assistant" },
+        })
+    });
+    let mut shell = json!({
+        "latestRunId": null, "activeRunId": null, "status": "idle",
+        "pendingRuntimeRequest": null, "latestVisibleMessage": latest_message,
+        "latestUserMessageAt": latest_user.map(|item| &item["updatedAt"]),
+        "latestUserAuthoredMessageAt": latest_user
+            .filter(|item| item["createdBy"] == "user").map(|item| &item["updatedAt"]),
+        "hasActionableProposedPlan": false,
+        "itemCount": launch.turn_items.len(), "visibleItemCount": launch.turn_items.len(),
+    });
+    for key in [
+        "createdBy",
+        "creationSource",
+        "id",
+        "projectId",
+        "title",
+        "providerInstanceId",
+        "modelSelection",
+        "runtimeMode",
+        "interactionMode",
+        "branch",
+        "worktreePath",
+        "lineage",
+        "forkedFrom",
+        "activeProviderThreadId",
+        "createdAt",
+        "updatedAt",
+        "archivedAt",
+        "settledOverride",
+        "settledAt",
+        "deletedAt",
+    ] {
+        shell[key] = launch.thread[key].clone();
+    }
+    shell
 }
 
 fn bounded_snapshot(launch: &LaunchThread, compact: bool) -> Value {

@@ -15,7 +15,6 @@ use tungstenite::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(3);
-const RPC_ID: &str = "native-preview";
 pub const MAX_DRAFT_BYTES: usize = 512;
 const SEND_ID: &str = "native-send";
 const THREAD_ID: &str = "launch-check-thread";
@@ -23,6 +22,7 @@ const THREAD_ID: &str = "launch-check-thread";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transcript {
     pub sequence: u64,
+    pub history_cursor: Option<String>,
     pub title: String,
     pub messages: Vec<TranscriptMessage>,
 }
@@ -30,6 +30,7 @@ pub struct Transcript {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranscriptMessage {
     id: String,
+    ordinal: u64,
     pub author: &'static str,
     pub text: String,
 }
@@ -37,6 +38,11 @@ pub struct TranscriptMessage {
 const LIVE_ID: &str = "native-live";
 const LIVE_POLL: Duration = Duration::from_millis(250);
 const LIVE_IDLE: Duration = Duration::from_secs(4);
+
+pub struct HistoryPage {
+    messages: Vec<TranscriptMessage>,
+    next_cursor: Option<String>,
+}
 
 pub enum LiveUpdate {
     Connected(Transcript),
@@ -241,6 +247,8 @@ impl Session {
                 "threadId":THREAD_ID,
                 "afterSequence":current.sequence,
                 "requestCompletionMarker":true,
+                "acceptBoundedSnapshot":true,
+                "acceptCompactTurnItems":true,
             },
         })))
         .map_err(|_| "Could not subscribe to live test updates.")?;
@@ -279,8 +287,11 @@ impl Session {
                             }
                             Some("snapshot") => {
                                 // The original server may fall back to a full snapshot for a stale cursor.
-                                *current = decode_snapshot(item)?;
-                                changed = true;
+                                let snapshot = decode_snapshot(item)?;
+                                if snapshot.sequence < current.sequence {
+                                    return Err("Live test history moved backwards.");
+                                }
+                                changed |= current.read_if_current(snapshot);
                             }
                             Some("event") => changed |= current.apply(item)?,
                             _ => return Err("Invalid live test update."),
@@ -362,22 +373,53 @@ impl Session {
     }
 
     pub fn transcript(&self) -> PreviewResult<Transcript> {
-        let mut ws = self.socket()?;
-        ws.send(message(json!({
-            "_tag":"Request","id":RPC_ID,"tag":"orchestration.subscribeThread",
-            "payload":{"threadId":THREAD_ID},
-        })))
-        .map_err(|_| "Could not request the test transcript.")?;
-        let snapshot = decode(&read_frame(&mut ws)?)?;
-        for frame in [
-            json!({"_tag":"Ack","requestId":RPC_ID}),
-            json!({"_tag":"Interrupt","requestId":RPC_ID,"interruptors":[]}),
-        ] {
-            ws.send(message(frame))
-                .map_err(|_| "The test socket disconnected.")?;
+        decode_snapshot(&self.get_thread_route("bounded", "compactTurnItems", "1")?)
+    }
+
+    pub fn older_history(&self, cursor: &str) -> PreviewResult<HistoryPage> {
+        if !valid_cursor(cursor) {
+            return Err("The older-history cursor is invalid.");
         }
-        let _ = ws.close(None);
-        Ok(snapshot)
+        let body = self.get_thread_route("history", "cursor", cursor)?;
+        let invalid = "The server returned invalid older history.";
+        if body["snapshotSequence"].as_u64().is_none() {
+            return Err(invalid);
+        }
+        let messages = decode_rows(&body["items"])?;
+        let next_cursor = decode_cursor(&body, "nextCursor")?;
+        if next_cursor.as_deref() == Some(cursor) {
+            return Err("The older-history cursor did not advance.");
+        }
+        Ok(HistoryPage {
+            messages,
+            next_cursor,
+        })
+    }
+
+    fn get_thread_route(
+        &self,
+        route: &'static str,
+        name: &'static str,
+        value: &str,
+    ) -> PreviewResult<Value> {
+        let origin = format!("http://{}", self.server);
+        http_agent()
+            .get(format!(
+                "{origin}/api/orchestration/threads/{THREAD_ID}/{route}"
+            ))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .header("X-T3-Orchestration-Protocol", "2")
+            .query(name, value)
+            .call()
+            .map_err(
+                |_| "Could not load the test transcript. Check the local session and try again.",
+            )?
+            .body_mut()
+            .with_config()
+            .limit(64 * 1024)
+            .read_json()
+            .map_err(|_| "The server returned invalid test history.")
     }
 }
 
@@ -419,18 +461,29 @@ fn valid_cookie(value: &str) -> bool {
     })
 }
 
-fn decode(frame: &Value) -> PreviewResult<Transcript> {
-    let invalid = "The test server did not send a valid transcript snapshot.";
-    if frame["_tag"] != "Chunk" || frame["requestId"] != RPC_ID {
-        return Err(invalid);
+fn valid_cursor(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 4096
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn decode_cursor(body: &Value, key: &str) -> PreviewResult<Option<String>> {
+    let invalid = "The server returned an invalid history cursor.";
+    match (body["hasMoreHistory"].as_bool(), body.get(key)) {
+        (Some(true), Some(Value::String(cursor))) if valid_cursor(cursor) => {
+            Ok(Some(cursor.clone()))
+        }
+        (Some(false) | None, Some(Value::Null) | None) => Ok(None),
+        _ => Err(invalid),
     }
-    decode_snapshot(&frame["values"][0])
 }
 
 fn decode_snapshot(item: &Value) -> PreviewResult<Transcript> {
     let invalid = "The test server did not send a valid transcript snapshot.";
     let thread = &item["projection"]["thread"];
-    if item["kind"] != "snapshot" || thread["id"] != THREAD_ID {
+    if item.get("kind").is_some_and(|kind| kind != "snapshot") || thread["id"] != THREAD_ID {
         return Err(invalid);
     }
     let sequence = item["snapshotSequence"].as_u64().ok_or(invalid)?;
@@ -439,11 +492,19 @@ fn decode_snapshot(item: &Value) -> PreviewResult<Transcript> {
         .filter(|s| !s.is_empty())
         .ok_or(invalid)?
         .to_owned();
+    let messages = decode_rows(&item["projection"]["visibleTurnItems"])?;
+    Ok(Transcript {
+        sequence,
+        title,
+        messages,
+        history_cursor: decode_cursor(item, "historyCursor")?,
+    })
+}
+
+fn decode_rows(value: &Value) -> PreviewResult<Vec<TranscriptMessage>> {
+    let invalid = "The test server did not send valid transcript rows.";
     let mut messages = Vec::new();
-    for row in item["projection"]["visibleTurnItems"]
-        .as_array()
-        .ok_or(invalid)?
-    {
+    for row in value.as_array().ok_or(invalid)? {
         if let Some(message) = decode_message(&row["item"])? {
             if messages
                 .iter()
@@ -454,11 +515,12 @@ fn decode_snapshot(item: &Value) -> PreviewResult<Transcript> {
             messages.push(message);
         }
     }
-    Ok(Transcript {
-        sequence,
-        title,
-        messages,
-    })
+    sort_rows(&mut messages);
+    Ok(messages)
+}
+
+fn sort_rows(rows: &mut [TranscriptMessage]) {
+    rows.sort_unstable_by(|a, b| a.ordinal.cmp(&b.ordinal).then_with(|| a.id.cmp(&b.id)));
 }
 
 fn decode_message(item: &Value) -> PreviewResult<Option<TranscriptMessage>> {
@@ -474,7 +536,13 @@ fn decode_message(item: &Value) -> PreviewResult<Option<TranscriptMessage>> {
         .ok_or(invalid)?
         .to_owned();
     let text = item["text"].as_str().ok_or(invalid)?.to_owned();
-    Ok(Some(TranscriptMessage { id, author, text }))
+    let ordinal = item["ordinal"].as_u64().ok_or(invalid)?;
+    Ok(Some(TranscriptMessage {
+        id,
+        ordinal,
+        author,
+        text,
+    }))
 }
 
 impl Transcript {
@@ -500,6 +568,7 @@ impl Transcript {
                 *old = message;
             } else {
                 self.messages.push(message);
+                sort_rows(&mut self.messages);
                 changed = true;
             }
         }
@@ -511,9 +580,42 @@ impl Transcript {
         if other.sequence < self.sequence {
             return false;
         }
-        let changed = *self != other;
-        *self = other;
+        let mut changed = self.sequence != other.sequence || self.title != other.title;
+        self.sequence = other.sequence;
+        self.title = other.title;
+        // A bounded snapshot only knows the most recent rows. It cannot evict
+        // older pages or replace our next page cursor.
+        for row in other.messages {
+            if let Some(existing) = self.messages.iter_mut().find(|item| item.id == row.id) {
+                if *existing != row {
+                    *existing = row;
+                    changed = true;
+                }
+            } else {
+                self.messages.push(row);
+                changed = true;
+            }
+        }
+        if changed {
+            sort_rows(&mut self.messages);
+        }
         changed
+    }
+
+    pub fn prepend_history(&mut self, requested_cursor: &str, page: HistoryPage) -> bool {
+        if self.history_cursor.as_deref() != Some(requested_cursor) {
+            return false;
+        }
+        // A slow history request can't overwrite newer live rows or advance
+        // the independent live resume sequence.
+        for row in page.messages {
+            if !self.messages.iter().any(|item| item.id == row.id) {
+                self.messages.push(row);
+            }
+        }
+        self.history_cursor = page.next_cursor;
+        sort_rows(&mut self.messages);
+        true
     }
 }
 
@@ -523,34 +625,37 @@ mod tests {
 
     #[test]
     fn rejects_a_mismatched_snapshot_and_malformed_assistant_item() {
-        let mut frame = json!({"_tag":"Chunk","requestId":RPC_ID,"values":[{
+        let mut snapshot = json!({
             "kind":"snapshot","snapshotSequence":1,"projection":{
                 "thread":{"id":THREAD_ID,"title":"Example"},
-                "visibleTurnItems":[{"item":{"id":"first","type":"assistant_message","text":"Hello"}}],
+                "visibleTurnItems":[{"item":{"id":"first","ordinal":1,"type":"assistant_message","text":"Hello"}}],
             }
-        }]});
+        });
         assert_eq!(
-            decode(&frame).unwrap(),
+            decode_snapshot(&snapshot).unwrap(),
             Transcript {
                 sequence: 1,
+                history_cursor: None,
                 title: "Example".into(),
                 messages: vec![TranscriptMessage {
                     id: "first".into(),
+                    ordinal: 1,
                     author: "Assistant",
                     text: "Hello".into()
                 }]
             }
         );
-        frame["values"][0]["projection"]["visibleTurnItems"][0]["item"]["text"] = json!(15);
-        assert!(decode(&frame).is_err());
-        frame["requestId"] = json!("another-request");
-        assert!(decode(&frame).is_err());
+        snapshot["projection"]["visibleTurnItems"][0]["item"]["text"] = json!(15);
+        assert!(decode_snapshot(&snapshot).is_err());
+        snapshot["projection"]["thread"]["id"] = json!("another-thread");
+        assert!(decode_snapshot(&snapshot).is_err());
     }
 
     #[test]
     fn live_replay_is_ordered_and_upserts_existing_rows() {
         let mut transcript = Transcript {
             sequence: 5,
+            history_cursor: None,
             title: "Test".into(),
             messages: vec![],
         };
@@ -558,7 +663,7 @@ mod tests {
             json!({
                 "kind":"event","sequence":sequence,"event":{
                      "type":"turn-item.updated","threadId":THREAD_ID,
-                     "payload":{"id":"one","type":"assistant_message","text":text},
+                     "payload":{"id":"one","ordinal":6,"type":"assistant_message","text":text},
                 },
             })
         };
@@ -572,6 +677,58 @@ mod tests {
         assert!(!transcript.read_if_current(stale));
         assert_eq!(transcript.messages.len(), 1);
         assert_eq!(transcript.messages[0].text, "updated");
+    }
+
+    #[test]
+    fn older_pages_survive_new_snapshots_and_stale_loads_do_not_rewind() {
+        let row = |ordinal, text: &str| TranscriptMessage {
+            id: format!("id-{ordinal}"),
+            ordinal,
+            author: "You",
+            text: text.into(),
+        };
+        let mut recent = Transcript {
+            sequence: 4,
+            title: "Fixture".into(),
+            history_cursor: Some("old".into()),
+            messages: vec![row(3, "third-live"), row(4, "fourth")],
+        };
+        let page = HistoryPage {
+            messages: vec![row(2, "second"), row(1, "first"), row(3, "third-stale")],
+            next_cursor: None,
+        };
+        assert!(recent.prepend_history("old", page));
+        assert_eq!(recent.sequence, 4);
+        assert!(!recent.prepend_history(
+            "old",
+            HistoryPage {
+                messages: vec![],
+                next_cursor: Some("stale".into())
+            }
+        ));
+        let newer = Transcript {
+            sequence: 5,
+            title: "Fixture".into(),
+            history_cursor: Some("newer-bounded".into()),
+            messages: vec![row(4, "fourth"), row(5, "fifth")],
+        };
+        assert!(recent.read_if_current(newer));
+        assert!(recent.history_cursor.is_none());
+        assert_eq!(
+            recent
+                .messages
+                .iter()
+                .map(|row| row.text.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second", "third-live", "fourth", "fifth"]
+        );
+    }
+
+    #[test]
+    fn accepts_only_opaque_url_safe_history_cursors() {
+        assert!(valid_cursor("abcd_123-4"));
+        assert!(!valid_cursor("a&extra=param"));
+        assert!(!valid_cursor(&"a".repeat(4097)));
     }
 
     #[test]

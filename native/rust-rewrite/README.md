@@ -116,8 +116,14 @@ for the most recent ten user turns. The same fixture provides authenticated
 Send `X-T3-Orchestration-Protocol: 2` and the local browser session cookie,
 and follow opaque cursors returned by the snapshot or preceding page.
 For a bounded WebSocket snapshot send `acceptBoundedSnapshot: true` when
-subscribing. Only fixture history is in scope; the native preview does not
-fetch older pages.
+subscribing. In the native preview, **Load older messages** appears when more
+fixture history is available. Loading a page doesn't move the live cursor or
+discard already loaded rows on reconnect.
+
+The authenticated `GET /api/orchestration/shell` endpoint returns the
+synthetic project's sidebar metadata and thread summary. It returns a fresh
+snapshot, not incremental shell updates. It does not scan project directories
+or read real projects; the native sidebar isn't wired to this endpoint yet.
 
 ## Provider protocol diagnostics
 

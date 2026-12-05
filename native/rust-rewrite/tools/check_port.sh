@@ -60,6 +60,7 @@ python3 tools/smoke_rpc.py "$server" "${schema[@]}"
 python3 tools/smoke_fixture_turn.py "$server" "${schema[@]}"
 python3 tools/smoke_thread_projection.py "$server" "${schema[@]}"
 python3 tools/smoke_fixture_history.py "$server" "${schema[@]}"
+python3 tools/smoke_fixture_shell.py "$server" "${schema[@]}"
 
 if (( run_desktop )); then
     export CARGO_TARGET_DIR="$desktop_target"
@@ -73,6 +74,7 @@ if (( run_desktop )); then
         python3 tools/smoke_desktop_composer.py "$server" "$desktop"
     fi
     python3 tools/smoke_desktop_live.py "$server" "$desktop"
+    python3 tools/smoke_desktop_history.py "$server" "$desktop"
 fi
 
 echo 'Rust port checks passed. This does not measure visual parity.'

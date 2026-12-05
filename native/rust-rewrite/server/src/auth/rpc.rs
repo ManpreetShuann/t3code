@@ -38,6 +38,7 @@ pub(super) fn routes() -> Router<BrowserAuth> {
     Router::new()
         .route("/api/auth/websocket-ticket/rpc", post(mint))
         .route("/ws", get(upgrade))
+        .route("/api/orchestration/shell", get(http_shell))
         .route(
             "/api/orchestration/threads/{thread_id}/bounded",
             get(http_bounded),
@@ -46,6 +47,30 @@ pub(super) fn routes() -> Router<BrowserAuth> {
             "/api/orchestration/threads/{thread_id}/history",
             get(http_history),
         )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShellQuery {
+    omit_older_settled: Option<String>,
+}
+
+async fn http_shell(
+    State(auth): State<BrowserAuth>,
+    headers: HeaderMap,
+    query: Result<Query<ShellQuery>, QueryRejection>,
+) -> Response {
+    http_fixture_read(
+        auth,
+        headers,
+        "orchestration_snapshot_failed",
+        move |store| {
+            // Return a full snapshot even with resumeFrom; shell deltas are not served yet.
+            let Query(query) = query.map_err(|_| thread_fixture::HistoryError::Storage)?;
+            store.shell_snapshot(query.omit_older_settled.as_deref() == Some("1"))
+        },
+    )
+    .await
 }
 
 async fn http_bounded(

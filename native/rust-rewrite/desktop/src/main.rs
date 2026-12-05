@@ -1,3 +1,4 @@
+mod appearance;
 mod composer;
 mod thread;
 
@@ -8,10 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use appearance::{DARK, LAYOUT};
 use clap::Parser;
 use gpui::{
     App, Application, Bounds, Context, Entity, ScrollHandle, Task, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, size,
+    WindowOptions, div, prelude::*, px, rgb, rgba, size,
 };
 use t3_native_protocol::{ENVIRONMENT_PATH, EnvironmentDescriptor};
 
@@ -21,7 +23,7 @@ struct Args {
     #[arg(long, default_value = "127.0.0.1:43831", value_parser = loopback)]
     server: SocketAddr,
     /// Load the synthetic test transcript in the native window.
-    #[arg(long, conflicts_with_all = ["print_test_thread", "watch_test_message"])]
+    #[arg(long, conflicts_with_all = ["print_test_thread", "watch_test_message", "check_test_history"])]
     test_thread: bool,
     /// Exercise the same test transcript client without starting GPUI.
     #[arg(long)]
@@ -29,6 +31,9 @@ struct Args {
     /// Verify a live fixture update without starting GPUI.
     #[arg(long, conflicts_with = "print_test_thread")]
     watch_test_message: Option<String>,
+    /// Verify bounded and older test history around a synthetic send.
+    #[arg(long, conflicts_with_all = ["print_test_thread", "watch_test_message"])]
+    check_test_history: bool,
     /// Send synthetic plain text before printing the updated transcript.
     #[arg(long, requires = "print_test_thread")]
     send_test_message: Option<String>,
@@ -64,6 +69,8 @@ struct Preview {
     pending: Option<thread::Draft>,
     sending: bool,
     send_error: Option<&'static str>,
+    history_pending: bool,
+    history_error: Option<&'static str>,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -162,6 +169,42 @@ impl Preview {
         }
     }
 
+    fn load_older(&mut self, cx: &mut Context<Self>) {
+        let TestThread::Ready(session, transcript) = &self.test_thread else {
+            return;
+        };
+        let Some(cursor) = transcript.history_cursor.clone() else {
+            return;
+        };
+        if self.history_pending {
+            return;
+        }
+        self.history_pending = true;
+        self.history_error = None;
+        let session = session.clone();
+        let request = cx.background_executor().spawn(async move {
+            let result = session.older_history(&cursor);
+            (cursor, result)
+        });
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let (cursor, result) = request.await;
+            let _ = view.update(cx, |view, cx| {
+                if let TestThread::Ready(_, transcript) = &mut view.test_thread {
+                    match result {
+                        Ok(page) => {
+                            transcript.prepend_history(&cursor, page);
+                        }
+                        Err(error) => view.history_error = Some(error),
+                    }
+                }
+                view.history_pending = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn send_draft(&mut self, cx: &mut Context<Self>) {
         let TestThread::Ready(session, _) = &self.test_thread else {
             return;
@@ -252,7 +295,22 @@ fn read_environment(server: SocketAddr) -> Result<EnvironmentDescriptor, ureq::E
 }
 
 impl Render for Preview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wide = window.viewport_size().width >= px(LAYOUT.wide_breakpoint);
+        let lane_gutter = if wide {
+            LAYOUT.lane_gutter_wide
+        } else {
+            LAYOUT.lane_gutter
+        };
+        let header_gutter = if wide {
+            LAYOUT.header_gutter_wide
+        } else {
+            LAYOUT.header_gutter
+        };
+        let fixture_title = match &self.test_thread {
+            TestThread::Ready(_, thread) => Some(thread.title.clone()),
+            _ => None,
+        };
         let (status, color, detail) = match &self.connection {
             Connection::Connecting => (
                 "Checking server",
@@ -285,26 +343,49 @@ impl Render for Preview {
                 .track_scroll(&self.transcript_scroll)
                 .flex_1()
                 .min_h_0()
-                .bg(rgb(0x1b2430))
-                .rounded_lg()
-                .p_4()
-                .child(div().text_xl().child(thread.title.clone()))
-                .child(div().text_sm().mb_4().child(if session.can_send() {
-                    "Synthetic chat. Test replies only, no provider is running."
-                } else {
-                    "Read-only synthetic transcript. No provider is running."
-                }))
-                .children(thread.messages.iter().cloned().map(|message| {
+                .px(px(lane_gutter))
+                .child(
                     div()
-                        .my_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(0x9faec2))
-                                .child(message.author),
-                        )
-                        .child(message.text)
-                }))
+                        .w_full()
+                        .max_w(px(LAYOUT.lane_max))
+                        .mx_auto()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .py_3()
+                        .child(div().text_xs().text_color(rgb(DARK.muted)).child(
+                            if session.can_send() {
+                                "Synthetic chat. Test replies only, no provider is running."
+                            } else {
+                                "Read-only synthetic transcript. No provider is running."
+                            },
+                        ))
+                        .children(thread.messages.iter().cloned().map(|message| {
+                            let user = message.author == "You";
+                            let message_body = div()
+                                .min_w_0()
+                                .max_w_full()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(DARK.muted))
+                                        .child(message.author),
+                                )
+                                .child(message.text);
+                            let row = div().flex().w_full();
+                            if user {
+                                row.justify_end().child(
+                                    message_body
+                                        .rounded_lg()
+                                        .px_3()
+                                        .py_2()
+                                        .bg(rgb(DARK.user_message)),
+                                )
+                            } else {
+                                row.child(message_body.py_2())
+                            }
+                        })),
+                )
                 .into_any_element(),
         };
         let live_panel = matches!(self.test_thread, TestThread::Ready(_, _)).then(|| {
@@ -325,91 +406,169 @@ impl Render for Preview {
                     div()
                         .id("reconnect-live")
                         .cursor_pointer()
-                        .text_color(rgb(0xe7edf7))
+                        .text_color(rgb(DARK.foreground))
                         .on_click(cx.listener(|view, _, _, cx| view.start_live(cx)))
                         .child("Reconnect live updates")
                 }))
         });
+        let history_panel = match &self.test_thread {
+            TestThread::Ready(_, transcript) if transcript.history_cursor.is_some() => Some(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .text_sm()
+                    .child(
+                        div()
+                            .id("load-older-messages")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(DARK.composer_surface))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|view, _, _, cx| view.load_older(cx)))
+                            .child(if self.history_pending {
+                                "Loading older messages…"
+                            } else {
+                                "Load older messages"
+                            }),
+                    )
+                    .children(
+                        self.history_error
+                            .map(|error| div().text_color(rgb(0xfca5a5)).child(error)),
+                    ),
+            ),
+            _ => None,
+        };
         let composer_panel = match &self.test_thread {
             TestThread::Ready(session, _) if session.can_send() => {
                 let enabled = !self.sending && self.composer.read(cx).can_send();
                 Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .items_center()
-                                .child(self.composer.clone())
-                                .child(
-                                    div()
-                                        .id("send-test-message")
-                                        .px_4()
-                                        .py_2()
-                                        .rounded_md()
-                                        .bg(rgb(if enabled { 0x325d91 } else { 0x26394e }))
-                                        .text_color(rgb(if enabled { 0xe7edf7 } else { 0x9faec2 }))
-                                        .on_click(cx.listener(|view, _, _, cx| view.send_draft(cx)))
-                                        .child(if self.sending { "Sending…" } else { "Send" }),
-                                ),
-                        )
-                        .children(
-                            self.send_error.map(|error| {
+                    div().px(px(lane_gutter)).pb_3().child(
+                        div()
+                            .w_full()
+                            .max_w(px(LAYOUT.lane_max))
+                            .mx_auto()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(self.composer.clone())
+                                    .child(
+                                        div()
+                                            .id("send-test-message")
+                                            .px_4()
+                                            .py_2()
+                                            .rounded_md()
+                                            .bg(rgb(if enabled {
+                                                DARK.action
+                                            } else {
+                                                DARK.composer_surface
+                                            }))
+                                            .text_color(rgb(if enabled {
+                                                DARK.action_foreground
+                                            } else {
+                                                DARK.muted
+                                            }))
+                                            .on_click(
+                                                cx.listener(|view, _, _, cx| view.send_draft(cx)),
+                                            )
+                                            .child(if self.sending {
+                                                "Sending…"
+                                            } else {
+                                                "Send"
+                                            }),
+                                    ),
+                            )
+                            .children(self.send_error.map(|error| {
                                 div().text_sm().text_color(rgb(0xfca5a5)).child(error)
-                            }),
-                        ),
+                            })),
+                    ),
                 )
             }
             _ => None,
         };
         let can_refresh = !matches!(self.connection, Connection::Connecting);
-        div()
+        let refresh = div()
+            .id("refresh")
+            .px_3()
+            .py_1()
+            .text_sm()
+            .rounded_md()
+            .bg(rgb(DARK.composer_surface))
+            .cursor_pointer()
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if can_refresh && !matches!(view.connection, Connection::Connecting) {
+                    view.refresh(cx);
+                }
+            }))
+            .child("Refresh connection");
+        let root = div()
             .size_full()
-            .bg(rgb(0x11151c))
-            .text_color(rgb(0xe7edf7))
+            .bg(rgb(DARK.canvas))
+            .text_color(rgb(DARK.foreground))
             .flex()
-            .flex_col()
-            .gap_4()
-            .p_8()
-            .child(div().text_xl().child("T3 Rust Preview"))
-            .child(
+            .flex_col();
+        if let Some(title) = fixture_title {
+            root.child(
                 div()
+                    .h(px(LAYOUT.topbar_height))
+                    .flex_shrink_0()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .justify_between()
                     .gap_2()
-                    .rounded_lg()
-                    .p_4()
-                    .bg(rgb(0x1b2430))
-                    .child(div().text_color(rgb(color)).child(status))
-                    .child(detail)
+                    .px(px(header_gutter))
+                    .border_b_1()
+                    .border_color(rgba(DARK.border_rgba))
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(0x9faec2))
-                            .child(format!("http://{}", self.server)),
-                    ),
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(title),
+                    )
+                    .child(refresh),
             )
             .child(
                 div()
-                    .id("refresh")
-                    .px_4()
-                    .py_2()
-                    .rounded_md()
-                    .bg(rgb(0x26394e))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if can_refresh && !matches!(view.connection, Connection::Connecting) {
-                            view.refresh(cx);
-                        }
-                    }))
-                    .child("Refresh connection"),
+                    .px(px(lane_gutter))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(live_panel)
+                    .children(history_panel),
             )
-            .children(live_panel)
             .child(thread_panel)
             .children(composer_panel)
+        } else {
+            root.gap_4()
+                .p_8()
+                .child(div().text_xl().child("T3 Rust Preview"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .rounded_lg()
+                        .p_4()
+                        .bg(rgb(DARK.composer_surface))
+                        .child(div().text_color(rgb(color)).child(status))
+                        .child(detail)
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(DARK.muted))
+                                .child(format!("http://{}", self.server)),
+                        ),
+                )
+                .child(refresh)
+                .child(thread_panel)
+        }
     }
 }
 
@@ -488,8 +647,61 @@ fn print_watch(event: &str, transcript: &thread::Transcript) -> Result<(), &'sta
     writeln!(io::stdout().lock(), "{line}").map_err(|_| "Could not print the live transcript.")
 }
 
+fn headless_history(server: SocketAddr) -> Result<(), &'static str> {
+    let session = test_session(server)?;
+    let mut transcript = session.transcript()?;
+    print_watch("recent", &transcript)?;
+    let mut page_count = 0;
+    while let Some(cursor) = transcript.history_cursor.clone() {
+        if page_count >= 8 {
+            return Err("The test history returned too many pages.");
+        }
+        let older = session.older_history(&cursor)?;
+        transcript.prepend_history(&cursor, older);
+        page_count += 1;
+    }
+    print_watch("older-loaded", &transcript)?;
+    let updates = session.watch(transcript.clone())?;
+    let thread::LiveUpdate::Connected(initial) = wait_watch(&updates)? else {
+        return Err("The history check did not subscribe.");
+    };
+    let draft = thread::Draft::new("History check live turn".into())?;
+    let newest = session.send_and_read(&draft)?;
+    transcript.read_if_current(newest.clone());
+    loop {
+        let thread::LiveUpdate::Changed(live) = wait_watch(&updates)? else {
+            return Err("The history check did not receive a live turn.");
+        };
+        transcript.read_if_current(live.clone());
+        if live.sequence >= newest.sequence {
+            break;
+        }
+    }
+    if transcript.messages.len() != initial.messages.len() + 2
+        || transcript.history_cursor.is_some()
+    {
+        return Err("A live update discarded history or duplicated a message.");
+    }
+    drop(updates);
+    let reconnect = session.watch(transcript.clone())?;
+    let thread::LiveUpdate::Connected(replayed) = wait_watch(&reconnect)? else {
+        return Err("The history check did not reconnect.");
+    };
+    if transcript != replayed {
+        return Err("A reconnect changed the loaded history.");
+    }
+    print_watch("older-preserved", &replayed)
+}
+
 fn main() {
     let args = Args::parse();
+    if args.check_test_history {
+        if let Err(error) = headless_history(args.server) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(text) = args.watch_test_message {
         if let Err(error) = headless_watch(args.server, text) {
             eprintln!("{error}");
@@ -551,6 +763,8 @@ fn main() {
                         pending: None,
                         sending: false,
                         send_error: None,
+                        history_pending: false,
+                        history_error: None,
                     };
                     view.refresh(cx);
                     if args.test_thread {
