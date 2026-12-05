@@ -111,6 +111,9 @@ def smoke(binary, desktop=None):
         wrong_parent = {**create_thread_a, "projectId": missing}
         rename_proj = command("project.update", projectId=proj_a, title="Renamed café")
         rename_thread = command("thread.metadata.update", threadId=second, title="Renamed thread")
+        archive_first = command("thread.archive", threadId=first)
+        restore_first = command("thread.unarchive", threadId=first)
+        archive_second = command("thread.archive", threadId=second)
 
         with server(binary, root, inactive, False) as (request, nonce, _):
             cookie = sign_in(request, nonce, False)
@@ -164,15 +167,44 @@ def smoke(binary, desktop=None):
             assert invoke(rename_proj) == {"sequence": 5}
             assert invoke(rename_thread) == {"sequence": 6}
             assert invoke(create_a) == replay_receipt
+
+            for kind in ("thread.archive", "thread.unarchive"):
+                invoke(command(kind, threadId=missing), 404)
+            invoke({**archive_first, "title": "Not an archive parameter"}, 400)
+            invoke(restore_first, 409)
+            assert invoke(archive_first) == {"sequence": 7}
+            assert invoke(archive_first) == {"sequence": 7}
+            invoke(command("thread.archive", threadId=first), 409)
+            assert expect(request("GET", headers=cookie), 200)["sequence"] == 7
+
+            assert invoke(restore_first) == {"sequence": 8}
+            # Replayed commands produce their original receipt without
+            # undoing later successful transitions.
+            assert invoke(archive_first) == {"sequence": 7}
+            assert invoke(command("thread.archive", threadId=first)) == {"sequence": 9}
+            assert invoke(restore_first) == {"sequence": 8}
+            during_archive = expect(request("GET", headers=cookie), 200)
+            assert during_archive["sequence"] == 9
+            assert {row["id"]: row["archivedSequence"] for row in during_archive["threads"]} == {
+                first: 9, second: None,
+            }
+            assert invoke(command("thread.unarchive", threadId=first)) == {"sequence": 10}
+            assert invoke(archive_second) == {"sequence": 11}
             saved = expect(request("GET", headers=cookie), 200)
-            assert saved["sequence"] == 6
+            assert saved["sequence"] == 11
             assert sorted(saved["projects"], key=lambda item: item["id"]) == sorted([
                 {"id": proj_a, "title": "Renamed café"},
                 {"id": proj_b, "title": title},
             ], key=lambda item: item["id"])
             assert sorted(saved["threads"], key=lambda item: item["id"]) == sorted([
-                {"id": first, "projectId": proj_a, "title": "Generated thread"},
-                {"id": second, "projectId": proj_b, "title": "Renamed thread"},
+                {
+                    "id": first, "projectId": proj_a, "title": "Generated thread",
+                    "archivedSequence": None,
+                },
+                {
+                    "id": second, "projectId": proj_b, "title": "Renamed thread",
+                    "archivedSequence": 11,
+                },
             ], key=lambda item: item["id"])
 
         with server(binary, root, state, True) as (request, nonce, _):
@@ -180,6 +212,12 @@ def smoke(binary, desktop=None):
             cookie = sign_in(request, nonce, True)
             assert expect(request("GET", headers=cookie), 200) == saved
             assert expect(request("POST", DISPATCH, create_a, cookie), 200) == replay_receipt
+            for prior, sequence in (
+                (archive_first, 7), (restore_first, 8), (archive_second, 11),
+            ):
+                assert expect(request("POST", DISPATCH, prior, cookie), 200) == {
+                    "sequence": sequence,
+                }
             assert expect(request("GET", headers=cookie), 200) == saved
 
         if desktop is not None:

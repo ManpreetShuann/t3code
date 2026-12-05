@@ -97,9 +97,6 @@ fn new_id() -> String {
 
 struct Edit {
     kind: EditKind,
-    // Keep an identical command and candidate ID whenever a write might have
-    // committed even though the client did not see a confirmation.
-    attempted: Option<(Command, Selection)>,
 }
 
 struct ProjectView {
@@ -109,6 +106,8 @@ struct ProjectView {
     selection: Option<Selection>,
     row_focus: BTreeMap<Selection, FocusHandle>,
     edit: Option<Edit>,
+    // Retain the exact command and candidate ID after an unconfirmed request.
+    pending: Option<(Command, Selection)>,
     input: Entity<Composer>,
     busy: bool,
     stale: bool,
@@ -117,6 +116,7 @@ struct ProjectView {
     new_project_focus: FocusHandle,
     new_thread_focus: FocusHandle,
     rename_focus: FocusHandle,
+    archive_focus: FocusHandle,
     save_focus: FocusHandle,
     cancel_focus: FocusHandle,
     appearance_focus: [FocusHandle; 3],
@@ -164,7 +164,7 @@ impl ProjectView {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.edit.is_some() {
+        if self.busy || self.edit.is_some() || self.pending.is_some() {
             return;
         }
         self.busy = true;
@@ -196,6 +196,7 @@ impl ProjectView {
             && !self.busy
             && !self.stale
             && self.edit.is_none()
+            && self.pending.is_none()
     }
 
     fn selected_title(&self) -> Option<&str> {
@@ -236,10 +237,7 @@ impl ProjectView {
             String::new()
         };
         self.error = None;
-        self.edit = Some(Edit {
-            kind,
-            attempted: None,
-        });
+        self.edit = Some(Edit { kind });
         self.input.update(cx, |input, cx| {
             input.set_pending(false, false, cx);
             input.set_draft(&title, cx);
@@ -251,10 +249,8 @@ impl ProjectView {
 
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy
-            || !self
-                .edit
-                .as_ref()
-                .is_some_and(|edit| edit.attempted.is_none())
+            || self.edit.is_none()
+            || self.pending.is_some()
             || self.input.read(cx).is_composing()
         {
             return;
@@ -267,29 +263,73 @@ impl ProjectView {
         cx.notify();
     }
 
+    fn discard_and_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.pending.is_none() {
+            return;
+        }
+        // This only reloads the catalog. It neither retries nor rolls back
+        // a potentially committed command.
+        self.pending = None;
+        self.edit = None;
+        self.stale = true;
+        self.input
+            .update(cx, |input, cx| input.set_pending(false, true, cx));
+        self.reload_focus.focus(window);
+        self.reload(cx);
+    }
+
+    fn selected_thread(&self) -> Option<&project_data::Thread> {
+        let Selection::Thread(id) = self.selection.as_ref()? else {
+            return None;
+        };
+        self.snapshot
+            .as_ref()?
+            .threads
+            .iter()
+            .find(|item| item.id == *id)
+    }
+
+    fn toggle_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_edit() {
+            return;
+        }
+        let Some(thread) = self.selected_thread() else {
+            return;
+        };
+        self.pending = Some(archive_attempt(thread, new_id()));
+        self.dispatch_pending(window, cx);
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.pending.is_some() || !self.session.can_edit_projects() {
+            return;
+        }
+        let Some(edit) = self.edit.as_ref() else {
+            return;
+        };
+        let input = self.input.read(cx);
+        if !input.can_send() {
+            return;
+        }
+        let title = match project_data::validate_title(input.draft()) {
+            Ok(title) => title.to_owned(),
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        self.pending = Some(edit.kind.command(title));
+        self.dispatch_pending(window, cx);
+    }
+
+    fn dispatch_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || !self.session.can_edit_projects() {
             return;
         }
-        let Some(edit) = self.edit.as_mut() else {
+        let Some((command, selection)) = self.pending.clone() else {
             return;
         };
-        if edit.attempted.is_none() {
-            let input = self.input.read(cx);
-            if !input.can_send() {
-                return;
-            }
-            let title = match project_data::validate_title(input.draft()) {
-                Ok(title) => title.to_owned(),
-                Err(error) => {
-                    self.error = Some(error);
-                    cx.notify();
-                    return;
-                }
-            };
-            edit.attempted = Some(edit.kind.command(title));
-        }
-        let (command, selection) = edit.attempted.as_ref().expect("attempt exists").clone();
         let session = self.session.clone();
         self.busy = true;
         self.error = None;
@@ -307,11 +347,11 @@ impl ProjectView {
                 match result {
                     Err(error) => {
                         view.error = Some(error);
-                        // The attempt is deliberately not replaced or edited.
                         view.save_focus.focus(window);
                     }
                     Ok((receipt, snapshot)) => {
                         view.min_sequence = view.min_sequence.max(receipt.sequence);
+                        view.pending = None;
                         view.edit = None;
                         view.selection = Some(selection);
                         view.input
@@ -337,7 +377,11 @@ impl ProjectView {
     }
 
     fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        if self.edit.is_none() && self.row_focus.contains_key(&selection) {
+        if !self.busy
+            && self.edit.is_none()
+            && self.pending.is_none()
+            && self.row_focus.contains_key(&selection)
+        {
             self.selection = Some(selection);
             cx.notify();
         }
@@ -381,32 +425,89 @@ impl ProjectView {
         }))
     }
 
-    fn list(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+    fn list(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let Some(snapshot) = &self.snapshot else {
             return Vec::new();
         };
+        let palette = appearance::current(cx);
         let mut rows = Vec::with_capacity(snapshot.projects.len() + snapshot.threads.len());
         for project in &snapshot.projects {
-            rows.push(self.row(
-                Selection::Project(project.id.clone()),
-                &project.title,
-                window,
-                cx,
-            ));
-            for thread in snapshot
-                .threads
-                .iter()
-                .filter(|thread| thread.project_id == project.id)
-            {
-                rows.push(self.row(
-                    Selection::Thread(thread.id.clone()),
-                    &thread.title,
+            rows.push(
+                self.row(
+                    Selection::Project(project.id.clone()),
+                    &project.title,
                     window,
                     cx,
-                ));
+                )
+                .into_any_element(),
+            );
+            let threads = snapshot
+                .threads
+                .iter()
+                .filter(|thread| thread.project_id == project.id);
+            let mut archived = Vec::new();
+            for thread in threads {
+                if thread.archived_sequence.is_some() {
+                    archived.push(thread);
+                } else {
+                    rows.push(
+                        self.row(
+                            Selection::Thread(thread.id.clone()),
+                            &thread.title,
+                            window,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
+            if !archived.is_empty() {
+                archived.sort_by_key(|thread| std::cmp::Reverse(thread.archived_sequence));
+                rows.push(
+                    div()
+                        .pl(px(20.))
+                        .pt_1()
+                        .text_xs()
+                        .text_color(rgb(palette.sidebar_muted))
+                        .child("Archived threads")
+                        .into_any_element(),
+                );
+                for thread in archived {
+                    rows.push(
+                        self.row(
+                            Selection::Thread(thread.id.clone()),
+                            &thread.title,
+                            window,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                }
             }
         }
         rows
+    }
+}
+
+fn archive_attempt(thread: &project_data::Thread, command_id: String) -> (Command, Selection) {
+    let thread_id = thread.id.clone();
+    if thread.archived_sequence.is_some() {
+        let selection = Selection::Thread(thread_id.clone());
+        (
+            Command::ThreadUnarchive {
+                command_id,
+                thread_id,
+            },
+            selection,
+        )
+    } else {
+        (
+            Command::ThreadArchive {
+                command_id,
+                thread_id,
+            },
+            Selection::Project(thread.project_id.clone()),
+        )
     }
 }
 
@@ -476,17 +577,19 @@ impl Render for ProjectView {
                     .items_center()
                     .gap_2()
                     .child(appearance::selector(cx, window, &self.appearance_focus))
-                    .children((!self.busy && self.edit.is_none()).then(|| {
-                        control(
-                            palette,
-                            "native-catalog-reload",
-                            "Reload".into(),
-                            &self.reload_focus,
-                            window,
-                            cx,
-                            |view, _, cx| view.reload(cx),
-                        )
-                    })),
+                    .children(
+                        (!self.busy && self.edit.is_none() && self.pending.is_none()).then(|| {
+                            control(
+                                palette,
+                                "native-catalog-reload",
+                                "Reload".into(),
+                                &self.reload_focus,
+                                window,
+                                cx,
+                                |view, _, cx| view.reload(cx),
+                            )
+                        }),
+                    ),
             );
         let sidebar = div()
             .w(px(
@@ -525,6 +628,13 @@ impl Render for ProjectView {
         let is_thread = matches!(self.selection, Some(Selection::Thread(_)));
         let can_create_thread = can_edit && self.selected_project().is_some();
         let can_rename = can_edit && selected_title.is_some();
+        let archive_label = self.selected_thread().map(|thread| {
+            if thread.archived_sequence.is_some() {
+                "Restore thread"
+            } else {
+                "Archive thread"
+            }
+        });
         let details = div()
             .flex_1()
             .min_w_0()
@@ -540,31 +650,39 @@ impl Render for ProjectView {
             .children(self.error.map(|error| {
                 div().text_sm().text_color(rgb(palette.error)).child(error)
             }))
-            .children((self.busy && self.edit.is_none()).then(|| div().child("Loading catalog…")))
+            .children((self.busy && self.pending.is_none()).then(|| div().child("Loading catalog…")))
             .children(self.stale.then(|| div().child("Reload the catalog before making more changes.")))
             .children(self.edit.as_ref().map(|edit| {
-                let has_attempt = edit.attempted.is_some();
-                let label = edit.kind.label();
                 div().flex().flex_col().gap_2()
-                    .child(label)
+                    .child(edit.kind.label())
                     .child("Title")
                     .child(self.input.clone())
-                    .children((has_attempt && !self.busy).then(|| {
-                        div().text_sm().text_color(rgb(palette.muted))
-                            .child("Could not confirm the change. Retry resends the same request, not a new one.")
-                    }))
-                    .child(div().flex().flex_wrap().gap_2()
-                        .children((!self.busy).then(|| control(
-                            palette, "native-catalog-save", if has_attempt { "Retry".into() } else { "Save".into() },
+                    .children(self.pending.is_none().then(|| div().flex().flex_wrap().gap_2()
+                        .child(control(
+                            palette, "native-catalog-save", "Save".into(),
                             &self.save_focus, window, cx, |view, window, cx| view.save(window, cx),
-                        )))
-                        .children((!self.busy && !has_attempt).then(|| control(
+                        ))
+                        .child(control(
                             palette, "native-catalog-cancel", "Cancel".into(), &self.cancel_focus, window, cx,
                             |view, window, cx| view.cancel_edit(window, cx),
-                        )))
-                        .children(self.busy.then(|| div().child("Saving…"))))
+                        ))))
             }))
-            .children((self.edit.is_none() && !self.busy && self.snapshot.is_some()).then(|| {
+            .children((self.pending.is_some() && self.busy).then(|| div().child("Saving…")))
+            .children((self.pending.is_some() && !self.busy).then(|| {
+                div().flex().flex_col().gap_2()
+                    .child(div().text_sm().text_color(rgb(palette.muted))
+                        .child("Retry sends the same request. Reload only checks the saved catalog and closes this editor."))
+                    .child(div().flex().flex_wrap().gap_2()
+                        .child(control(
+                            palette, "native-catalog-retry", "Retry".into(), &self.save_focus,
+                            window, cx, |view, window, cx| view.dispatch_pending(window, cx),
+                        ))
+                        .child(control(
+                            palette, "native-catalog-discard-reload", "Reload without retrying".into(),
+                            &self.cancel_focus, window, cx, |view, window, cx| view.discard_and_reload(window, cx),
+                        )))
+            }))
+            .children((self.edit.is_none() && self.pending.is_none() && !self.busy && self.snapshot.is_some()).then(|| {
                 div().flex().flex_col().gap_3()
                     .child(div().text_lg().child(selected_title.unwrap_or_else(|| {
                         if self.selection.is_none()
@@ -576,6 +694,7 @@ impl Render for ProjectView {
                         }
                     })))
                     .children(is_thread.then(|| div().child("This thread has metadata only; chat is not connected.")))
+                    .children((archive_label == Some("Restore thread")).then(|| div().text_sm().child("Archived thread")))
                     .child(div().flex().flex_wrap().gap_2()
                         .children(can_create_thread.then(|| control(
                             palette, "native-catalog-new-thread", "New thread".into(),
@@ -594,6 +713,10 @@ impl Render for ProjectView {
                                     view.edit(EditKind::Rename(item), window, cx);
                                 }
                             },
+                        )))
+                        .children(archive_label.filter(|_| can_edit).map(|label| control(
+                            palette, "native-catalog-archive", label.into(), &self.archive_focus,
+                            window, cx, |view, window, cx| view.toggle_archive(window, cx),
                         ))))
             }));
         div()
@@ -647,6 +770,7 @@ pub fn run(session: Session, appearance: Appearance) {
                         selection: None,
                         row_focus: BTreeMap::new(),
                         edit: None,
+                        pending: None,
                         busy: false,
                         stale: false,
                         error: None,
@@ -654,6 +778,7 @@ pub fn run(session: Session, appearance: Appearance) {
                         new_project_focus: cx.focus_handle(),
                         new_thread_focus: cx.focus_handle(),
                         rename_focus: cx.focus_handle(),
+                        archive_focus: cx.focus_handle(),
                         save_focus: cx.focus_handle(),
                         cancel_focus: cx.focus_handle(),
                         appearance_focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -676,6 +801,36 @@ pub fn run(session: Session, appearance: Appearance) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_selects_parent_and_restore_selects_the_same_thread() {
+        let mut thread = project_data::Thread {
+            id: "thread".into(),
+            project_id: "project".into(),
+            title: "Unchanged".into(),
+            archived_sequence: None,
+        };
+        let (command, selection) = archive_attempt(&thread, "archive".into());
+        assert_eq!(
+            command,
+            Command::ThreadArchive {
+                command_id: "archive".into(),
+                thread_id: "thread".into(),
+            }
+        );
+        assert!(matches!(selection, Selection::Project(id) if id == "project"));
+        thread.archived_sequence = Some(3);
+        let (command, selection) = archive_attempt(&thread, "restore".into());
+        assert_eq!(
+            command,
+            Command::ThreadUnarchive {
+                command_id: "restore".into(),
+                thread_id: "thread".into(),
+            }
+        );
+        assert!(matches!(selection, Selection::Thread(id) if id == "thread"));
+        assert_eq!(thread.title, "Unchanged");
+    }
 
     #[test]
     fn typed_catalog_commands_bind_the_parent_or_exact_selection() {

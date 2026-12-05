@@ -16,7 +16,8 @@ use uuid::{Uuid, Variant, Version};
 
 pub const STORE_FILE: &str = "native-projects.sqlite";
 const APPLICATION_ID: u32 = 0x5433_504d; // T3PM
-const VERSION: u32 = 1;
+const INITIAL_VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_PROJECTS: u64 = 32;
 const MAX_THREADS: u64 = 256;
 const MAX_COMMANDS: u64 = 4096;
@@ -73,6 +74,16 @@ pub enum Command {
         project_id: String,
         title: String,
     },
+    #[serde(rename = "thread.archive")]
+    ThreadArchive {
+        command_id: String,
+        thread_id: String,
+    },
+    #[serde(rename = "thread.unarchive")]
+    ThreadUnarchive {
+        command_id: String,
+        thread_id: String,
+    },
     #[serde(rename = "thread.metadata.update")]
     ThreadUpdate {
         command_id: String,
@@ -83,6 +94,21 @@ pub enum Command {
 
 impl Command {
     fn normalize(&mut self) -> Result<(), StoreError> {
+        if let Self::ThreadArchive {
+            command_id,
+            thread_id,
+        }
+        | Self::ThreadUnarchive {
+            command_id,
+            thread_id,
+        } = self
+        {
+            return if valid_id(command_id) && valid_id(thread_id) {
+                Ok(())
+            } else {
+                Err(StoreError::Invalid)
+            };
+        }
         let (id, target, parent, title) = match self {
             Self::ProjectCreate {
                 command_id,
@@ -105,6 +131,9 @@ impl Command {
                 thread_id,
                 title,
             } => (command_id, thread_id, None, title),
+            Self::ThreadArchive { .. } | Self::ThreadUnarchive { .. } => {
+                return Err(StoreError::Invalid);
+            }
         };
         if !valid_id(id) || !valid_id(target) || parent.is_some_and(|value| !valid_id(value)) {
             return Err(StoreError::Invalid);
@@ -126,7 +155,9 @@ impl Command {
             Self::ProjectCreate { command_id, .. }
             | Self::ProjectUpdate { command_id, .. }
             | Self::ThreadCreate { command_id, .. }
-            | Self::ThreadUpdate { command_id, .. } => command_id,
+            | Self::ThreadUpdate { command_id, .. }
+            | Self::ThreadArchive { command_id, .. }
+            | Self::ThreadUnarchive { command_id, .. } => command_id,
         }
     }
 }
@@ -164,6 +195,7 @@ pub struct Thread {
     pub id: String,
     pub project_id: String,
     pub title: String,
+    pub archived_sequence: Option<u64>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -223,7 +255,6 @@ impl ProjectStore {
                 return Err(StoreError::Storage);
             }
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            tx.pragma_update(None, "user_version", VERSION)?;
             tx.execute_batch(
                 "CREATE TABLE projects (
                     id TEXT PRIMARY KEY NOT NULL,
@@ -240,8 +271,17 @@ impl ProjectStore {
                     sequence INTEGER NOT NULL UNIQUE
                 ) STRICT;",
             )?;
-        } else if identity(&tx)? != (APPLICATION_ID, VERSION) {
-            return Err(StoreError::Storage);
+            add_archive_column(&tx)?;
+            tx.pragma_update(None, "user_version", VERSION)?;
+        } else {
+            match identity(&tx)? {
+                (APPLICATION_ID, VERSION) => {}
+                (APPLICATION_ID, INITIAL_VERSION) => {
+                    add_archive_column(&tx)?;
+                    tx.pragma_update(None, "user_version", VERSION)?;
+                }
+                _ => return Err(StoreError::Storage),
+            }
         }
         tx.commit()?;
         Ok(store)
@@ -292,7 +332,7 @@ impl ProjectStore {
         };
         let threads = {
             let mut stmt = tx.prepare(
-                "SELECT id, project_id, title FROM threads
+                "SELECT id, project_id, title, archived_sequence FROM threads
                  ORDER BY project_id, title COLLATE NOCASE, id LIMIT ?1",
             )?;
             stmt.query_map([MAX_THREADS + 1], |row| {
@@ -300,12 +340,20 @@ impl ProjectStore {
                     id: row.get(0)?,
                     project_id: row.get(1)?,
                     title: row.get(2)?,
+                    archived_sequence: row.get(3)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?
         };
         if projects.len() as u64 > MAX_PROJECTS || threads.len() as u64 > MAX_THREADS {
             return Err(StoreError::Limit);
+        }
+        if threads.iter().any(|thread| {
+            thread
+                .archived_sequence
+                .is_some_and(|archived| archived == 0 || archived > sequence)
+        }) {
+            return Err(StoreError::Storage);
         }
         tx.commit()?;
         Ok(Snapshot {
@@ -339,6 +387,10 @@ impl ProjectStore {
         if sequence > MAX_COMMANDS {
             return Err(StoreError::Limit);
         }
+        tx.execute(
+            "INSERT INTO receipts (id, fingerprint, sequence) VALUES (?1, ?2, ?3)",
+            params![command.id(), &fingerprint[..], sequence],
+        )?;
         match &command {
             Command::ProjectCreate {
                 project_id, title, ..
@@ -395,6 +447,29 @@ impl ProjectStore {
                     return Err(StoreError::Conflict);
                 }
             }
+            Command::ThreadArchive { thread_id, .. }
+            | Command::ThreadUnarchive { thread_id, .. } => {
+                let archived = tx
+                    .query_row(
+                        "SELECT archived_sequence FROM threads WHERE id = ?1",
+                        [thread_id],
+                        |row| row.get::<_, Option<u64>>(0),
+                    )
+                    .optional()?
+                    .ok_or(StoreError::NotFound)?;
+                let archive = matches!(command, Command::ThreadArchive { .. });
+                if archived.is_some() == archive {
+                    return Err(StoreError::Conflict);
+                }
+                let after = archive.then_some(sequence);
+                if tx.execute(
+                    "UPDATE threads SET archived_sequence = ?2 WHERE id = ?1",
+                    params![thread_id, after],
+                )? != 1
+                {
+                    return Err(StoreError::Storage);
+                }
+            }
             Command::ThreadUpdate {
                 thread_id, title, ..
             } => {
@@ -407,10 +482,6 @@ impl ProjectStore {
                 }
             }
         }
-        tx.execute(
-            "INSERT INTO receipts (id, fingerprint, sequence) VALUES (?1, ?2, ?3)",
-            params![command.id(), &fingerprint[..], sequence],
-        )?;
         tx.commit()?;
         Ok(Receipt { sequence })
     }
@@ -447,11 +518,22 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
         .map_err(|_| StoreError::Storage)?;
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
-        || header[60..64] != VERSION.to_be_bytes()
+        || (header[60..64] != VERSION.to_be_bytes()
+            && header[60..64] != INITIAL_VERSION.to_be_bytes())
         || header[68..72] != APPLICATION_ID.to_be_bytes()
     {
         return Err(StoreError::Storage);
     }
+    Ok(())
+}
+
+fn add_archive_column(conn: &Connection) -> Result<(), StoreError> {
+    // A non-null value identifies a committed receipt; old rows stay active.
+    // The receipt is inserted first inside the same mutation transaction.
+    conn.execute_batch(
+        "ALTER TABLE threads ADD COLUMN archived_sequence INTEGER
+         REFERENCES receipts(sequence) CHECK (archived_sequence > 0);",
+    )?;
     Ok(())
 }
 
@@ -567,12 +649,14 @@ mod tests {
         assert!(snapshot.threads.contains(&Thread {
             id: one,
             project_id: a.clone(),
-            title: "Same thread".into()
+            title: "Same thread".into(),
+            archived_sequence: None,
         }));
         assert!(snapshot.threads.contains(&Thread {
             id: two,
             project_id: b,
-            title: "Second".into()
+            title: "Second".into(),
+            archived_sequence: None,
         }));
         assert_eq!(
             store.dispatch(project(&create_a, &a, "Same project")),
@@ -707,6 +791,196 @@ mod tests {
         bad["type"] = "project.update".into();
         bad.as_object_mut().unwrap().remove("projectId");
         assert!(serde_json::from_value::<Command>(bad).is_err());
+    }
+
+    fn archive_command(id: &str, thread: &str, archive: bool) -> Command {
+        if archive {
+            Command::ThreadArchive {
+                command_id: id.into(),
+                thread_id: thread.into(),
+            }
+        } else {
+            Command::ThreadUnarchive {
+                command_id: id.into(),
+                thread_id: thread.into(),
+            }
+        }
+    }
+
+    #[test]
+    fn archive_restore_are_distinct_idempotent_and_durable_transitions() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProjectStore::open(dir.path()).unwrap();
+        let project_id = uuid();
+        let thread_id = uuid();
+        let archive_id = uuid();
+        let restore_id = uuid();
+        assert_eq!(
+            store.dispatch(archive_command(&archive_id, &thread_id, true)),
+            Err(StoreError::NotFound)
+        );
+        assert_eq!(
+            store.dispatch(archive_command(&restore_id, &thread_id, false)),
+            Err(StoreError::NotFound)
+        );
+        store
+            .dispatch(project(&uuid(), &project_id, "Parent"))
+            .unwrap();
+        store
+            .dispatch(thread(&uuid(), &thread_id, &project_id, "Known"))
+            .unwrap();
+        assert_eq!(
+            store.dispatch(archive_command(&restore_id, &thread_id, false)),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(
+            store.dispatch(archive_command(&archive_id, &thread_id, true)),
+            Ok(Receipt { sequence: 3 })
+        );
+        assert_eq!(
+            store.dispatch(archive_command(&archive_id, &thread_id, false)),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(
+            store.dispatch(archive_command(&uuid(), &thread_id, true)),
+            Err(StoreError::Conflict)
+        );
+        drop(store);
+        let store = ProjectStore::open(dir.path()).unwrap();
+        let archived = store.snapshot().unwrap();
+        assert_eq!(archived.sequence, 3);
+        assert_eq!(
+            archived.threads,
+            [Thread {
+                id: thread_id.clone(),
+                project_id,
+                title: "Known".into(),
+                archived_sequence: Some(3),
+            }]
+        );
+        assert_eq!(
+            store.dispatch(archive_command(&restore_id, &thread_id, false)),
+            Ok(Receipt { sequence: 4 })
+        );
+        assert_eq!(
+            store.dispatch(archive_command(&archive_id, &thread_id, true)),
+            Ok(Receipt { sequence: 3 })
+        );
+        assert_eq!(
+            store.dispatch(archive_command(&restore_id, &thread_id, false)),
+            Ok(Receipt { sequence: 4 })
+        );
+        let restored = store.snapshot().unwrap();
+        assert_eq!(restored.sequence, 4);
+        assert_eq!(restored.threads[0].archived_sequence, None);
+        assert_eq!(restored.threads[0].title, "Known");
+        let json = serde_json::to_value(restored).unwrap();
+        assert_eq!(
+            json["threads"][0].get("archivedSequence"),
+            Some(&serde_json::Value::Null)
+        );
+    }
+
+    #[test]
+    fn v1_migration_keeps_rows_and_receipts_and_anchors_new_archive_sequence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        conn.pragma_update(None, "user_version", INITIAL_VERSION)
+            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL) STRICT;
+             CREATE TABLE threads (
+                 id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE receipts (
+                 id TEXT PRIMARY KEY NOT NULL, fingerprint BLOB NOT NULL, sequence INTEGER NOT NULL UNIQUE
+             ) STRICT;",
+        ).unwrap();
+        let project_id = uuid();
+        let thread_id = uuid();
+        let command_id = uuid();
+        conn.execute(
+            "INSERT INTO projects VALUES (?1, ?2)",
+            params![project_id, "Legacy"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads VALUES (?1, ?2, ?3)",
+            params![thread_id, project_id, "Legacy thread"],
+        )
+        .unwrap();
+        let prior_fingerprint = Sha256::digest(
+            serde_json::to_vec(&thread(
+                &command_id,
+                &thread_id,
+                &project_id,
+                "Legacy thread",
+            ))
+            .unwrap(),
+        );
+        conn.execute(
+            "INSERT INTO receipts VALUES (?1, ?2, 2)",
+            params![command_id, &prior_fingerprint[..]],
+        )
+        .unwrap();
+        drop(conn);
+        let store = ProjectStore::open(dir.path()).unwrap();
+        let snapshot = store.snapshot().unwrap();
+        assert_eq!(snapshot.sequence, 2);
+        assert_eq!(
+            snapshot.projects,
+            [Project {
+                id: project_id.clone(),
+                title: "Legacy".into()
+            }]
+        );
+        assert_eq!(
+            snapshot.threads,
+            [Thread {
+                id: thread_id.clone(),
+                project_id: project_id.clone(),
+                title: "Legacy thread".into(),
+                archived_sequence: None,
+            }]
+        );
+        assert_eq!(
+            store.dispatch(thread(
+                &command_id,
+                &thread_id,
+                &project_id,
+                "Legacy thread"
+            )),
+            Ok(Receipt { sequence: 2 })
+        );
+        let conn = store.connect(true).unwrap();
+        assert_eq!(identity(&conn).unwrap(), (APPLICATION_ID, VERSION));
+        for invalid in [0, -1, 3] {
+            assert!(
+                conn.execute(
+                    "UPDATE threads SET archived_sequence = ?2 WHERE id = ?1",
+                    params![thread_id, invalid],
+                )
+                .is_err()
+            );
+        }
+        drop(conn);
+        assert_eq!(
+            store.dispatch(archive_command(&uuid(), &thread_id, true)),
+            Ok(Receipt { sequence: 3 })
+        );
+        drop(store);
+        assert_eq!(
+            ProjectStore::open(dir.path())
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .threads[0]
+                .archived_sequence,
+            Some(3)
+        );
     }
 
     #[test]

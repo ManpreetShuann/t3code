@@ -460,3 +460,17 @@ real T3 user state are not changed by these passes.
   data. This slice has no chat, real workspace path, provider execution,
   archive/delete or original app data migration. Original project/thread
   RPC compatibility and matched native screenshots remain unverified.
+
+### Archive and restore native metadata threads
+
+- The native catalog separates active threads from per-project archived
+  rows, ordered most-recently archived first. Archive/Restore is explicit
+  and does not remove a title, parent, or thread. Archiving an open item
+  returns selection to its project.
+- The Rust metadata database migrates existing app-owned catalogs
+  transactionally. Archive and restore use the same bounded retry receipt
+  rules as create and rename. A read-only reload can dismiss an otherwise
+  unconfirmed edit without sending it again.
+- Bounded fixture tests exercise both directions, a wrong-state conflict,
+  repeated commands, and persistence. Original running-session behavior,
+  archive navigation/Undo, deletion, and graphical acceptance remain open.

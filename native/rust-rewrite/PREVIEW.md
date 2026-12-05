@@ -97,3 +97,7 @@ existing T3 database or a workspace directory. The server does not open
 project files, create folders, run tools, or launch providers in this mode.
 
 Use `--headless` to check the client/server connection without a display.
+
+Within a project, select a thread to archive it. Archived threads are
+shown separately under the same project. Select one to restore it.
+This metadata-only archive never deletes a thread or touches a workspace.

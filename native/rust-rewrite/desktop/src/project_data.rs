@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::{Uuid, Variant, Version};
 
 const MAX_PROJECTS: usize = 32;
@@ -50,6 +50,16 @@ pub enum Command {
         thread_id: String,
         title: String,
     },
+    #[serde(rename = "thread.archive")]
+    ThreadArchive {
+        command_id: String,
+        thread_id: String,
+    },
+    #[serde(rename = "thread.unarchive")]
+    ThreadUnarchive {
+        command_id: String,
+        thread_id: String,
+    },
 }
 
 impl Command {
@@ -64,27 +74,37 @@ impl Command {
                 command_id,
                 project_id,
                 title,
-            } => (command_id, project_id, None, title),
+            } => (command_id, project_id, None, Some(title)),
             Self::ThreadCreate {
                 command_id,
                 thread_id,
                 project_id,
                 title,
-            } => (command_id, thread_id, Some(project_id), title),
+            } => (command_id, thread_id, Some(project_id), Some(title)),
             Self::ThreadUpdate {
                 command_id,
                 thread_id,
                 title,
-            } => (command_id, thread_id, None, title),
+            } => (command_id, thread_id, None, Some(title)),
+            Self::ThreadArchive {
+                command_id,
+                thread_id,
+            }
+            | Self::ThreadUnarchive {
+                command_id,
+                thread_id,
+            } => (command_id, thread_id, None, None),
         };
         if !valid_id(command) || !valid_id(target) || parent.is_some_and(|id| !valid_id(id)) {
             return Err(INVALID_ID);
         }
-        validate_title(title)?;
-        // Refuse an oversized original without copying it. This also keeps
-        // the command UUID and payload invariant on a user-initiated retry.
-        if title.len() > MAX_REQUEST_BYTES {
-            return Err("The native metadata command is too large.");
+        if let Some(title) = title {
+            // Refuse an oversized original without copying it. This also keeps
+            // the command UUID and payload invariant on a user-initiated retry.
+            if title.len() > MAX_REQUEST_BYTES {
+                return Err("The native metadata command is too large.");
+            }
+            validate_title(title)?;
         }
         serde_json::to_vec(self)
             .ok()
@@ -106,6 +126,16 @@ pub struct Thread {
     pub id: String,
     pub project_id: String,
     pub title: String,
+    #[serde(deserialize_with = "required_nullable_sequence")]
+    pub archived_sequence: Option<u64>,
+}
+
+// A null is an explicit active thread. An omitted field may mean that the
+// connected app is from another version and must not be treated as active.
+fn required_nullable_sequence<'de, D: Deserializer<'de>>(
+    value: D,
+) -> Result<Option<u64>, D::Error> {
+    Option::<u64>::deserialize(value)
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -138,6 +168,9 @@ impl Snapshot {
             if !stored_row(&row.id, &row.title)
                 || !projects.contains(row.project_id.as_str())
                 || !threads.insert(row.id.as_str())
+                || row
+                    .archived_sequence
+                    .is_some_and(|sequence| !(1..=self.sequence).contains(&sequence))
             {
                 return Err(INVALID_SNAPSHOT);
             }
@@ -249,11 +282,79 @@ mod tests {
     }
 
     #[test]
+    fn archive_commands_have_no_title_or_other_fields_and_check_ids() {
+        for (command, expected_type) in [
+            (
+                Command::ThreadArchive {
+                    command_id: COMMAND.into(),
+                    thread_id: THREAD.into(),
+                },
+                "thread.archive",
+            ),
+            (
+                Command::ThreadUnarchive {
+                    command_id: COMMAND.into(),
+                    thread_id: THREAD.into(),
+                },
+                "thread.unarchive",
+            ),
+        ] {
+            let wire = serde_json::from_slice::<Value>(&command.encoded().unwrap()).unwrap();
+            assert_eq!(
+                wire,
+                json!({"type":expected_type,"commandId":COMMAND,"threadId":THREAD})
+            );
+        }
+        assert_eq!(
+            Command::ThreadArchive {
+                command_id: COMMAND.into(),
+                thread_id: "../wrong".into()
+            }
+            .encoded(),
+            Err(INVALID_ID)
+        );
+        assert_eq!(
+            Command::ThreadUnarchive {
+                command_id: "/wrong".into(),
+                thread_id: THREAD.into()
+            }
+            .encoded(),
+            Err(INVALID_ID)
+        );
+    }
+
+    #[test]
+    fn archive_state_is_explicit_and_bounded_by_snapshot_sequence() {
+        let mut wire = json!({
+            "sequence": 9,
+            "projects": [{"id": PROJECT, "title": "P"}],
+            "threads": [{"id": THREAD, "projectId": PROJECT, "title":"T", "archivedSequence": 9}],
+        });
+        let decode = |wire: &Value| {
+            serde_json::from_value::<Snapshot>(wire.clone())
+                .unwrap()
+                .checked()
+        };
+        assert_eq!(decode(&wire).unwrap().threads[0].archived_sequence, Some(9));
+        wire["threads"][0]["archivedSequence"] = json!(null);
+        assert_eq!(decode(&wire).unwrap().threads[0].archived_sequence, None);
+        for value in [0, 10] {
+            wire["threads"][0]["archivedSequence"] = json!(value);
+            assert_eq!(decode(&wire), Err(INVALID_SNAPSHOT));
+        }
+        wire["threads"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("archivedSequence");
+        assert!(serde_json::from_value::<Snapshot>(wire).is_err());
+    }
+
+    #[test]
     fn snapshot_keeps_only_unique_metadata_with_a_present_parent() {
         let sample = json!({
             "sequence": 2,
             "projects": [{"id": PROJECT, "title": "P"}],
-            "threads": [{"id": THREAD, "projectId": PROJECT, "title": "T"}],
+            "threads": [{"id": THREAD, "projectId": PROJECT, "title": "T", "archivedSequence": null}],
         });
         let snapshot = serde_json::from_value::<Snapshot>(sample.clone())
             .unwrap()
