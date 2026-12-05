@@ -1,0 +1,44 @@
+{
+  "valid": [
+    {},
+    {
+      "defaultThreadEnvMode": null,
+      "sidebarAutoSettleAfterDays": null,
+      "worktreeCleanup": null
+    },
+    {
+      "responseStreamingMode": "paragraph",
+      "agentFeedback": {"mode": "on-request"},
+      "defaultThreadEnvMode": "worktree",
+      "sidebarAutoSettleAfterDays": 4.5,
+      "sidebarAutoSettleKeepPullRequests": true,
+      "sidebarAutoSettleOnMerge": false,
+      "hideTaggedThreads": false,
+      "promptSuggestionsEnabled": true
+    },
+    {"worktreeCleanup": {"mode": "off"}},
+    {
+      "worktreeCleanup": {
+        "mode": "custom",
+        "rules": {"worktreeAfterDays": null, "worktreeOnMerge": false}
+      },
+      "storageCleanup": {
+        "worktreeKeepWhen": "tracked-changes",
+        "worktreeAfterDays": 10,
+        "worktreeSettledAfterDays": 0,
+        "browserArtifactsAfterDays": null,
+        "logsAfterDays": 3650
+      }
+    },
+    {"responseStreamingMode": "turn", "agentFeedback": {"mode": "off"}}
+  ],
+  "invalid": [
+    {"responseStreamingMode": "chunk"},
+    {"agentFeedback": {"mode": "onRequest"}},
+    {"sidebarAutoSettleAfterDays": 90.1},
+    {"storageCleanup": {"logsAfterDays": 0}},
+    {"storageCleanup": {"logsAfterDays": 1.5}},
+    {"worktreeCleanup": {"mode": "custom"}},
+    {"worktreeCleanup": {"mode": "custom", "rules": {"worktreeSettledAfterDays": -1}}}
+  ]
+}

@@ -18,6 +18,11 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 pub const MAX_DRAFT_BYTES: usize = 512;
 const SEND_ID: &str = "native-send";
 const THREAD_ID: &str = "launch-check-thread";
+const ACP_DRAFT_SCOPE: &str = "native-test:acp-drafts:write";
+const ACP_DRAFT_ENDPOINT: &str = "/api/native-test/acp-drafts";
+const ACP_DRAFT_REQUEST_LIMIT: usize = 1024;
+const ACP_DRAFT_REPLY_LIMIT: u64 = 64 * 1024;
+const ACP_DRAFT_COUNT_LIMIT: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transcript {
@@ -65,6 +70,36 @@ pub struct Session {
     server: SocketAddr,
     cookie: String,
     writable: bool,
+    acp_drafts_writable: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum AcpDraftSource {
+    Registry,
+    Local,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SavedAcpDraft {
+    pub instance_id: String,
+    pub display_name: Option<String>,
+    pub source: AcpDraftSource,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavedAcpDraftId {
+    instance_id: String,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedAcpDrafts {
+    drafts: Vec<SavedAcpDraft>,
 }
 
 #[derive(Clone)]
@@ -97,6 +132,51 @@ fn http_agent() -> ureq::Agent {
         .timeout_global(Some(TIMEOUT))
         .build()
         .into()
+}
+
+fn encode_acp_draft(value: &Value) -> PreviewResult<Vec<u8>> {
+    serde_json::to_vec(value)
+        .ok()
+        .filter(|body| body.len() <= ACP_DRAFT_REQUEST_LIMIT && value.is_object())
+        .ok_or("Use a valid test ACP draft no larger than 1 KiB.")
+}
+
+fn acp_draft_http_error(error: ureq::Error) -> &'static str {
+    match error {
+        ureq::Error::StatusCode(400) => "The server rejected this test ACP draft.",
+        ureq::Error::StatusCode(401 | 403) => "The test session cannot access ACP draft storage.",
+        ureq::Error::StatusCode(404) => "Test ACP draft storage is not enabled.",
+        ureq::Error::StatusCode(409) => {
+            "This instance ID already exists or test draft storage is full."
+        }
+        ureq::Error::StatusCode(413) => "The test ACP draft is too large.",
+        _ => "Could not reach test ACP draft storage.",
+    }
+}
+
+fn valid_acp_instance_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    id.len() <= 64
+        && bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn validate_saved_acp_drafts(drafts: Vec<SavedAcpDraft>) -> PreviewResult<Vec<SavedAcpDraft>> {
+    let mut ids = std::collections::HashSet::new();
+    if drafts.len() > ACP_DRAFT_COUNT_LIMIT
+        || drafts.iter().any(|draft| {
+            draft.enabled
+                || !valid_acp_instance_id(&draft.instance_id)
+                || !ids.insert(&draft.instance_id)
+                || draft
+                    .display_name
+                    .as_ref()
+                    .is_some_and(|name| name.len() > 256 || name.chars().any(char::is_control))
+        })
+    {
+        return Err("The server returned an invalid test ACP draft list.");
+    }
+    Ok(drafts)
 }
 
 impl Session {
@@ -136,11 +216,78 @@ impl Session {
             server,
             cookie,
             writable: has("orchestration:operate"),
+            acp_drafts_writable: has(ACP_DRAFT_SCOPE),
         })
     }
 
     pub fn can_send(&self) -> bool {
         self.writable
+    }
+
+    pub fn can_save_acp_drafts(&self) -> bool {
+        self.acp_drafts_writable
+    }
+
+    // Keeping the address and cookie inside Session ensures fixture calls
+    // cannot submit credentials to arbitrary URLs.
+    fn acp_draft_origin(&self) -> PreviewResult<String> {
+        if !self.can_save_acp_drafts() {
+            return Err("Test ACP draft storage is not enabled.");
+        }
+        Ok(format!("http://{}", self.server))
+    }
+
+    pub fn save_acp_draft(&self, wire: Value) -> PreviewResult<String> {
+        let origin = self.acp_draft_origin()?;
+        let body = encode_acp_draft(&wire)?;
+        let agent = http_agent();
+        let mut response = agent
+            .post(format!("{origin}{ACP_DRAFT_ENDPOINT}"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .header("Content-Type", "application/json")
+            .send(&body[..])
+            .map_err(acp_draft_http_error)?;
+        if response.status().as_u16() != 201 {
+            return Err("The server did not confirm the test ACP draft save.");
+        }
+        let reply: SavedAcpDraftId = response
+            .body_mut()
+            .with_config()
+            .limit(4096)
+            .read_json()
+            .map_err(|_| "The server returned an invalid test ACP draft receipt.")?;
+        if reply.enabled
+            || !valid_acp_instance_id(&reply.instance_id)
+            || wire
+                .get("instanceIdOverride")
+                .and_then(Value::as_str)
+                .is_some_and(|expected| expected != reply.instance_id)
+        {
+            return Err("The server returned an invalid test ACP draft receipt.");
+        }
+        Ok(reply.instance_id)
+    }
+
+    pub fn list_acp_drafts(&self) -> PreviewResult<Vec<SavedAcpDraft>> {
+        let origin = self.acp_draft_origin()?;
+        let agent = http_agent();
+        let mut response = agent
+            .get(format!("{origin}{ACP_DRAFT_ENDPOINT}"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .call()
+            .map_err(acp_draft_http_error)?;
+        if response.status().as_u16() != 200 {
+            return Err("The server did not return the test ACP drafts.");
+        }
+        let reply: SavedAcpDrafts = response
+            .body_mut()
+            .with_config()
+            .limit(ACP_DRAFT_REPLY_LIMIT)
+            .read_json()
+            .map_err(|_| "The server returned an invalid test ACP draft list.")?;
+        validate_saved_acp_drafts(reply.drafts)
     }
 
     fn socket(&self) -> PreviewResult<WebSocket<TcpStream>> {
@@ -786,6 +933,67 @@ mod tests {
         assert!(valid_cursor("abcd_123-4"));
         assert!(!valid_cursor("a&extra=param"));
         assert!(!valid_cursor(&"a".repeat(4097)));
+    }
+
+    #[test]
+    fn acp_draft_scope_is_independent_from_synthetic_turns() {
+        let session = Session {
+            server: "127.0.0.1:1".parse().unwrap(),
+            cookie: format!("t3_native_fixture={}", "a".repeat(64)),
+            writable: true,
+            acp_drafts_writable: false,
+        };
+        assert!(session.can_send());
+        assert!(!session.can_save_acp_drafts());
+        let denied = "Test ACP draft storage is not enabled.";
+        assert_eq!(session.save_acp_draft(json!({})), Err(denied));
+        assert_eq!(session.list_acp_drafts(), Err(denied));
+    }
+
+    #[test]
+    fn acp_draft_body_boundary_uses_serialized_bytes() {
+        let exact = json!({"label": "x".repeat(1012)});
+        assert_eq!(
+            encode_acp_draft(&exact).unwrap().len(),
+            ACP_DRAFT_REQUEST_LIMIT
+        );
+        assert!(encode_acp_draft(&json!({"label": "x".repeat(1013)})).is_err());
+        assert!(encode_acp_draft(&json!({"label": "ö".repeat(507)})).is_err());
+        assert!(encode_acp_draft(&json!(["not an object"])).is_err());
+        let payload = json!({
+            "selection": {"source": "local", "commandPath": "fixture",
+                          "commandArgs": ["", "a b", "\"literal\""] }
+        });
+        assert_eq!(
+            serde_json::from_slice::<Value>(&encode_acp_draft(&payload).unwrap()).unwrap(),
+            payload
+        );
+    }
+
+    #[test]
+    fn acp_draft_list_accepts_only_disabled_public_metadata() {
+        let row = json!({"instanceId":"sample_1","displayName":"Fixture","source":"registry","enabled":false});
+        let read = |row: Value| serde_json::from_value::<SavedAcpDraft>(row);
+        assert_eq!(
+            validate_saved_acp_drafts(vec![read(row.clone()).unwrap()]).unwrap()[0].source,
+            AcpDraftSource::Registry,
+        );
+        assert!(
+            validate_saved_acp_drafts(vec![read(row.clone()).unwrap(), read(row.clone()).unwrap()])
+                .is_err()
+        );
+        for (key, value) in [
+            ("enabled", json!(true)),
+            ("instanceId", json!("../outside")),
+            ("displayName", json!("Line 1\nLine 2")),
+        ] {
+            let mut malformed = row.clone();
+            malformed[key] = value;
+            assert!(validate_saved_acp_drafts(vec![read(malformed).unwrap()]).is_err());
+        }
+        let mut extra = row;
+        extra["commandPath"] = json!("private fixture path");
+        assert!(read(extra).is_err());
     }
 
     #[test]

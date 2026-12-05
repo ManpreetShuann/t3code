@@ -57,6 +57,7 @@ server="$server_target/debug/t3-native-server"
 )
 if (( ${#schema[@]} )); then
     node tools/verify-acp-registry-settings.mjs
+    node tools/verify-client-settings-patch.mjs
     node tools/verify-git-local-status.mjs
 fi
 python3 tools/export_launch_fixture.py --check
@@ -89,6 +90,7 @@ if (( run_desktop )); then
     python3 tools/smoke_desktop_sidebar.py "$server" "$desktop"
     python3 tools/smoke_desktop_providers.py "$server" "$desktop"
     python3 tools/smoke_desktop_registry.py "$server" "$desktop"
+    python3 tools/smoke_desktop_acp_drafts.py "$server" "$desktop"
 fi
 
 echo 'Rust port checks passed. This does not measure visual parity.'

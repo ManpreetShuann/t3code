@@ -7,14 +7,40 @@ use t3_native_server::acp_transport::{
 };
 use tokio::{io::BufReader, process::Command, time::timeout};
 
+#[cfg(all(test, target_os = "linux"))]
+use t3_native_server::acp_transport::PromptStopReason;
+
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const EXIT_GRACE: Duration = Duration::from_millis(250);
 
-pub async fn probe(executable: &Path) -> io::Result<()> {
-    probe_with_timeout(executable, PROBE_TIMEOUT).await
+enum ProbeMode {
+    Startup,
+    // Compiled only into Linux tests. No prompt path in the shipped binary.
+    #[cfg(all(test, target_os = "linux"))]
+    TextFixture,
 }
 
-async fn probe_with_timeout(executable: &Path, deadline: Duration) -> io::Result<()> {
+#[derive(Debug, Eq, PartialEq)]
+enum ProbeOutcome {
+    Startup,
+    #[cfg(all(test, target_os = "linux"))]
+    TextFixture {
+        chunks: Vec<(String, Option<String>)>,
+        stop: PromptStopReason,
+    },
+}
+
+pub async fn probe(executable: &Path) -> io::Result<()> {
+    probe_with_timeout(executable, PROBE_TIMEOUT, ProbeMode::Startup)
+        .await
+        .map(|_| ())
+}
+
+async fn probe_with_timeout(
+    executable: &Path,
+    deadline: Duration,
+    mode: ProbeMode,
+) -> io::Result<ProbeOutcome> {
     if !executable.is_absolute() {
         return Err(invalid(
             "Provide an absolute path to a trusted ACP executable.",
@@ -77,9 +103,32 @@ async fn probe_with_timeout(executable: &Path, deadline: Duration) -> io::Result
                         title: Some("T3 Code".into()),
                     },
                 ).await.map_err(io::Error::other)?;
-                transport.new_session(RequestId::Number((FIRST_TYPED_REQUEST_ID + 1).into()), cwd)
-                    .await.map_err(io::Error::other)?;
-                Ok(())
+                let session = transport
+                    .new_session(RequestId::Number((FIRST_TYPED_REQUEST_ID + 1).into()), cwd)
+                    .await
+                    .map_err(io::Error::other)?;
+                match mode {
+                    ProbeMode::Startup => {
+                        drop(session);
+                        Ok(ProbeOutcome::Startup)
+                    }
+                    #[cfg(all(test, target_os = "linux"))]
+                    ProbeMode::TextFixture => {
+                        let mut chunks = Vec::new();
+                        let stop = transport
+                            .prompt_text(
+                                RequestId::Number((FIRST_TYPED_REQUEST_ID + 2).into()),
+                                &session.session_id,
+                                "Fixture text, not a live prompt.",
+                                |text, message_id| {
+                                    chunks.push((text.to_owned(), message_id.map(str::to_owned)));
+                                },
+                            )
+                            .await
+                            .map_err(io::Error::other)?;
+                        Ok(ProbeOutcome::TextFixture { chunks, stop })
+                    }
+                }
             }).await.unwrap_or_else(|_| Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "ACP agent did not complete initialization and session creation before the deadline.",
@@ -92,7 +141,7 @@ async fn probe_with_timeout(executable: &Path, deadline: Duration) -> io::Result
     // and discards partial protocol on failure. Child::kill kills and waits.
     if result.is_ok() {
         match timeout(EXIT_GRACE, child.wait()).await {
-            Ok(Ok(status)) if status.success() => return Ok(()),
+            Ok(Ok(status)) if status.success() => return result,
             Ok(Ok(_)) => return Err(io::Error::other("ACP agent exited unsuccessfully.")),
             Ok(Err(_)) | Err(_) => {}
         }
@@ -122,6 +171,50 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
 
+    fn scripted_agent(version: u8) -> String {
+        include_str!("../fixtures/acp-probe-text-peer.py")
+            .replace("1  # FIXTURE_VERSION", &version.to_string())
+    }
+
+    #[tokio::test]
+    async fn verifies_text_turn_over_a_disposable_child_in_both_protocol_generations() {
+        for version in [1, 2] {
+            let fixture_dir = tempfile::tempdir().unwrap();
+            let executable = fixture_dir.path().join("fixture-agent");
+            fs::write(&executable, scripted_agent(version)).unwrap();
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+
+            let actual =
+                probe_with_timeout(&executable, Duration::from_secs(4), ProbeMode::TextFixture)
+                    .await
+                    .unwrap();
+            let message_id = (version == 2).then(|| "message-1".to_owned());
+            assert_eq!(
+                actual,
+                ProbeOutcome::TextFixture {
+                    chunks: vec![
+                        ("one ".to_owned(), message_id.clone()),
+                        ("two ✓".to_owned(), message_id)
+                    ],
+                    stop: PromptStopReason::EndTurn,
+                }
+            );
+
+            // The mock records actual cwd and PID in its own temporary
+            // directory. The process runner must remove the probe directory.
+            let receipts = fs::read_to_string(fixture_dir.path().join("receipt")).unwrap();
+            let (cwd, pid) = receipts.split_once('\n').unwrap();
+            assert!(
+                !Path::new(cwd).exists(),
+                "probe scratch directory was not removed"
+            );
+            assert!(
+                !Path::new("/proc").join(pid).exists(),
+                "child was not reaped"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn stalled_mock_is_killed_and_reaped_after_deadline() {
         let test = tempfile::tempdir().unwrap();
@@ -131,7 +224,8 @@ mod tests {
             "#!/usr/bin/python3\nimport pathlib, os, time\npathlib.Path(__file__).with_name('pid').write_text(str(os.getpid()))\ntime.sleep(20)\n",
         ).unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-        let result = probe_with_timeout(&executable, Duration::from_millis(750)).await;
+        let result =
+            probe_with_timeout(&executable, Duration::from_millis(750), ProbeMode::Startup).await;
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
         let pid = fs::read_to_string(test.path().join("pid")).unwrap();
         assert!(

@@ -146,7 +146,8 @@ does not install, authenticate, launch, save or switch a real provider.
 The same opt-in enables the Registry browse/search view through the original
 RPC. The catalog contains only synthetic entries, is searchable offline, and
 does not fetch an agent, icon or package. The native setup draft demonstrates
-selection and validation but does not save or change provider settings.
+selection and validation; the opt-in fixture below can save a disabled draft
+without changing provider settings.
 ACP transport is not connected to the desktop's composer.
 
 ## Provider protocol diagnostics
@@ -175,7 +176,10 @@ settings and workspace paths and clears inherited environment variables.
 It is not a sandbox for the child; do not use unknown executables. It never
 takes a prompt, responds to callbacks, starts the Rust server, or intentionally
 uses real account data. Automated checks use a deterministic test peer, not
-an installed external account or live model.
+an installed external account or live model. A separate Linux-only test
+uses a deterministic child process to verify the full ACP v1/v2 text exchange
+without adding prompts to the public diagnostic. Cancellation is verified
+separately on controlled streams, not against the process or desktop composer.
 
 ## Compatibility checklist
 
@@ -209,16 +213,17 @@ cargo check --locked --manifest-path desktop/Cargo.toml
 
 ## Disposable ACP draft preview
 
-The native Providers screen can review both registry and custom local ACP
-drafts. It does not save from the UI or check that executable paths exist.
-Do not enter secrets in a fixture draft, including in the argument fields.
+The native Providers screen can review registry and custom local ACP drafts.
+To expose **Save draft**, launch the server with a fresh application state
+directory, `--test-thread-fixture`, `--test-acp-drafts`, and an explicit
+bootstrap nonce. Open the native app with `--test-thread` and the same fresh
+nonce. Saving shows a disabled record in Providers. The app does not check
+that executable paths exist or run them. Do not enter secrets in draft fields.
 
-To exercise storage independently, launch with an explicit bootstrap nonce,
-a fresh application state directory, `--test-thread-fixture`, and
-`--test-acp-drafts`. A separately scoped browser session can use
+A separately scoped browser session can use
 `GET /api/native-test/acp-drafts` to list disabled draft metadata and
 `POST /api/native-test/acp-drafts` with an exact loopback Origin to write an
-inert draft. Run `python3 tools/smoke_acp_drafts.py PATH_TO_SERVER` for
-the disposable entry-point check. These routes are not the original
+inert draft. The runner exercises the server routes and native client's shared
+save/list transport headlessly, not the actual rendered button. These routes are not the original
 settings API. They do not configure or launch a provider. The scratch
 database is independent of T3 user settings and removed on clean exit.

@@ -1,10 +1,18 @@
 //! Inert registry and local ACP setup drafts from the pinned Add Provider wizard.
 use crate::provider_ui::RegistryAgent;
+use serde_json::{Value, json};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Identity,
     Review,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SaveState {
+    Ready,
+    Saving,
+    Saved,
 }
 
 pub const MAX_ARGUMENTS: usize = 24;
@@ -18,6 +26,7 @@ pub struct Draft {
     pub step: Step,
     pub identity: Option<Identity>,
     pub error: Option<&'static str>,
+    pub save_state: SaveState,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -43,6 +52,7 @@ impl Draft {
             step: Step::Identity,
             identity: None,
             error: None,
+            save_state: SaveState::Ready,
         }
     }
 
@@ -56,6 +66,7 @@ impl Draft {
             step: Step::Identity,
             identity: None,
             error: None,
+            save_state: SaveState::Ready,
         }
     }
 
@@ -110,6 +121,29 @@ impl Draft {
                 false
             }
         }
+    }
+
+    pub fn save_payload(&self) -> Result<Value, &'static str> {
+        let identity = self
+            .identity
+            .as_ref()
+            .filter(|_| self.step == Step::Review)
+            .ok_or("Review the draft before saving.")?;
+        let selection = if self.local {
+            let command = self.command.as_ref().ok_or("Executable is required.")?;
+            json!({
+                "source": "local",
+                "commandPath": command.executable,
+                "commandArgs": command.arguments,
+            })
+        } else {
+            json!({"source": "registry", "agentId": self.agent_id})
+        };
+        Ok(json!({
+            "selection": selection,
+            "label": identity.label,
+            "instanceIdOverride": identity.id,
+        }))
     }
 
     pub fn back(&mut self) {
@@ -214,9 +248,22 @@ mod tests {
         assert_eq!(draft.command.as_ref().unwrap().executable, "my binary");
         assert_eq!(draft.command.as_ref().unwrap().arguments, args);
         assert!(draft.identity.as_ref().unwrap().label.is_empty());
+        assert_eq!(
+            draft.save_payload().unwrap(),
+            json!({
+                "selection": {
+                    "source": "local",
+                    "commandPath": "my binary",
+                    "commandArgs": args,
+                },
+                "instanceIdOverride": id,
+                "label": "",
+            })
+        );
         draft.back();
         assert!(draft.command.is_none());
         assert!(draft.identity.is_none());
+        assert!(draft.save_payload().is_err());
     }
 
     #[test]
@@ -236,6 +283,13 @@ mod tests {
         assert!(draft.step == Step::Identity);
         assert!(draft.identity.is_none());
         assert!(draft.review("Edited", "edited-again", std::iter::empty(), None));
-        assert_eq!(draft.identity.unwrap().label, "Edited");
+        assert_eq!(
+            draft.save_payload().unwrap(),
+            json!({
+                "selection": {"source":"registry","agentId":"atlas.test"},
+                "instanceIdOverride": "edited-again",
+                "label": "Edited",
+            })
+        );
     }
 }

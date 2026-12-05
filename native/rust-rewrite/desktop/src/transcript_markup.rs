@@ -39,6 +39,11 @@ enum Block<'a> {
         marker: &'a str,
         text: &'a str,
     },
+    TaskItem {
+        marker: &'a str,
+        checked: bool,
+        text: &'a str,
+    },
     Table {
         header: Vec<&'a str>,
         alignments: Vec<Alignment>,
@@ -117,12 +122,35 @@ fn block_line(line: &str) -> Block<'_> {
         && let Some(text) = rest[marker_len..].strip_prefix([' ', '\t'])
         && !text.trim().is_empty()
     {
+        let marker = &rest[..marker_len];
+        let text = text.trim_start_matches([' ', '\t']);
+        if let Some((checked, label)) = task_marker(text) {
+            return Block::TaskItem {
+                marker,
+                checked,
+                text: label,
+            };
+        }
         return Block::ListItem {
-            marker: &rest[..marker_len],
+            marker,
             text: text.trim_start(),
         };
     }
     Block::Text(line)
+}
+
+/// Only leading GFM task markers in supported list items; never an action.
+fn task_marker(text: &str) -> Option<(bool, &str)> {
+    let (checked, rest) = match text.as_bytes() {
+        [b'[', b'x' | b'X', b']', ..] => (true, &text[3..]),
+        [b'[', b' ' | b'\t', b']', ..] => (false, &text[3..]),
+        _ => return None,
+    };
+    // An unfinished marker or a marker glued to the label is not a checkbox.
+    let label = rest
+        .strip_prefix([' ', '\t'])?
+        .trim_start_matches([' ', '\t']);
+    (!label.trim().is_empty()).then_some((checked, label))
 }
 
 /// Recognize pipe rows with at most three spaces of indentation. Escaped
@@ -246,6 +274,7 @@ enum InlineStyle {
     Code,
     Strong,
     Emphasis,
+    Strike,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -330,7 +359,7 @@ fn inline(text: &str) -> Vec<Span<'_>> {
             cursor += 2;
             continue;
         }
-        if !matches!(byte, b'`' | b'*' | b'_') {
+        if !matches!(byte, b'`' | b'*' | b'_' | b'~') {
             cursor += 1;
             continue;
         }
@@ -345,6 +374,8 @@ fn inline(text: &str) -> Vec<Span<'_>> {
             (b'`', 1..=8) => InlineStyle::Code,
             (b'*' | b'_', 2) => InlineStyle::Strong,
             (b'*' | b'_', 1) => InlineStyle::Emphasis,
+            // The pinned assistant parser sets singleTilde, unlike user messages.
+            (b'~', 1..=2) => InlineStyle::Strike,
             _ => continue,
         };
         if style != InlineStyle::Code
@@ -407,6 +438,12 @@ impl RenderOnce for InlineLine {
                     }
                     InlineStyle::Strong => run.font.weight = FontWeight::BOLD,
                     InlineStyle::Emphasis => run.font.style = FontStyle::Italic,
+                    InlineStyle::Strike => {
+                        run.strikethrough = Some(gpui::StrikethroughStyle {
+                            thickness: px(1.),
+                            color: None,
+                        });
+                    }
                 }
                 run
             })
@@ -571,6 +608,20 @@ pub(crate) fn render(input: &str) -> AnyElement {
                     }))
                     .child(div().min_w_0().child(InlineLine(text.to_owned())))
                     .into_any_element(),
+                Block::TaskItem {
+                    marker,
+                    checked,
+                    text,
+                } => div()
+                    .flex()
+                    .gap_2()
+                    .pl_3()
+                    .when(marker.len() > 1, |item| {
+                        item.child(div().flex_none().child(marker.to_owned()))
+                    })
+                    .child(div().flex_none().child(if checked { "☑" } else { "☐" }))
+                    .child(div().min_w_0().child(InlineLine(text.to_owned())))
+                    .into_any_element(),
                 Block::Table {
                     header,
                     alignments,
@@ -591,6 +642,76 @@ mod tests {
             .into_iter()
             .map(|span| (span.text, span.style))
             .collect()
+    }
+
+    #[test]
+    fn task_markers_support_checked_and_unchecked_list_items_only() {
+        assert_eq!(
+            parse("- [ ] next\n+ [X] 已完成\n2) [x] done\nplain [x] text"),
+            vec![
+                Block::TaskItem {
+                    marker: "-",
+                    checked: false,
+                    text: "next"
+                },
+                Block::TaskItem {
+                    marker: "+",
+                    checked: true,
+                    text: "已完成"
+                },
+                Block::TaskItem {
+                    marker: "2)",
+                    checked: true,
+                    text: "done"
+                },
+                Block::Text("plain [x] text"),
+            ],
+        );
+        for text in ["[", "[x", "[x]", "[x]glued", "[q] unknown", r"\[x] escaped"] {
+            let source = format!("- {text}");
+            assert_eq!(parse(&source), vec![Block::ListItem { marker: "-", text }]);
+        }
+        assert_eq!(
+            parse("```md\n- [x] literal\n```"),
+            vec![Block::Code {
+                language: Some("md"),
+                lines: vec!["- [x] literal"]
+            }],
+        );
+    }
+
+    #[test]
+    fn assistant_strike_formats_bounded_closed_spans_only() {
+        assert_eq!(
+            formatted("~~撤销~~ then ~done~ and `~~literal~~`"),
+            [
+                ("撤销", InlineStyle::Strike),
+                (" then ", InlineStyle::Plain),
+                ("done", InlineStyle::Strike),
+                (" and ", InlineStyle::Plain),
+                ("~~literal~~", InlineStyle::Code),
+            ],
+        );
+        for text in [
+            "~~unfinished",
+            "~~mismatch~",
+            "~~~too many~~~",
+            "~ spaced ~",
+            "~~edge ~~",
+        ] {
+            assert_eq!(formatted(text), [(text, InlineStyle::Plain)]);
+        }
+        assert_eq!(
+            formatted(r"\~escaped\~")
+                .iter()
+                .map(|(text, _)| *text)
+                .collect::<String>(),
+            "~escaped~",
+        );
+        assert_eq!(
+            formatted("[~~literal~~](https://example.invalid)"),
+            [("[~~literal~~](https://example.invalid)", InlineStyle::Plain)],
+        );
     }
 
     #[test]

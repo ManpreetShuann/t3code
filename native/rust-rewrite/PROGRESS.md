@@ -141,7 +141,6 @@ real T3 user state are not changed by these passes.
   interaction remain unverified.
 - **Local ACP setup review:** Providers can draft a local executable, ID, label
   and ordered literal arguments without resolving or running the command.
-  Native Save is not connected yet.
 - **Disposable ACP draft storage:** The explicit `--test-acp-drafts` mode
   creates and lists disabled records through a same-origin, scoped fixture API.
   Storage is separate from settings and discarded when the server exits. The
@@ -153,7 +152,22 @@ real T3 user state are not changed by these passes.
   Rust decodes a bounded subset of the original settings patch without writing
   settings, and projects per-file Git review metadata from supplied patches
   without running Git in the app.
-- **Next:** Connect the native draft review to authenticated Save and list
-  refresh in fixture mode, and run the ACP text stream with a deterministic
-  subprocess. Real provider turns, original web/mobile startup and paired
+- **Native ACP Save draft:** In the opt-in test scope, the native review step
+  saves and lists disabled registry and local drafts over loopback. It retains
+  the draft after a failure. Headless verification exercises the same typed
+  transport and checks default denial, duplicate IDs and redacted list output.
+- **ACP text over process pipes:** Linux tests exercise initialize, session/new,
+  Unicode text chunks and completion against a deterministic ACP v1/v2 child.
+  The public trusted-startup diagnostic still never sends a prompt.
+- **ACP cancellation transport:** Explicit interruption sends a single ACP
+  cancellation notification, accepts remaining text, and waits for the peer's
+  actual terminal outcome. Controlled stream tests cover races and timeout;
+  interruption is not wired to the composer or a live provider.
+- **More parity groundwork:** Native transcript task markers and strikethrough
+  are read-only. The original TypeScript client-settings scope and patch subset
+  share test cases with Rust. A pure Git diff helper slices and bounds supplied
+  PR patches; no API retrieval is connected.
+- **Next:** Create a test-only native chat path through the controlled ACP
+  peer with cancel and reconnect evidence, and begin original settings RPC
+  startup verification. Real provider turns, web/mobile startup and paired
   visual captures remain open.

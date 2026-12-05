@@ -202,6 +202,33 @@ pub fn review_local_command(command: &crate::acp_draft::LocalCommand) -> Div {
         )
 }
 
+pub fn saved_acp_drafts(result: &Result<Vec<crate::thread::SavedAcpDraft>, &'static str>) -> Div {
+    use crate::thread::AcpDraftSource;
+    let body = group().p_4().flex().flex_col().gap_2().child(
+        div()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("Temporary ACP drafts"),
+    );
+    match result {
+        Ok(rows) if rows.is_empty() => body.child(muted("No temporary drafts saved.")),
+        Ok(rows) => body.children(rows.iter().map(|row| {
+            let source = match row.source {
+                AcpDraftSource::Registry => "ACP Registry",
+                AcpDraftSource::Local => "Local ACP",
+            };
+            div()
+                .child(
+                    row.display_name
+                        .as_deref()
+                        .unwrap_or(&row.instance_id)
+                        .to_owned(),
+                )
+                .child(muted(format!("{source} · Disabled · {}", row.instance_id)))
+        })),
+        Err(error) => body.child(muted(*error)),
+    }
+}
+
 pub fn detail(provider: Option<&Provider>) -> Div {
     let base = div()
         .p(px(24.0))

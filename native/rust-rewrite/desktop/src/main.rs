@@ -47,6 +47,9 @@ struct Args {
     /// Search the local fixture registry without opening GPUI. Use an empty query to browse.
     #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers"])]
     search_test_registry: Option<String>,
+    /// Check temporary ACP draft save/list through the same client, without GPUI.
+    #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry"])]
+    check_test_acp_drafts: bool,
     /// Send synthetic plain text before printing the updated transcript.
     #[arg(long, requires = "print_test_thread")]
     send_test_message: Option<String>,
@@ -103,6 +106,9 @@ struct Preview {
     registry_request: u64,
     registry_row_focus: Vec<FocusHandle>,
     acp_draft: Option<acp_draft::Draft>,
+    acp_saved: Option<Result<Vec<thread::SavedAcpDraft>, &'static str>>,
+    acp_save_request: u64,
+    acp_save_focus: FocusHandle,
     acp_origin_row: Option<usize>,
     acp_local_focus: FocusHandle,
     acp_add_argument_focus: FocusHandle,
@@ -320,13 +326,18 @@ impl Preview {
         };
         self.provider_request = self.provider_request.wrapping_add(1);
         let epoch = self.provider_request;
+        let draft_epoch = self.acp_save_request;
         self.provider_selected = 0;
         self.provider_screen = ProviderScreen::Loading;
         self.back_focus.focus(window);
         let session = session.clone();
-        let request = cx
-            .background_executor()
-            .spawn(async move { session.providers() });
+        let request = cx.background_executor().spawn(async move {
+            let providers = session.providers();
+            let saved = session
+                .can_save_acp_drafts()
+                .then(|| session.list_acp_drafts());
+            (providers, saved)
+        });
         cx.spawn(async move |view, cx| {
             let result = request.await;
             let _ = view.update(cx, |view, cx| {
@@ -336,7 +347,11 @@ impl Preview {
                     return;
                 }
                 view.provider_row_focus.clear();
-                view.provider_screen = match result {
+                let (providers, saved) = result;
+                if view.acp_save_request == draft_epoch {
+                    view.acp_saved = saved;
+                }
+                view.provider_screen = match providers {
                     Ok(entries) => {
                         view.provider_row_focus =
                             (0..entries.len()).map(|_| cx.focus_handle()).collect();
@@ -349,6 +364,19 @@ impl Preview {
         })
         .detach();
         cx.notify();
+    }
+
+    fn can_save_acp_drafts(&self) -> bool {
+        matches!(&self.test_thread, TestThread::Ready(session, _) if session.can_save_acp_drafts())
+    }
+
+    fn saved_acp_ids(&self) -> impl Iterator<Item = &str> {
+        self.acp_saved
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .into_iter()
+            .flatten()
+            .map(|draft| draft.instance_id.as_str())
     }
 
     fn close_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -497,7 +525,13 @@ impl Preview {
             ProviderScreen::Ready(rows) => rows.as_slice(),
             _ => &[],
         };
-        let id = acp_draft::Draft::local_default_id(known.iter().map(|row| row.id().to_owned()));
+        let id = acp_draft::Draft::local_default_id(
+            known
+                .iter()
+                .map(provider_ui::Provider::id)
+                .chain(self.saved_acp_ids())
+                .map(str::to_owned),
+        );
         self.acp_label
             .update(cx, |input, cx| input.set_draft(&draft.agent_name, cx));
         self.acp_id.update(cx, |input, cx| input.set_draft(&id, cx));
@@ -527,7 +561,15 @@ impl Preview {
     }
 
     fn cancel_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .acp_draft
+            .as_ref()
+            .is_some_and(|draft| draft.save_state == acp_draft::SaveState::Saving)
+        {
+            return;
+        }
         self.acp_draft = None;
+        self.acp_save_request = self.acp_save_request.wrapping_add(1);
         self.acp_executable
             .update(cx, |input, cx| input.set_pending(false, true, cx));
         self.acp_arguments.clear();
@@ -550,6 +592,14 @@ impl Preview {
     }
 
     fn back_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.acp_draft.as_ref().map(|draft| draft.save_state) {
+            Some(acp_draft::SaveState::Saving) => return,
+            Some(acp_draft::SaveState::Saved) => {
+                self.finish_saved_acp_draft(window, cx);
+                return;
+            }
+            _ => {}
+        }
         if let Some(draft) = self.acp_draft.as_mut()
             && draft.step == acp_draft::Step::Review
         {
@@ -577,8 +627,8 @@ impl Preview {
         {
             return;
         }
-        // Only compare against known public metadata already read by the
-        // Providers screen. No writes or claims of server-side reservation.
+        // Validate against the last provider and scratch draft snapshots;
+        // the server still decides collisions when writing.
         let known = match &self.provider_screen {
             ProviderScreen::Ready(entries) => entries.as_slice(),
             _ => &[],
@@ -586,7 +636,14 @@ impl Preview {
         if draft.review(
             self.acp_label.read(cx).draft(),
             self.acp_id.read(cx).draft(),
-            known.iter().map(provider_ui::Provider::id),
+            known.iter().map(provider_ui::Provider::id).chain(
+                self.acp_saved
+                    .as_ref()
+                    .and_then(|result| result.as_ref().ok())
+                    .into_iter()
+                    .flatten()
+                    .map(|row| row.instance_id.as_str()),
+            ),
             draft.local.then(|| {
                 (
                     self.acp_executable.read(cx).draft(),
@@ -597,9 +654,85 @@ impl Preview {
                 )
             }),
         ) {
-            self.acp_back_focus.focus(window);
+            if self.can_save_acp_drafts() {
+                self.acp_save_focus.focus(window);
+            } else {
+                self.acp_back_focus.focus(window);
+            }
         }
         cx.notify();
+    }
+
+    fn save_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.acp_draft.as_mut() else {
+            return;
+        };
+        if draft.save_state == acp_draft::SaveState::Saved {
+            self.finish_saved_acp_draft(window, cx);
+            return;
+        }
+        if draft.save_state == acp_draft::SaveState::Saving {
+            return;
+        }
+        let TestThread::Ready(session, _) = &self.test_thread else {
+            return;
+        };
+        if !session.can_save_acp_drafts() {
+            return;
+        }
+        let payload = match draft.save_payload() {
+            Ok(payload) => payload,
+            Err(error) => {
+                draft.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        draft.save_state = acp_draft::SaveState::Saving;
+        draft.error = None;
+        self.acp_save_request = self.acp_save_request.wrapping_add(1);
+        let epoch = self.acp_save_request;
+        let session = session.clone();
+        let request = cx.background_executor().spawn(async move {
+            session.save_acp_draft(payload)?;
+            Ok(session.list_acp_drafts())
+        });
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.acp_save_request != epoch {
+                    return;
+                }
+                let Some(draft) = view
+                    .acp_draft
+                    .as_mut()
+                    .filter(|draft| draft.save_state == acp_draft::SaveState::Saving)
+                else {
+                    return;
+                };
+                match result {
+                    Ok(saved) => {
+                        draft.save_state = acp_draft::SaveState::Saved;
+                        view.acp_saved = Some(saved);
+                    }
+                    Err(error) => {
+                        draft.save_state = acp_draft::SaveState::Ready;
+                        draft.error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_saved_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.acp_origin_row = None;
+        self.registry_request = self.registry_request.wrapping_add(1);
+        self.registry_screen = RegistryScreen::Closed;
+        self.registry_row_focus.clear();
+        self.cancel_acp_draft(window, cx);
     }
 
     fn render_acp_local_fields(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -674,9 +807,14 @@ impl Preview {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let review = draft.step == acp_draft::Step::Review;
+        let can_save = self.can_save_acp_drafts();
+        let saving = draft.save_state == acp_draft::SaveState::Saving;
+        let saved = draft.save_state == acp_draft::SaveState::Saved;
         let back = Self::registry_control(
             "acp-draft-back",
-            if review {
+            if saved {
+                "‹ Back to Providers"
+            } else if review {
                 "‹ Back"
             } else if draft.local {
                 "‹ Back to Providers"
@@ -713,6 +851,33 @@ impl Preview {
                     }
                 }))
         });
+        let save = (review && can_save).then(|| {
+            if saving {
+                div()
+                    .id("acp-draft-save")
+                    .track_focus(&self.acp_save_focus)
+                    .px_2()
+                    .py_1()
+                    .child(provider_ui::muted("Saving draft…"))
+                    .into_any_element()
+            } else {
+                Self::registry_control(
+                    "acp-draft-save",
+                    if saved { "Done" } else { "Save draft" },
+                    &self.acp_save_focus,
+                    window,
+                )
+                .bg(rgb(DARK.composer_surface))
+                .on_click(cx.listener(|view, _, window, cx| view.save_acp_draft(window, cx)))
+                .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                    if activation_key(event) {
+                        view.save_acp_draft(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .into_any_element()
+            }
+        });
         let fields = match &draft.identity {
             Some(identity) => provider_ui::group()
                 .p_4()
@@ -739,9 +904,18 @@ impl Preview {
                         .map(provider_ui::review_local_command),
                 )
                 .child(provider_ui::muted(format!("Instance ID: {}", identity.id)))
-                .child(provider_ui::muted(
-                    "Nothing will be added. Back edits this draft and Cancel discards it.",
-                )),
+                .child(provider_ui::muted(if saved {
+                    "Draft saved. It is disabled and will be cleared when the test server exits."
+                } else if can_save {
+                    "Save keeps a disabled test draft. It will not install or launch an agent."
+                } else {
+                    "Saving is unavailable. Back edits this draft and Cancel discards it."
+                }))
+                .children(
+                    draft
+                        .error
+                        .map(|error| div().text_sm().text_color(rgb(0xfca5a5)).child(error)),
+                ),
             None => provider_ui::group()
                 .p_4()
                 .flex()
@@ -818,9 +992,11 @@ impl Preview {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Add provider"),
                     )
-                    .child(provider_ui::muted(
-                        "Draft only. This preview does not install, save, or sign in.",
-                    ))
+                    .child(provider_ui::muted(if can_save {
+                        "Temporary test drafts only. Do not enter credentials or secrets."
+                    } else {
+                        "Draft preview only. Saving, installation, and sign-in are unavailable."
+                    }))
                     .child(
                         provider_ui::group()
                             .p_4()
@@ -842,8 +1018,9 @@ impl Preview {
                             .flex()
                             .justify_end()
                             .gap_2()
-                            .child(cancel)
-                            .children(next),
+                            .children((!saving && !saved).then_some(cancel))
+                            .children(next)
+                            .children(save),
                     ),
             )
     }
@@ -1057,9 +1234,14 @@ impl Preview {
                 .child(div().text_xl().font_weight(gpui::FontWeight::SEMIBOLD).child("Providers"))
                 .child(provider_ui::group().p_4()
                     .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Limited permissions"))
-                    .child(provider_ui::muted("This Rust preview can display local provider metadata but cannot change settings.")))
+                    .child(provider_ui::muted(if self.can_save_acp_drafts() {
+                        "Temporary test draft storage is enabled. Real provider settings are not changed."
+                    } else {
+                        "This Rust preview can display local provider metadata but cannot change settings."
+                    })))
                 .child(div().flex().flex_wrap().gap_2().child(registry).child(local))
-                .child(body))
+                .child(body)
+                .children(self.acp_saved.as_ref().map(provider_ui::saved_acp_drafts)))
     }
 
     fn refresh_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -1666,8 +1848,69 @@ fn headless_history(server: SocketAddr) -> Result<(), &'static str> {
     print_watch("older-preserved", &replayed)
 }
 
+fn headless_acp_drafts(server: SocketAddr) -> Result<(), &'static str> {
+    let session = test_session(server)?;
+    if !session.can_save_acp_drafts() {
+        return Err("The server did not enable temporary ACP draft saving.");
+    }
+    if !session.list_acp_drafts()?.is_empty() {
+        return Err("Use a fresh test server to check ACP draft saving.");
+    }
+    let mut local = acp_draft::Draft::from_local();
+    let mut registry = acp_draft::Draft::from_registry(&provider_ui::RegistryAgent {
+        id: "test-agent".into(),
+        name: "Registry test".into(),
+        version: "fixture".into(),
+        description: String::new(),
+    });
+    if !local.review(
+        "Local test",
+        "acptest_local",
+        std::iter::empty(),
+        Some(("a fixture executable", vec!["literal value", ""])),
+    ) || !registry.review(
+        "Registry test",
+        "acptest_registry",
+        std::iter::empty(),
+        None,
+    ) {
+        return Err("Could not construct the synthetic ACP drafts.");
+    }
+    let local_wire = local.save_payload()?;
+    if session.save_acp_draft(local_wire.clone())? != "acptest_local"
+        || session.save_acp_draft(registry.save_payload()?)? != "acptest_registry"
+        || session.save_acp_draft(local_wire).is_ok()
+    {
+        return Err("The test server did not preserve the draft identities.");
+    }
+    let rows = session.list_acp_drafts()?;
+    if rows.len() != 2
+        || !rows.iter().any(|draft| {
+            draft.instance_id == "acptest_local"
+                && draft.display_name.as_deref() == Some("Local test")
+                && matches!(draft.source, thread::AcpDraftSource::Local)
+        })
+        || !rows.iter().any(|draft| {
+            draft.instance_id == "acptest_registry"
+                && draft.display_name.as_deref() == Some("Registry test")
+                && matches!(draft.source, thread::AcpDraftSource::Registry)
+        })
+    {
+        return Err("The test server did not list the two saved drafts.");
+    }
+    println!("Created and listed two disabled test ACP drafts.");
+    Ok(())
+}
+
 fn main() {
     let args = Args::parse();
+    if args.check_test_acp_drafts {
+        if let Err(error) = headless_acp_drafts(args.server) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(query) = args.search_test_registry {
         match test_session(args.server).and_then(|session| session.search_registry(&query)) {
             Ok(provider_ui::RegistryResults::Disabled) => {
@@ -1838,6 +2081,9 @@ fn main() {
                         registry_request: 0,
                         registry_row_focus: Vec::new(),
                         acp_draft: None,
+                        acp_saved: None,
+                        acp_save_request: 0,
+                        acp_save_focus: cx.focus_handle(),
                         acp_origin_row: None,
                         acp_local_focus: cx.focus_handle(),
                         acp_add_argument_focus: cx.focus_handle(),

@@ -1,7 +1,12 @@
 //! Bounded, data-only ACP over newline-delimited JSON-RPC 2.0.
 //! The caller supplies the streams. This module cannot start an agent, run a
 //! tool, answer a permission callback, or negotiate authentication.
-use std::{fmt, io, time::Duration};
+use std::{
+    fmt,
+    future::{Future, pending},
+    io,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Number, Value, json};
@@ -13,6 +18,7 @@ pub const FIRST_TYPED_REQUEST_ID: u64 = 1 << 30;
 const INITIALIZE_FRAME_LIMIT: usize = 16;
 const SESSION_NEW_TIMEOUT: Duration = Duration::from_secs(10);
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
+const CANCEL_GRACE: Duration = Duration::from_secs(5);
 const PROMPT_FRAME_LIMIT: usize = 4096;
 const PROMPT_INPUT_BYTES: usize = 32 * 1024;
 const PROMPT_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -77,6 +83,7 @@ pub enum TransportError {
     UnexpectedPromptFrame,
     PromptRejected,
     PromptTimedOut,
+    CancelTimedOut,
     PromptLimitReached,
 }
 
@@ -270,10 +277,17 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
             return Err(TransportError::IncompleteFrame);
         }
         self.usable = false;
-        let mut frame = Vec::new();
+        let result = Self::read_buffered(&mut self.reader, &mut Vec::new()).await;
+        self.usable = matches!(&result, Ok(Some(_)));
+        result
+    }
+
+    // A select may drop this future without losing consumed partial bytes.
+    // fill_buf is cancellation-safe; every successful consume has already
+    // appended the bytes to the caller-owned buffer.
+    async fn read_buffered(reader: &mut R, frame: &mut Vec<u8>) -> TransportResult<Option<Frame>> {
         loop {
-            let buf = self
-                .reader
+            let buf = reader
                 .fill_buf()
                 .await
                 .map_err(|e| TransportError::Io(e.kind()))?;
@@ -290,10 +304,10 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
                 return Err(TransportError::FrameTooLarge);
             }
             frame.extend_from_slice(&buf[..len]);
-            self.reader.consume(len + usize::from(delimiter.is_some()));
+            reader.consume(len + usize::from(delimiter.is_some()));
             if delimiter.is_some() {
-                let decoded = decode_frame(&frame)?;
-                self.usable = true;
+                let decoded = decode_frame(frame)?;
+                frame.clear();
                 return Ok(Some(decoded));
             }
         }
@@ -420,7 +434,39 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         id: RequestId,
         session_id: &str,
         text: &str,
+        on_chunk: impl FnMut(&str, Option<&str>),
+    ) -> TransportResult<PromptStopReason> {
+        self.prompt_text_cancellable(id, session_id, text, pending(), on_chunk)
+            .await
+    }
+
+    /// When the supplied signal resolves, send one notification for the
+    /// active prompt. The signal is never polled after an observed terminal
+    /// state; a crossing completion still returns the peer's actual outcome.
+    /// Cancellation alone is not acknowledgement. Accept any final text and
+    /// require the same terminal evidence as for an uncancelled prompt.
+    /// Permission/tool callbacks remain unsupported.
+    pub async fn prompt_text_cancellable(
+        &mut self,
+        id: RequestId,
+        session_id: &str,
+        text: &str,
+        cancel: impl Future<Output = ()>,
         mut on_chunk: impl FnMut(&str, Option<&str>),
+    ) -> TransportResult<PromptStopReason> {
+        let cancel = std::pin::pin!(cancel);
+        self.exchange_prompt(id, session_id, text, cancel, &mut on_chunk, CANCEL_GRACE)
+            .await
+    }
+
+    async fn exchange_prompt(
+        &mut self,
+        id: RequestId,
+        session_id: &str,
+        text: &str,
+        mut cancel: std::pin::Pin<&mut impl Future<Output = ()>>,
+        on_chunk: &mut impl FnMut(&str, Option<&str>),
+        cancel_grace: Duration,
     ) -> TransportResult<PromptStopReason> {
         let generation = self
             .generation
@@ -447,8 +493,44 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
             let mut ack = false;
             let mut idle = None;
             let mut budget = PROMPT_OUTPUT_BYTES;
-            for _ in 0..PROMPT_FRAME_LIMIT {
-                match self.read_frame().await? {
+            let mut cancel_deadline = None;
+            let mut remaining_frames = PROMPT_FRAME_LIMIT;
+            let mut buffer = Vec::new();
+            while remaining_frames > 0 {
+                enum Event {
+                    Incoming(TransportResult<Option<Frame>>),
+                    Cancel,
+                    CancelExpired,
+                }
+                self.usable = false;
+                let event = tokio::select! {
+                    frame = Self::read_buffered(&mut self.reader, &mut buffer) => Event::Incoming(frame),
+                    () = cancel.as_mut(), if cancel_deadline.is_none() && idle.is_none() => Event::Cancel,
+                    () = async {
+                        if let Some(deadline) = cancel_deadline {
+                            tokio::time::sleep_until(deadline).await;
+                        } else {
+                            pending::<()>().await;
+                        }
+                    } => Event::CancelExpired,
+                };
+                let frame = match event {
+                    Event::Cancel => {
+                        self.usable = true;
+                        let deadline = tokio::time::Instant::now() + cancel_grace;
+                        tokio::time::timeout_at(deadline, self.write_frame(&Frame::Notification {
+                            method: "session/cancel".into(),
+                            params: Some(json!({"sessionId": session_id})),
+                        })).await.map_err(|_| TransportError::CancelTimedOut)??;
+                        cancel_deadline = Some(deadline);
+                        continue;
+                    }
+                    Event::CancelExpired => return Err(TransportError::CancelTimedOut),
+                    Event::Incoming(frame) => frame?,
+                };
+                remaining_frames -= 1;
+                self.usable = frame.is_some();
+                match frame {
                     Some(Frame::Success {
                         id: response_id,
                         result,
@@ -1298,6 +1380,206 @@ mod prompt_tests {
                 "messageId":message_id, "content":{"type":"text","text":text}
             }),
         )
+    }
+
+    async fn read_peer(reader: &mut (impl AsyncBufRead + Unpin)) -> Frame {
+        let mut line = Vec::new();
+        timeout_test(reader.read_until(b'\n', &mut line))
+            .await
+            .unwrap();
+        decode_frame(line.strip_suffix(b"\n").unwrap()).unwrap()
+    }
+
+    async fn timeout_test<T>(f: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(2), f)
+            .await
+            .expect("test peer stalled")
+    }
+
+    #[tokio::test]
+    async fn cancellation_is_one_ordered_notification_and_consumes_terminal_evidence() {
+        const SESSION: &str = "registry-replay-session-1";
+        // Both v2 terminal orderings are legal. A v1 provider can also
+        // race cancellation with natural completion, which is not cancelled.
+        for (version, ack_first, reason) in [
+            (1, true, "cancelled"),
+            (1, true, "end_turn"),
+            (2, true, "cancelled"),
+            (2, false, "cancelled"),
+        ] {
+            let (client, peer) = duplex(4096);
+            let (reader, writer) = split(client);
+            let mut transport = AcpTransport::new(BufReader::with_capacity(5, reader), writer);
+            let (read_peer_stream, mut write_peer) = split(peer);
+            let mut incoming = BufReader::new(read_peer_stream);
+            let (signal, canceled) = tokio::sync::oneshot::channel();
+            let peer = async {
+                write_peer.write_all(&setup_input(version)).await.unwrap();
+                for (expected, expected_id) in
+                    [("initialize", 1), ("session/new", 2), ("session/prompt", 3)]
+                {
+                    assert!(matches!(read_peer(&mut incoming).await,
+                        Frame::Request {method, id: actual, ..} if method == expected && actual == id(expected_id)));
+                }
+
+                if version == 2 && ack_first {
+                    write_peer
+                        .write_all(
+                            &encode_frame(&Frame::Success {
+                                id: id(3),
+                                result: json!({}),
+                            })
+                            .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                }
+
+                // Cancel while an incoming text frame is split across reads.
+                let bytes = encode_frame(&chunk(SESSION, "m", "last word")).unwrap();
+                let middle = bytes.len() / 2;
+                write_peer.write_all(&bytes[..middle]).await.unwrap();
+                tokio::task::yield_now().await;
+                signal.send(()).unwrap();
+                assert!(
+                    matches!(read_peer(&mut incoming).await, Frame::Notification {
+                    method, params
+                } if method == "session/cancel" && params == Some(json!({"sessionId": SESSION})))
+                );
+                write_peer.write_all(&bytes[middle..]).await.unwrap();
+
+                let terminal = if version == 1 {
+                    Frame::Success {
+                        id: id(3),
+                        result: json!({"stopReason":reason}),
+                    }
+                } else {
+                    notification(
+                        SESSION,
+                        json!({"sessionUpdate":"state_update","state":"idle","stopReason":reason}),
+                    )
+                };
+                write_peer
+                    .write_all(&encode_frame(&terminal).unwrap())
+                    .await
+                    .unwrap();
+                if version == 2 && !ack_first {
+                    write_peer
+                        .write_all(
+                            &encode_frame(&Frame::Success {
+                                id: id(3),
+                                result: json!({}),
+                            })
+                            .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                }
+
+                // The transport remains usable after explicit terminal
+                // confirmation and the next frame is not a second cancel.
+                assert!(matches!(read_peer(&mut incoming).await,
+                    Frame::Request { method, id: actual, .. } if method == "session/new" && actual == id(4)));
+                write_peer
+                    .write_all(
+                        &encode_frame(&Frame::Success {
+                            id: id(4),
+                            result: json!({"sessionId":"fresh"}),
+                        })
+                        .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+            };
+            let client = async {
+                let session = setup(&mut transport).await;
+                let mut chunks = Vec::new();
+                let actual = transport
+                    .prompt_text_cancellable(
+                        id(3),
+                        &session,
+                        "stop soon",
+                        async {
+                            canceled.await.unwrap();
+                        },
+                        |text, _| chunks.push(text.to_owned()),
+                    )
+                    .await
+                    .unwrap();
+                let expect = if reason == "cancelled" {
+                    PromptStopReason::Cancelled
+                } else {
+                    PromptStopReason::EndTurn
+                };
+                assert_eq!(actual, expect);
+                assert_eq!(chunks, ["last word"]);
+                let cwd = if cfg!(windows) {
+                    r"C:\fixture"
+                } else {
+                    "/fixture"
+                };
+                assert_eq!(
+                    transport.new_session(id(4), cwd).await.unwrap().session_id,
+                    "fresh"
+                );
+            };
+            timeout_test(async { tokio::join!(peer, client) }).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn canceled_prompt_without_terminal_times_out_and_poison_transport() {
+        let (client, peer) = duplex(4096);
+        let (reader, writer) = split(client);
+        let mut transport = AcpTransport::new(BufReader::new(reader), writer);
+        let (peer_read, mut peer_write) = split(peer);
+        let mut incoming = BufReader::new(peer_read);
+        let (signal, canceled) = tokio::sync::oneshot::channel();
+        let (finished, stop_waiting) = tokio::sync::oneshot::channel();
+        let provider = async {
+            peer_write.write_all(&setup_input(2)).await.unwrap();
+            for _ in 0..3 {
+                read_peer(&mut incoming).await;
+            }
+            signal.send(()).unwrap();
+            assert!(matches!(read_peer(&mut incoming).await,
+                Frame::Notification { method, .. } if method == "session/cancel"));
+            // Acknowledging session/prompt does not confirm cancellation in v2.
+            peer_write
+                .write_all(
+                    &encode_frame(&Frame::Success {
+                        id: id(3),
+                        result: json!({}),
+                    })
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            stop_waiting.await.unwrap();
+        };
+        let app = async {
+            let session = setup(&mut transport).await;
+            let cancel = std::pin::pin!(async { canceled.await.unwrap() });
+            assert_eq!(
+                transport
+                    .exchange_prompt(
+                        id(3),
+                        &session,
+                        "stop",
+                        cancel,
+                        &mut |_, _| {},
+                        Duration::from_millis(75),
+                    )
+                    .await,
+                Err(TransportError::CancelTimedOut)
+            );
+            assert!(matches!(
+                transport.read_frame().await,
+                Err(TransportError::IncompleteFrame)
+            ));
+            finished.send(()).unwrap();
+        };
+        timeout_test(async { tokio::join!(provider, app) }).await;
     }
 
     #[tokio::test]
