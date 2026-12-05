@@ -64,6 +64,7 @@ python3 tools/export_launch_fixture.py --check
 python3 tools/inventory.py --check
 python3 -m unittest discover -s tools -p 'test_*.py'
 python3 tools/smoke_rpc.py "$server" "${schema[@]}"
+python3 tools/smoke_web_startup.py "$server" "${schema[@]}"
 python3 tools/smoke_fixture_turn.py "$server" "${schema[@]}"
 python3 tools/smoke_thread_projection.py "$server" "${schema[@]}"
 python3 tools/smoke_fixture_history.py "$server" "${schema[@]}"

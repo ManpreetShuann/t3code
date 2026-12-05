@@ -11,6 +11,9 @@ pub struct EnvironmentDescriptor {
     pub platform: Platform,
     pub server_version: String,
     pub capabilities: Capabilities,
+    /// Advertised only for the isolated, explicitly enabled browser fixture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orchestration_protocol_version: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

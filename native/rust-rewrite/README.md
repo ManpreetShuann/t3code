@@ -187,7 +187,7 @@ See [the workstream map](WORKSTREAMS.md) for the original surfaces and
 required end-to-end evidence. The [client startup audit](CLIENT-STARTUP-PARITY.md)
 maps the pinned web and mobile boot prerequisites that are still missing.
 
-- **Implemented:** `/.well-known/t3/environment` wire shape, persistent environment identity, optional HMAC desktop readiness proof, the local cookie-based slice of `/api/auth/browser-session` and `/api/auth/session`, and authenticated probe, initial configuration and test-thread streams. The descriptor intentionally does not advertise general orchestration protocol support.
+- **Implemented:** `/.well-known/t3/environment` wire shape, persistent environment identity, optional HMAC desktop readiness proof, the local cookie-based slice of `/api/auth/browser-session` and `/api/auth/session`, and authenticated probe, initial configuration and test-thread streams. The default descriptor intentionally does not advertise general orchestration protocol support. The read-only web startup fixture below advertises protocol 2 only when opted in.
 - **Next:** capture and review the original and native chat windows; legacy cookie import, bearer/DPoP, pairing, and remote auth remain unported. Follow the contracts from `apps/server/src/auth` and `packages/contracts/src/environmentHttp.ts`. Use synthetic clients to compare responses, error semantics and capability flags before enabling remote binds.
 - **One thread end to end:** port a provider adapter, persistence and live reconnect/replay semantics before enabling real chat. Use the deterministic fixture while adding the first real provider adapter. Keep provider CLIs as subprocesses rather than rewriting their runtimes.
 - **Parity:** migrate provider settings and integrations, history and database migrations, Git/worktrees and source control, terminal/PTY, attachments/previews, jobs/MCP, remote/relay and native update, packaging and signing. Keep the existing web/mobile wire contracts and test them against the Rust server before switching.
@@ -253,3 +253,19 @@ after a restart with the same disposable state directory. In-flight runs and
 cancelled partial replies are not restored. The test API is not an original
 T3 contract. It does not access an executable, registry, network provider,
 or real credentials.
+
+
+## Read-only local web startup fixture
+
+To test the original browser startup wire path, use a fresh state directory and
+bootstrap nonce with `--test-thread-fixture --test-web-startup`. Only this
+explicit combination advertises orchestration protocol 2 and allows an already
+authenticated same-origin browser cookie to open `/ws` without an RPC ticket.
+The socket is read-only, requires an exact loopback Host and Origin, and never
+falls back to a cookie after a supplied ticket is rejected. This mode cannot
+be combined with test message sending or draft writes. Never expose it remotely.
+
+`tools/check_port.sh` runs a loopback credentialed startup and reconnect check
+using the pinned discovery, auth, config and shell schemas. The smoke harness
+is not an unchanged web build; original runtime, welcome and mobile startup
+still need their own end-to-end checks.

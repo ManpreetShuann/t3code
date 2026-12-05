@@ -34,6 +34,9 @@ struct Args {
     /// Allow an authenticated client to save inert ACP drafts in temporary storage.
     #[arg(long, requires = "test_thread_fixture")]
     test_acp_drafts: bool,
+    /// Advertise protocol 2 and accept a same-origin read-only browser fixture.
+    #[arg(long, requires = "test_thread_fixture", conflicts_with_all = ["test_turn_submit", "test_acp_drafts"])]
+    test_web_startup: bool,
     /// Check a trusted absolute Codex executable's App Server handshake, then exit.
     #[arg(long, value_name = "ABSOLUTE_EXECUTABLE", conflicts_with_all = ["test_thread_fixture", "test_turn_submit"])]
     probe_codex_app_server: Option<PathBuf>,
@@ -91,6 +94,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if args.test_acp_drafts && std::env::var_os("T3_NATIVE_DESKTOP_BOOTSTRAP").is_none() {
         return Err("Test ACP drafts require an explicit desktop bootstrap credential.".into());
     }
+    if args.test_web_startup && std::env::var_os("T3_NATIVE_DESKTOP_BOOTSTRAP").is_none() {
+        return Err("Web startup requires an explicit fixture bootstrap credential.".into());
+    }
     let id = load_or_create_identity(&args.state_dir)?;
     let state = AppState {
         descriptor: EnvironmentDescriptor {
@@ -99,6 +105,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             platform: Platform::current(),
             server_version: format!("{}-rust-preview", env!("CARGO_PKG_VERSION")),
             capabilities: Capabilities::default(),
+            orchestration_protocol_version: args.test_web_startup.then_some(2),
         },
         readiness_secret: args
             .readiness_secret
@@ -120,7 +127,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let state_dir = args.state_dir.canonicalize()?;
     let auth = BrowserAuth::new(listener.local_addr()?, id, credential)?.with_server_config(
         state.descriptor.clone(),
-        std::env::current_dir()?,
+        if args.test_web_startup {
+            state_dir.clone()
+        } else {
+            std::env::current_dir()?
+        },
         state_dir.clone(),
     );
     let auth = if args.test_thread_fixture {
@@ -137,6 +148,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         && std::env::var_os("T3_NATIVE_TEST_ACP_CHAT").is_some_and(|value| value == "1")
     {
         auth.with_test_acp_chat()?
+    } else {
+        auth
+    };
+    let auth = if args.test_web_startup {
+        auth.with_test_web_startup()?
     } else {
         auth
     };

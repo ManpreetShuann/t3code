@@ -29,6 +29,8 @@ actions!(
         EraseWordRight,
         Home,
         End,
+        SelectHome,
+        SelectEnd,
         SelectAll,
         Backspace,
         Delete,
@@ -54,6 +56,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("shift-right", SelectRight, Some("TestComposer")),
         KeyBinding::new("home", Home, Some("TestComposer")),
         KeyBinding::new("end", End, Some("TestComposer")),
+        KeyBinding::new("shift-home", SelectHome, Some("TestComposer")),
+        KeyBinding::new("shift-end", SelectEnd, Some("TestComposer")),
         KeyBinding::new("backspace", Backspace, Some("TestComposer")),
         KeyBinding::new("delete", Delete, Some("TestComposer")),
         KeyBinding::new("secondary-a", SelectAll, Some("TestComposer")),
@@ -90,6 +94,16 @@ pub fn bind(cx: &mut App) {
             EraseWordRight,
             Some("TestComposer"),
         ),
+    ]);
+    // Chromium's macOS text editing binds Command+Left/Right to the line
+    // edges and Shift extends the selection. Ctrl remains word navigation
+    // on the other supported platforms.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-left", Home, Some("TestComposer")),
+        KeyBinding::new("cmd-right", End, Some("TestComposer")),
+        KeyBinding::new("cmd-shift-left", SelectHome, Some("TestComposer")),
+        KeyBinding::new("cmd-shift-right", SelectEnd, Some("TestComposer")),
     ]);
 }
 
@@ -174,11 +188,20 @@ impl Composer {
         if self.locked {
             return;
         }
-        self.caret = position;
-        if !extend {
-            self.anchor = position;
-        }
+        (self.anchor, self.caret) = moved_selection(self.anchor, position, extend);
         cx.notify();
+    }
+
+    fn line_edge(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
+        if self.locked {
+            return;
+        }
+        let Some(position) = line_target(&self.text, end, self.marked.is_some()) else {
+            // Leave the marked range and candidate key events to the IME.
+            cx.propagate();
+            return;
+        };
+        self.move_to(position, extend, cx);
     }
 
     fn adjacent(&self, forward: bool) -> usize {
@@ -302,6 +325,15 @@ impl Composer {
         self.text[..range.start].encode_utf16().count()
             ..self.text[..range.end].encode_utf16().count()
     }
+}
+
+fn moved_selection(anchor: usize, position: usize, extend: bool) -> (usize, usize) {
+    (if extend { anchor } else { position }, position)
+}
+
+fn line_target(text: &str, end: bool, marked: bool) -> Option<usize> {
+    // The native preview is single line; offsets are UTF-8 byte positions.
+    (!marked).then_some(if end { text.len() } else { 0 })
 }
 
 fn word_target(text: &str, caret: usize, forward: bool, next_start: bool) -> usize {
@@ -499,10 +531,10 @@ impl Render for Composer {
             .on_action(cx.listener(|input, _: &EraseWordRight, _, cx| {
                 input.word_edit(true, false, true, cx)
             }))
-            .on_action(cx.listener(|input, _: &Home, _, cx| input.move_to(0, false, cx)))
-            .on_action(
-                cx.listener(|input, _: &End, _, cx| input.move_to(input.text.len(), false, cx)),
-            )
+            .on_action(cx.listener(|input, _: &Home, _, cx| input.line_edge(false, false, cx)))
+            .on_action(cx.listener(|input, _: &End, _, cx| input.line_edge(true, false, cx)))
+            .on_action(cx.listener(|input, _: &SelectHome, _, cx| input.line_edge(false, true, cx)))
+            .on_action(cx.listener(|input, _: &SelectEnd, _, cx| input.line_edge(true, true, cx)))
             .on_action(cx.listener(|input, _: &SelectAll, _, cx| {
                 input.move_to(0, false, cx);
                 input.move_to(input.text.len(), true, cx);
@@ -594,7 +626,27 @@ impl Render for Composer {
 
 #[cfg(test)]
 mod tests {
-    use super::{from_utf16, word_target};
+    use super::{from_utf16, line_target, moved_selection, word_target};
+
+    #[test]
+    fn line_edges_collapse_or_extend_selection_on_utf8_boundaries() {
+        let text = " é🦀";
+        let anchor = " é".len();
+        for (end, expected) in [(false, 0), (true, text.len())] {
+            let target = line_target(text, end, false).unwrap();
+            assert_eq!(target, expected);
+            assert!(text.is_char_boundary(target));
+            assert_eq!(moved_selection(anchor, target, false), (target, target));
+            assert_eq!(moved_selection(anchor, target, true), (anchor, target));
+        }
+        assert_eq!(line_target("", true, false), Some(0));
+    }
+
+    #[test]
+    fn line_navigation_does_not_override_marked_ime_selection() {
+        assert_eq!(line_target("あ", false, true), None);
+        assert_eq!(line_target("あ", true, true), None);
+    }
 
     #[test]
     fn word_boundaries_preserve_combining_text_and_skip_separators() {

@@ -19,6 +19,7 @@ async fn get(path: &str, secret: Option<&str>) -> Response {
             },
             server_version: "0.1.0-rust-preview".into(),
             capabilities: Capabilities::default(),
+            orchestration_protocol_version: None,
         },
         readiness_secret: secret.map(Into::into),
     })

@@ -5,7 +5,7 @@ use axum::{
         rejection::QueryRejection,
         ws::{CloseFrame, Message, WebSocket, close_code, rejection::WebSocketUpgradeRejection},
     },
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::Response,
     routing::{get, post},
 };
@@ -227,6 +227,31 @@ struct UpgradeQuery {
     ws_ticket: Option<String>,
 }
 
+// Unlike a short-lived ticket, a browser cookie is ambient authority. Its
+// fixture-only upgrade always requires a single explicit same-origin header.
+fn web_fixture_cookie_session<'a>(
+    auth: &BrowserAuth,
+    state: &'a super::AuthState,
+    headers: &HeaderMap,
+    now: Instant,
+) -> Option<&'a super::Session> {
+    if !auth.test_web_startup
+        || !auth
+            .test_thread
+            .as_ref()
+            .is_some_and(|store| !store.writable)
+        || !auth.local_request(headers)
+        || super::unique_header(headers, header::ORIGIN) != Some(Some(auth.shared.origin.as_str()))
+        || headers.contains_key(header::AUTHORIZATION)
+        || headers.contains_key("dpop")
+    {
+        return None;
+    }
+
+    authenticated_session(state, headers, &auth.shared.cookie_name, now)
+        .filter(|session| !session.fixture_operate && !session.fixture_acp_write)
+}
+
 async fn upgrade(
     State(auth): State<BrowserAuth>,
     headers: HeaderMap,
@@ -242,13 +267,15 @@ async fn upgrade(
     if query.orchestration_protocol.as_deref() != Some("2") {
         return incompatible();
     }
-    let (Some(ticket), Ok(socket)) = (query.ws_ticket, socket) else {
+    let Ok(socket) = socket else {
         return denied();
     };
-    if ticket.len() != 64 {
-        return denied();
-    }
-    let digest: [u8; 32] = Sha256::digest(ticket).into();
+    let ticket_digest: Option<[u8; 32]> = match query.ws_ticket {
+        Some(ticket) if ticket.len() == 64 => Some(Sha256::digest(ticket).into()),
+        // A present but malformed ticket must never fall back to the cookie path.
+        Some(_) => return denied(),
+        None => None,
+    };
     // No provider probing occurs here. The opt-in catalog is only a static
     // preview row for the disposable thread workspace, not an installation claim.
     let fixture_catalog = auth.test_thread.is_some()
@@ -262,25 +289,31 @@ async fn upgrade(
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
         };
         let now = Instant::now();
-        let Some(session) = state
-            .session
-            .as_ref()
-            .filter(|session| session.deadline > now)
-        else {
+        let eligible = if ticket_digest.is_some() {
+            state
+                .session
+                .as_ref()
+                .filter(|session| session.deadline > now)
+        } else {
+            web_fixture_cookie_session(&auth, &state, &headers, now)
+        };
+        let Some(session) = eligible else {
             return denied();
         };
         let parent = session.id;
         let expiry = session.deadline;
-        let fixture_operate = session.fixture_operate;
+        let fixture_operate = ticket_digest.is_some() && session.fixture_operate;
         let can_read = session.response().scopes.contains(&"orchestration:read");
-        let Some(index) = state.tickets.iter().position(|ticket| {
-            ticket.parent == parent
-                && ticket.deadline > now
-                && bool::from(ticket.digest.ct_eq(&digest))
-        }) else {
-            return denied();
-        };
-        state.tickets.swap_remove(index);
+        if let Some(digest) = ticket_digest {
+            let Some(index) = state.tickets.iter().position(|ticket| {
+                ticket.parent == parent
+                    && ticket.deadline > now
+                    && bool::from(ticket.digest.ct_eq(&digest))
+            }) else {
+                return denied();
+            };
+            state.tickets.swap_remove(index);
+        }
         let configuration = auth.config.as_ref().map(|source| {
             source.snapshot(
                 descriptor(&state, &auth.shared.cookie_name, now),
@@ -821,6 +854,85 @@ fn success(id: &Value, value: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_fixture_cookie_requires_exact_origin_host_and_read_only_session() {
+        use axum::http::HeaderValue;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let mut auth =
+            BrowserAuth::new("127.0.0.1:12345".parse().unwrap(), Uuid::new_v4(), None).unwrap();
+        auth.test_thread = Some(Arc::new(
+            thread_fixture::FixtureStore::open(workspace.path(), false).unwrap(),
+        ));
+        let now = Instant::now();
+        let token = "z".repeat(64);
+        let mut state = super::super::AuthState {
+            session: Some(super::super::Session {
+                id: Uuid::new_v4(),
+                digest: Sha256::digest(&token).into(),
+                deadline: now + Duration::from_secs(10),
+                expires_at: String::new(),
+                fixture_operate: false,
+                fixture_acp_write: false,
+            }),
+            bootstrap: None,
+            tickets: vec![],
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:12345"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:12345"),
+        );
+        headers.insert(
+            header::COOKIE,
+            format!("{}={token}", auth.shared.cookie_name)
+                .parse()
+                .unwrap(),
+        );
+        let check = |auth: &BrowserAuth, state: &super::super::AuthState, headers: &HeaderMap| {
+            web_fixture_cookie_session(auth, state, headers, now).is_some()
+        };
+        assert!(!check(&auth, &state, &headers));
+        auth.test_web_startup = true;
+        assert!(check(&auth, &state, &headers));
+        for name in [header::HOST, header::ORIGIN, header::COOKIE] {
+            let mut missing = headers.clone();
+            missing.remove(&name);
+            assert!(!check(&auth, &state, &missing));
+            let mut duplicate = headers.clone();
+            duplicate.append(&name, headers[&name].clone());
+            assert!(!check(&auth, &state, &duplicate));
+            let mut wrong = headers.clone();
+            wrong.insert(name, HeaderValue::from_static("null"));
+            assert!(!check(&auth, &state, &wrong));
+        }
+        for name in [
+            header::AUTHORIZATION,
+            header::HeaderName::from_static("dpop"),
+        ] {
+            let mut mixed = headers.clone();
+            mixed.insert(name, HeaderValue::from_static("other"));
+            assert!(!check(&auth, &state, &mixed));
+        }
+
+        state.session.as_mut().unwrap().fixture_operate = true;
+        assert!(!check(&auth, &state, &headers));
+        state.session.as_mut().unwrap().fixture_operate = false;
+        state.session.as_mut().unwrap().fixture_acp_write = true;
+        assert!(!check(&auth, &state, &headers));
+        state.session.as_mut().unwrap().fixture_acp_write = false;
+        state.session.as_mut().unwrap().deadline = now;
+        assert!(!check(&auth, &state, &headers));
+        state.session.as_mut().unwrap().deadline = now + Duration::from_secs(10);
+        auth.test_thread = Some(Arc::new(
+            thread_fixture::FixtureStore::open(workspace.path(), true).unwrap(),
+        ));
+        assert!(!check(&auth, &state, &headers));
+        auth.test_thread = None;
+        assert!(!check(&auth, &state, &headers));
+    }
 
     #[test]
     fn effect_rpc_probe_frame_keeps_the_request_id_and_reports_time() {

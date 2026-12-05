@@ -74,22 +74,21 @@ flows are not covered by this audit.
 
 | Surface | Evidence on the Rust branch | Gap before unchanged client startup |
 | --- | --- | --- |
-| Discovery | Rust descriptor and identity endpoint tested. | Descriptor currently omits `orchestrationProtocolVersion`. Pinned clients treat it as 1 and reject normal 2 startup. |
-| Web cookie auth | One-use local bootstrap, session probe, strict loopback Host/Origin, and HttpOnly cookie tested. | The unchanged web primary browser upgrades with the cookie; Rust currently requires an explicitly minted one-use RPC ticket. Auth payloads still need to be decoded by the stock HTTP client in the harness. |
+| Discovery | Rust descriptor and identity endpoint tested. | Default still omits `orchestrationProtocolVersion`; explicit `--test-web-startup` fixture advertises 2. Full original resolver acceptance remains open. |
+| Web cookie auth | One-use local bootstrap, session probe, strict loopback Host/Origin, and HttpOnly cookie tested. | The explicit read-only web fixture admits exact-origin cookie upgrades without a ticket. The harness decodes live auth payloads with pinned HTTP schemas; stock client startup is still unverified. |
 | Native mobile auth | Cookie-backed ticket path and one-use behavior tested. | No original `/oauth/token` direct pairing exchange, bearer auth at the ticket endpoint, or DPoP lifecycle. Existing tests mint a ticket using a fixture cookie, not a saved mobile credential. |
 | Initial config and shell | `tools/smoke_rpc.py`, `tools/smoke_keybinding_config.py`, and the shell fixture smokes exercise original codecs, an initial config stream, and fixture snapshot/cursor reconnect. | These are selective contract tests with a purpose-built harness, not the original session factory, desktop lifecycle welcome, or full web/mobile shell. |
 
 ## Smallest next acceptance target
 
 Exercise the **unchanged local web startup transport** against a Rust
-loopback fixture, before adding a remote or mobile credential flow. Add
-explicit fixture-only negotiation and a cookie upgrade with existing
-Host/Origin, expiration, and read-only constraints. Keep the default
-descriptor unchanged and the current bound-ticket tests passing. Use the
+loopback fixture, before adding a remote or mobile credential flow. Fixture-only protocol negotiation and exact-origin cookie upgrades now pass
+a loopback harness, without changing the default descriptor or ticket path.
+Use the
 pinned resolver/session factory and original HTTP codecs against the loopback
 server, not a patched client that manufactures a ticket or bypasses preflight.
 
-Proposed repeatable test (not run by this audit): build the Rust server via
+Proposed unchanged-client test (not run by this audit or the wire harness): build the Rust server via
 `bash tools/check_port.sh --offline --server-only`, start it with a fresh
 temporary fixture directory and per-run synthetic bootstrap, and drive the
 pinned browser runtime with a fresh browser context on the same origin.

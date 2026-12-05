@@ -46,6 +46,7 @@ pub struct BrowserAuth {
     config: Option<Arc<rpc::ConfigSource>>,
     test_thread: Option<Arc<thread_fixture::FixtureStore>>,
     test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
+    test_web_startup: bool,
     test_acp_chat: Option<Arc<acp_chat::Turns>>,
 }
 
@@ -128,6 +129,7 @@ impl BrowserAuth {
             config: None,
             test_thread: None,
             test_acp_drafts: None,
+            test_web_startup: false,
             test_acp_chat: None,
             shared: Arc::new(Shared {
                 authority: address.to_string(),
@@ -175,6 +177,37 @@ impl BrowserAuth {
             ));
         }
         self.test_acp_drafts = Some(Arc::new(acp_fixture::ScratchDrafts::new()?));
+        Ok(self)
+    }
+
+    pub fn with_test_web_startup(mut self) -> io::Result<Self> {
+        let read_only = self
+            .test_thread
+            .as_ref()
+            .is_some_and(|fixture| !fixture.writable)
+            && self.test_acp_drafts.is_none()
+            && self.test_acp_chat.is_none();
+        let can_bootstrap = self
+            .shared
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("Could not check browser fixture authentication"))?
+            .bootstrap
+            .is_some();
+        if !read_only
+            || !can_bootstrap
+            || self
+                .config
+                .as_ref()
+                .and_then(|source| source.environment.orchestration_protocol_version)
+                != Some(2)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Web startup requires read-only disposable protocol-2 fixture and bootstrap",
+            ));
+        }
+        self.test_web_startup = true;
         Ok(self)
     }
 

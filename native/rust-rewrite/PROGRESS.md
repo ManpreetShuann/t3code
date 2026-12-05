@@ -199,6 +199,14 @@ real T3 user state are not changed by these passes.
   authorization path. The [source audit](CLIENT-STARTUP-PARITY.md) identifies
   a read-only web startup test as the next acceptance gate; neither original
   client has been run successfully against Rust.
+- **Read-only browser startup transport:** Explicitly enabled disposable
+  fixtures advertise protocol 2 and accept the existing session cookie on a
+  ticketless, exact-Origin WebSocket. Loopback tests verify login, initial
+  config, shell replay and rejection of unsafe or writable paths, using
+  the pinned TypeScript codecs. The unchanged web and mobile apps were not run.
+- **Startup and native editing groundwork:** The welcome event and ACP
+  option-update payload are validated data shapes, not wired actions. The
+  native composer also supports line navigation and selection shortcuts.
 - **Next:** Wire provider setup and selection to the original settings and
   configuration lifecycle, and verify more pinned client startup paths.
   Real provider sessions and paired visual captures remain open.
