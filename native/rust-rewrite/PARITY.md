@@ -11,3 +11,24 @@ The reference is the fork's `manpreets-code` at `02d727552763da9f5440b9c96271f81
 - Use the original web/mobile clients and a synthetic provider for compatibility testing; preserve platforms and interactions rather than replacing the clients. Validate real integrations separately on approved test accounts. Use seeded or copied, disposable state only; verify data migration and rollback before asking the user to switch.
 
 Regenerate or verify the index from this directory with `python3 tools/inventory.py` or `python3 tools/inventory.py --check`.
+
+## Scoring a capture pair
+
+Install the pinned tools in a virtual environment:
+`python3 -m pip install -r tools/visual-requirements.txt`.
+Save original and Rust captures as opaque, untagged sRGB PNGs at their native
+dimensions. Record the screen/state, fixture revision, platform, display scale,
+fonts, theme, and dimensions. Keep title-bar treatment platform-consistent.
+
+Run `python3 tools/visual_parity.py original.png native.png`. It returns 0 on
+a pass, 1 below 0.95, or 2 for invalid inputs. The score is the pixel-weighted
+average of per-channel SSIM across fixed 16 × 16 tiles. The location of the
+worst tile helps review local defects that a passing overall score can hide.
+If necessary, document unavoidable changes such as a blinking caret and use
+`--mask x,y,width,height`; masks cannot exceed 1% of a capture. The same
+mask is applied to both screenshots. Score each screen and state separately
+and retain the screenshots and JSON evidence. This gate alone does not prove
+feature or interaction parity.
+
+Test the scorer with `python3 -m unittest discover -s tools -p 'test_*.py'`.
+The tests use synthetic image pairs and do not count as application evidence.

@@ -1,3 +1,4 @@
 /target/
 /desktop/target/
 /.t3-native-state/
+/tools/__pycache__/
