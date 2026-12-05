@@ -35,8 +35,9 @@ real T3 user state are not changed by these passes.
 - **Shared screenshot seed:** The native client now uses the original desktop
   smoke test's “Release launch check” thread, with both user and assistant
   messages in the same order. The fixture export is reproducible and checked
-  against the original database. The Rust runtime embeds the export as the seed and never opens the original SQLite database. The virtual display could not start in
-  the current cloud environment, so there are still no paired captures.
+  against the original database. The Rust runtime embeds the export as the seed
+  and never opens the original SQLite database. The virtual display could not
+  start in the current cloud environment, so there are still no paired captures.
 - **Durable test transcript:** The opt-in server seeds a separate versioned
   SQLite database, loads it at startup without overwriting stored rows, and
   serves the existing authenticated snapshot/replay from that data. The native
@@ -47,6 +48,16 @@ real T3 user state are not changed by these passes.
   retry receipt commit in one SQLite transaction. The live check verified
   read-only denial, conflicting and identical retries, restart, and replay
   through the original schema. No real provider or full dispatch support.
-- **Next:** Deliver newly committed test turns to open subscribers and wire
-  the native composer. Screenshot captures still require a functioning
-  graphical test environment.
+- **Live test turns:** Open authenticated thread subscriptions get new
+  committed records in order. The live check covers simultaneous sends, two
+  subscribers, retry deduplication, acknowledgement backpressure and cancellation.
+- **Native composer:** The GPUI test preview can send plain text and refresh
+  the conversation. Sends reuse the authorized local session, and a failed
+  send retains the draft for retry. The headless desktop transport is tested;
+  rendering and keyboard/IME behavior on a real display are not verified.
+- **Capture evidence:** A manifest validator checks matching capture settings,
+  PNG hashes, the pinned baseline, and documented masks before scoring. The
+  manifest tests use generated images, not app captures.
+- **Next:** Wire live subscription updates into the native view and add the
+  first real provider integration, with disposable state and no real credentials.
+  Real screenshot captures still require a functioning graphical environment.

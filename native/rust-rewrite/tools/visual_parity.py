@@ -18,6 +18,8 @@ def load_png(path):
             raise ValueError(f"{path}: expected opaque RGB PNG (convert without resizing)")
         if image.width * image.height > MAX_PIXELS:
             raise ValueError(f"{path}: capture exceeds the maximum screenshot size")
+        if "transparency" in image.info:
+            raise ValueError(f"{path}: expected opaque RGB PNG without transparency")
         if image.info.get("icc_profile"):
             raise ValueError(f"{path}: normalize the capture to untagged sRGB first")
         return np.asarray(image)

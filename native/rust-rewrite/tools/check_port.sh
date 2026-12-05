@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Run the isolated Rust port's repeatable checks before publishing a pass.
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$ROOT"
+usage() {
+    cat <<'HELP'
+Usage: bash tools/check_port.sh [--server-only] [--offline] [--skip-original-schema]
+
+Requires Cargo (including rustfmt and Clippy), Python with websockets==16.0,
+and the pinned tools/visual-requirements.txt. The original schema checks also
+require Node and the fork's original contracts dependencies, including effect.
+A native run requires the system libraries used to link GPUI, but no display.
+
+Use absolute CARGO_TARGET_DIR and T3_DESKTOP_TARGET_DIR to reuse server/desktop
+build caches. This script uses disposable test state, never your T3 data.
+HELP
+}
+
+run_desktop=1
+cargo_extra=()
+schema=(--verify-original-schema)
+for arg in "$@"; do
+    case "$arg" in
+        --server-only) run_desktop=0 ;;
+        --offline) cargo_extra+=(--offline) ;;
+        --skip-original-schema) schema=() ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+
+server_target=${CARGO_TARGET_DIR:-"$ROOT/target"}
+desktop_target=${T3_DESKTOP_TARGET_DIR:-"$ROOT/desktop/target"}
+case "$server_target,$desktop_target" in
+    /*,/*) ;;
+    *) echo "Build-cache overrides must be absolute paths." >&2; exit 2 ;;
+esac
+
+export CARGO_TARGET_DIR="$server_target"
+cargo fmt --all -- --check
+cargo test --locked --workspace "${cargo_extra[@]}"
+cargo clippy --locked --workspace --all-targets "${cargo_extra[@]}" -- -D warnings
+cargo build --locked -p t3-native-server "${cargo_extra[@]}"
+server="$server_target/debug/t3-native-server"
+python3 tools/export_launch_fixture.py --check
+python3 tools/inventory.py --check
+python3 -m unittest discover -s tools -p 'test_*.py'
+python3 tools/smoke_rpc.py "$server" "${schema[@]}"
+python3 tools/smoke_fixture_turn.py "$server" "${schema[@]}"
+
+if (( run_desktop )); then
+    export CARGO_TARGET_DIR="$desktop_target"
+    cargo fmt --manifest-path desktop/Cargo.toml -- --check
+    cargo test --locked --manifest-path desktop/Cargo.toml "${cargo_extra[@]}"
+    cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets "${cargo_extra[@]}" -- -D warnings
+    cargo build --locked --manifest-path desktop/Cargo.toml "${cargo_extra[@]}"
+    desktop="$desktop_target/debug/t3-native-desktop"
+    python3 tools/smoke_native_thread.py "$server" "$desktop"
+    if [[ -f tools/smoke_desktop_composer.py ]]; then
+        python3 tools/smoke_desktop_composer.py "$server" "$desktop"
+    fi
+fi
+
+echo 'Rust port checks passed. This does not measure visual parity.'

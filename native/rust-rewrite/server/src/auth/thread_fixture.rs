@@ -14,6 +14,7 @@ use rusqlite::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::sync::watch;
 
 const THREAD: &str = "launch-check-thread";
 const DATA: &str = include_str!("../../fixtures/launch-thread.json");
@@ -36,6 +37,7 @@ pub(super) struct LaunchThread {
 pub(super) struct FixtureStore {
     path: PathBuf,
     pub(super) writable: bool,
+    updates: watch::Sender<()>,
 }
 
 impl FixtureStore {
@@ -43,6 +45,7 @@ impl FixtureStore {
         let store = Self {
             path: state_dir.join(DB_NAME),
             writable,
+            updates: watch::channel(()).0,
         };
         let mut db =
             store.connect(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)?;
@@ -85,6 +88,21 @@ impl FixtureStore {
         let launch = load(&tx)?;
         tx.commit()?;
         Ok(launch)
+    }
+
+    pub(super) fn watch_updates(&self) -> watch::Receiver<()> {
+        self.updates.subscribe()
+    }
+
+    pub(super) fn live_items(&self, cursor: u64) -> Result<(u64, Vec<Value>), Value> {
+        let launch = self.read().map_err(|_| projection_read_error())?;
+        let sequence = launch.turn_items.len() as u64;
+        if cursor > sequence {
+            // The fixture is append-only. Require a new snapshot rather than
+            // sending duplicates if someone replaces the database underneath us.
+            return Err(projection_read_error());
+        }
+        Ok((sequence, events_after(&launch, cursor)))
     }
 
     fn append(&self, command: &TestCommand) -> StoreResult<u64> {
@@ -151,6 +169,9 @@ impl FixtureStore {
         // Among other things, this rejects an overfull transcript atomically.
         load(&tx)?;
         tx.commit()?;
+        // A wakeup is just a hint. Receipt retries do not publish, and if
+        // concurrent commits race to notify, SQLite still orders the events.
+        self.updates.send_modify(|_| {});
         Ok(seq as u64)
     }
 }
@@ -381,7 +402,7 @@ where
 }
 
 impl Subscribe {
-    pub(super) fn initial_items(self, store: &FixtureStore) -> Result<Vec<Value>, Value> {
+    pub(super) fn initial_items(self, store: &FixtureStore) -> Result<(u64, Vec<Value>), Value> {
         if self.thread_id != THREAD {
             return Err(json!({
                 "_tag": "OrchestrationV2GetThreadProjectionError",
@@ -389,36 +410,42 @@ impl Subscribe {
                 "message": "The requested thread is not in the Rust fixture.",
             }));
         }
-        let launch = store.read().map_err(|_| {
-            json!({
-                "_tag": "OrchestrationV2GetThreadProjectionError", "threadId": self.thread_id,
-                "message": "The stored test transcript could not be read.",
-            })
-        })?;
+        let launch = store.read().map_err(|_| projection_read_error())?;
         let sequence = launch.turn_items.len() as u64;
         let mut items = match self.after_sequence {
-            Some(cursor) if cursor <= sequence => launch
-                .turn_items
-                .iter()
-                .enumerate()
-                .skip(cursor as usize)
-                .map(|(index, item)| {
-                    json!({
-                        "kind": "event", "sequence": index + 1,
-                        "event": {
-                            "id": item["id"], "threadId": THREAD, "occurredAt": item["updatedAt"],
-                            "type": "turn-item.updated", "payload": item,
-                        },
-                    })
-                })
-                .collect(),
+            Some(cursor) if cursor <= sequence => events_after(&launch, cursor),
             _ => vec![snapshot(&launch, sequence)],
         };
         if self.request_completion_marker == Some(true) {
             items.push(json!({"kind": "synchronized"}));
         }
-        Ok(items)
+        Ok((sequence, items))
     }
+}
+
+fn projection_read_error() -> Value {
+    json!({
+        "_tag": "OrchestrationV2GetThreadProjectionError", "threadId": THREAD,
+        "message": "The stored test transcript could not be read.",
+    })
+}
+
+fn events_after(launch: &LaunchThread, cursor: u64) -> Vec<Value> {
+    launch
+        .turn_items
+        .iter()
+        .enumerate()
+        .skip(cursor as usize)
+        .map(|(index, item)| {
+            json!({
+                "kind": "event", "sequence": index + 1,
+                "event": {
+                    "id": item["id"], "threadId": THREAD, "occurredAt": item["updatedAt"],
+                    "type": "turn-item.updated", "payload": item,
+                },
+            })
+        })
+        .collect()
 }
 
 fn snapshot(launch: &LaunchThread, sequence: u64) -> Value {

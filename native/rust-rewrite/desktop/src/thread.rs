@@ -8,13 +8,15 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tungstenite::{
-    Message,
+    Message, WebSocket,
     client::{IntoClientRequest, client_with_config},
     protocol::WebSocketConfig,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 const RPC_ID: &str = "native-preview";
+pub const MAX_DRAFT_BYTES: usize = 512;
+const SEND_ID: &str = "native-send";
 const THREAD_ID: &str = "launch-check-thread";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,104 +34,213 @@ pub struct TranscriptMessage {
 type PreviewResult<T> = Result<T, &'static str>;
 
 #[derive(Deserialize)]
+struct Permissions {
+    authenticated: bool,
+    scopes: Vec<String>,
+    permissions: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct Session {
+    server: SocketAddr,
+    cookie: String,
+    writable: bool,
+}
+
+#[derive(Clone)]
+pub struct Draft {
+    id: String,
+    pub text: String,
+}
+
+impl Draft {
+    pub fn new(text: String) -> PreviewResult<Self> {
+        if text.trim().is_empty() || text.len() > MAX_DRAFT_BYTES {
+            return Err("Use a nonblank message no longer than 512 bytes.");
+        }
+        Ok(Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            text,
+        })
+    }
+}
+
+#[derive(Deserialize)]
 struct Ticket {
     ticket: String,
 }
 
-pub fn read(server: SocketAddr, nonce: &str) -> PreviewResult<Transcript> {
-    if !server.ip().is_loopback() || server.port() == 0 || !token(nonce) {
-        return Err("Use a loopback server and a fresh test bootstrap credential.");
-    }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+fn http_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
         .timeout_global(Some(TIMEOUT))
         .build()
-        .into();
-    let origin = format!("http://{server}");
-    let session = agent
-        .post(format!("{origin}/api/auth/browser-session"))
-        .header("Origin", &origin)
-        .send_json(json!({"credential": nonce}))
-        .map_err(|_| "Test sign-in failed. Restart with a fresh bootstrap credential.")?;
-    let cookie = session
-        .headers()
-        .get("Set-Cookie")
-        .and_then(|header| header.to_str().ok())
-        .and_then(|header| header.split(';').next())
-        .filter(|cookie| valid_cookie(cookie))
-        .ok_or("The test server did not issue its session cookie.")?;
-    let ticket: Ticket = agent
-        .post(format!("{origin}/api/auth/websocket-ticket/rpc"))
-        .header("Origin", &origin)
-        .header("Cookie", cookie)
-        .send_empty()
-        .map_err(|_| "The test server did not grant an RPC ticket.")?
-        .body_mut()
-        .with_config()
-        .limit(4096)
-        .read_json()
-        .map_err(|_| "The RPC ticket response was invalid.")?;
-    if !token(&ticket.ticket) {
-        return Err("The RPC ticket response was invalid.");
-    }
-    let mut request = format!(
-        "ws://{server}/ws?orchestrationProtocol=2&wsTicket={}",
-        ticket.ticket
-    )
-    .into_client_request()
-    .map_err(|_| "The test socket address was invalid.")?;
-    request.headers_mut().insert(
-        "Origin",
-        origin
-            .parse()
-            .map_err(|_| "The test server origin was invalid.")?,
-    );
-    let socket = TcpStream::connect_timeout(&server, TIMEOUT)
-        .and_then(|socket| {
-            socket.set_read_timeout(Some(TIMEOUT))?;
-            socket.set_write_timeout(Some(TIMEOUT))?;
-            Ok::<_, io::Error>(socket)
+        .into()
+}
+
+impl Session {
+    pub fn login(server: SocketAddr, nonce: &str) -> PreviewResult<Self> {
+        if !server.ip().is_loopback() || server.port() == 0 || !token(nonce) {
+            return Err("Use a loopback server and a fresh test bootstrap credential.");
+        }
+        let agent = http_agent();
+        let origin = format!("http://{server}");
+        let mut session = agent
+            .post(format!("{origin}/api/auth/browser-session"))
+            .header("Origin", &origin)
+            .send_json(json!({"credential": nonce}))
+            .map_err(|_| "Test sign-in failed. Restart with a fresh bootstrap credential.")?;
+        let cookie = session
+            .headers()
+            .get("Set-Cookie")
+            .and_then(|header| header.to_str().ok())
+            .and_then(|header| header.split(';').next())
+            .filter(|cookie| valid_cookie(cookie))
+            .ok_or("The test server did not issue its session cookie.")?
+            .to_owned();
+        let permissions: Permissions = session
+            .body_mut()
+            .with_config()
+            .limit(4096)
+            .read_json()
+            .map_err(|_| "The test server returned an invalid session.")?;
+        let has = |scope: &str| {
+            permissions.scopes.iter().any(|entry| entry == scope)
+                && permissions.permissions.iter().any(|entry| entry == scope)
+        };
+        if !permissions.authenticated || !has("orchestration:read") {
+            return Err("The test session cannot read transcripts.");
+        }
+        Ok(Self {
+            server,
+            cookie,
+            writable: has("orchestration:operate"),
         })
-        .map_err(|_| "The test socket was unavailable.")?;
-    let config = WebSocketConfig::default()
-        .max_frame_size(Some(64 * 1024))
-        .max_message_size(Some(64 * 1024));
-    let (mut ws, _) = client_with_config(request, socket, Some(config))
-        .map_err(|_| "The test socket rejected the RPC ticket.")?;
-    ws.send(message(json!({
-        "_tag":"Request","id":RPC_ID,"tag":"orchestration.subscribeThread",
-        "payload":{"threadId":THREAD_ID},
-    })))
-    .map_err(|_| "Could not request the test transcript.")?;
-    let mut snapshot = None;
+    }
+
+    pub fn can_send(&self) -> bool {
+        self.writable
+    }
+
+    fn socket(&self) -> PreviewResult<WebSocket<TcpStream>> {
+        let server = self.server;
+        let origin = format!("http://{server}");
+        let agent = http_agent();
+        let ticket: Ticket = agent
+            .post(format!("{origin}/api/auth/websocket-ticket/rpc"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .send_empty()
+            .map_err(|_| "The test server did not grant an RPC ticket.")?
+            .body_mut()
+            .with_config()
+            .limit(4096)
+            .read_json()
+            .map_err(|_| "The RPC ticket response was invalid.")?;
+        if !token(&ticket.ticket) {
+            return Err("The RPC ticket response was invalid.");
+        }
+        let mut request = format!(
+            "ws://{server}/ws?orchestrationProtocol=2&wsTicket={}",
+            ticket.ticket
+        )
+        .into_client_request()
+        .map_err(|_| "The test socket address was invalid.")?;
+        request.headers_mut().insert(
+            "Origin",
+            origin
+                .parse()
+                .map_err(|_| "The test server origin was invalid.")?,
+        );
+        let socket = TcpStream::connect_timeout(&server, TIMEOUT)
+            .and_then(|socket| {
+                socket.set_read_timeout(Some(TIMEOUT))?;
+                socket.set_write_timeout(Some(TIMEOUT))?;
+                Ok::<_, io::Error>(socket)
+            })
+            .map_err(|_| "The test socket was unavailable.")?;
+        let config = WebSocketConfig::default()
+            .max_frame_size(Some(64 * 1024))
+            .max_message_size(Some(64 * 1024));
+        let (ws, _) = client_with_config(request, socket, Some(config))
+            .map_err(|_| "The test socket rejected the RPC ticket.")?;
+        Ok(ws)
+    }
+
+    pub fn send_and_read(&self, draft: &Draft) -> PreviewResult<Transcript> {
+        if !self.can_send() {
+            return Err(
+                "This session is read-only. Start the server with --test-turn-submit to enable test sends.",
+            );
+        }
+        let mut ws = self.socket()?;
+        ws.send(message(json!({
+            "_tag":"Request","id":SEND_ID,"tag":"orchestration.dispatchCommand",
+            "payload":{
+                "type":"message.dispatch","commandId":draft.id,
+                "threadId":THREAD_ID,"messageId":format!("user-{}",draft.id),
+                "text":draft.text,"createdBy":"user","creationSource":"web",
+                "attachments":[],"dispatchMode":{"type":"start_immediately"}
+            },
+        })))
+        .map_err(|_| "Could not send the test message. Retry to confirm.")?;
+        let receipt = read_frame(&mut ws)?;
+        if receipt["_tag"] != "Exit" || receipt["requestId"] != SEND_ID {
+            return Err("Could not confirm the test message. Retry to confirm.");
+        }
+        if receipt["exit"]["_tag"] == "Failure" {
+            return Err("The server rejected the test message. Edit it or try again.");
+        }
+        if receipt["exit"]["_tag"] != "Success"
+            || receipt["exit"]["value"]["sequence"].as_u64().is_none()
+        {
+            return Err("Could not confirm the test message. Retry to confirm.");
+        }
+        let _ = ws.close(None);
+        let snapshot = self.transcript().map_err(
+            |_| "Message saved, but chat refresh failed. Retry to refresh without duplicating it.",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn transcript(&self) -> PreviewResult<Transcript> {
+        let mut ws = self.socket()?;
+        ws.send(message(json!({
+            "_tag":"Request","id":RPC_ID,"tag":"orchestration.subscribeThread",
+            "payload":{"threadId":THREAD_ID},
+        })))
+        .map_err(|_| "Could not request the test transcript.")?;
+        let snapshot = decode(&read_frame(&mut ws)?)?;
+        for frame in [
+            json!({"_tag":"Ack","requestId":RPC_ID}),
+            json!({"_tag":"Interrupt","requestId":RPC_ID,"interruptors":[]}),
+        ] {
+            ws.send(message(frame))
+                .map_err(|_| "The test socket disconnected.")?;
+        }
+        let _ = ws.close(None);
+        Ok(snapshot)
+    }
+}
+
+fn read_frame(ws: &mut WebSocket<TcpStream>) -> PreviewResult<Value> {
     for _ in 0..8 {
         match ws
             .read()
-            .map_err(|_| "No test transcript arrived. Enable the fixture on the server.")?
+            .map_err(|_| "The test connection ended before a reply arrived.")?
         {
             Message::Text(frame) => {
-                let frame: Value = serde_json::from_str(frame.as_str())
-                    .map_err(|_| "Invalid test transcript frame.")?;
-                snapshot = Some(decode(&frame)?);
-                break;
+                return serde_json::from_str(frame.as_str())
+                    .map_err(|_| "The test server returned an invalid RPC frame.");
             }
             Message::Ping(_) | Message::Pong(_) => {
                 ws.flush().map_err(|_| "The test socket disconnected.")?
             }
-            _ => return Err("The test server did not send a transcript."),
+            _ => return Err("The test connection ended before a reply arrived."),
         }
     }
-    let snapshot = snapshot.ok_or("The test server did not send a transcript.")?;
-    for frame in [
-        json!({"_tag":"Ack","requestId":RPC_ID}),
-        json!({"_tag":"Interrupt","requestId":RPC_ID,"interruptors":[]}),
-    ] {
-        ws.send(message(frame))
-            .map_err(|_| "The test socket disconnected.")?;
-    }
-    let _ = ws.close(None);
-    Ok(snapshot)
+    Err("The test server did not send an RPC reply.")
 }
 
 fn message(value: Value) -> Message {
@@ -221,7 +332,7 @@ mod tests {
 
     #[test]
     fn test_client_cannot_forward_credentials_to_a_remote_address() {
-        assert!(read("192.0.2.1:443".parse().unwrap(), &"a".repeat(64)).is_err());
+        assert!(Session::login("192.0.2.1:443".parse().unwrap(), &"a".repeat(64)).is_err());
         assert!(!valid_cookie(&format!("auth={}", "a".repeat(64))));
         assert!(valid_cookie(&format!("t3_native_123={}", "a".repeat(64))));
         assert!(!valid_cookie("t3_native_123=malformed"));

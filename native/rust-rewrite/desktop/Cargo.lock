@@ -5460,7 +5460,9 @@ dependencies = [
  "serde_json",
  "t3-native-protocol",
  "tungstenite",
+ "unicode-segmentation",
  "ureq",
+ "uuid",
 ]
 
 [[package]]

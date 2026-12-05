@@ -199,9 +199,15 @@ impl ConfigSource {
 struct Connection {
     configuration: Option<Value>,
     config_subscription: Option<Value>,
-    thread_subscription: Option<Value>,
+    thread_subscription: Option<ThreadSubscription>,
     test_thread: Option<Arc<thread_fixture::FixtureStore>>,
     fixture_operate: bool,
+}
+
+struct ThreadSubscription {
+    id: Value,
+    cursor: u64,
+    awaiting_ack: bool,
 }
 
 async fn serve(
@@ -210,13 +216,41 @@ async fn serve(
     test_thread: Option<Arc<thread_fixture::FixtureStore>>,
     fixture_operate: bool,
 ) -> Option<&'static str> {
+    // Register before any snapshot read so commits during initialization cannot be missed.
+    let mut updates = test_thread.as_ref().map(|store| store.watch_updates());
     let mut connection = Connection {
         configuration,
         test_thread,
         fixture_operate,
         ..Default::default()
     };
-    while let Some(Ok(frame)) = socket.recv().await {
+    loop {
+        let poll_live = connection
+            .thread_subscription
+            .as_ref()
+            .is_some_and(|sub| !sub.awaiting_ack);
+        let frame = tokio::select! {
+            frame = socket.recv() => frame,
+            changed = async {
+                // The branch is disabled without an active subscription; a
+                // subscription can only exist on a fixture-enabled connection.
+                updates.as_mut().expect("fixture subscription has a watcher").changed().await
+            }, if poll_live => {
+                if changed.is_err() { return None; }
+                let (state, reply) = tokio::task::spawn_blocking(move || {
+                    let reply = connection.catch_up_thread();
+                    (connection, reply)
+                }).await.ok()?;
+                connection = state;
+                if let Some(reply) = reply {
+                    socket.send(Message::Text(reply.to_string().into())).await.ok()?;
+                }
+                continue;
+            }
+        };
+        let Some(Ok(frame)) = frame else {
+            return None;
+        };
         let message = match frame {
             Message::Text(text) => {
                 let reply = if connection.test_thread.is_some() {
@@ -244,10 +278,24 @@ async fn serve(
         };
         socket.send(message).await.ok()?;
     }
-    None
 }
 
 impl Connection {
+    fn catch_up_thread(&mut self) -> Option<Value> {
+        let sub = self.thread_subscription.as_mut()?;
+        match self.test_thread.as_ref()?.live_items(sub.cursor) {
+            Ok((sequence, items)) => {
+                sub.cursor = sequence;
+                sub.awaiting_ack = !items.is_empty();
+                (!items.is_empty()).then(|| chunk(&sub.id, items))
+            }
+            Err(error) => {
+                let sub = self.thread_subscription.take()?;
+                Some(failure(&sub.id, error))
+            }
+        }
+    }
+
     fn handle_message(&mut self, message: &str) -> Result<Option<Value>, ()> {
         let request: Value = serde_json::from_str(message).map_err(|_| ())?;
         match request.get("_tag").and_then(Value::as_str) {
@@ -257,11 +305,22 @@ impl Connection {
                 let id = rpc_id(&request, "requestId")?;
                 // A control frame may already be in flight when a request ends.
                 if request["_tag"] == "Ack" {
+                    if let Some(sub) = self
+                        .thread_subscription
+                        .as_mut()
+                        .filter(|sub| &sub.id == id)
+                    {
+                        sub.awaiting_ack = false;
+                    }
                     return Ok(None);
                 }
                 if self.config_subscription.as_ref() == Some(id) {
                     self.config_subscription = None;
-                } else if self.thread_subscription.as_ref() == Some(id) {
+                } else if self
+                    .thread_subscription
+                    .as_ref()
+                    .is_some_and(|sub| &sub.id == id)
+                {
                     self.thread_subscription = None;
                 } else {
                     return Ok(None);
@@ -278,7 +337,10 @@ impl Connection {
     fn handle_request(&mut self, request: &Value) -> Result<Option<Value>, ()> {
         let id = rpc_id(request, "id")?;
         if self.config_subscription.as_ref() == Some(id)
-            || self.thread_subscription.as_ref() == Some(id)
+            || self
+                .thread_subscription
+                .as_ref()
+                .is_some_and(|sub| &sub.id == id)
         {
             return Err(());
         }
@@ -323,13 +385,14 @@ impl Connection {
                     serde_json::from_value::<thread_fixture::Subscribe>(request["payload"].clone())
                         .map_err(|_| ())?;
                 match input.initial_items(self.test_thread.as_deref().ok_or(())?) {
-                    Ok(items) => {
-                        self.thread_subscription = Some(id.clone());
-                        Ok((!items.is_empty()).then(|| {
-                            json!({
-                                "_tag": "Chunk", "requestId": id, "values": items,
-                            })
-                        }))
+                    Ok((cursor, items)) => {
+                        let awaiting_ack = !items.is_empty();
+                        self.thread_subscription = Some(ThreadSubscription {
+                            id: id.clone(),
+                            cursor,
+                            awaiting_ack,
+                        });
+                        Ok(awaiting_ack.then(|| chunk(id, items)))
                     }
                     Err(error) => Ok(Some(failure(id, error))),
                 }
@@ -344,6 +407,10 @@ fn rpc_id<'a>(frame: &'a Value, key: &str) -> Result<&'a Value, ()> {
         .get(key)
         .filter(|id| id.is_string() || id.is_i64() || id.is_u64())
         .ok_or(())
+}
+
+fn chunk(id: &Value, items: Vec<Value>) -> Value {
+    json!({"_tag":"Chunk", "requestId":id, "values":items})
 }
 
 fn failure(id: &Value, error: Value) -> Value {

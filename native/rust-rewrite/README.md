@@ -1,6 +1,6 @@
 # T3 Code Rust rewrite
 
-Experimental native desktop and headless server rooted at the fork's `manpreets-code` commit `02d727552763da9f5440b9c96271f8152dae2454`. The current slice is **environment discovery, desktop readiness, a local browser session, and authenticated RPC startup calls**, not a replacement for the original app. The original desktop, server, web, and mobile sources are unchanged.
+Experimental native desktop and headless server rooted at the fork's `manpreets-code` commit `02d727552763da9f5440b9c96271f8152dae2454`. The current slice is **environment discovery, desktop readiness, a local browser session, and a synthetic chat flow with authenticated RPC**, not a replacement for the original app. The original desktop, server, web, and mobile sources are unchanged.
 
 ## Run
 
@@ -85,7 +85,7 @@ works without test sign-in.
 Build both binaries, then run
 `python3 tools/smoke_native_thread.py target/debug/t3-native-server desktop/target/debug/t3-native-desktop`.
 That test exercises the same transcript loader as the GPUI window, including
-a server restart, without requiring a display. The fixture has no composer or real provider.
+a server restart, without requiring a display. The fixture does not use a real provider.
 
 ### Optional test send
 
@@ -98,8 +98,12 @@ message and a deterministic echo reply together in one transaction. Retrying
 the same command does not append duplicates, even after a restart.
 
 There is no real provider, filesystem access, or general write RPC support.
-The preview has no send UI yet. Resubscribe to see new test messages; an
-already-open subscription will not receive them live in this slice.
+Open thread subscriptions receive committed test turns in sequence and acknowledge
+each batch before the next one. The native preview's test composer uses the locally
+granted operate scope and refreshes its transcript after a send. It retains the
+draft on failure and reuses the same command when retrying an unchanged draft.
+The desktop transport check runs without a display; it does not verify visuals
+or platform input handling.
 Run the real-socket check with
 `python3 tools/smoke_fixture_turn.py target/debug/t3-native-server --verify-original-schema`.
 
@@ -107,11 +111,16 @@ Run the real-socket check with
 
 - **Implemented:** `/.well-known/t3/environment` wire shape, persistent environment identity, optional HMAC desktop readiness proof, the local cookie-based slice of `/api/auth/browser-session` and `/api/auth/session`, and authenticated probe, initial configuration and test-thread streams. The descriptor intentionally does not advertise general orchestration protocol support.
 - **Next:** capture and review the original and native chat windows; legacy cookie import, bearer/DPoP, pairing, and remote auth remain unported. Follow the contracts from `apps/server/src/auth` and `packages/contracts/src/environmentHttp.ts`. Use synthetic clients to compare responses, error semantics and capability flags before enabling remote binds.
-- **One thread end to end:** port a provider adapter, persistence and live reconnect/replay semantics before enabling real chat. Extend the read-only fixture with deterministic provider execution. Keep provider CLIs as subprocesses rather than rewriting their runtimes.
+- **One thread end to end:** port a provider adapter, persistence and live reconnect/replay semantics before enabling real chat. Use the deterministic fixture while adding the first real provider adapter. Keep provider CLIs as subprocesses rather than rewriting their runtimes.
 - **Parity:** migrate provider settings and integrations, history and database migrations, Git/worktrees and source control, terminal/PTY, attachments/previews, jobs/MCP, remote/relay and native update, packaging and signing. Keep the existing web/mobile wire contracts and test them against the Rust server before switching.
 - **Cutover:** compare release builds on the same hardware and data: cold launch to first usable window, steady idle aggregate process RSS, long-thread scrolling/frame times, and p95 request-to-render latency with a deterministic provider. Measure real-provider latency separately. No performance gain is claimed from this preview.
 
 ## Verification
+
+With the development prerequisites installed, `bash tools/check_port.sh`
+checks both Rust builds, the synthetic conversation flow, and the original
+schema. Pass `--server-only` to omit GPUI build and client checks. This suite
+does not create or score any real application screenshots.
 
 ```sh
 cargo test --locked --workspace

@@ -50,3 +50,75 @@ feature or interaction parity.
 
 Test the scorer with `python3 -m unittest discover -s tools -p 'test_*.py'`.
 The tests use synthetic image pairs and do not count as application evidence.
+
+### Recording reviewable evidence
+
+Use the manifest scorer for evidence that will be reviewed against the parity
+target. Save the files together, then run:
+
+```sh
+python3 tools/score_capture_manifest.py captures/pair.json > captures/score.json
+```
+
+The exit codes are 0 (metric passed), 1 (metric below threshold), and 2
+(invalid evidence). The report retains capture settings, revision and artifact
+hashes, masks and score. The bare PNG scorer above is for iteration; by itself
+it establishes neither provenance nor a comparable capture environment.
+
+Use this manifest structure for the first reference scene, replacing hashes,
+environment and dimensions with what was actually captured. Obtain image hashes
+with `sha256sum` and the native revision with `git rev-parse HEAD` in a clean
+build checkout. The first scene's fixture hash below is the pinned synthetic
+SQLite file, not the hash of the Rust JSON export. Future scenes may use their
+own named, versioned synthetic fixture; use matching fixture hashes on both
+sides.
+
+```json
+{
+  "version": 1,
+  "scene": "launch-thread-populated",
+  "original": {
+    "path": "original.png",
+    "sha256": "REPLACE_WITH_ORIGINAL_PNG_SHA256",
+    "commit": "02d727552763da9f5440b9c96271f8152dae2454",
+    "fixtureSha256": "e65f15f89a847a264cf4366cd7bcdc31cef1d5fbfd07707ed497cc0f045357b5",
+    "environment": {
+      "platform": "Linux x86_64 (record distribution version)",
+      "displayServer": "X11 (record compositor if applicable)",
+      "theme": "dark",
+      "fonts": ["Record font family and version"],
+      "displayScalePercent": 100,
+      "zoomPercent": 100,
+      "sizePixels": [1280, 800],
+      "frame": "client-area"
+    }
+  },
+  "native": {
+    "path": "native.png",
+    "sha256": "REPLACE_WITH_NATIVE_PNG_SHA256",
+    "commit": "REPLACE_WITH_NATIVE_COMMIT_SHA",
+    "fixtureSha256": "e65f15f89a847a264cf4366cd7bcdc31cef1d5fbfd07707ed497cc0f045357b5",
+    "environment": {
+      "platform": "Linux x86_64 (record distribution version)",
+      "displayServer": "X11 (record compositor if applicable)",
+      "theme": "dark",
+      "fonts": ["Record font family and version"],
+      "displayScalePercent": 100,
+      "zoomPercent": 100,
+      "sizePixels": [1280, 800],
+      "frame": "client-area"
+    }
+  },
+  "masks": []
+}
+```
+
+If masking a nondeterministic UI element, add a record with `rectangle` as
+`[x, y, width, height]` and a nonempty `reason`. Use `whole-window` for both
+sides instead if title bars are part of the tested state. Use the same frame
+boundary for both applications; a client-area comparison cannot validate title
+bars. The scorer checks consistency of these records and that each SHA-256
+matches the bytes scored, but it cannot prove a revision or scene was actually
+running. Review the capture procedure and original screenshots before marking
+a scene complete. In particular, this tool introduces no real captures and
+does not change the visual parity status.

@@ -12,6 +12,8 @@ t3-native-protocol = { path = "../protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+unicode-segmentation = "1"
+uuid = { version = "1", features = ["v4"] }
 ureq = { version = "3", default-features = false, features = ["json"] }
 
 # GPUI 0.2.2 pulls xattr 0.2 through zed-async-tar. Linux libc no longer exports ENOATTR.
