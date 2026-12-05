@@ -354,3 +354,18 @@ real T3 user state are not changed by these passes.
 - The launcher and native headless entry point are covered using generated
   local files in temporary directories. Graphical behavior, general project
   integration, original diff operations, and other platforms remain open.
+
+
+### Native light and dark appearance
+
+- Chat, composer, transcript markup, Files, Providers, ACP states, and
+  the independent local workspace viewer use a shared semantic palette.
+  Dark remains the default; light follows the original painted colors
+  where supported. Focus and feedback colors adapt in both modes.
+- Both preview launchers accept `--appearance=light|dark`. The native
+  sidebar and local workspace header also switch the current session
+  without reloading the project. No system-follow mode or persisted
+  appearance setting is claimed.
+- Palette and contrast tests plus headless option and launcher checks
+  passed. Rendering, interaction and 95% per-capture similarity still
+  require matched screenshots on a graphical host.

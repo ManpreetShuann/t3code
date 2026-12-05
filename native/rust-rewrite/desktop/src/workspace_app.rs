@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::{
-    appearance::DARK,
+    appearance::{self, Appearance},
     composer,
     files_panel::{CloseRequested, Panel, PreviewRequested},
     thread::{LocalWorkspace, WorkspaceEntryKind},
@@ -16,6 +16,7 @@ struct WorkspaceView {
     client: LocalWorkspace,
     panel: Entity<Panel>,
     reload_focus: FocusHandle,
+    appearance_focus: FocusHandle,
     generation: u64,
 }
 
@@ -65,6 +66,7 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = appearance::current(cx);
         let reload = div()
             .id("workspace-reload")
             .track_focus(&self.reload_focus)
@@ -74,11 +76,11 @@ impl Render for WorkspaceView {
             .rounded_md()
             .border_1()
             .border_color(if self.reload_focus.is_focused(window) {
-                rgb(DARK.action)
+                rgb(palette.action)
             } else {
-                rgb(DARK.composer_surface)
+                rgb(palette.composer_surface)
             })
-            .bg(rgb(DARK.composer_surface))
+            .bg(rgb(palette.composer_surface))
             .cursor_pointer()
             .text_sm()
             .child("Reload")
@@ -98,19 +100,29 @@ impl Render for WorkspaceView {
             .flex_col()
             .size_full()
             .min_h_0()
-            .bg(rgb(DARK.canvas))
-            .text_color(rgb(DARK.foreground))
+            .bg(rgb(palette.canvas))
+            .text_color(rgb(palette.foreground))
             .child(
                 div()
                     .px_3()
                     .py_2()
                     .border_b_1()
-                    .border_color(rgba(DARK.border_rgba))
+                    .border_color(rgba(palette.border_rgba))
                     .flex()
                     .items_center()
                     .justify_between()
                     .child("Approved local project")
-                    .child(reload),
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(appearance::toggle_control(
+                                cx,
+                                window,
+                                &self.appearance_focus,
+                            ))
+                            .child(reload),
+                    ),
             )
             .child(
                 div()
@@ -136,8 +148,9 @@ pub fn check(client: &LocalWorkspace) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub fn run(client: LocalWorkspace) {
+pub fn run(client: LocalWorkspace, appearance: Appearance) {
     Application::new().run(move |cx: &mut App| {
+        appearance::install(cx, appearance);
         composer::bind(cx);
         let bounds = Bounds::centered(None, size(px(700.), px(640.)), cx);
         let opened = cx.open_window(
@@ -169,6 +182,7 @@ pub fn run(client: LocalWorkspace) {
                         client,
                         panel,
                         reload_focus: cx.focus_handle(),
+                        appearance_focus: cx.focus_handle(),
                         generation: 0,
                     };
                     view.reload(window, cx);

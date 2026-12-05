@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use appearance::{DARK, LAYOUT};
+use appearance::{Appearance, LAYOUT, Palette};
 use clap::Parser;
 use gpui::{
     App, Application, Bounds, Context, Entity, FocusHandle, KeyDownEvent, ScrollHandle, Task,
@@ -32,6 +32,12 @@ use t3_native_protocol::{ENVIRONMENT_PATH, EnvironmentDescriptor};
 struct Args {
     #[arg(long, default_value = "127.0.0.1:43831", value_parser = loopback)]
     server: SocketAddr,
+    /// Choose a native theme for this launch.
+    #[arg(long, value_enum, default_value = "dark")]
+    appearance: Appearance,
+    /// Check the selected native appearance without opening a window.
+    #[arg(long)]
+    check_appearance: bool,
     /// Open the read-only local workspace viewer instead of the sample app.
     #[arg(long, conflicts_with_all = ["check_local_workspace", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "test_acp_chat", "check_test_acp_chat", "send_test_message"])]
     local_workspace: bool,
@@ -138,6 +144,7 @@ struct Preview {
     provider_selected: usize,
     provider_request: u64,
     providers_focus: FocusHandle,
+    appearance_focus: FocusHandle,
     back_focus: FocusHandle,
     provider_row_focus: Vec<FocusHandle>,
     registry_screen: RegistryScreen,
@@ -346,6 +353,7 @@ impl Preview {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
+        let palette = appearance::current(cx);
         let id = message.id();
         let focus = self.transcript_copy_focus.get(id)?;
         let click_id = id.to_owned();
@@ -353,13 +361,18 @@ impl Preview {
         let copied = self.transcript_copy_feedback.is_active(id);
         Some(
             Self::registry_control(
+                palette,
                 gpui::SharedString::from(format!("copy-transcript-message-{id}")),
                 if copied { "Copied" } else { "Copy message" },
                 focus,
                 window,
             )
             .text_xs()
-            .text_color(rgb(if copied { DARK.action } else { DARK.muted }))
+            .text_color(rgb(if copied {
+                palette.action
+            } else {
+                palette.muted
+            }))
             .on_click(
                 cx.listener(move |view, _, _, cx| view.copy_transcript_message(&click_id, cx)),
             )
@@ -624,6 +637,7 @@ impl Preview {
     }
 
     fn render_acp_profiles(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = appearance::current(cx);
         div()
             .flex()
             .flex_col()
@@ -631,7 +645,7 @@ impl Preview {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(DARK.muted))
+                    .text_color(rgb(palette.muted))
                     .child("Fixed test profiles only. Load and Resume use a seeded session."),
             )
             .child(div().flex().flex_wrap().gap_2().children(
@@ -643,7 +657,7 @@ impl Preview {
                                 .px_2()
                                 .py_1()
                                 .text_sm()
-                                .text_color(rgb(DARK.muted))
+                                .text_color(rgb(palette.muted))
                                 .child(if active {
                                     format!("{name} (selected)")
                                 } else {
@@ -652,20 +666,21 @@ impl Preview {
                                 .into_any_element();
                         }
                         Self::registry_control(
+                            palette,
                             ("acp-fixture-profile", index),
                             name,
                             &self.acp_profile_focus[index],
                             window,
                         )
                         .bg(rgb(if active {
-                            DARK.action
+                            palette.action
                         } else {
-                            DARK.composer_surface
+                            palette.composer_surface
                         }))
                         .text_color(rgb(if active {
-                            DARK.action_foreground
+                            palette.action_foreground
                         } else {
-                            DARK.muted
+                            palette.muted
                         }))
                         .flex()
                         .items_center()
@@ -687,7 +702,7 @@ impl Preview {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(DARK.muted))
+                    .text_color(rgb(palette.muted))
                     .child("Fixture model"),
             )
             .child(
@@ -700,7 +715,7 @@ impl Preview {
                                     .px_2()
                                     .py_1()
                                     .text_sm()
-                                    .text_color(rgb(DARK.muted))
+                                    .text_color(rgb(palette.muted))
                                     .child(if active {
                                         format!("{name} (selected)")
                                     } else {
@@ -709,20 +724,21 @@ impl Preview {
                                     .into_any_element();
                             }
                             Self::registry_control(
+                                palette,
                                 ("acp-fixture-model", index),
                                 name,
                                 &self.acp_model_focus[index],
                                 window,
                             )
                             .bg(rgb(if active {
-                                DARK.action
+                                palette.action
                             } else {
-                                DARK.composer_surface
+                                palette.composer_surface
                             }))
                             .text_color(rgb(if active {
-                                DARK.action_foreground
+                                palette.action_foreground
                             } else {
-                                DARK.muted
+                                palette.muted
                             }))
                             .flex()
                             .items_center()
@@ -833,7 +849,9 @@ impl Preview {
     }
 
     fn render_files_toggle(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let palette = appearance::current(cx);
         Self::registry_control(
+            palette,
             "toggle-test-files",
             "Files",
             &self.files_toggle_focus,
@@ -841,14 +859,14 @@ impl Preview {
         )
         .flex_shrink_0()
         .bg(rgb(if self.files_open {
-            DARK.action
+            palette.action
         } else {
-            DARK.composer_surface
+            palette.composer_surface
         }))
         .text_color(rgb(if self.files_open {
-            DARK.action_foreground
+            palette.action_foreground
         } else {
-            DARK.muted
+            palette.muted
         }))
         .on_click(cx.listener(|view, _, window, cx| view.toggle_files_panel(window, cx)))
         .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
@@ -1043,6 +1061,7 @@ impl Preview {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
+        let palette = appearance::current(cx);
         if !row.is_disabled() || !self.can_save_acp_drafts() {
             return None;
         }
@@ -1051,9 +1070,12 @@ impl Preview {
                 return None;
             }
             if self.acp_rename_pending {
-                return Some(provider_ui::muted("Saving display name…").into_any_element());
+                return Some(
+                    provider_ui::muted(palette, "Saving display name…").into_any_element(),
+                );
             }
             let cancel = Self::registry_control(
+                palette,
                 "cancel-acp-draft-rename",
                 "Cancel",
                 &self.acp_rename_cancel_focus,
@@ -1067,6 +1089,7 @@ impl Preview {
                 }
             }));
             let save = Self::registry_control(
+                palette,
                 "save-acp-draft-rename",
                 "Save",
                 &self.acp_rename_save_focus,
@@ -1087,7 +1110,10 @@ impl Preview {
                     .gap_2()
                     .child("Display name")
                     .child(self.acp_rename_input.clone())
-                    .child(provider_ui::muted("Leave blank to use the instance ID."))
+                    .child(provider_ui::muted(
+                        palette,
+                        "Leave blank to use the instance ID.",
+                    ))
                     .child(div().flex().gap_2().child(cancel).child(save))
                     .into_any_element(),
             );
@@ -1100,6 +1126,7 @@ impl Preview {
         let id = row.instance_id.clone();
         let click_id = id.clone();
         let rename = Self::registry_control(
+            palette,
             gpui::SharedString::from(format!("rename-acp-draft-{id}")),
             "Edit name…",
             row_focus,
@@ -1202,17 +1229,21 @@ impl Preview {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
+        let palette = appearance::current(cx);
         if !row.is_disabled() || !self.can_save_acp_drafts() {
             return None;
         }
         match self.acp_remove_candidate.as_deref() {
             Some(id) if id != row.instance_id => return None,
             Some(_) if self.acp_remove_pending => {
-                return Some(provider_ui::muted("Removing temporary draft…").into_any_element());
+                return Some(
+                    provider_ui::muted(palette, "Removing temporary draft…").into_any_element(),
+                );
             }
             Some(_) => {
                 let name = row.display_name.as_deref().unwrap_or(&row.instance_id);
                 let cancel = Self::registry_control(
+                    palette,
                     "cancel-acp-draft-removal",
                     "Cancel",
                     &self.acp_remove_cancel_focus,
@@ -1230,12 +1261,13 @@ impl Preview {
                     },
                 ));
                 let confirm = Self::registry_control(
+                    palette,
                     "confirm-acp-draft-removal",
                     "Remove temporary draft",
                     &self.acp_remove_confirm_focus,
                     window,
                 )
-                .text_color(rgb(0xfca5a5))
+                .text_color(rgb(palette.error))
                 .on_click(cx.listener(|view, _, window, cx| view.remove_acp_draft(window, cx)))
                 .on_key_down(cx.listener(
                     |view, event: &KeyDownEvent, window, cx| {
@@ -1253,6 +1285,7 @@ impl Preview {
                         .gap_2()
                         .child(format!("Remove the {name} provider draft?"))
                         .child(provider_ui::muted(
+                            palette,
                             "Only the disabled test draft is removed. No provider is uninstalled.",
                         ))
                         .child(
@@ -1273,7 +1306,7 @@ impl Preview {
         let click_id = id.clone();
         let focus = self.acp_remove_row_focus.get(&id)?;
         Some(
-            Self::registry_control(key, "Remove…", focus, window)
+            Self::registry_control(palette, key, "Remove…", focus, window)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.choose_acp_draft_removal(&click_id, window, cx)
                 }))
@@ -1305,6 +1338,7 @@ impl Preview {
     }
 
     fn provider_link(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let palette = appearance::current(cx);
         div()
             .id("providers-settings-link")
             .track_focus(&self.providers_focus)
@@ -1315,7 +1349,7 @@ impl Preview {
             .rounded_md()
             .border_1()
             .border_color(if self.providers_focus.is_focused(window) {
-                rgb(DARK.action)
+                rgb(palette.action)
             } else {
                 rgba(0)
             })
@@ -1399,6 +1433,7 @@ impl Preview {
     }
 
     fn registry_control(
+        palette: Palette,
         id: impl Into<gpui::ElementId>,
         label: &'static str,
         focus: &FocusHandle,
@@ -1414,7 +1449,7 @@ impl Preview {
             .rounded_md()
             .border_1()
             .border_color(if focus.is_focused(window) {
-                rgb(DARK.action)
+                rgb(palette.action)
             } else {
                 rgba(0)
             })
@@ -1660,8 +1695,10 @@ impl Preview {
     }
 
     fn render_acp_local_fields(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = appearance::current(cx);
         let add = (self.acp_arguments.len() < acp_draft::MAX_ARGUMENTS).then(|| {
             Self::registry_control(
+                palette,
                 "acp-add-arg",
                 "Add argument",
                 &self.acp_add_argument_focus,
@@ -1675,31 +1712,41 @@ impl Preview {
                 }
             }))
         });
-        let args = self
-            .acp_arguments
-            .iter()
-            .enumerate()
-            .map(|(index, (id, field, focus))| {
-                let id = *id;
-                let remove =
-                    Self::registry_control(("acp-remove-arg", id), "Remove", focus, window)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.remove_acp_argument(id, window, cx)
-                        }))
-                        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+        let args =
+            self.acp_arguments
+                .iter()
+                .enumerate()
+                .map(|(index, (id, field, focus))| {
+                    let id = *id;
+                    let remove = Self::registry_control(
+                        palette,
+                        ("acp-remove-arg", id),
+                        "Remove",
+                        focus,
+                        window,
+                    )
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.remove_acp_argument(id, window, cx)
+                    }))
+                    .on_key_down(cx.listener(
+                        move |view, event: &KeyDownEvent, window, cx| {
                             if activation_key(event) {
                                 view.remove_acp_argument(id, window, cx);
                                 cx.stop_propagation();
                             }
-                        }));
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(provider_ui::muted(format!("Argument {}", index + 1)))
-                    .child(div().min_w_0().flex_1().flex().child(field.clone()))
-                    .child(remove)
-            });
+                        },
+                    ));
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(provider_ui::muted(
+                            palette,
+                            format!("Argument {}", index + 1),
+                        ))
+                        .child(div().min_w_0().flex_1().flex().child(field.clone()))
+                        .child(remove)
+                });
         div()
             .flex()
             .flex_col()
@@ -1718,6 +1765,7 @@ impl Preview {
                     .child("Arguments"),
             )
             .child(provider_ui::muted(
+                palette,
                 "One literal argument per row, in launch order.",
             ))
             .children(args)
@@ -1730,11 +1778,13 @@ impl Preview {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let palette = appearance::current(cx);
         let review = draft.step == acp_draft::Step::Review;
         let can_save = self.can_save_acp_drafts();
         let saving = draft.save_state == acp_draft::SaveState::Saving;
         let saved = draft.save_state == acp_draft::SaveState::Saved;
         let back = Self::registry_control(
+            palette,
             "acp-draft-back",
             if saved {
                 "‹ Back to Providers"
@@ -1755,25 +1805,36 @@ impl Preview {
                 cx.stop_propagation();
             }
         }));
-        let cancel =
-            Self::registry_control("acp-draft-cancel", "Cancel", &self.acp_cancel_focus, window)
-                .on_click(cx.listener(|view, _, window, cx| view.cancel_acp_draft(window, cx)))
-                .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                    if activation_key(event) {
-                        view.cancel_acp_draft(window, cx);
-                        cx.stop_propagation();
-                    }
-                }));
+        let cancel = Self::registry_control(
+            palette,
+            "acp-draft-cancel",
+            "Cancel",
+            &self.acp_cancel_focus,
+            window,
+        )
+        .on_click(cx.listener(|view, _, window, cx| view.cancel_acp_draft(window, cx)))
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            if activation_key(event) {
+                view.cancel_acp_draft(window, cx);
+                cx.stop_propagation();
+            }
+        }));
         let next = (!review).then(|| {
-            Self::registry_control("acp-draft-review", "Next", &self.acp_next_focus, window)
-                .bg(rgb(DARK.composer_surface))
-                .on_click(cx.listener(|view, _, window, cx| view.review_acp_draft(window, cx)))
-                .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                    if activation_key(event) {
-                        view.review_acp_draft(window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
+            Self::registry_control(
+                palette,
+                "acp-draft-review",
+                "Next",
+                &self.acp_next_focus,
+                window,
+            )
+            .bg(rgb(palette.composer_surface))
+            .on_click(cx.listener(|view, _, window, cx| view.review_acp_draft(window, cx)))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if activation_key(event) {
+                    view.review_acp_draft(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
         });
         let save = (review && can_save).then(|| {
             if saving {
@@ -1782,16 +1843,17 @@ impl Preview {
                     .track_focus(&self.acp_save_focus)
                     .px_2()
                     .py_1()
-                    .child(provider_ui::muted("Saving draft…"))
+                    .child(provider_ui::muted(palette, "Saving draft…"))
                     .into_any_element()
             } else {
                 Self::registry_control(
+                    palette,
                     "acp-draft-save",
                     if saved { "Done" } else { "Save draft" },
                     &self.acp_save_focus,
                     window,
                 )
-                .bg(rgb(DARK.composer_surface))
+                .bg(rgb(palette.composer_surface))
                 .on_click(cx.listener(|view, _, window, cx| view.save_acp_draft(window, cx)))
                 .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                     if activation_key(event) {
@@ -1803,7 +1865,7 @@ impl Preview {
             }
         });
         let fields = match &draft.identity {
-            Some(identity) => provider_ui::group()
+            Some(identity) => provider_ui::group(palette)
                 .p_4()
                 .flex()
                 .flex_col()
@@ -1813,7 +1875,7 @@ impl Preview {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child("Review draft"),
                 )
-                .child(provider_ui::muted(format!(
+                .child(provider_ui::muted(palette, format!(
                     "Label: {}",
                     if identity.label.is_empty() {
                         "(default)"
@@ -1825,10 +1887,10 @@ impl Preview {
                     draft
                         .command
                         .as_ref()
-                        .map(provider_ui::review_local_command),
+                        .map(|command| provider_ui::review_local_command(palette, command)),
                 )
-                .child(provider_ui::muted(format!("Instance ID: {}", identity.id)))
-                .child(provider_ui::muted(if saved {
+                .child(provider_ui::muted(palette, format!("Instance ID: {}", identity.id)))
+                .child(provider_ui::muted(palette, if saved {
                     "Draft saved. It is disabled and will be cleared when the test server exits."
                 } else if can_save {
                     "Save keeps a disabled test draft. It will not install or launch an agent."
@@ -1838,9 +1900,9 @@ impl Preview {
                 .children(
                     draft
                         .error
-                        .map(|error| div().text_sm().text_color(rgb(0xfca5a5)).child(error)),
+                        .map(|error| div().text_sm().text_color(rgb(palette.error)).child(error)),
                 ),
-            None => provider_ui::group()
+            None => provider_ui::group(palette)
                 .p_4()
                 .flex()
                 .flex_col()
@@ -1851,7 +1913,7 @@ impl Preview {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child("Label"),
                 )
-                .child(provider_ui::muted("Shown in the provider list."))
+                .child(provider_ui::muted(palette, "Shown in the provider list."))
                 .child(div().flex().child(self.acp_label.clone()))
                 .child(
                     div()
@@ -1859,7 +1921,7 @@ impl Preview {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child("Instance ID"),
                 )
-                .child(provider_ui::muted("Letters, digits, '-', or '_'."))
+                .child(provider_ui::muted(palette, "Letters, digits, '-', or '_'."))
                 .child(div().flex().child(self.acp_id.clone()))
                 .children(
                     draft
@@ -1869,13 +1931,13 @@ impl Preview {
                 .children(
                     draft
                         .error
-                        .map(|error| div().text_sm().text_color(rgb(0xfca5a5)).child(error)),
+                        .map(|error| div().text_sm().text_color(rgb(palette.error)).child(error)),
                 ),
         };
         div()
             .size_full()
-            .bg(rgb(DARK.canvas))
-            .text_color(rgb(DARK.foreground))
+            .bg(rgb(palette.canvas))
+            .text_color(rgb(palette.foreground))
             .flex()
             .flex_col()
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
@@ -1892,13 +1954,16 @@ impl Preview {
                     .px_3()
                     .h(px(LAYOUT.topbar_height))
                     .border_b_1()
-                    .border_color(rgba(DARK.border_rgba))
+                    .border_color(rgba(palette.border_rgba))
                     .child(back)
-                    .child(provider_ui::muted(if draft.local {
-                        "Settings / Providers / Local ACP"
-                    } else {
-                        "Settings / Providers / ACP Registry"
-                    })),
+                    .child(provider_ui::muted(
+                        palette,
+                        if draft.local {
+                            "Settings / Providers / Local ACP"
+                        } else {
+                            "Settings / Providers / ACP Registry"
+                        },
+                    )),
             )
             .child(
                 div()
@@ -1916,13 +1981,16 @@ impl Preview {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Add provider"),
                     )
-                    .child(provider_ui::muted(if can_save {
-                        "Temporary test drafts only. Do not enter credentials or secrets."
-                    } else {
-                        "Draft preview only. Saving, installation, and sign-in are unavailable."
-                    }))
+                    .child(provider_ui::muted(
+                        palette,
+                        if can_save {
+                            "Temporary test drafts only. Do not enter credentials or secrets."
+                        } else {
+                            "Draft preview only. Saving, installation, and sign-in are unavailable."
+                        },
+                    ))
                     .child(
-                        provider_ui::group()
+                        provider_ui::group(palette)
                             .p_4()
                             .child(
                                 div()
@@ -1930,11 +1998,17 @@ impl Preview {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(draft.agent_name.clone()),
                             )
-                            .child(provider_ui::muted(if draft.local {
-                                "Custom local ACP command".to_owned()
-                            } else {
-                                format!("Registry agent · {} · {}", draft.agent_id, draft.version)
-                            })),
+                            .child(provider_ui::muted(
+                                palette,
+                                if draft.local {
+                                    "Custom local ACP command".to_owned()
+                                } else {
+                                    format!(
+                                        "Registry agent · {} · {}",
+                                        draft.agent_id, draft.version
+                                    )
+                                },
+                            )),
                     )
                     .child(fields)
                     .child(
@@ -1950,7 +2024,9 @@ impl Preview {
     }
 
     fn render_registry(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = appearance::current(cx);
         let back = Self::registry_control(
+            palette,
             "registry-back",
             "‹ Back to Providers",
             &self.registry_back_focus,
@@ -1965,12 +2041,13 @@ impl Preview {
         }));
         let pending = matches!(self.registry_screen, RegistryScreen::Loading);
         let search = Self::registry_control(
+            palette,
             "registry-search",
             if pending { "Searching…" } else { "Search" },
             &self.registry_search_focus,
             window,
         )
-        .bg(rgb(DARK.composer_surface))
+        .bg(rgb(palette.composer_surface))
         .on_click(cx.listener(|view, _, _, cx| view.search_registry(cx)))
         .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
             if activation_key(event) {
@@ -1980,16 +2057,16 @@ impl Preview {
         }));
         let body = match &self.registry_screen {
             RegistryScreen::Closed => div(),
-            RegistryScreen::Loading => provider_ui::group().p_5().child(provider_ui::muted("Searching the local test registry…")),
-            RegistryScreen::Disabled => provider_ui::group().p_5()
+            RegistryScreen::Loading => provider_ui::group(palette).p_5().child(provider_ui::muted(palette, "Searching the local test registry…")),
+            RegistryScreen::Disabled => provider_ui::group(palette).p_5()
                 .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Registry fixture disabled"))
-                .child(provider_ui::muted("This server is not exposing a test catalog. No external registry was contacted.")),
-            RegistryScreen::Unavailable(error) => provider_ui::group().p_5().child(provider_ui::muted(*error)),
-            RegistryScreen::Ready(rows) if rows.is_empty() => provider_ui::group().p_5()
+                .child(provider_ui::muted(palette, "This server is not exposing a test catalog. No external registry was contacted.")),
+            RegistryScreen::Unavailable(error) => provider_ui::group(palette).p_5().child(provider_ui::muted(palette, *error)),
+            RegistryScreen::Ready(rows) if rows.is_empty() => provider_ui::group(palette).p_5()
                 .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("No matching test agents"))
-                .child(provider_ui::muted("Try a broader search, or leave it blank to browse.")),
-            RegistryScreen::Ready(rows) => provider_ui::group().children(rows.iter().zip(&self.registry_row_focus).enumerate().map(|(i, (row, focus))| {
-                let open = Self::registry_control(("configure-acp-draft", i), "Configure draft", focus, window)
+                .child(provider_ui::muted(palette, "Try a broader search, or leave it blank to browse.")),
+            RegistryScreen::Ready(rows) => provider_ui::group(palette).children(rows.iter().zip(&self.registry_row_focus).enumerate().map(|(i, (row, focus))| {
+                let open = Self::registry_control(palette, ("configure-acp-draft", i), "Configure draft", focus, window)
                     .on_click(cx.listener(move |view, _, window, cx| view.open_acp_draft(i, window, cx)))
                     .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                         if activation_key(event) {
@@ -1997,14 +2074,14 @@ impl Preview {
                             cx.stop_propagation();
                         }
                     }));
-                div().px_4().py_3().border_b_1().border_color(rgba(DARK.border_rgba))
+                div().px_4().py_3().border_b_1().border_color(rgba(palette.border_rgba))
                     .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child(row.name.clone()))
-                    .child(provider_ui::muted(format!("{} · {}", row.id, row.version)))
-                    .child(provider_ui::muted(row.description.clone()))
+                    .child(provider_ui::muted(palette, format!("{} · {}", row.id, row.version)))
+                    .child(provider_ui::muted(palette, row.description.clone()))
                     .child(div().flex().justify_end().child(open))
             })),
         };
-        div().size_full().bg(rgb(DARK.canvas)).text_color(rgb(DARK.foreground)).flex().flex_col()
+        div().size_full().bg(rgb(palette.canvas)).text_color(rgb(palette.foreground)).flex().flex_col()
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if !event.is_held && event.keystroke.key == "escape" {
                     view.close_registry(window, cx);
@@ -2012,17 +2089,18 @@ impl Preview {
                 }
             }))
             .child(div().flex().items_center().gap_3().px_3().h(px(LAYOUT.topbar_height))
-                .border_b_1().border_color(rgba(DARK.border_rgba)).child(back)
-                .child(provider_ui::muted("Settings / Providers / ACP Registry")))
+                .border_b_1().border_color(rgba(palette.border_rgba)).child(back)
+                .child(provider_ui::muted(palette, "Settings / Providers / ACP Registry")))
             .child(div().id("registry-scroll").overflow_y_scroll().flex_1().min_h_0()
                 .p(px(24.)).flex().flex_col().gap_4()
                 .child(div().text_xl().font_weight(gpui::FontWeight::SEMIBOLD).child("ACP Registry"))
-                .child(provider_ui::muted("Local test entries only. There are no install or account actions and no external network requests."))
+                .child(provider_ui::muted(palette, "Local test entries only. There are no install or account actions and no external network requests."))
                 .child(div().flex().items_center().gap_2().child(self.registry_query.clone()).child(search))
                 .child(body))
     }
 
     fn render_providers(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = appearance::current(cx);
         // Mirrors the original Providers section: permission banner above a
         // responsive list/detail group. Configuration controls are deliberately absent.
         let split = window.viewport_size().width >= px(768.);
@@ -2036,7 +2114,7 @@ impl Preview {
             .rounded_md()
             .border_1()
             .border_color(if self.back_focus.is_focused(window) {
-                rgb(DARK.action)
+                rgb(palette.action)
             } else {
                 rgba(0)
             })
@@ -2050,6 +2128,7 @@ impl Preview {
                 }
             }));
         let registry = Self::registry_control(
+            palette,
             "browse-test-registry",
             "Browse ACP Registry",
             &self.registry_link_focus,
@@ -2063,6 +2142,7 @@ impl Preview {
             }
         }));
         let local = Self::registry_control(
+            palette,
             "configure-local-acp",
             "Configure local ACP",
             &self.acp_local_focus,
@@ -2075,74 +2155,75 @@ impl Preview {
                 cx.stop_propagation();
             }
         }));
-        let body = match &self.provider_screen {
-            ProviderScreen::Loading => provider_ui::group()
-                .p_6()
-                .child(provider_ui::muted("Loading provider metadata…")),
-            ProviderScreen::Unavailable(error) => {
-                provider_ui::group().p_6().child(provider_ui::muted(*error))
-            }
-            ProviderScreen::Closed => div(),
-            ProviderScreen::Ready(entries) => {
-                let group = provider_ui::group().flex();
-                let group = if split { group } else { group.flex_col() };
-                let rows = div()
-                    .bg(rgb(DARK.composer_surface))
-                    .flex_shrink_0()
-                    .border_color(rgba(DARK.border_rgba));
-                let rows = if split {
-                    rows.w(px(272.)).border_r_1()
-                } else {
-                    rows.border_b_1()
-                };
-                let list = rows.children(
-                    entries
-                        .iter()
-                        .zip(&self.provider_row_focus)
-                        .enumerate()
-                        .map(|(i, (entry, focus))| {
-                            let selected = self.provider_selected == i;
-                            div()
-                                .id(("provider-row", i))
-                                .track_focus(focus)
-                                .tab_stop(true)
-                                .px_3()
-                                .py_2()
-                                .cursor_pointer()
-                                .border_1()
-                                .border_color(if focus.is_focused(window) {
-                                    rgb(DARK.action)
-                                } else {
-                                    rgba(0)
-                                })
-                                .bg(rgb(if selected {
-                                    DARK.sidebar_active
-                                } else {
-                                    DARK.composer_surface
-                                }))
-                                .child(div().text_sm().child(entry.name().to_owned()))
-                                .child(provider_ui::muted(entry.state_label()))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.provider_selected = i;
-                                    cx.notify();
-                                }))
-                                .on_key_down(cx.listener(
-                                    move |view, event: &KeyDownEvent, _, cx| {
-                                        if activation_key(event) {
-                                            view.provider_selected = i;
-                                            cx.stop_propagation();
-                                            cx.notify();
-                                        }
-                                    },
-                                ))
-                        }),
-                );
-                group
-                    .children((!entries.is_empty()).then_some(list))
-                    .child(provider_ui::detail(entries.get(self.provider_selected)))
-            }
-        };
-        div().size_full().bg(rgb(DARK.canvas)).text_color(rgb(DARK.foreground))
+        let body =
+            match &self.provider_screen {
+                ProviderScreen::Loading => provider_ui::group(palette)
+                    .p_6()
+                    .child(provider_ui::muted(palette, "Loading provider metadata…")),
+                ProviderScreen::Unavailable(error) => provider_ui::group(palette)
+                    .p_6()
+                    .child(provider_ui::muted(palette, *error)),
+                ProviderScreen::Closed => div(),
+                ProviderScreen::Ready(entries) => {
+                    let group = provider_ui::group(palette).flex();
+                    let group = if split { group } else { group.flex_col() };
+                    let rows = div()
+                        .bg(rgb(palette.composer_surface))
+                        .flex_shrink_0()
+                        .border_color(rgba(palette.border_rgba));
+                    let rows = if split {
+                        rows.w(px(272.)).border_r_1()
+                    } else {
+                        rows.border_b_1()
+                    };
+                    let list = rows.children(
+                        entries
+                            .iter()
+                            .zip(&self.provider_row_focus)
+                            .enumerate()
+                            .map(|(i, (entry, focus))| {
+                                let selected = self.provider_selected == i;
+                                div()
+                                    .id(("provider-row", i))
+                                    .track_focus(focus)
+                                    .tab_stop(true)
+                                    .px_3()
+                                    .py_2()
+                                    .cursor_pointer()
+                                    .border_1()
+                                    .border_color(if focus.is_focused(window) {
+                                        rgb(palette.action)
+                                    } else {
+                                        rgba(0)
+                                    })
+                                    .bg(rgb(if selected {
+                                        palette.sidebar_active
+                                    } else {
+                                        palette.composer_surface
+                                    }))
+                                    .child(div().text_sm().child(entry.name().to_owned()))
+                                    .child(provider_ui::muted(palette, entry.state_label()))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.provider_selected = i;
+                                        cx.notify();
+                                    }))
+                                    .on_key_down(cx.listener(
+                                        move |view, event: &KeyDownEvent, _, cx| {
+                                            if activation_key(event) {
+                                                view.provider_selected = i;
+                                                cx.stop_propagation();
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                            }),
+                    );
+                    group.children((!entries.is_empty()).then_some(list)).child(
+                        provider_ui::detail(palette, entries.get(self.provider_selected)),
+                    )
+                }
+            };
+        div().size_full().bg(rgb(palette.canvas)).text_color(rgb(palette.foreground))
             .flex().flex_col()
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if !event.is_held && event.keystroke.key == "escape" {
@@ -2151,24 +2232,24 @@ impl Preview {
                 }
             }))
             .child(div().flex().items_center().gap_3().px_3().h(px(LAYOUT.topbar_height))
-                .border_b_1().border_color(rgba(DARK.border_rgba)).child(back)
-                .child(provider_ui::muted("Settings / Providers")))
+                .border_b_1().border_color(rgba(palette.border_rgba)).child(back)
+                .child(provider_ui::muted(palette, "Settings / Providers")))
             .child(div().id("provider-settings-scroll").overflow_y_scroll().flex_1().min_h_0()
                 .p(px(24.)).flex().flex_col().gap_4()
                 .child(div().text_xl().font_weight(gpui::FontWeight::SEMIBOLD).child("Providers"))
-                .child(provider_ui::group().p_4()
+                .child(provider_ui::group(palette).p_4()
                     .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Limited permissions"))
-                    .child(provider_ui::muted(if self.can_save_acp_drafts() {
+                    .child(provider_ui::muted(palette, if self.can_save_acp_drafts() {
                         "Temporary test draft storage is enabled. Real provider settings are not changed."
                     } else {
                         "This Rust preview can display local provider metadata but cannot change settings."
                     })))
                 .child(div().flex().flex_wrap().gap_2().child(registry).child(local))
                 .child(body)
-                .children(self.acp_remove_error.map(|error| div().text_color(rgb(0xfca5a5)).child(error)))
-                .children(self.acp_rename_error.map(|error| div().text_color(rgb(0xfca5a5)).child(error)))
+                .children(self.acp_remove_error.map(|error| div().text_color(rgb(palette.error)).child(error)))
+                .children(self.acp_rename_error.map(|error| div().text_color(rgb(palette.error)).child(error)))
                 .children(self.acp_saved.as_ref().map(|saved| {
-                    provider_ui::saved_acp_drafts(saved, |row| self.render_acp_draft_actions(row, window, cx))
+                    provider_ui::saved_acp_drafts(palette, saved, |row| self.render_acp_draft_actions(row, window, cx))
                 })))
     }
 
@@ -2194,16 +2275,17 @@ impl Preview {
     }
 
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = appearance::current(cx);
         let width =
             (f32::from(window.viewport_size().width) * 0.32).clamp(100., LAYOUT.sidebar_default);
         let root = div()
             .w(px(width))
             .flex_shrink_0()
             .h_full()
-            .bg(rgb(DARK.sidebar))
-            .text_color(rgb(DARK.sidebar_foreground))
+            .bg(rgb(palette.sidebar))
+            .text_color(rgb(palette.sidebar_foreground))
             .border_r_1()
-            .border_color(rgba(DARK.border_rgba))
+            .border_color(rgba(palette.border_rgba))
             .px(px(LAYOUT.sidebar_inset))
             .py_3()
             .flex()
@@ -2213,10 +2295,16 @@ impl Preview {
                 div()
                     .px_2()
                     .text_xs()
-                    .text_color(rgb(DARK.sidebar_muted))
+                    .text_color(rgb(palette.sidebar_muted))
                     .child("Projects"),
             );
-        let root = root.child(self.provider_link(window, cx));
+        let root = root
+            .child(self.provider_link(window, cx))
+            .child(appearance::toggle_control(
+                cx,
+                window,
+                &self.appearance_focus,
+            ));
         let Some(result) = &self.sidebar else {
             return root.child(div().text_xs().child("Loading projects…"));
         };
@@ -2226,14 +2314,14 @@ impl Preview {
                 return root.child(
                     div()
                         .text_xs()
-                        .text_color(rgb(DARK.sidebar_muted))
+                        .text_color(rgb(palette.sidebar_muted))
                         .child(*error),
                 );
             }
         };
         let expanded = self.project_expanded;
         let project_outline = if self.project_focus.is_focused(window) {
-            rgb(DARK.action)
+            rgb(palette.action)
         } else {
             rgba(0)
         };
@@ -2267,7 +2355,7 @@ impl Preview {
             }));
         let thread = data.thread_title.clone().filter(|_| expanded).map(|title| {
             let active_outline = if self.sidebar_thread_focus.is_focused(window) {
-                rgb(DARK.action)
+                rgb(palette.action)
             } else {
                 rgba(0)
             };
@@ -2282,7 +2370,7 @@ impl Preview {
                 .rounded_md()
                 .border_1()
                 .border_color(active_outline)
-                .bg(rgb(DARK.sidebar_active))
+                .bg(rgb(palette.sidebar_active))
                 .cursor_pointer()
                 .text_sm()
                 .truncate()
@@ -2304,7 +2392,7 @@ impl Preview {
                 div()
                     .px_2()
                     .text_xs()
-                    .text_color(rgb(DARK.sidebar_muted))
+                    .text_color(rgb(palette.sidebar_muted))
                     .child("No active test thread")
             }))
     }
@@ -2425,6 +2513,7 @@ impl Preview {
     }
 
     fn render_quick_switch(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = appearance::current(cx);
         let query = self.quick_switch_query.read(cx).draft();
         let title = self.quick_switch_thread_title();
         let matches = quick_switch::State::matching(query, title);
@@ -2439,14 +2528,14 @@ impl Preview {
                 .rounded_md()
                 .cursor_pointer()
                 .text_color(rgb(if chosen {
-                    DARK.action_foreground
+                    palette.action_foreground
                 } else {
-                    DARK.foreground
+                    palette.foreground
                 }))
                 .bg(rgb(if chosen {
-                    DARK.action
+                    palette.action
                 } else {
-                    DARK.composer_surface
+                    palette.composer_surface
                 }))
                 .child(item.label(title).to_owned())
                 .on_click(cx.listener(move |view, _, window, cx| {
@@ -2457,8 +2546,8 @@ impl Preview {
         // receive Tab, mouse, or keyboard actions during this switch.
         div()
             .size_full()
-            .bg(rgb(DARK.canvas))
-            .text_color(rgb(DARK.foreground))
+            .bg(rgb(palette.canvas))
+            .text_color(rgb(palette.foreground))
             .flex()
             .justify_center()
             .items_start()
@@ -2474,8 +2563,8 @@ impl Preview {
                     .rounded_lg()
                     .p_4()
                     .border_1()
-                    .border_color(rgba(DARK.border_rgba))
-                    .bg(rgb(DARK.sidebar))
+                    .border_color(rgba(palette.border_rgba))
+                    .bg(rgb(palette.sidebar))
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -2483,8 +2572,13 @@ impl Preview {
                     )
                     .child(self.quick_switch_query.clone())
                     .children(results)
-                    .children(empty.then(|| provider_ui::muted("No matching destinations.")))
-                    .child(provider_ui::muted("↑ ↓ Select   Enter Open   Esc Close")),
+                    .children(
+                        empty.then(|| provider_ui::muted(palette, "No matching destinations.")),
+                    )
+                    .child(provider_ui::muted(
+                        palette,
+                        "↑ ↓ Select   Enter Open   Esc Close",
+                    )),
             )
     }
 
@@ -2540,6 +2634,7 @@ fn read_environment(server: SocketAddr) -> Result<EnvironmentDescriptor, ureq::E
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = appearance::current(cx);
         if self.quick_switch_open {
             let content = self.render_quick_switch(cx);
             return self.quick_switch_shell(content, cx);
@@ -2572,12 +2667,12 @@ impl Render for Preview {
         let (status, color, detail) = match &self.connection {
             Connection::Connecting => (
                 "Checking server",
-                0xfacc15,
+                palette.warning,
                 "Connecting to the loopback server.".into(),
             ),
             Connection::Online(env) => (
                 "Server reachable",
-                0x86efac,
+                palette.positive,
                 format!(
                     "{} · {} / {} · {}",
                     env.label, env.platform.os, env.platform.arch, env.server_version
@@ -2585,7 +2680,7 @@ impl Render for Preview {
             ),
             Connection::Offline => (
                 "Server unavailable",
-                0xfca5a5,
+                palette.error,
                 "Start t3-native-server, then try again.".into(),
             ),
         };
@@ -2614,7 +2709,7 @@ impl Render for Preview {
                         .flex_col()
                         .gap_3()
                         .py_3()
-                        .child(div().text_xs().text_color(rgb(DARK.muted)).child(
+                        .child(div().text_xs().text_color(rgb(palette.muted)).child(
                             if self.acp_chat && self.acp_chat_enabled {
                                 "Synthetic ACP chat. Completed test replies are saved; stopped replies are temporary."
                             } else if self.acp_chat {
@@ -2634,13 +2729,13 @@ impl Render for Preview {
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(DARK.muted))
+                                        .text_color(rgb(palette.muted))
                                         .child(message.author),
                                 )
                                 .child(if user {
                                     div().child(message.text).into_any_element()
                                 } else {
-                                    transcript_markup::render(&message.text)
+                                    transcript_markup::render(&message.text, palette)
                                 })
                                 .children(copy.map(|button| div().flex().pt_1().child(button)));
                             let row = div().flex().w_full();
@@ -2650,26 +2745,28 @@ impl Render for Preview {
                                         .rounded_lg()
                                         .px_3()
                                         .py_2()
-                                        .bg(rgb(DARK.user_message)),
+                                        .bg(rgb(palette.user_message)),
                                 )
                             } else {
                                 row.child(message_body.py_2())
                             }
                         }))
                         .children(self.acp_chat.then(|| {
-                            fixture_acp_ui::turn(self.acp_turn.as_ref(), thread, self.sending)
+                            fixture_acp_ui::turn(palette, self.acp_turn.as_ref(), thread, self.sending)
                         }).flatten()),
                 )
                 .into_any_element(),
         };
         let live_panel = matches!(self.test_thread, TestThread::Ready(_, _)).then(|| {
             let (label, color) = match self.live_status {
-                LiveStatus::Connecting => ("Connecting live updates…", 0xfacc15),
-                LiveStatus::Connected => ("Live updates connected", 0x86efac),
-                LiveStatus::Reconnecting => ("Live updates disconnected. Reconnecting…", 0xfacc15),
+                LiveStatus::Connecting => ("Connecting live updates…", palette.warning),
+                LiveStatus::Connected => ("Live updates connected", palette.positive),
+                LiveStatus::Reconnecting => {
+                    ("Live updates disconnected. Reconnecting…", palette.warning)
+                }
                 LiveStatus::Disconnected => (
                     "Live updates disconnected. A server restart needs a fresh bootstrap.",
-                    0xfca5a5,
+                    palette.error,
                 ),
             };
             div()
@@ -2680,7 +2777,7 @@ impl Render for Preview {
                     div()
                         .id("reconnect-live")
                         .cursor_pointer()
-                        .text_color(rgb(DARK.foreground))
+                        .text_color(rgb(palette.foreground))
                         .on_click(cx.listener(|view, _, _, cx| view.start_live(cx)))
                         .child("Reconnect live updates")
                 }))
@@ -2698,7 +2795,7 @@ impl Render for Preview {
                             .px_2()
                             .py_1()
                             .rounded_md()
-                            .bg(rgb(DARK.composer_surface))
+                            .bg(rgb(palette.composer_surface))
                             .cursor_pointer()
                             .on_click(cx.listener(|view, _, _, cx| view.load_older(cx)))
                             .child(if self.history_pending {
@@ -2709,7 +2806,7 @@ impl Render for Preview {
                     )
                     .children(
                         self.history_error
-                            .map(|error| div().text_color(rgb(0xfca5a5)).child(error)),
+                            .map(|error| div().text_color(rgb(palette.error)).child(error)),
                     ),
             ),
             _ => None,
@@ -2720,6 +2817,7 @@ impl Render for Preview {
                 let stop = (self.acp_chat && self.sending).then(|| {
                     let has_requested = self.acp_stop != fixture_acp_ui::Stop::None;
                     Self::registry_control(
+                        palette,
                         "stop-test-acp",
                         if has_requested { "Stopping…" } else { "Stop" },
                         &self.acp_stop_focus,
@@ -2758,14 +2856,14 @@ impl Render for Preview {
                                             .py_2()
                                             .rounded_md()
                                             .bg(rgb(if enabled {
-                                                DARK.action
+                                                palette.action
                                             } else {
-                                                DARK.composer_surface
+                                                palette.composer_surface
                                             }))
                                             .text_color(rgb(if enabled {
-                                                DARK.action_foreground
+                                                palette.action_foreground
                                             } else {
-                                                DARK.muted
+                                                palette.muted
                                             }))
                                             .on_click(
                                                 cx.listener(|view, _, _, cx| view.send_draft(cx)),
@@ -2779,7 +2877,7 @@ impl Render for Preview {
                                     .children(stop),
                             )
                             .children(self.send_error.map(|error| {
-                                div().text_sm().text_color(rgb(0xfca5a5)).child(error)
+                                div().text_sm().text_color(rgb(palette.error)).child(error)
                             })),
                     ),
                 )
@@ -2793,7 +2891,7 @@ impl Render for Preview {
             .py_1()
             .text_sm()
             .rounded_md()
-            .bg(rgb(DARK.composer_surface))
+            .bg(rgb(palette.composer_surface))
             .cursor_pointer()
             .on_click(cx.listener(move |view, _, _, cx| {
                 if can_refresh && !matches!(view.connection, Connection::Connecting) {
@@ -2804,8 +2902,8 @@ impl Render for Preview {
             .child("Refresh connection");
         let root = div()
             .size_full()
-            .bg(rgb(DARK.canvas))
-            .text_color(rgb(DARK.foreground))
+            .bg(rgb(palette.canvas))
+            .text_color(rgb(palette.foreground))
             .flex()
             .flex_col();
         let content = if let Some(title) = fixture_title {
@@ -2839,7 +2937,7 @@ impl Render for Preview {
                     .flex()
                     .flex_col()
                     .border_l_1()
-                    .border_color(rgba(DARK.border_rgba))
+                    .border_color(rgba(palette.border_rgba))
                     .child(self.files_panel.clone());
                 if dock_files {
                     pane.w(px(340.)).flex_shrink_0()
@@ -2860,7 +2958,7 @@ impl Render for Preview {
                         .gap_2()
                         .px(px(header_gutter))
                         .border_b_1()
-                        .border_color(rgba(DARK.border_rgba))
+                        .border_color(rgba(palette.border_rgba))
                         .child(
                             div()
                                 .min_w_0()
@@ -2898,16 +2996,21 @@ impl Render for Preview {
                         .gap_2()
                         .rounded_lg()
                         .p_4()
-                        .bg(rgb(DARK.composer_surface))
+                        .bg(rgb(palette.composer_surface))
                         .child(div().text_color(rgb(color)).child(status))
                         .child(detail)
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(DARK.muted))
+                                .text_color(rgb(palette.muted))
                                 .child(format!("http://{}", self.server)),
                         ),
                 )
+                .child(appearance::toggle_control(
+                    cx,
+                    window,
+                    &self.appearance_focus,
+                ))
                 .child(refresh)
                 .child(thread_panel)
         };
@@ -3188,12 +3291,20 @@ fn headless_files(server: SocketAddr) -> Result<(), &'static str> {
 
 fn main() {
     let args = Args::parse();
+    if args.check_appearance {
+        let name = match args.appearance {
+            Appearance::Dark => "dark",
+            Appearance::Light => "light",
+        };
+        println!("Native appearance: {name}");
+        return;
+    }
     if args.local_workspace || args.check_local_workspace {
         let client = std::env::var("T3_NATIVE_WORKSPACE_TOKEN")
             .map_err(|_| "A local workspace token is required.")
             .and_then(|token| thread::LocalWorkspace::new(args.server, &token));
         match client {
-            Ok(client) if args.local_workspace => workspace_app::run(client),
+            Ok(client) if args.local_workspace => workspace_app::run(client, args.appearance),
             Ok(client) => {
                 if let Err(error) = workspace_app::check(&client) {
                     eprintln!("{error}");
@@ -3320,6 +3431,7 @@ fn main() {
         }
     }
     Application::new().run(move |cx: &mut App| {
+        appearance::install(cx, args.appearance);
         composer::bind(cx);
         let bounds = Bounds::centered(
             None,
@@ -3474,6 +3586,7 @@ fn main() {
                         provider_selected: 0,
                         provider_request: 0,
                         providers_focus: cx.focus_handle(),
+                        appearance_focus: cx.focus_handle(),
                         back_focus: cx.focus_handle(),
                         provider_row_focus: Vec::new(),
                         registry_screen: RegistryScreen::Closed,

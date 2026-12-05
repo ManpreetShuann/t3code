@@ -3,7 +3,7 @@ use gpui::{Div, FontWeight, div, prelude::*, px, rgb, rgba};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::appearance::DARK;
+use crate::appearance::Palette;
 
 const MAX_PROVIDERS: usize = 24;
 
@@ -169,22 +169,22 @@ pub fn decode_registry(frame: &Value, request_id: &str) -> Result<RegistryResult
     }
 }
 
-pub fn group() -> Div {
+pub fn group(palette: Palette) -> Div {
     div()
         .border_1()
-        .border_color(rgba(DARK.border_rgba))
+        .border_color(rgba(palette.border_rgba))
         .rounded_lg()
         .overflow_hidden()
 }
 
-pub fn muted(label: impl Into<gpui::SharedString>) -> Div {
+pub fn muted(palette: Palette, label: impl Into<gpui::SharedString>) -> Div {
     div()
         .text_sm()
-        .text_color(rgb(DARK.muted))
+        .text_color(rgb(palette.muted))
         .child(label.into())
 }
 
-pub fn review_local_command(command: &crate::acp_draft::LocalCommand) -> Div {
+pub fn review_local_command(palette: Palette, command: &crate::acp_draft::LocalCommand) -> Div {
     // JSON-escaped display distinguishes blank arguments and whitespace.
     // This is presentation only, never a shell command or launch preview.
     let quote = |text: &str| Value::String(text.to_owned()).to_string();
@@ -192,28 +192,30 @@ pub fn review_local_command(command: &crate::acp_draft::LocalCommand) -> Div {
         .flex()
         .flex_col()
         .gap_1()
-        .child(muted(format!("Executable: {}", quote(&command.executable))))
+        .child(muted(
+            palette,
+            format!("Executable: {}", quote(&command.executable)),
+        ))
         .children(
-            command
-                .arguments
-                .iter()
-                .enumerate()
-                .map(|(index, arg)| muted(format!("Argument {}: {}", index + 1, quote(arg)))),
+            command.arguments.iter().enumerate().map(|(index, arg)| {
+                muted(palette, format!("Argument {}: {}", index + 1, quote(arg)))
+            }),
         )
 }
 
 pub fn saved_acp_drafts(
+    palette: Palette,
     result: &Result<Vec<crate::thread::SavedAcpDraft>, &'static str>,
     mut action: impl FnMut(&crate::thread::SavedAcpDraft) -> Option<gpui::AnyElement>,
 ) -> Div {
     use crate::thread::AcpDraftSource;
-    let body = group().p_4().flex().flex_col().gap_2().child(
+    let body = group(palette).p_4().flex().flex_col().gap_2().child(
         div()
             .font_weight(FontWeight::SEMIBOLD)
             .child("Temporary ACP drafts"),
     );
     match result {
-        Ok(rows) if rows.is_empty() => body.child(muted("No temporary drafts saved.")),
+        Ok(rows) if rows.is_empty() => body.child(muted(palette, "No temporary drafts saved.")),
         Ok(rows) => body.children(rows.iter().map(|row| {
             let source = match row.source {
                 AcpDraftSource::Registry => "ACP Registry",
@@ -226,14 +228,17 @@ pub fn saved_acp_drafts(
                         .unwrap_or(&row.instance_id)
                         .to_owned(),
                 )
-                .child(muted(format!("{source} · Disabled · {}", row.instance_id)))
+                .child(muted(
+                    palette,
+                    format!("{source} · Disabled · {}", row.instance_id),
+                ))
                 .children(action(row))
         })),
-        Err(error) => body.child(muted(*error)),
+        Err(error) => body.child(muted(palette, *error)),
     }
 }
 
-pub fn detail(provider: Option<&Provider>) -> Div {
+pub fn detail(palette: Palette, provider: Option<&Provider>) -> Div {
     let base = div()
         .p(px(24.0))
         .min_w_0()
@@ -242,7 +247,7 @@ pub fn detail(provider: Option<&Provider>) -> Div {
         .flex_col()
         .gap_2();
     let Some(provider) = provider else {
-        return base.child(muted("No providers configured."));
+        return base.child(muted(palette, "No providers configured."));
     };
     let check = provider.state_label();
     base.child(
@@ -250,24 +255,30 @@ pub fn detail(provider: Option<&Provider>) -> Div {
             .font_weight(FontWeight::SEMIBOLD)
             .child(provider.name().to_owned()),
     )
-    .child(muted(format!("Driver: {}", provider.driver)))
+    .child(muted(palette, format!("Driver: {}", provider.driver)))
     .child(div().text_sm().child(check))
-    .child(muted(format!(
-        "Installed: {} · Enabled: {}",
-        if provider.installed { "Yes" } else { "No" },
-        if provider.enabled { "Yes" } else { "No" },
-    )))
+    .child(muted(
+        palette,
+        format!(
+            "Installed: {} · Enabled: {}",
+            if provider.installed { "Yes" } else { "No" },
+            if provider.enabled { "Yes" } else { "No" },
+        ),
+    ))
     .children(
         provider
             .version
             .as_ref()
-            .map(|version| muted(format!("Version: {version}"))),
+            .map(|version| muted(palette, format!("Version: {version}"))),
     )
-    .child(muted(if check == "Unsupported runtime" {
-        "This Rust preview only shows provider metadata. This entry cannot run a model."
-    } else {
-        "Provider setup, updates, and credentials are not available in this preview."
-    }))
+    .child(muted(
+        palette,
+        if check == "Unsupported runtime" {
+            "This Rust preview only shows provider metadata. This entry cannot run a model."
+        } else {
+            "Provider setup, updates, and credentials are not available in this preview."
+        },
+    ))
 }
 
 #[cfg(test)]

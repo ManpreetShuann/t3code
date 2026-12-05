@@ -1,9 +1,10 @@
 # Local workspace: opening boundary
 
-The native Files panel currently displays a fixed sample project. The original
-routes to port next are `projects.listEntries`, `projects.searchEntries`, and
+The Files panel inside chat still displays a fixed sample project. A separate
+Linux viewer opens approved files; the original integrated routes still to
+port are `projects.listEntries`, `projects.searchEntries`, and
 `projects.readFile` in the pinned `manpreets-code` branch. This is a design
-checkpoint, not a claim that the real-workspace flows are available.
+checkpoint, not a claim that general real-workspace flows are available.
 
 ## First real directory
 
@@ -50,7 +51,9 @@ bash tools/run_local_workspace.sh /absolute/path/to/project README.md src/main.r
 
 Use only files you intend to open in the preview. Do not list credentials
 or private configuration. The viewer displays relative paths from your
-manifest, lets you find and open a file, and renders numbered text. Reload
+manifest, lets you find and open a file, and renders numbered text.
+Add `--appearance=light` before the directory to start in light mode, or
+use the theme button in the viewer for the current session. Reload
 re-reads the manifest view; reopening a file reads the current bytes at its
 approved path. There is no directory scan, editing, Git diff, terminal,
 provider, or import of your original T3 state in this mode.

@@ -1,10 +1,15 @@
-//! Standard dark launch-thread appearance from Electron's pinned web renderer
-//! (manpreets-code 02d727552763da9f5440b9c96271f8152dae2454). This is a small
-//! static subset, not a theme engine or a verified screenshot match.
+//! Standard launch-thread appearance from the pinned web renderer
+//! (manpreets-code 02d727552763da9f5440b9c96271f8152dae2454). These are
+//! semantic sRGB projections, not a theme engine or screenshot evidence.
+
+use gpui::{
+    App, FocusHandle, Global, IntoElement, KeyDownEvent, Window, div, prelude::*, rgb, rgba,
+};
 
 /// Opaque 0xRRGGBB unless a field name ends in `_rgba` (0xRRGGBBAA).
 #[allow(dead_code)] // Some semantic roles are deliberately reserved for wiring subsequent controls.
-pub(crate) struct DarkPalette {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Palette {
     pub(crate) canvas: u32,
     pub(crate) foreground: u32,
     pub(crate) muted: u32,
@@ -19,9 +24,13 @@ pub(crate) struct DarkPalette {
     pub(crate) action: u32,
     pub(crate) action_foreground: u32,
     pub(crate) selection_rgba: u32,
+    pub(crate) error: u32,
+    pub(crate) info: u32,
+    pub(crate) positive: u32,
+    pub(crate) warning: u32,
 }
 
-pub(crate) const DARK: DarkPalette = DarkPalette {
+pub(crate) const DARK: Palette = Palette {
     // apps/web/src/index.css :root @variant dark and
     // apps/web/src/themePalette.ts getStandardPaintedThemeColors().
     canvas: 0x000000,
@@ -47,7 +56,123 @@ pub(crate) const DARK: DarkPalette = DarkPalette {
     // Native text selection approximation using the same focus hue at 35%.
     // The browser uses its text selection painting, not this exact role.
     selection_rgba: 0x346bf159,
+    // Preserve the existing native dark status and unified diff hues.
+    error: 0xfca5a5,
+    info: 0x93c5fd,
+    positive: 0x86efac,
+    warning: 0xfacc15,
 };
+
+const LIGHT: Palette = Palette {
+    // apps/web/src/index.css :root and [data-app-sidebar]; zinc-25,
+    // zinc-900, zinc-500, and zinc-200 rounded to sRGB.
+    canvas: 0xfcfcfc,
+    foreground: 0x18181b,
+    muted: 0x71717b,
+    border_rgba: 0xe4e4e7ff,
+    sidebar: 0xfafafa,
+    sidebar_foreground: 0x18181b,
+    sidebar_muted: 0x71717b,
+    sidebar_active: 0xffffff,
+    user_message: 0xebebed, // themePalette.ts painted web override, not the shared mobile color.
+    // ComposerSurface.tsx light glass uses --card and black at 8% outline.
+    // As with dark, the blended glass/shadow is not represented here.
+    composer_surface: 0xffffff,
+    composer_outline_rgba: 0x00000014,
+    // Rounded sRGB, shared standard light action/focus.
+    action: 0x1b4ed8,
+    action_foreground: 0xffffff,
+    // Native approximation; keep selected text dark and legible on the canvas.
+    selection_rgba: 0x1b4ed833,
+    // index.css --{error,info,success,warning}-foreground (700 shades).
+    error: 0xc10007,
+    info: 0x1447e6,
+    positive: 0x007a55,
+    warning: 0xbb4d00,
+};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, clap::ValueEnum)]
+pub(crate) enum Appearance {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl Appearance {
+    pub(crate) const fn palette(self) -> Palette {
+        match self {
+            Self::Dark => DARK,
+            Self::Light => LIGHT,
+        }
+    }
+}
+
+struct ActiveAppearance(Appearance);
+impl Global for ActiveAppearance {}
+
+pub(crate) fn install(cx: &mut App, appearance: Appearance) {
+    cx.set_global(ActiveAppearance(appearance));
+}
+
+fn selected(cx: &App) -> Appearance {
+    cx.try_global::<ActiveAppearance>()
+        .map_or(Appearance::default(), |active| active.0)
+}
+
+pub(crate) fn current(cx: &App) -> Palette {
+    selected(cx).palette()
+}
+
+fn toggle(cx: &mut App, window: &mut Window) {
+    let next = opposite(selected(cx));
+    install(cx, next);
+    // Some subviews, notably the composer and Files, are cached independently.
+    window.refresh();
+}
+
+const fn opposite(mode: Appearance) -> Appearance {
+    match mode {
+        Appearance::Dark => Appearance::Light,
+        Appearance::Light => Appearance::Dark,
+    }
+}
+
+pub(crate) fn toggle_control(cx: &App, window: &Window, focus: &FocusHandle) -> impl IntoElement {
+    let mode = selected(cx);
+    let palette = mode.palette();
+    div()
+        .id("switch-native-appearance")
+        .track_focus(focus)
+        .tab_stop(true)
+        .min_w_0()
+        .px_2()
+        .py_1()
+        .text_xs()
+        .rounded_md()
+        .border_1()
+        .border_color(if focus.is_focused(window) {
+            rgb(palette.action)
+        } else {
+            rgba(0)
+        })
+        .text_color(rgb(palette.foreground))
+        .bg(rgb(palette.composer_surface))
+        .cursor_pointer()
+        .child(match mode {
+            Appearance::Dark => "Light theme",
+            Appearance::Light => "Dark theme",
+        })
+        .on_click(|_, window, cx| toggle(cx, window))
+        .on_key_down(|event: &KeyDownEvent, window, cx| {
+            if !event.is_held
+                && event.keystroke.modifiers.number_of_modifiers() == 0
+                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+            {
+                toggle(cx, window);
+                cx.stop_propagation();
+            }
+        })
+}
 
 /// Logical pixels at the original default 16px root size (before display scaling).
 #[allow(dead_code)] // Keep paired responsive values visible even on the initial fixed-width shell.
@@ -86,3 +211,78 @@ pub(crate) const LAYOUT: LaunchLayout = LaunchLayout {
     wide_breakpoint: 640.0,
     composer_radius: 16.0, // ComposerSurface.tsx rounded-2xl, standard Tailwind radius.
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(rgb: u32) -> f64 {
+        fn linear(byte: u32) -> f64 {
+            let channel = f64::from(byte) / 255.0;
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * linear((rgb >> 16) & 0xff)
+            + 0.7152 * linear((rgb >> 8) & 0xff)
+            + 0.0722 * linear(rgb & 0xff)
+    }
+
+    fn contrast(foreground: u32, surface: u32) -> f64 {
+        let a = luminance(foreground);
+        let b = luminance(surface);
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn standard_modes_keep_distinct_web_painted_tokens() {
+        assert_eq!(Appearance::default(), Appearance::Dark);
+        let dark = Appearance::Dark.palette();
+        let light = Appearance::Light.palette();
+        assert_eq!(dark.canvas, 0x000000);
+        assert_eq!(dark.user_message, 0x1e1e1e);
+        assert_eq!(dark.composer_outline_rgba, 0xffffff0d);
+        assert_eq!(light.canvas, 0xfcfcfc);
+        assert_eq!(light.user_message, 0xebebed);
+        assert_eq!(light.composer_outline_rgba, 0x00000014);
+        assert!(luminance(dark.foreground) > luminance(dark.canvas));
+        assert!(luminance(light.foreground) < luminance(light.canvas));
+    }
+
+    #[test]
+    fn foregrounds_and_statuses_keep_contrast_on_their_primary_surfaces() {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let p = appearance.palette();
+            for (text, surface) in [
+                (p.foreground, p.canvas),
+                (p.foreground, p.user_message),
+                (p.foreground, p.composer_surface),
+                (p.muted, p.canvas),
+                (p.muted, p.composer_surface),
+                (p.sidebar_foreground, p.sidebar),
+                (p.sidebar_muted, p.sidebar),
+                (p.sidebar_foreground, p.sidebar_active),
+                (p.action_foreground, p.action),
+                (p.error, p.canvas),
+                (p.info, p.canvas),
+                (p.positive, p.canvas),
+                (p.warning, p.canvas),
+            ] {
+                assert!(
+                    contrast(text, surface) >= 4.5,
+                    "{appearance:?} foreground {text:#x} on {surface:#x}: {}",
+                    contrast(text, surface)
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn appearance_toggle_round_trips_without_persisting() {
+    assert_eq!(opposite(Appearance::Dark), Appearance::Light);
+    assert_eq!(opposite(opposite(Appearance::Light)), Appearance::Light);
+}

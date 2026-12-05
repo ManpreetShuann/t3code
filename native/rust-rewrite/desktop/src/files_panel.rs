@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::{
-    appearance::DARK,
+    appearance::{self, Palette},
     composer::{Composer, SendRequested},
     thread::{WorkspaceEntry, WorkspaceEntryKind as Kind, WorkspacePreview},
 };
@@ -624,21 +624,26 @@ fn preview_message(message: &'static str, color: u32) -> gpui::Div {
         .child(message)
 }
 
-fn diff_line_color(line: &str) -> u32 {
+fn diff_line_color(line: &str, palette: Palette) -> u32 {
     if line.starts_with("diff --git ") || line.starts_with("--- ") || line.starts_with("+++ ") {
-        DARK.muted
+        palette.muted
     } else if line.starts_with("@@") {
-        0x93c5fd
+        palette.info
     } else if line.starts_with('+') {
-        0x86efac
+        palette.positive
     } else if line.starts_with('-') {
-        0xfca5a5
+        palette.error
     } else {
-        DARK.foreground
+        palette.foreground
     }
 }
 
-fn preview_text(text: &str, tab: PreviewTab, request_id: u64) -> impl IntoElement {
+fn preview_text(
+    text: &str,
+    tab: PreviewTab,
+    request_id: u64,
+    palette: Palette,
+) -> impl IntoElement {
     let diff = tab == PreviewTab::Diff;
     div()
         .id(gpui::SharedString::from(format!(
@@ -663,16 +668,16 @@ fn preview_text(text: &str, tab: PreviewTab, request_id: u64) -> impl IntoElemen
                         .w(px(28.0))
                         .flex_shrink_0()
                         .text_right()
-                        .text_color(rgb(DARK.muted))
+                        .text_color(rgb(palette.muted))
                         .child((index + 1).to_string()),
                 )
                 .child(
                     div()
                         .flex_shrink_0()
                         .text_color(rgb(if diff {
-                            diff_line_color(line)
+                            diff_line_color(line, palette)
                         } else {
-                            DARK.foreground
+                            palette.foreground
                         }))
                         .child(line.to_owned()),
                 )
@@ -683,15 +688,16 @@ fn preview_area(
     selected: &SelectedPreview,
     ignored: bool,
     mode: WorkspaceMode,
+    palette: Palette,
     cx: &mut Context<Panel>,
 ) -> impl IntoElement {
     let tab = mode.preview_tab(selected.tab);
     let body = match &selected.state {
         PreviewState::Loading => {
-            preview_message(mode.loading_preview(), DARK.muted).into_any_element()
+            preview_message(mode.loading_preview(), palette.muted).into_any_element()
         }
         PreviewState::Failed(error) => div()
-            .child(preview_message(error, 0xfca5a5))
+            .child(preview_message(error, palette.error))
             .child(
                 div()
                     .id("fixture-file-preview-retry")
@@ -709,23 +715,23 @@ fn preview_area(
             .into_any_element(),
         PreviewState::Ready(preview) => match tab {
             PreviewTab::Content if preview.text.is_empty() => {
-                preview_message(mode.empty_file(), DARK.muted).into_any_element()
+                preview_message(mode.empty_file(), palette.muted).into_any_element()
             }
             PreviewTab::Content => {
-                preview_text(&preview.text, tab, selected.request_id).into_any_element()
+                preview_text(&preview.text, tab, selected.request_id, palette).into_any_element()
             }
             PreviewTab::Diff => match preview.diff.as_deref() {
                 Some(diff) if !diff.is_empty() => {
-                    preview_text(diff, tab, selected.request_id).into_any_element()
+                    preview_text(diff, tab, selected.request_id, palette).into_any_element()
                 }
-                _ => preview_message("No changes in this sample file.", DARK.muted)
+                _ => preview_message("No changes in this sample file.", palette.muted)
                     .into_any_element(),
             },
         },
     };
     div()
         .border_t_1()
-        .border_color(rgba(DARK.border_rgba))
+        .border_color(rgba(palette.border_rgba))
         .flex()
         .flex_col()
         .flex_1()
@@ -751,7 +757,7 @@ fn preview_area(
                 .px_3()
                 .py_1()
                 .border_b_1()
-                .border_color(rgba(DARK.border_rgba))
+                .border_color(rgba(palette.border_rgba))
                 .children(
                     [
                         (PreviewTab::Content, "fixture-file-content-tab", "Content ‹"),
@@ -764,7 +770,7 @@ fn preview_area(
                         if mode == WorkspaceMode::Local {
                             return div()
                                 .text_xs()
-                                .text_color(rgb(DARK.muted))
+                                .text_color(rgb(palette.muted))
                                 .child("Content")
                                 .into_any_element();
                         }
@@ -775,9 +781,13 @@ fn preview_area(
                             .py_1()
                             .cursor_pointer()
                             .text_xs()
-                            .text_color(rgb(if active { DARK.foreground } else { DARK.muted }))
-                            .when(active, |el| el.bg(rgb(DARK.sidebar_active)))
-                            .hover(|el| el.bg(rgb(DARK.sidebar_active)))
+                            .text_color(rgb(if active {
+                                palette.foreground
+                            } else {
+                                palette.muted
+                            }))
+                            .when(active, |el| el.bg(rgb(palette.sidebar_active)))
+                            .hover(|el| el.bg(rgb(palette.sidebar_active)))
                             .child(name)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.focus(window);
@@ -795,6 +805,7 @@ fn preview_area(
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = appearance::current(cx);
         let focused =
             self.focus.is_focused(window) || self.search_focus.contains_focused(window, cx);
         let search = matches!(self.state, LoadState::Ready(_)).then(|| {
@@ -813,7 +824,7 @@ impl Render for Panel {
                     div()
                         .id("fixture-file-search-clear")
                         .text_xs()
-                        .text_color(rgb(DARK.muted))
+                        .text_color(rgb(palette.muted))
                         .cursor_pointer()
                         .on_click(cx.listener(|panel, _, window, cx| {
                             panel
@@ -828,12 +839,12 @@ impl Render for Panel {
         let content = match &self.state {
             LoadState::Loading => div()
                 .p_3()
-                .text_color(rgb(DARK.muted))
+                .text_color(rgb(palette.muted))
                 .child(self.mode.loading_files()),
-            LoadState::Failed(error) => div().p_3().text_color(rgb(0xfca5a5)).child(*error),
+            LoadState::Failed(error) => div().p_3().text_color(rgb(palette.error)).child(*error),
             LoadState::Ready(tree) if tree.nodes.is_empty() => div()
                 .p_3()
-                .text_color(rgb(DARK.muted))
+                .text_color(rgb(palette.muted))
                 .child(self.mode.no_files()),
             LoadState::Ready(tree)
                 if tree
@@ -843,7 +854,7 @@ impl Render for Panel {
             {
                 div()
                     .p_3()
-                    .text_color(rgb(DARK.muted))
+                    .text_color(rgb(palette.muted))
                     .child("No matching files.")
             }
             LoadState::Ready(tree) => div().flex().flex_col().flex_1().min_h_0().child(
@@ -878,17 +889,22 @@ impl Render for Panel {
                             .text_sm()
                             .text_color(rgb(
                                 if node.ignored && self.mode == WorkspaceMode::Sample {
-                                    DARK.muted
+                                    palette.muted
                                 } else {
-                                    DARK.foreground
+                                    palette.foreground
                                 },
                             ))
-                            .when(active, |row| row.bg(rgb(DARK.sidebar_active)))
-                            .when(keyboard, |row| row.bg(rgba(DARK.selection_rgba)))
-                            .child(div().w(px(12.0)).text_color(rgb(DARK.muted)).child(glyph))
+                            .when(active, |row| row.bg(rgb(palette.sidebar_active)))
+                            .when(keyboard, |row| row.bg(rgba(palette.selection_rgba)))
+                            .child(
+                                div()
+                                    .w(px(12.0))
+                                    .text_color(rgb(palette.muted))
+                                    .child(glyph),
+                            )
                             .child(div().truncate().child(name))
                             .when(!filter_directory, |row| {
-                                row.hover(|row| row.bg(rgb(DARK.sidebar_active)))
+                                row.hover(|row| row.bg(rgb(palette.sidebar_active)))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |view, _, window, cx| {
                                         if let LoadState::Ready(tree) = &mut view.state
@@ -906,7 +922,7 @@ impl Render for Panel {
         let selected = self.preview.selected.as_ref().and_then(|preview| {
             if let LoadState::Ready(tree) = &self.state {
                 tree.nodes.get(&preview.path).map(|node| {
-                    preview_area(preview, node.ignored, self.mode, cx).into_any_element()
+                    preview_area(preview, node.ignored, self.mode, palette, cx).into_any_element()
                 })
             } else {
                 None
@@ -920,14 +936,14 @@ impl Render for Panel {
             .flex_col()
             .size_full()
             .min_h_0()
-            .bg(rgb(DARK.canvas))
-            .text_color(rgb(DARK.foreground))
+            .bg(rgb(palette.canvas))
+            .text_color(rgb(palette.foreground))
             .child(
                 div()
                     .px_3()
                     .py_2()
                     .border_b_1()
-                    .border_color(rgba(DARK.border_rgba))
+                    .border_color(rgba(palette.border_rgba))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -941,7 +957,7 @@ impl Render for Panel {
                         div()
                             .id("fixture-files-close")
                             .text_xs()
-                            .text_color(rgb(DARK.muted))
+                            .text_color(rgb(palette.muted))
                             .cursor_pointer()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseRequested)))
                             .child("Close"),
@@ -952,7 +968,7 @@ impl Render for Panel {
                     .px_3()
                     .pt_2()
                     .text_xs()
-                    .text_color(rgb(DARK.muted))
+                    .text_color(rgb(palette.muted))
                     .child(self.mode.title()),
             )
             .children((self.mode == WorkspaceMode::Local).then(|| {
@@ -960,7 +976,7 @@ impl Render for Panel {
                     .px_3()
                     .pt_1()
                     .text_xs()
-                    .text_color(rgb(DARK.muted))
+                    .text_color(rgb(palette.muted))
                     .child("Only explicitly approved files are shown.")
             }))
             .children(search)
@@ -1130,12 +1146,17 @@ mod tests {
 
     #[test]
     fn unified_diff_header_is_not_an_added_or_removed_line() {
-        assert_eq!(diff_line_color("--- a/README.md"), DARK.muted);
-        assert_eq!(diff_line_color("+++ b/README.md"), DARK.muted);
-        assert_eq!(diff_line_color("@@ -1 +1,2 @@"), 0x93c5fd);
-        assert_eq!(diff_line_color("+New"), 0x86efac);
-        assert_eq!(diff_line_color("-Old"), 0xfca5a5);
-        assert_eq!(diff_line_color(" Context"), DARK.foreground);
+        for palette in [
+            appearance::Appearance::Dark.palette(),
+            appearance::Appearance::Light.palette(),
+        ] {
+            assert_eq!(diff_line_color("--- a/README.md", palette), palette.muted);
+            assert_eq!(diff_line_color("+++ b/README.md", palette), palette.muted);
+            assert_eq!(diff_line_color("@@ -1 +1,2 @@", palette), palette.info);
+            assert_eq!(diff_line_color("+New", palette), palette.positive);
+            assert_eq!(diff_line_color("-Old", palette), palette.error);
+            assert_eq!(diff_line_color(" Context", palette), palette.foreground);
+        }
     }
 
     #[test]

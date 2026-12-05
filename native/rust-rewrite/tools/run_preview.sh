@@ -5,9 +5,10 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_preview.sh [--headless] [--read-only] [--offline] [--no-build]
+Usage: bash tools/run_preview.sh [--headless] [--read-only] [--appearance=dark|light] [--offline] [--no-build]
   --headless  Check the same desktop client without opening a window.
   --read-only Browse the sample thread and Providers without test writes.
+  --appearance=dark|light Select the native theme (default: dark).
   --offline   Build using dependencies already in the local Cargo cache.
   --no-build  Use already-built debug binaries from this same checkout.
 See PREVIEW.md for prerequisites and preview limitations.
@@ -20,10 +21,13 @@ cargo_extra=()
 build=1
 headless=0
 read_only=0
+appearance_args=()
 for arg in "$@"; do
     case "$arg" in
         --headless) headless=1 ;;
         --read-only) read_only=1 ;;
+        --appearance=dark|--appearance=light)
+            appearance_args=(--appearance "${arg#*=}") ;;
         --offline) cargo_extra+=(--offline) ;;
         --no-build) build=0 ;;
         -h|--help) usage; exit 0 ;;
@@ -133,7 +137,7 @@ if [[ -z "$addr" ]]; then
 fi
 
 printf '%s\n' "$preview_label"
-"$desktop" --server "$addr" "${desktop_args[@]}" &
+"$desktop" --server "$addr" "${desktop_args[@]}" ${appearance_args[@]+"${appearance_args[@]}"} &
 desktop_pid=$!
 status=0
 wait "$desktop_pid" || status=$?

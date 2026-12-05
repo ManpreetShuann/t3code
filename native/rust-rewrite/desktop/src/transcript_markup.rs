@@ -11,7 +11,7 @@ use gpui::{
     rgb, rgba,
 };
 
-use crate::appearance::DARK;
+use crate::appearance::Palette;
 
 const MAX_MARKUP_BYTES: usize = 64 * 1024;
 const MAX_MARKUP_LINES: usize = 256;
@@ -545,7 +545,7 @@ fn inline(text: &str) -> Vec<Span<'_>> {
 }
 
 #[derive(IntoElement)]
-struct InlineLine(String);
+struct InlineLine(String, u32);
 
 impl RenderOnce for InlineLine {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
@@ -562,7 +562,7 @@ impl RenderOnce for InlineLine {
                     InlineStyle::Plain => {}
                     InlineStyle::Code => {
                         run.font.family = "monospace".into();
-                        run.background_color = Some(rgb(DARK.composer_surface).into());
+                        run.background_color = Some(rgb(self.1).into());
                     }
                     InlineStyle::Strong => run.font.weight = FontWeight::BOLD,
                     InlineStyle::Emphasis => run.font.style = FontStyle::Italic,
@@ -587,7 +587,7 @@ fn code_payload(lines: &[&str]) -> String {
     lines.join("\n")
 }
 
-fn code_block(language: Option<&str>, lines: &[&str]) -> AnyElement {
+fn code_block(language: Option<&str>, lines: &[&str], palette: Palette) -> AnyElement {
     let payload = code_payload(lines);
     let label = language.unwrap_or("Code");
     let pressed = Rc::new(Cell::new(false));
@@ -600,7 +600,7 @@ fn code_block(language: Option<&str>, lines: &[&str]) -> AnyElement {
             .py_1()
             .rounded_sm()
             .text_xs()
-            .text_color(rgb(DARK.foreground))
+            .text_color(rgb(palette.foreground))
             .cursor_pointer()
             .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
                 down.set(true);
@@ -623,8 +623,8 @@ fn code_block(language: Option<&str>, lines: &[&str]) -> AnyElement {
         .p_3()
         .rounded_md()
         .border_1()
-        .border_color(rgba(DARK.border_rgba))
-        .bg(rgb(DARK.composer_surface))
+        .border_color(rgba(palette.border_rgba))
+        .bg(rgb(palette.composer_surface))
         .text_sm()
         .child(
             div()
@@ -636,7 +636,7 @@ fn code_block(language: Option<&str>, lines: &[&str]) -> AnyElement {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(DARK.muted))
+                        .text_color(rgb(palette.muted))
                         .child(label.to_owned()),
                 )
                 .children(copy),
@@ -649,14 +649,19 @@ fn code_block(language: Option<&str>, lines: &[&str]) -> AnyElement {
         .into_any_element()
 }
 
-fn table_row(cells: &[&str], alignments: &[Alignment], header: bool) -> impl IntoElement {
+fn table_row(
+    cells: &[&str],
+    alignments: &[Alignment],
+    header: bool,
+    palette: Palette,
+) -> impl IntoElement {
     div()
         .flex()
         .w_full()
         .border_b_1()
-        .border_color(rgba(DARK.border_rgba))
+        .border_color(rgba(palette.border_rgba))
         .when(header, |row| {
-            row.bg(rgb(DARK.composer_surface))
+            row.bg(rgb(palette.composer_surface))
                 .font_weight(FontWeight::SEMIBOLD)
         })
         .children(
@@ -671,16 +676,21 @@ fn table_row(cells: &[&str], alignments: &[Alignment], header: bool) -> impl Int
                         .px_2()
                         .py_1()
                         .when(index > 0, |cell| {
-                            cell.border_l_1().border_color(rgba(DARK.border_rgba))
+                            cell.border_l_1().border_color(rgba(palette.border_rgba))
                         })
                         .when(*alignment == Alignment::Center, |cell| cell.text_center())
                         .when(*alignment == Alignment::Right, |cell| cell.text_right())
-                        .child(InlineLine((*cell).to_owned()))
+                        .child(InlineLine((*cell).to_owned(), palette.composer_surface))
                 }),
         )
 }
 
-fn table(header: &[&str], alignments: &[Alignment], rows: &[Vec<&str>]) -> AnyElement {
+fn table(
+    header: &[&str],
+    alignments: &[Alignment],
+    rows: &[Vec<&str>],
+    palette: Palette,
+) -> AnyElement {
     div()
         .w_full()
         .flex()
@@ -689,15 +699,18 @@ fn table(header: &[&str], alignments: &[Alignment], rows: &[Vec<&str>]) -> AnyEl
         .rounded_md()
         .overflow_hidden()
         .border_1()
-        .border_color(rgba(DARK.border_rgba))
+        .border_color(rgba(palette.border_rgba))
         .text_sm()
-        .child(table_row(header, alignments, true))
-        .children(rows.iter().map(|row| table_row(row, alignments, false)))
+        .child(table_row(header, alignments, true, palette))
+        .children(
+            rows.iter()
+                .map(|row| table_row(row, alignments, false, palette)),
+        )
         .into_any_element()
 }
 
 /// Display a bounded subset of assistant transcript markup without side effects.
-pub(crate) fn render(input: &str) -> AnyElement {
+pub(crate) fn render(input: &str, palette: Palette) -> AnyElement {
     div()
         .min_w_0()
         .max_w_full()
@@ -705,21 +718,23 @@ pub(crate) fn render(input: &str) -> AnyElement {
         .flex_col()
         .children(parse(input).into_iter().map(|block| {
             match block {
-                Block::Text(text) => div().child(InlineLine(text.to_owned())).into_any_element(),
+                Block::Text(text) => div()
+                    .child(InlineLine(text.to_owned(), palette.composer_surface))
+                    .into_any_element(),
                 Block::Quote(text) => div()
                     .my_1()
                     .pl_3()
                     .border_l_2()
-                    .border_color(rgba(DARK.border_rgba))
-                    .text_color(rgb(DARK.muted))
-                    .child(InlineLine(text.to_owned()))
+                    .border_color(rgba(palette.border_rgba))
+                    .text_color(rgb(palette.muted))
+                    .child(InlineLine(text.to_owned(), palette.composer_surface))
                     .into_any_element(),
                 Block::Blank => div().h(px(6.)).into_any_element(),
                 Block::Divider => div()
                     .w_full()
                     .my_2()
                     .border_b_1()
-                    .border_color(rgb(DARK.muted))
+                    .border_color(rgb(palette.muted))
                     .into_any_element(),
                 Block::Heading { level, text } => div()
                     .text_size(px(match level {
@@ -729,7 +744,7 @@ pub(crate) fn render(input: &str) -> AnyElement {
                     }))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .mt_2()
-                    .child(InlineLine(text.to_owned()))
+                    .child(InlineLine(text.to_owned(), palette.composer_surface))
                     .into_any_element(),
                 Block::ListItem { marker, text } => div()
                     .flex()
@@ -740,7 +755,11 @@ pub(crate) fn render(input: &str) -> AnyElement {
                     } else {
                         marker.to_owned()
                     }))
-                    .child(div().min_w_0().child(InlineLine(text.to_owned())))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(InlineLine(text.to_owned(), palette.composer_surface)),
+                    )
                     .into_any_element(),
                 Block::TaskItem {
                     marker,
@@ -754,14 +773,18 @@ pub(crate) fn render(input: &str) -> AnyElement {
                         item.child(div().flex_none().child(marker.to_owned()))
                     })
                     .child(div().flex_none().child(if checked { "☑" } else { "☐" }))
-                    .child(div().min_w_0().child(InlineLine(text.to_owned())))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(InlineLine(text.to_owned(), palette.composer_surface)),
+                    )
                     .into_any_element(),
                 Block::Table {
                     header,
                     alignments,
                     rows,
-                } => table(&header, &alignments, &rows),
-                Block::Code { language, lines } => code_block(language, &lines),
+                } => table(&header, &alignments, &rows, palette),
+                Block::Code { language, lines } => code_block(language, &lines, palette),
             }
         }))
         .into_any_element()

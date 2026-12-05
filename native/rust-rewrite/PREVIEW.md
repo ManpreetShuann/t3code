@@ -50,6 +50,10 @@ builds download Rust crates and can take several minutes; reruns reuse builds.
    one draft without affecting the others. Nothing is installed, executed, or
    uninstalled. Never enter secrets or real provider credentials.
 
+Start with `--appearance=light` or `--appearance=dark` (default). The sidebar
+also has a **Light theme** or **Dark theme** switch for the current session.
+It applies to the chat, Files and Providers; it is not saved across launches.
+
 Committed messages have a **Copy message** button for their original text.
 
 Press **Ctrl+K** (Linux) or **Cmd+K** (macOS) to switch between the seeded

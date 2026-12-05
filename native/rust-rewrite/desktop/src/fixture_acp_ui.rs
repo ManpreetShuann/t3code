@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    appearance::DARK,
+    appearance::Palette,
     thread::{
         AcpFixtureModel, AcpFixtureProfile, AcpTurnSnapshot, AcpTurnStatus, Draft, Session,
         Transcript,
@@ -60,6 +60,7 @@ fn covered_by_transcript(status: AcpTurnStatus, persisted: bool) -> bool {
 }
 
 pub fn turn(
+    palette: Palette,
     snapshot: Option<&AcpTurnSnapshot>,
     transcript: &Transcript,
     pending: bool,
@@ -82,8 +83,8 @@ pub fn turn(
             .py_2()
             .rounded_md()
             .border_1()
-            .border_color(rgba(DARK.border_rgba))
-            .child(div().text_xs().text_color(rgb(DARK.muted)).child(
+            .border_color(rgba(palette.border_rgba))
+            .child(div().text_xs().text_color(rgb(palette.muted)).child(
                 if snapshot.is_some_and(|value| value.status == AcpTurnStatus::Completed) {
                     format!("ACP fixture · {label}")
                 } else {
@@ -93,7 +94,11 @@ pub fn turn(
             .children(
                 snapshot
                     .filter(|value| !value.text.is_empty())
-                    .map(|value| div().pt_2().child(transcript_markup::render(&value.text))),
+                    .map(|value| {
+                        div()
+                            .pt_2()
+                            .child(transcript_markup::render(&value.text, palette))
+                    }),
             ),
     )
 }

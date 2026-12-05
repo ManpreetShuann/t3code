@@ -91,6 +91,17 @@ if (( run_desktop )); then
     cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets "${cargo_extra[@]}" -- -D warnings
     cargo build --locked --manifest-path desktop/Cargo.toml "${cargo_extra[@]}"
     desktop="$desktop_target/debug/t3-native-desktop"
+    default_appearance="$("$desktop" --check-appearance)"
+    light_appearance="$("$desktop" --check-appearance --appearance light)"
+    if [[ "$default_appearance" != 'Native appearance: dark' ||
+          "$light_appearance" != 'Native appearance: light' ]]; then
+        echo 'Native appearance check did not report default dark and explicit light.' >&2
+        exit 1
+    fi
+    if "$desktop" --check-appearance --appearance invalid >/dev/null 2>&1; then
+        echo 'Native appearance check accepted an invalid value.' >&2
+        exit 1
+    fi
     python3 tools/smoke_native_thread.py "$server" "$desktop"
     if [[ -f tools/smoke_desktop_composer.py ]]; then
         python3 tools/smoke_desktop_composer.py "$server" "$desktop"
@@ -106,7 +117,7 @@ if (( run_desktop )); then
     CARGO_TARGET_DIR="$server_target" T3_DESKTOP_TARGET_DIR="$desktop_target" \
         bash tools/run_preview.sh --headless --no-build
     CARGO_TARGET_DIR="$server_target" T3_DESKTOP_TARGET_DIR="$desktop_target" \
-        bash tools/run_preview.sh --headless --read-only --no-build
+        bash tools/run_preview.sh --headless --read-only --appearance=light --no-build
 fi
 
 if [[ "$(uname -s)" == Linux ]]; then

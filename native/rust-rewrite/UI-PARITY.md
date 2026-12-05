@@ -83,3 +83,7 @@ controls as well as the granted path.
 ACP session import, provider settings, ACP turns, and agent tool approval are
 separate capabilities. Do not mark these rows passed on the strength of a
 handshake, provider list, or successful canned chat reply.
+
+Native dark/light semantic palettes and session switching are implemented.
+System-follow appearance, persisted preference, material effects, and matched
+captures are still required for appearance parity.
