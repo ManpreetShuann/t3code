@@ -7,6 +7,7 @@ mod fixture_acp_ui;
 mod project_app;
 mod project_chat_data;
 mod project_data;
+mod project_drafts_check;
 mod project_picker;
 mod project_run_check;
 mod provider_ui;
@@ -53,6 +54,13 @@ struct Args {
     /// Check persisted synthetic history for an existing native thread without printing text.
     #[arg(long, value_name = "THREAD_ID", requires = "check_native_projects")]
     check_native_project_chat: Option<String>,
+    /// Verify stored disabled local ACP drafts using fresh generated state.
+    #[arg(
+        long,
+        requires = "check_native_projects",
+        conflicts_with_all = ["check_native_project_chat", "approved_files_server"]
+    )]
+    check_native_project_acp_drafts: bool,
     /// Choose a native theme for this launch.
     #[arg(long, value_enum, default_value = "dark")]
     appearance: Appearance,
@@ -4055,7 +4063,9 @@ fn main() {
             if args.check_native_project_run {
                 project_run_check::check(&session)?;
             } else if args.check_native_projects {
-                if let Some(thread_id) = args.check_native_project_chat.as_deref() {
+                if args.check_native_project_acp_drafts {
+                    project_drafts_check::check(&session)?;
+                } else if let Some(thread_id) = args.check_native_project_chat.as_deref() {
                     if session
                         .project_chat_history(thread_id, None)?
                         .turns
@@ -4640,6 +4650,25 @@ mod approved_files_tests {
             ])
             .is_ok()
         );
+    }
+}
+
+#[cfg(test)]
+mod project_draft_flag_tests {
+    use super::*;
+
+    #[test]
+    fn project_draft_diagnostic_is_explicit_and_not_a_files_or_chat_check() {
+        let flag = "--check-native-project-acp-drafts";
+        assert!(Args::try_parse_from(["app", flag]).is_err());
+        let entry = ["app", "--check-native-projects", flag];
+        assert!(Args::try_parse_from(entry).is_ok());
+        for conflicting in [
+            ["--check-native-project-chat", "thread"],
+            ["--approved-files-server", "http://127.0.0.1:8131"],
+        ] {
+            assert!(Args::try_parse_from(entry.into_iter().chain(conflicting)).is_err());
+        }
     }
 }
 

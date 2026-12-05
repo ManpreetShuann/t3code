@@ -50,6 +50,8 @@ fn picker_highlight(title: String, query: &str, color: u32) -> gpui::StyledText 
 
 #[path = "project_files.rs"]
 mod project_files;
+#[path = "project_providers.rs"]
+mod project_providers;
 
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 enum Selection {
@@ -436,6 +438,9 @@ struct ProjectView {
     approved_files: Option<Entity<project_files::View>>,
     files_open: bool,
     files_focus: FocusHandle,
+    providers: Option<Entity<project_providers::View>>,
+    providers_open: bool,
+    providers_focus: FocusHandle,
     snapshot: Option<Snapshot>,
     min_sequence: u64,
     selection: Option<Selection>,
@@ -853,6 +858,7 @@ impl ProjectView {
 
     fn send_chat_with_permission(&mut self, permission_demo: bool, cx: &mut Context<Self>) {
         if self.files_open
+            || self.providers_open
             || self.busy
             || self.stale
             || self.edit.is_some()
@@ -2426,7 +2432,7 @@ impl ProjectView {
     fn can_toggle_sidebar(&self, cx: &App) -> bool {
         SidebarRoute {
             picker: self.picker.open,
-            files: self.files_open,
+            files: self.files_open || self.providers_open,
             find: self.chat_find.open,
             composing: self.input.read(cx).is_composing()
                 || self.chat_input.read(cx).is_composing()
@@ -2448,9 +2454,48 @@ impl ProjectView {
         true
     }
 
+    fn can_open_providers(&self, cx: &App) -> bool {
+        self.providers.is_some()
+            && !self.providers_open
+            && !self.files_open
+            && !self.picker.open
+            && !self.chat_find.open
+            && !self.busy
+            && self.edit.is_none()
+            && self.pending.is_none()
+            && !self.chat.writing
+            && self.chat.pending.is_none()
+            && !self.chat_input.read(cx).is_composing()
+            && !self.input.read(cx).is_composing()
+    }
+
+    fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_open_providers(cx) {
+            return;
+        }
+        if let Some(providers) = &self.providers {
+            self.providers_open = true;
+            providers.update(cx, |providers, cx| providers.open(window, cx));
+            cx.notify();
+        }
+    }
+
+    fn close_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.providers_open {
+            return;
+        }
+        self.providers_open = false;
+        if let Some(providers) = &self.providers {
+            providers.update(cx, |providers, cx| providers.close(cx));
+        }
+        self.providers_focus.focus(window);
+        cx.notify();
+    }
+
     fn can_open_files(&self, cx: &App) -> bool {
         self.approved_files.is_some()
             && !self.files_open
+            && !self.providers_open
             && !self.picker.open
             && !self.chat_find.open
             && !self.busy
@@ -2552,6 +2597,17 @@ impl ProjectView {
                             view.open_picker(window, cx);
                         },
                     ))
+                    .children(self.can_open_providers(cx).then(|| {
+                        control(
+                            palette,
+                            "native-catalog-provider-drafts",
+                            "Providers".into(),
+                            &self.providers_focus,
+                            window,
+                            cx,
+                            |view, window, cx| view.open_providers(window, cx),
+                        )
+                    }))
                     .children(self.can_open_files(cx).then(|| {
                         control(
                             palette,
@@ -2749,7 +2805,11 @@ impl ProjectView {
 
 impl Render for ProjectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.files_open
+        let body = if self.providers_open
+            && let Some(providers) = &self.providers
+        {
+            providers.clone().into_any_element()
+        } else if self.files_open
             && let Some(files) = &self.approved_files
         {
             files.clone().into_any_element()
@@ -2761,7 +2821,7 @@ impl Render for ProjectView {
         div()
             .size_full()
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                if view.files_open {
+                if view.files_open || view.providers_open {
                     return;
                 }
                 if view.find_keydown(event, window, cx)
@@ -2862,11 +2922,31 @@ pub fn run(session: Session, appearance: Appearance, approved_files: Option<Loca
                         .detach();
                         files
                     });
+                    let providers = session.can_manage_project_drafts().then(|| {
+                        let providers =
+                            cx.new(|cx| project_providers::View::new(session.clone(), cx));
+                        cx.subscribe_in(
+                            &providers,
+                            window,
+                            |view: &mut ProjectView,
+                             _,
+                             _: &project_providers::Dismiss,
+                             window,
+                             cx| {
+                                view.close_providers(window, cx);
+                            },
+                        )
+                        .detach();
+                        providers
+                    });
                     let mut view = ProjectView {
                         session,
                         approved_files,
                         files_open: false,
                         files_focus: cx.focus_handle(),
+                        providers,
+                        providers_open: false,
+                        providers_focus: cx.focus_handle(),
                         input,
                         chat_input,
                         find_input,

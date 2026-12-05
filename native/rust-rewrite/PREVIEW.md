@@ -152,3 +152,19 @@ control to copy its original text, not the rendered formatting.
 
 In a thread, Ctrl/Cmd+F searches the loaded saved messages. Load older
 messages to include them in Find. Escape closes Find and returns focus.
+
+### Save a disabled local ACP draft
+
+```sh
+bash tools/run_native_projects.sh --acp-drafts
+```
+
+Open **Providers** to review and save a disabled local ACP draft. You can
+list, rename, clear the display name or remove it with confirmation. The
+command and each argument are literal configuration, not a runnable
+shell line. Do not enter passwords, tokens, or other secrets. No provider
+is installed, enabled, signed in or launched.
+
+By default, closing the launcher deletes its disposable state. Use a
+dedicated private `--state-dir` to keep drafts across restarts. The
+original T3 database and settings are not imported or modified.

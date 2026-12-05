@@ -57,3 +57,12 @@ wrong run/challenge, replay, Stop, expiry, and restart. The default
 transport still rejects unsolicited calls, including permission and
 filesystem requests. Real provider permissions and matched graphical
 states remain separate acceptance items.
+
+### Native custom local draft boundary
+
+The app-owned project browser provides a separate, opt-in **Providers**
+screen for disabled local drafts. It validates and saves literal configuration
+in the dedicated preview state. Rename and confirmed removal require the
+current revision. This is not the pinned active-provider mutation: there
+is no registry installation, credential flow, activation, or live runtime.
+Never put tokens, passwords, or personal data in commands or arguments.

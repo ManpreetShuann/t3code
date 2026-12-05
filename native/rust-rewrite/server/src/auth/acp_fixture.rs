@@ -71,14 +71,14 @@ fn authorized(
     Ok(drafts)
 }
 
-fn auth_error(status: StatusCode) -> Response {
+pub(super) fn auth_error(status: StatusCode) -> Response {
     if status == StatusCode::UNAUTHORIZED {
         return denied();
     }
     no_store(status)
 }
 
-fn record(value: StoredAcpInstance) -> Value {
+pub(super) fn record(value: StoredAcpInstance) -> Value {
     json!({
         "instanceId": value.instance_id,
         "displayName": value.display_name,
@@ -89,13 +89,13 @@ fn record(value: StoredAcpInstance) -> Value {
 }
 
 #[derive(Debug)]
-enum Failure {
+pub(super) enum Failure {
     Store(StoreError),
     Draft(DraftError),
 }
 
 impl Failure {
-    fn response(self) -> Response {
+    pub(super) fn response(self) -> Response {
         let (status, code) = match self {
             Self::Store(StoreError::Collision) | Self::Draft(DraftError::InstanceIdExists) => {
                 (StatusCode::CONFLICT, "instance_id_exists")
@@ -112,7 +112,7 @@ impl Failure {
     }
 }
 
-fn invalid_body(error: JsonRejection) -> Response {
+pub(super) fn invalid_body(error: JsonRejection) -> Response {
     let status = if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
         StatusCode::PAYLOAD_TOO_LARGE
     } else {
@@ -199,12 +199,12 @@ async fn remove(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RenameDraft {
-    instance_id: String,
-    expected_revision: String,
+pub(super) struct RenameDraft {
+    pub(super) instance_id: String,
+    pub(super) expected_revision: String,
     // Explicit null clears the custom label; missing is not a write intent.
     #[serde(deserialize_with = "nullable_display_name")]
-    display_name: Option<String>,
+    pub(super) display_name: Option<String>,
 }
 
 fn nullable_display_name<'de, D: Deserializer<'de>>(

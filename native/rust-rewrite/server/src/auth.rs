@@ -1,5 +1,6 @@
 mod acp_chat;
 mod acp_fixture;
+mod project_acp_drafts;
 mod project_metadata;
 mod rpc;
 mod thread_fixture;
@@ -42,6 +43,18 @@ const PROJECT_CHAT_SCOPES: &[&str] = &[
     PROJECT_METADATA_WRITE_SCOPE,
     PROJECT_CHAT_SCOPE,
 ];
+const PROJECT_ACP_DRAFTS_SCOPE: &str = "native-projects:acp-drafts";
+const PROJECT_ACP_DRAFTS_SCOPES: &[&str] = &[
+    "orchestration:read",
+    PROJECT_METADATA_WRITE_SCOPE,
+    PROJECT_ACP_DRAFTS_SCOPE,
+];
+const PROJECT_CHAT_AND_ACP_DRAFTS_SCOPES: &[&str] = &[
+    "orchestration:read",
+    PROJECT_METADATA_WRITE_SCOPE,
+    PROJECT_CHAT_SCOPE,
+    PROJECT_ACP_DRAFTS_SCOPE,
+];
 const FIXTURE_ACP_WRITE_SCOPE: &str = "native-test:acp-drafts:write";
 const FIXTURE_ACP_SCOPES: &[&str] = &["orchestration:read", FIXTURE_ACP_WRITE_SCOPE];
 const FIXTURE_BOTH_SCOPES: &[&str] = &[
@@ -58,6 +71,7 @@ pub struct BrowserAuth {
     test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
     test_web_startup: bool,
     project_metadata: Option<Arc<crate::native_project_store::ProjectStore>>,
+    project_acp_drafts: Option<Arc<crate::acp_instance_store::AcpInstanceStore>>,
     synthetic_project_chat: bool,
     test_acp_chat: Option<Arc<acp_chat::Turns>>,
 }
@@ -88,12 +102,19 @@ struct Session {
     fixture_operate: bool,
     fixture_acp_write: bool,
     project_metadata_write: bool,
+    project_acp_drafts: bool,
     synthetic_project_chat: bool,
 }
 
 impl Session {
     fn response(&self) -> BrowserSession {
-        let scopes = if self.synthetic_project_chat {
+        let scopes = if self.project_acp_drafts {
+            if self.synthetic_project_chat {
+                PROJECT_CHAT_AND_ACP_DRAFTS_SCOPES
+            } else {
+                PROJECT_ACP_DRAFTS_SCOPES
+            }
+        } else if self.synthetic_project_chat {
             PROJECT_CHAT_SCOPES
         } else if self.project_metadata_write {
             PROJECT_METADATA_SCOPES
@@ -151,6 +172,7 @@ impl BrowserAuth {
             test_acp_drafts: None,
             test_web_startup: false,
             project_metadata: None,
+            project_acp_drafts: None,
             synthetic_project_chat: false,
             test_acp_chat: None,
             shared: Arc::new(Shared {
@@ -198,6 +220,23 @@ impl BrowserAuth {
             ));
         }
         self.project_metadata = Some(Arc::new(store));
+        Ok(self)
+    }
+
+    pub fn with_project_acp_drafts(
+        mut self,
+        store: crate::acp_instance_store::AcpInstanceStore,
+    ) -> io::Result<Self> {
+        if self.project_metadata.is_none()
+            || self.test_acp_drafts.is_some()
+            || self.config.is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ACP drafts require a dedicated native project server.",
+            ));
+        }
+        self.project_acp_drafts = Some(Arc::new(store));
         Ok(self)
     }
 
@@ -303,6 +342,7 @@ pub fn routes(state: BrowserAuth) -> Router {
         .merge(acp_chat::routes())
         .merge(workspace_fixture::routes())
         .merge(project_metadata::routes())
+        .merge(project_acp_drafts::routes())
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .with_state(state)
 }
@@ -446,6 +486,7 @@ async fn create_session(
             .is_some_and(|store| store.writable),
         fixture_acp_write: auth.test_acp_drafts.is_some(),
         project_metadata_write: auth.project_metadata.is_some(),
+        project_acp_drafts: auth.project_acp_drafts.is_some(),
         synthetic_project_chat: auth.synthetic_project_chat,
     };
     let response = session.response();
@@ -499,6 +540,7 @@ mod tests {
             fixture_operate: false,
             fixture_acp_write: false,
             project_metadata_write: false,
+            project_acp_drafts: false,
             synthetic_project_chat: false,
         });
         let mut headers = HeaderMap::new();

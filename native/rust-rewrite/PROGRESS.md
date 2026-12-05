@@ -642,3 +642,20 @@ real T3 user state are not changed by these passes.
 - Unit tests cover shortcuts, protected input contexts, bounded ancestor
   lookup and reload reconciliation. Native focus, scroll layout and
   screenshot comparison remain graphical acceptance items.
+
+### Save disabled local ACP drafts from the native project browser
+
+- An explicit `--acp-drafts` launch option adds a Providers screen for
+  disabled local ACP configuration. The native UI reviews the command and
+  arguments, lists saved drafts, and can rename or remove one with the
+  current revision. The remove flow requires its own confirmation.
+- The dedicated SQLite store in the private preview state is distinct
+  from the original T3 settings and the old scratch ACP fixture. Command
+  and arguments are stored as literal configuration and left out of
+  receipts and lists. Registry, auth and environment fields are not
+  accepted. There is no registration, activation or execution path.
+- Tests exercise independent scope flags, local-only admission, durable
+  save and restart, revision conflicts, private storage, and the Rust
+  client's generated create, rename and removal path. Native graphical
+  interaction, registry providers and actual ACP sign-in/runtime remain
+  open acceptance gates.

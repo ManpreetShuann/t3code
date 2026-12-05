@@ -11,6 +11,9 @@ use crate::{
     project_chat_data::{self, ChatPage, ChatRequest, RunSnapshot},
     project_data::{self, Command, Receipt, Snapshot},
 };
+#[path = "project_provider_data.rs"]
+mod project_provider_data;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tungstenite::{
@@ -119,6 +122,7 @@ pub struct Session {
     acp_drafts_writable: bool,
     project_metadata_write: bool,
     project_synthetic_chat: bool,
+    project_acp_drafts: bool,
 }
 
 /// Separate local read-only capability. The bearer never becomes a test
@@ -854,6 +858,7 @@ impl Session {
             acp_drafts_writable: has(ACP_DRAFT_SCOPE),
             project_metadata_write: has(project_data::SCOPE),
             project_synthetic_chat: has(project_chat_data::SCOPE),
+            project_acp_drafts: has(project_provider_data::SCOPE),
         })
     }
 
@@ -2493,6 +2498,7 @@ mod tests {
             acp_drafts_writable: true,
             project_metadata_write: false,
             project_synthetic_chat: false,
+            project_acp_drafts: false,
         };
         let draft = Draft::new("sample".into()).unwrap();
         let denied = "This test session cannot send ACP turns.";
@@ -2511,6 +2517,7 @@ mod tests {
             acp_drafts_writable: false,
             project_metadata_write: false,
             project_synthetic_chat: false,
+            project_acp_drafts: false,
         };
         assert!(session.can_send());
         assert!(!session.can_save_acp_drafts());
@@ -2598,6 +2605,7 @@ mod tests {
             acp_drafts_writable: true,
             project_metadata_write: false,
             project_synthetic_chat: false,
+            project_acp_drafts: false,
         };
         for name in ["", " name", "x\n", "a\t b", too_long.as_str()] {
             assert_eq!(
@@ -2863,6 +2871,7 @@ mod tests {
             acp_drafts_writable: false,
             project_metadata_write: false,
             project_synthetic_chat: false,
+            project_acp_drafts: false,
         };
         for path in [
             "src/lib.rs",

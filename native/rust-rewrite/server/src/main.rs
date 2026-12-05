@@ -14,6 +14,7 @@ use clap::Parser;
 use t3_native_protocol::{Capabilities, EnvironmentDescriptor, Platform};
 use t3_native_server::{
     AppState,
+    acp_instance_store::{AcpInstanceStore, PROJECT_STORE_FILE, PROJECT_STORE_JOURNAL_FILE},
     auth::{BrowserAuth, routes as auth_routes},
     load_or_create_identity,
     native_project_store::{ProjectStore, STORE_FILE},
@@ -33,6 +34,9 @@ struct Args {
     /// Enable the in-memory synthetic ACP peer for native project chat. No provider is launched.
     #[arg(long, requires = "native_project_metadata")]
     enable_synthetic_project_chat: bool,
+    /// Manage disabled custom ACP configuration drafts, without launching an executable.
+    #[arg(long, requires = "native_project_metadata")]
+    enable_project_acp_drafts: bool,
     #[arg(long, env = "T3_NATIVE_DESKTOP_READINESS_SECRET", hide = true)]
     readiness_secret: Option<String>,
     /// Enable a synthetic, read-only transcript in a disposable environment.
@@ -105,6 +109,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .as_deref()
                 .expect("clap requires a state directory"),
             args.enable_synthetic_project_chat,
+            args.enable_project_acp_drafts,
         )
         .await;
     }
@@ -227,8 +232,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Metadata mode has no project roots, real T3 data, fixture DBs, or provider
-/// configuration. Do not even initialize an identity in a different app's directory.
+/// Metadata mode has no project roots, real T3 data, or live provider settings.
+/// Two exact names reserve storage for disabled custom ACP drafts. Do not
+/// initialize an identity in a different app's directory.
 fn project_state_dir(path: &Path) -> io::Result<PathBuf> {
     fn invalid() -> io::Error {
         io::Error::new(
@@ -265,15 +271,21 @@ fn project_state_dir(path: &Path) -> io::Result<PathBuf> {
         return Err(invalid());
     }
     let journal = format!("{STORE_FILE}-journal");
+    let mut has_acp_state = false;
     for entry in fs::read_dir(&root).map_err(|_| invalid())? {
         let entry = entry.map_err(|_| invalid())?;
         let name = entry.file_name();
         let metadata = fs::symlink_metadata(entry.path()).map_err(|_| invalid())?;
         if !metadata.is_file()
-            || (name != STORE_FILE && name != "environment-id" && name != journal.as_str())
+            || (name != STORE_FILE
+                && name != "environment-id"
+                && name != journal.as_str()
+                && name != PROJECT_STORE_FILE
+                && name != PROJECT_STORE_JOURNAL_FILE)
         {
             return Err(invalid());
         }
+        has_acp_state |= name == PROJECT_STORE_FILE || name == PROJECT_STORE_JOURNAL_FILE;
         if name == "environment-id" && metadata.len() != 37 {
             return Err(invalid());
         }
@@ -285,6 +297,12 @@ fn project_state_dir(path: &Path) -> io::Result<PathBuf> {
             }
         }
     }
+    // A name on the allowlist is not enough to establish ownership. Validate
+    // an existing drafts database before opening project metadata or writing
+    // an environment ID, even when the optional ACP routes stay disabled.
+    if has_acp_state {
+        AcpInstanceStore::validate_existing_project(&root).map_err(|_| invalid())?;
+    }
     Ok(root)
 }
 
@@ -292,6 +310,7 @@ async fn serve_project_metadata(
     listen: SocketAddr,
     state_path: &Path,
     synthetic_chat: bool,
+    project_acp_drafts: bool,
 ) -> Result<(), Box<dyn Error>> {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err("Native project metadata is supported on Linux and macOS.".into());
@@ -328,6 +347,13 @@ async fn serve_project_metadata(
     } else {
         auth
     };
+    let auth = if project_acp_drafts {
+        let drafts = AcpInstanceStore::open_project(&state_dir)
+            .map_err(|_| "Could not open the dedicated native project ACP draft store.")?;
+        auth.with_project_acp_drafts(drafts)?
+    } else {
+        auth
+    };
     eprintln!(
         "Listening on http://{} (Rust preview, loopback only)",
         listener.local_addr()?
@@ -360,6 +386,7 @@ mod project_mode_tests {
     #[test]
     fn metadata_mode_requires_an_explicit_state_directory_and_excludes_fixtures() {
         assert!(Args::try_parse_from(["app", "--native-project-metadata"]).is_err());
+        assert!(Args::try_parse_from(["app", "--enable-project-acp-drafts"]).is_err());
         assert!(
             Args::try_parse_from([
                 "app",
@@ -408,5 +435,39 @@ mod project_mode_tests {
         assert!(project_state_dir(&path).is_err());
         assert!(!path.join("environment-id").exists());
         assert!(!path.join(STORE_FILE).exists());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn rejects_reserved_draft_filenames_without_proven_identity() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        let drafts = path.join(PROJECT_STORE_FILE);
+        let journal = path.join(PROJECT_STORE_JOURNAL_FILE);
+        assert!(project_state_dir(path).is_ok());
+        assert!(!drafts.exists());
+
+        fs::write(&journal, "unrelated rollback log").unwrap();
+        fs::set_permissions(&journal, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(project_state_dir(path).is_err());
+        fs::remove_file(&journal).unwrap();
+
+        let foreign = rusqlite::Connection::open(&drafts).unwrap();
+        foreign
+            .execute("CREATE TABLE unknown (data TEXT)", [])
+            .unwrap();
+        drop(foreign);
+        fs::set_permissions(&drafts, fs::Permissions::from_mode(0o600)).unwrap();
+        let before = fs::read(&drafts).unwrap();
+        assert!(project_state_dir(path).is_err());
+        assert_eq!(fs::read(&drafts).unwrap(), before);
+        assert!(!path.join("environment-id").exists());
+        assert!(!path.join(STORE_FILE).exists());
+
+        fs::remove_file(&drafts).unwrap();
+        drop(AcpInstanceStore::open_project(path).unwrap());
+        assert!(project_state_dir(path).is_ok());
     }
 }
