@@ -118,3 +118,6 @@ launches. Do not use an existing T3 workspace or credential.
 In synthetic chat, reply text appears as it arrives. **Stop** requests
 cancellation before the completed reply is stored. The draft remains
 available if Stop is confirmed; only completed replies are in history.
+
+Use Ctrl/Cmd+K to switch between existing projects or threads by title.
+Archived threads are excluded unless you check **Include archived**.

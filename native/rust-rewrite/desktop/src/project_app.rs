@@ -6,8 +6,9 @@ use std::{
 };
 
 use gpui::{
-    App, Application, Bounds, Context, Div, Entity, FocusHandle, KeyDownEvent, SharedString,
-    Stateful, Task, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
+    App, Application, Bounds, Context, Div, Entity, FocusHandle, KeyDownEvent, ScrollHandle,
+    SharedString, Stateful, Task, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
+    rgba, size,
 };
 use uuid::Uuid;
 
@@ -16,6 +17,7 @@ use crate::{
     composer::{self, Composer, SendRequested},
     project_chat_data::{self, ChatPage, ChatRequest, ChatTurn, RunPhase, RunSnapshot},
     project_data::{self, Command, Snapshot},
+    project_picker::{self, ResultRow, Target},
     thread::Session,
 };
 
@@ -169,6 +171,36 @@ impl ProjectChat {
     }
 }
 
+#[derive(Default)]
+struct CatalogPicker {
+    open: bool,
+    include_archived: bool,
+    position: usize,
+    last_query: String,
+    return_focus: Option<FocusHandle>,
+    scroll: ScrollHandle,
+}
+
+fn picker_step(position: usize, count: usize, up: bool) -> usize {
+    if count == 0 {
+        0
+    } else {
+        let current = position.min(count - 1);
+        if up {
+            (current + count - 1) % count
+        } else {
+            (current + 1) % count
+        }
+    }
+}
+
+fn picker_chord(event: &KeyDownEvent) -> bool {
+    !event.is_held
+        && event.keystroke.key == "k"
+        && event.keystroke.modifiers.secondary()
+        && event.keystroke.modifiers.number_of_modifiers() == 1
+}
+
 struct ProjectView {
     session: Session,
     snapshot: Option<Snapshot>,
@@ -180,6 +212,11 @@ struct ProjectView {
     pending: Option<(Command, Selection)>,
     input: Entity<Composer>,
     chat_input: Entity<Composer>,
+    picker_input: Entity<Composer>,
+    picker: CatalogPicker,
+    picker_open_focus: FocusHandle,
+    picker_filter_focus: FocusHandle,
+    picker_close_focus: FocusHandle,
     chat: ProjectChat,
     chat_drafts: BTreeMap<String, String>,
     chat_send_focus: FocusHandle,
@@ -1000,6 +1037,293 @@ impl ProjectView {
         )
     }
 
+    fn can_open_picker(&self, cx: &App) -> bool {
+        !self.picker.open
+            && self.snapshot.is_some()
+            && !self.stale
+            && !self.busy
+            && self.edit.is_none()
+            && self.pending.is_none()
+            && !self.chat.writing
+            && self.chat.pending.is_none()
+            && !self.chat_input.read(cx).is_composing()
+    }
+
+    fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.can_open_picker(cx) {
+            return false;
+        }
+        self.picker = CatalogPicker {
+            open: true,
+            return_focus: window.focused(cx),
+            ..CatalogPicker::default()
+        };
+        self.picker_input
+            .update(cx, |input, cx| input.set_draft("", cx));
+        self.picker_input.read(cx).focus(window);
+        cx.notify();
+        true
+    }
+
+    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.picker.return_focus.take();
+        self.picker = CatalogPicker::default();
+        if let Some(focus) = focus {
+            focus.focus(window);
+        } else {
+            self.picker_open_focus.focus(window);
+        }
+        cx.notify();
+    }
+
+    fn picker_rows(&self, cx: &App) -> Vec<ResultRow> {
+        self.snapshot
+            .as_ref()
+            .map(|snapshot| {
+                project_picker::results(
+                    snapshot,
+                    self.picker_input.read(cx).draft(),
+                    self.picker.include_archived,
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    fn choose_picker(
+        &mut self,
+        clicked: Option<&Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.picker.open
+            || !self.picker_input.read(cx).can_send()
+            || self.stale
+            || self.busy
+            || self.edit.is_some()
+            || self.pending.is_some()
+            || self.chat.writing
+            || self.chat.pending.is_some()
+            || self.chat_input.read(cx).is_composing()
+        {
+            return;
+        }
+        let rows = self.picker_rows(cx);
+        let selected = if let Some(target) = clicked {
+            rows.iter().find(|row| &row.target == target)
+        } else {
+            rows.get(self.picker.position.min(rows.len().saturating_sub(1)))
+        };
+        let Some(row) = selected else { return };
+        let selection = match &row.target {
+            Target::Project(id) => Selection::Project(id.clone()),
+            Target::Thread(id) => Selection::Thread(id.clone()),
+        };
+        let Some(focus) = self.row_focus.get(&selection).cloned() else {
+            return;
+        };
+        self.close_picker(window, cx);
+        self.select(selection, cx);
+        focus.focus(window);
+    }
+
+    fn picker_keydown(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.picker.open {
+            if picker_chord(event) && self.open_picker(window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.picker_input.read(cx).is_composing() {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let unmodified = event.keystroke.modifiers.number_of_modifiers() == 0;
+        if picker_chord(event) || (key == "escape" && unmodified && !event.is_held) {
+            self.close_picker(window, cx);
+            cx.stop_propagation();
+        } else if unmodified && matches!(key, "up" | "down") {
+            let count = self.picker_rows(cx).len();
+            self.picker.position = picker_step(self.picker.position, count, key == "up");
+            if count > 0 {
+                self.picker.scroll.scroll_to_item(self.picker.position);
+            }
+            self.picker_input.read(cx).focus(window);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn render_picker(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let palette = appearance::current(cx);
+        let rows = self.picker_rows(cx);
+        let empty = rows.is_empty();
+        let selected = self.picker.position.min(rows.len().saturating_sub(1));
+        let results = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let active = index == selected;
+                let color = if active {
+                    palette.action_foreground
+                } else {
+                    palette.foreground
+                };
+                let muted = if active {
+                    palette.action_foreground
+                } else {
+                    palette.muted
+                };
+                let target = row.target;
+                div()
+                    .id(("catalog-picker-row", index))
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_color(rgb(color))
+                    .bg(rgb(if active {
+                        palette.action
+                    } else {
+                        palette.composer_surface
+                    }))
+                    .child(div().truncate().child(row.title))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(rgb(muted))
+                            .children(
+                                row.detail
+                                    .map(|title| div().min_w_0().truncate().child(title)),
+                            )
+                            .children(
+                                row.archived
+                                    .then(|| div().flex_shrink_0().child("Archived")),
+                            )
+                            .children(
+                                matches!(target, Target::Project(_))
+                                    .then(|| div().child("Project")),
+                            ),
+                    )
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.choose_picker(Some(&target), window, cx)
+                    }))
+            })
+            .collect::<Vec<_>>();
+        div()
+            .size_full()
+            .bg(rgb(palette.canvas))
+            .text_color(rgb(palette.foreground))
+            .flex()
+            .items_start()
+            .justify_center()
+            .p_4()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(560.))
+                    .max_h(px((f32::from(window.viewport_size().height) - 32.).max(48.)))
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgba(palette.border_rgba))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child("Quick Switch")
+                            .child(control(
+                                palette,
+                                "catalog-picker-close",
+                                "Close".into(),
+                                &self.picker_close_focus,
+                                window,
+                                cx,
+                                |view, window, cx| {
+                                    if !view.picker_input.read(cx).is_composing() {
+                                        view.close_picker(window, cx);
+                                    }
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .child(self.picker_input.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(control(
+                                palette,
+                                "catalog-picker-archived",
+                                if self.picker.include_archived {
+                                    "Include archived: On".into()
+                                } else {
+                                    "Include archived: Off".into()
+                                },
+                                &self.picker_filter_focus,
+                                window,
+                                cx,
+                                |view, window, cx| {
+                                    if view.picker_input.read(cx).is_composing() {
+                                        return;
+                                    }
+                                    view.picker.include_archived = !view.picker.include_archived;
+                                    view.picker.position = 0;
+                                    view.picker.scroll.scroll_to_item(0);
+                                    view.picker_input.read(cx).focus(window);
+                                    cx.notify();
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(palette.muted))
+                                    .child("↑ ↓ to move · Enter to select · Esc to close"),
+                            ),
+                    )
+                    .children(empty.then(|| {
+                        div()
+                            .text_sm()
+                            .text_color(rgb(palette.muted))
+                            .child("No matching projects or threads.")
+                    }))
+                    .child(
+                        div()
+                            .id("catalog-picker-results")
+                            .min_h_0()
+                            .max_h(px(400.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.picker.scroll)
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(results),
+                    ),
+            )
+    }
+
     fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
         if !self.busy
             && self.edit.is_none()
@@ -1007,6 +1331,7 @@ impl ProjectView {
             && !self.chat.writing
             && self.chat.pending.is_none()
             && !self.chat_input.read(cx).is_composing()
+            && !self.picker.open
             && self.row_focus.contains_key(&selection)
         {
             self.selection = Some(selection);
@@ -1184,8 +1509,8 @@ fn control(
         }))
 }
 
-impl Render for ProjectView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl ProjectView {
+    fn render_catalog(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = appearance::current(cx);
         let can_edit = self.can_edit();
         let header = div()
@@ -1205,6 +1530,21 @@ impl Render for ProjectView {
                     .items_center()
                     .gap_2()
                     .child(appearance::selector(cx, window, &self.appearance_focus))
+                    .child(control(
+                        palette,
+                        "catalog-picker-open",
+                        if cfg!(target_os = "macos") {
+                            "Search ⌘K".into()
+                        } else {
+                            "Search Ctrl+K".into()
+                        },
+                        &self.picker_open_focus,
+                        window,
+                        cx,
+                        |view, window, cx| {
+                            view.open_picker(window, cx);
+                        },
+                    ))
                     .children(
                         (!self.busy
                             && self.edit.is_none()
@@ -1382,6 +1722,22 @@ impl Render for ProjectView {
     }
 }
 
+impl Render for ProjectView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = if self.picker.open {
+            self.render_picker(window, cx).into_any_element()
+        } else {
+            self.render_catalog(window, cx).into_any_element()
+        };
+        div()
+            .size_full()
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                view.picker_keydown(event, window, cx);
+            }))
+            .child(body)
+    }
+}
+
 pub fn run(session: Session, appearance: Appearance) {
     Application::new().run(move |cx: &mut App| {
         appearance::install(cx, appearance);
@@ -1416,10 +1772,38 @@ pub fn run(session: Session, appearance: Appearance) {
                         },
                     )
                     .detach();
+                    let picker_input = cx.new(|cx| {
+                        Composer::with_placeholder("Find a project or thread…", true, cx)
+                    });
+                    cx.subscribe_in(
+                        &picker_input,
+                        window,
+                        |view: &mut ProjectView, _, _: &SendRequested, window, cx| {
+                            view.choose_picker(None, window, cx);
+                        },
+                    )
+                    .detach();
+                    cx.observe(&picker_input, |view: &mut ProjectView, input, cx| {
+                        if view.picker.open {
+                            let text = input.read(cx).draft();
+                            if text != view.picker.last_query {
+                                view.picker.last_query = text.to_owned();
+                                view.picker.position = 0;
+                                view.picker.scroll.scroll_to_item(0);
+                            }
+                            cx.notify();
+                        }
+                    })
+                    .detach();
                     let mut view = ProjectView {
                         session,
                         input,
                         chat_input,
+                        picker_input,
+                        picker: CatalogPicker::default(),
+                        picker_open_focus: cx.focus_handle(),
+                        picker_filter_focus: cx.focus_handle(),
+                        picker_close_focus: cx.focus_handle(),
                         chat: ProjectChat::default(),
                         chat_drafts: BTreeMap::new(),
                         chat_send_focus: cx.focus_handle(),
@@ -1445,6 +1829,7 @@ pub fn run(session: Session, appearance: Appearance) {
                         cancel_focus: cx.focus_handle(),
                         appearance_focus: std::array::from_fn(|_| cx.focus_handle()),
                     };
+                    view.picker_open_focus.focus(window);
                     view.reload(cx);
                     view
                 })
@@ -1463,6 +1848,22 @@ pub fn run(session: Session, appearance: Appearance) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_only_accepts_exact_platform_chord_and_steps_with_wrap() {
+        let event = |key, is_held| KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held,
+        };
+        assert!(picker_chord(&event("secondary-k", false)));
+        assert!(!picker_chord(&event("secondary-k", true)));
+        for key in ["k", "secondary-f", "secondary-shift-k", "secondary-alt-k"] {
+            assert!(!picker_chord(&event(key, false)));
+        }
+        assert_eq!(picker_step(0, 3, true), 2);
+        assert_eq!(picker_step(2, 3, false), 0);
+        assert_eq!(picker_step(4, 0, true), 0);
+    }
 
     #[test]
     fn delayed_poll_cannot_regress_the_visible_stop_or_commit_phase() {

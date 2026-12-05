@@ -6,6 +6,7 @@ mod fixture_acp_ui;
 mod project_app;
 mod project_chat_data;
 mod project_data;
+mod project_picker;
 mod provider_ui;
 mod quick_switch;
 mod sidebar;

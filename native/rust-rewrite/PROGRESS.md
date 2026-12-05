@@ -502,3 +502,14 @@ real T3 user state are not changed by these passes.
 - Headless checks exercise real loopback incremental delivery, Stop without
   a stored partial turn, thread isolation and completed restart replay.
   This does not launch or test live ACP providers or verify GPUI pixels.
+
+### Quick Switch in the native project catalog
+
+- Ctrl/Cmd+K or the catalog Search control finds already-loaded projects
+  and threads by title and project name. Selection opens the exact saved
+  item, not a new draft. Duplicate thread titles show their project.
+- Archived threads stay out of results unless explicitly included.
+  Selecting one reads it without restoring it. Keyboard navigation
+  has a bounded result list; dismissing the picker preserves the draft.
+- Ranking and key handling are tested without a window. Original global
+  content/actions search and graphical keyboard/focus checks remain open.
