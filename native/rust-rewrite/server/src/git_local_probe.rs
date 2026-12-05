@@ -1,5 +1,5 @@
-//! A real Git status read against a repository created from fixed, generated
-//! files. No workspace path or executable can be supplied by a caller. This
+//! Real Git status and diff reads against a repository created from fixed,
+//! generated files. No workspace path or executable can be supplied by a caller. This
 //! does not establish a sandbox for running Git against arbitrary repositories.
 
 use serde::Serialize;
@@ -28,6 +28,20 @@ pub enum GeneratedEntryKind {
     Unmerged,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct GeneratedGitDiff {
+    pub staged: GeneratedFileDiff,
+    pub unstaged: GeneratedFileDiff,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct GeneratedFileDiff {
+    pub path: &'static str,
+    pub patch: String,
+    pub insertions: usize,
+    pub deletions: usize,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GitProbeError {
     Unavailable,
@@ -36,6 +50,7 @@ pub enum GitProbeError {
     Timeout,
     CommandFailed,
     InvalidStatus,
+    InvalidDiff,
 }
 
 impl fmt::Display for GitProbeError {
@@ -47,6 +62,7 @@ impl fmt::Display for GitProbeError {
             Self::Timeout => "The generated Git preview timed out.",
             Self::CommandFailed => "The Git command for the generated preview failed.",
             Self::InvalidStatus => "The generated Git output did not match the status format.",
+            Self::InvalidDiff => "The generated Git output did not match the diff fixture.",
         })
     }
 }
@@ -66,6 +82,18 @@ pub async fn generated_status() -> Result<GeneratedGitStatus, GitProbeError> {
     }
 }
 
+/// Produce true staged/unstaged line diffs for the same generated example.
+pub async fn generated_diff() -> Result<GeneratedGitDiff, GitProbeError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::generated_diff().await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(GitProbeError::Unavailable)
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::{
@@ -78,8 +106,14 @@ mod linux {
 
     use tokio::{io::AsyncReadExt as _, process::Command, time::timeout};
 
-    use super::{GeneratedEntryKind, GeneratedGitStatus, GeneratedStatusEntry, GitProbeError};
-    use crate::git_status::{EntryKind, parse_porcelain_v2};
+    use super::{
+        GeneratedEntryKind, GeneratedFileDiff, GeneratedGitDiff, GeneratedGitStatus,
+        GeneratedStatusEntry, GitProbeError,
+    };
+    use crate::{
+        git_review::parse_diff_file_paths,
+        git_status::{EntryKind, parse_porcelain_v2},
+    };
 
     const GIT: &str = "/usr/bin/git";
     const MAX_OUTPUT: usize = 64 * 1024;
@@ -90,12 +124,41 @@ mod linux {
     const STAGED: &str = "staged.txt";
     const UNTRACKED: &str = "untracked notes.txt";
 
+    const DIFF_FLAGS: &[&str] = &[
+        "--patch",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-renames",
+        "--no-relative",
+        "--ignore-submodules=all",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--unified=3",
+    ];
+
+    #[derive(Clone, Copy)]
+    enum DiffScope {
+        Staged,
+        Unstaged,
+    }
+
+    impl DiffScope {
+        const fn path(self) -> &'static str {
+            match self {
+                Self::Staged => STAGED,
+                Self::Unstaged => TRACKED,
+            }
+        }
+    }
+
     enum Operation {
         Init,
         AddBaseline,
         CommitBaseline,
         AddStaged,
         Status,
+        Diff(DiffScope),
     }
 
     impl Operation {
@@ -127,6 +190,8 @@ mod linux {
                     "--no-renames",
                     "--untracked-files=all",
                 ],
+                Self::Diff(DiffScope::Staged) => &["--cached", "HEAD", "--"],
+                Self::Diff(DiffScope::Unstaged) => &["--"],
             }
         }
     }
@@ -217,7 +282,11 @@ mod linux {
                     "maintenance.auto=false",
                     "-c",
                     "gc.auto=0",
-                ])
+                ]);
+            if matches!(operation, Operation::Diff(_)) {
+                command.arg("diff").args(DIFF_FLAGS);
+            }
+            command
                 .args(operation.args())
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -264,7 +333,7 @@ mod linux {
             collected
         }
 
-        async fn read_status(&self) -> Result<GeneratedGitStatus, GitProbeError> {
+        async fn seed(&self) -> Result<(), GitProbeError> {
             self.git(Operation::Init).await?;
             fs::write(self.repository.join(TRACKED), b"baseline\n")
                 .map_err(|_| GitProbeError::Fixture)?;
@@ -277,8 +346,23 @@ mod linux {
             self.git(Operation::AddStaged).await?;
             fs::write(self.repository.join(UNTRACKED), b"untracked content\n")
                 .map_err(|_| GitProbeError::Fixture)?;
+            Ok(())
+        }
+
+        async fn read_status(&self) -> Result<GeneratedGitStatus, GitProbeError> {
+            self.seed().await?;
             let out = self.git(Operation::Status).await?;
             decode(&out)
+        }
+
+        async fn read_diff(&self) -> Result<GeneratedGitDiff, GitProbeError> {
+            self.seed().await?;
+            let staged = self.git(Operation::Diff(DiffScope::Staged)).await?;
+            let unstaged = self.git(Operation::Diff(DiffScope::Unstaged)).await?;
+            Ok(GeneratedGitDiff {
+                staged: decode_diff(staged, DiffScope::Staged)?,
+                unstaged: decode_diff(unstaged, DiffScope::Unstaged)?,
+            })
         }
     }
 
@@ -320,6 +404,87 @@ mod linux {
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(GeneratedGitStatus { branch, entries })
+    }
+
+    fn decode_diff(raw: Vec<u8>, scope: DiffScope) -> Result<GeneratedFileDiff, GitProbeError> {
+        if raw.len() > MAX_OUTPUT {
+            return Err(GitProbeError::OutputLimit);
+        }
+        let patch = String::from_utf8(raw).map_err(|_| GitProbeError::InvalidDiff)?;
+        if !patch.ends_with('\n') || patch.chars().any(|ch| ch.is_control() && ch != '\n') {
+            return Err(GitProbeError::InvalidDiff);
+        }
+        let path = scope.path();
+        let (old_path, source_header, hunk_header, expected_counts) = match scope {
+            DiffScope::Staged => (None, "--- /dev/null".to_owned(), "-0,0 +1 @@", (1, 0)),
+            DiffScope::Unstaged => (Some(path), format!("--- a/{path}"), "-1 +1 @@", (1, 1)),
+        };
+        let paths = parse_diff_file_paths(&patch);
+        let [file] = paths.as_slice() else {
+            return Err(GitProbeError::InvalidDiff);
+        };
+        if file.old_path.as_deref() != old_path || file.new_path.as_deref() != Some(path) {
+            return Err(GitProbeError::InvalidDiff);
+        }
+        let (headers, hunk) = patch
+            .split_once("\n@@ ")
+            .ok_or(GitProbeError::InvalidDiff)?;
+        let mut metadata = headers.lines();
+        if metadata.next() != Some(format!("diff --git a/{path} b/{path}").as_str()) {
+            return Err(GitProbeError::InvalidDiff);
+        }
+        if matches!(scope, DiffScope::Staged) && metadata.next() != Some("new file mode 100644") {
+            return Err(GitProbeError::InvalidDiff);
+        }
+        if !metadata.next().is_some_and(is_index_line)
+            || metadata.next() != Some(source_header.as_str())
+            || metadata.next() != Some(format!("+++ b/{path}").as_str())
+            || metadata.next().is_some()
+        {
+            return Err(GitProbeError::InvalidDiff);
+        }
+        let mut hunk = hunk.lines();
+        if hunk.next() != Some(hunk_header) {
+            return Err(GitProbeError::InvalidDiff);
+        }
+        let mut insertions = 0;
+        let mut deletions = 0;
+        for line in hunk {
+            match line.as_bytes().first() {
+                Some(b'+') => insertions += 1,
+                Some(b'-') => deletions += 1,
+                _ => return Err(GitProbeError::InvalidDiff),
+            }
+        }
+        if (insertions, deletions) != expected_counts {
+            return Err(GitProbeError::InvalidDiff);
+        }
+        Ok(GeneratedFileDiff {
+            path,
+            patch,
+            insertions,
+            deletions,
+        })
+    }
+
+    fn is_index_line(line: &str) -> bool {
+        let Some(spec) = line.strip_prefix("index ") else {
+            return false;
+        };
+        let ids = spec.strip_suffix(" 100644").unwrap_or(spec);
+        let Some((before, after)) = ids.split_once("..") else {
+            return false;
+        };
+        [before, after].into_iter().all(|id| {
+            (4..=40).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    }
+
+    pub(super) async fn generated_diff() -> Result<GeneratedGitDiff, GitProbeError> {
+        let fixture = Fixture::new()?;
+        timeout(TOTAL_TIME, fixture.read_diff())
+            .await
+            .unwrap_or(Err(GitProbeError::Timeout))
     }
 
     pub(super) async fn generated_status() -> Result<GeneratedGitStatus, GitProbeError> {
@@ -408,6 +573,97 @@ mod linux {
             );
             assert_eq!(value("GIT_ALLOW_PROTOCOL"), Some(std::ffi::OsStr::new("")));
             assert_eq!(value("SSH_AUTH_SOCK"), None);
+        }
+
+        #[tokio::test]
+        async fn generated_git_diff_reports_real_separate_hunks() {
+            if !Path::new(GIT).exists() {
+                assert_eq!(generated_diff().await, Err(GitProbeError::Unavailable));
+                return;
+            }
+            let diff = generated_diff().await.unwrap();
+            assert_eq!(diff.staged.path, STAGED);
+            assert_eq!((diff.staged.insertions, diff.staged.deletions), (1, 0));
+            assert!(
+                diff.staged
+                    .patch
+                    .contains("--- /dev/null\n+++ b/staged.txt\n")
+            );
+            assert!(diff.staged.patch.ends_with("+staged addition\n"));
+            assert_eq!(diff.unstaged.path, TRACKED);
+            assert_eq!((diff.unstaged.insertions, diff.unstaged.deletions), (1, 1));
+            assert!(
+                diff.unstaged
+                    .patch
+                    .contains("--- a/unstaged.txt\n+++ b/unstaged.txt\n")
+            );
+            assert!(
+                diff.unstaged
+                    .patch
+                    .ends_with("-baseline\n+updated in worktree\n")
+            );
+            let wire = serde_json::to_string(&diff).unwrap();
+            assert!(!wire.contains(UNTRACKED));
+            assert!(!wire.contains("/tmp/"));
+        }
+
+        #[test]
+        fn generated_diff_rejects_bad_identity_bounds_and_hunks() {
+            const VALID: &str = concat!(
+                "diff --git a/staged.txt b/staged.txt\n",
+                "new file mode 100644\n",
+                "index 0000000..1234567\n",
+                "--- /dev/null\n",
+                "+++ b/staged.txt\n",
+                "@@ -0,0 +1 @@\n",
+                "+staged addition\n",
+            );
+            assert!(decode_diff(VALID.as_bytes().to_vec(), DiffScope::Staged).is_ok());
+            for patch in [
+                VALID.replace("staged.txt", "foreign.txt"),
+                VALID.repeat(2),
+                VALID.replace("+staged addition\n", "+staged addition\n+other\n"),
+                VALID.replace("@@ -0,0 +1 @@", "@@ -0,0 +2 @@"),
+                VALID.replace("+++ b/staged.txt", "+++ b/wrong.txt"),
+                VALID.trim_end().to_owned(),
+            ] {
+                assert_eq!(
+                    decode_diff(patch.into_bytes(), DiffScope::Staged),
+                    Err(GitProbeError::InvalidDiff)
+                );
+            }
+            assert_eq!(
+                decode_diff(VALID.as_bytes().to_vec(), DiffScope::Unstaged),
+                Err(GitProbeError::InvalidDiff)
+            );
+            assert_eq!(
+                decode_diff(vec![b'x'; MAX_OUTPUT + 1], DiffScope::Staged),
+                Err(GitProbeError::OutputLimit)
+            );
+        }
+
+        #[test]
+        fn generated_diff_argv_refuses_external_drivers_in_both_scopes() {
+            if !Path::new(GIT).exists() {
+                return;
+            }
+            let fixture = Fixture::new().unwrap();
+            for scope in [DiffScope::Staged, DiffScope::Unstaged] {
+                let command = fixture.command(Operation::Diff(scope));
+                let argv = command
+                    .as_std()
+                    .get_args()
+                    .map(|arg| arg.to_str().unwrap())
+                    .collect::<Vec<_>>();
+                for flag in ["--no-ext-diff", "--no-textconv", "--no-color"] {
+                    assert!(argv.contains(&flag));
+                }
+                assert_eq!(
+                    argv.contains(&"--cached"),
+                    matches!(scope, DiffScope::Staged)
+                );
+                assert_eq!(argv.last(), Some(&"--"));
+            }
         }
     }
 }

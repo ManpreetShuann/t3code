@@ -66,6 +66,9 @@ struct Args {
     /// Read Git status from an app-generated disposable repository and exit.
     #[arg(long, conflicts_with_all = ["state_dir", "readiness_secret", "native_project_metadata", "test_thread_fixture", "test_turn_submit", "test_acp_drafts", "test_web_startup", "probe_codex_app_server", "probe_mock_codex_turn", "probe_mock_codex_interrupt", "probe_acp_agent", "workspace_root"])]
     probe_generated_git_status: bool,
+    /// Compare staged and unstaged diffs in an app-generated disposable Git repository.
+    #[arg(long, conflicts_with_all = ["probe_generated_git_status", "state_dir", "readiness_secret", "native_project_metadata", "test_thread_fixture", "test_turn_submit", "test_acp_drafts", "test_web_startup", "probe_codex_app_server", "probe_mock_codex_turn", "probe_mock_codex_interrupt", "probe_acp_agent", "workspace_root"])]
+    probe_generated_git_diff: bool,
     /// Start isolated Linux workspace mode with an explicit approved root.
     #[arg(
         long,
@@ -105,6 +108,13 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
+    if args.probe_generated_git_diff {
+        let diff = t3_native_server::git_local_probe::generated_diff()
+            .await
+            .map_err(|_| "The generated Git diff check could not finish.")?;
+        println!("{}", serde_json::to_string(&diff)?);
+        return Ok(());
+    }
     if args.probe_generated_git_status {
         let snapshot = t3_native_server::git_local_probe::generated_status()
             .await

@@ -20,3 +20,10 @@ The real provider and shared data model are the critical path. Front-load
 them over additional demo polish, while independent workspace, Git and
 platform work proceeds. [Progress](PROGRESS.md) records verified slices
 and their limitations, not completion scores.
+
+The ACP text runner does not launch or sandbox a process. Confirmed ACP
+cancellation is not proof of process-tree containment. Before a live test,
+provision a disposable provider account/service and an isolated execution
+host with no user secrets/workspace mounts, enforce the text-only and
+process limits outside the provider, and verify bounded cleanup. The
+generated transport and existing startup handshake do not satisfy that gate.

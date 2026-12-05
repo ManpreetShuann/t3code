@@ -13,6 +13,7 @@ use tokio::{
 
 use crate::{
     acp_option_update::{LegacyBooleanSupport, OptionValue, prepare_option_update},
+    acp_text_session::{AcpTextSession, TextSessionError, TextTurnOutcome},
     acp_transport::{
         AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, Frame, PromptStopReason,
         ProtocolGeneration, ReplayAuthor, RequestId, RestoreMode, SessionConfigValue, SessionSetup,
@@ -285,37 +286,58 @@ async fn run_fixture_model_with_pause(
         .await?;
         let on_chunk = |chunk: &str, _: Option<&str>| on_chunk(chunk);
         match permission {
-            Some(decision) => {
-                client
-                    .prompt_text_fixture_permission(
-                        next_id(3),
-                        &updated.session_id,
-                        text,
-                        cancel,
-                        on_chunk,
-                        decision,
-                    )
-                    .await
-            }
+            Some(decision) => client
+                .prompt_text_fixture_permission(
+                    next_id(3),
+                    &updated.session_id,
+                    text,
+                    cancel,
+                    on_chunk,
+                    decision,
+                )
+                .await
+                .map(|reason| (reason, true)),
             None => {
-                client
-                    .prompt_text_cancellable(
-                        next_id(3),
-                        &updated.session_id,
-                        text,
-                        cancel,
-                        on_chunk,
-                    )
+                let mut running = AcpTextSession::adopt_initialized(
+                    client,
+                    profile.generation(),
+                    updated.session_id,
+                    3,
+                )
+                .map_err(map_text_session_error)?;
+                match running
+                    .run_text(text, cancel, on_chunk)
                     .await
+                    .map_err(map_text_session_error)?
+                {
+                    TextTurnOutcome::Finished(reason)
+                    | TextTurnOutcome::TerminalAfterStopRequested(reason) => Ok((reason, true)),
+                    TextTurnOutcome::StopConfirmed => Ok((PromptStopReason::Cancelled, true)),
+                    TextTurnOutcome::NotStarted => Ok((PromptStopReason::Cancelled, false)),
+                }
             }
         }
     };
 
-    let (stop, ()) = tokio::try_join!(
+    let (client_result, peer_result) = tokio::join!(
         client_turn,
         fixture_peer(peer, profile, model, cwd, chunk_pause, asks_permission)
-    )?;
+    );
+    let (stop, started) = client_result?;
+    if started {
+        peer_result?;
+    }
+    // Already-requested Stop intentionally drops the stream before the
+    // fixture peer can receive session/prompt. Nothing was dispatched.
     Ok(stop)
+}
+
+fn map_text_session_error(error: TextSessionError) -> TransportError {
+    match error {
+        TextSessionError::Transport(inner) => inner,
+        TextSessionError::InvalidText => TransportError::InvalidPromptRequest,
+        _ => TransportError::UnexpectedPromptFrame,
+    }
 }
 
 // This adapter is private to the deterministic peer. It is not a production
@@ -820,6 +842,19 @@ mod tests {
             );
             assert_eq!(result, Err(error));
         }
+    }
+
+    #[tokio::test]
+    async fn already_requested_stop_never_dispatches_a_fixture_prompt() {
+        let result = run_project_fixture_turn(
+            FixtureProfile::CurrentNew,
+            FixtureModel::Alternate,
+            "Generated prompt",
+            std::future::ready(()),
+            |_| panic!("a pre-stopped prompt cannot emit text"),
+        )
+        .await;
+        assert_eq!(result, Ok(PromptStopReason::Cancelled));
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@ pub mod acp_instance_draft;
 pub mod acp_instance_store;
 pub mod acp_option_update;
 pub mod acp_registry_settings;
+pub mod acp_text_session;
 pub mod acp_transport;
 pub mod auth;
 pub mod fixture_acp_peer;

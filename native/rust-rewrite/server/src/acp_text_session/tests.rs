@@ -1,0 +1,426 @@
+use super::*;
+use crate::acp_transport::{Frame, decode_frame, encode_frame};
+use serde_json::{Value, json};
+use std::{future::pending, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex, split},
+    sync::oneshot,
+    time::timeout,
+};
+
+const TIME: Duration = Duration::from_secs(2);
+const SESSION: &str = "generated-sequential-session";
+
+fn client() -> ClientInfo {
+    ClientInfo {
+        name: "text-session-test".into(),
+        version: "1".into(),
+        title: None,
+    }
+}
+
+fn cwd() -> &'static str {
+    if cfg!(windows) {
+        r"C:\generated-acp-session"
+    } else {
+        "/generated-acp-session"
+    }
+}
+
+async fn receive(reader: &mut (impl AsyncBufRead + Unpin)) -> Frame {
+    let mut bytes = Vec::new();
+    assert!(reader.read_until(b'\n', &mut bytes).await.unwrap() > 0);
+    decode_frame(bytes.strip_suffix(b"\n").unwrap()).unwrap()
+}
+
+async fn send(writer: &mut (impl AsyncWrite + Unpin), frame: Frame) {
+    writer
+        .write_all(&encode_frame(&frame).unwrap())
+        .await
+        .unwrap();
+}
+
+async fn request(reader: &mut (impl AsyncBufRead + Unpin), method: &str, offset: u64) -> Value {
+    let Frame::Request {
+        id,
+        method: received,
+        params,
+    } = receive(reader).await
+    else {
+        panic!("expected request");
+    };
+    assert_eq!(id, request_id(offset));
+    assert_eq!(received, method);
+    params.unwrap()
+}
+
+async fn setup_peer(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    writer: &mut (impl AsyncWrite + Unpin),
+    generation: ProtocolGeneration,
+) {
+    let init = request(reader, "initialize", 0).await;
+    assert_eq!(init["clientCapabilities"], json!({}));
+    assert_eq!(init["capabilities"], json!({}));
+    let result = match generation {
+        ProtocolGeneration::V1 => json!({"protocolVersion":1}),
+        ProtocolGeneration::V2 => json!({
+            "protocolVersion":2, "info":{"name":"generated-peer","version":"1"}
+        }),
+    };
+    send(
+        writer,
+        Frame::Success {
+            id: request_id(0),
+            result,
+        },
+    )
+    .await;
+    assert_eq!(
+        request(reader, "session/new", 1).await,
+        json!({"cwd":cwd(),"mcpServers":[]})
+    );
+    send(
+        writer,
+        Frame::Success {
+            id: request_id(1),
+            result: json!({"sessionId":SESSION}),
+        },
+    )
+    .await;
+}
+
+async fn begin_prompt(reader: &mut (impl AsyncBufRead + Unpin), offset: u64, text: &str) {
+    assert_eq!(
+        request(reader, "session/prompt", offset).await,
+        json!({
+            "sessionId":SESSION,"prompt":[{"type":"text","text":text}]
+        })
+    );
+}
+
+async fn update(writer: &mut (impl AsyncWrite + Unpin), session: &str, update: Value) {
+    send(
+        writer,
+        Frame::Notification {
+            method: "session/update".into(),
+            params: Some(json!({"sessionId":session,"update":update})),
+        },
+    )
+    .await;
+}
+
+async fn chunk(
+    writer: &mut (impl AsyncWrite + Unpin),
+    generation: ProtocolGeneration,
+    session: &str,
+    id: &str,
+    text: &str,
+) {
+    let mut message = json!({
+        "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":text},
+    });
+    if generation == ProtocolGeneration::V2 {
+        message["messageId"] = json!(id);
+    }
+    update(writer, session, message).await;
+}
+
+async fn terminal(
+    writer: &mut (impl AsyncWrite + Unpin),
+    generation: ProtocolGeneration,
+    offset: u64,
+    reason: &str,
+) {
+    if generation == ProtocolGeneration::V2 {
+        // A legal v2 idle preceding the prompt ACK is still terminal only
+        // when the later addressed ACK also arrives.
+        update(
+            writer,
+            SESSION,
+            json!({
+                "sessionUpdate":"state_update","state":"idle","stopReason":reason,
+            }),
+        )
+        .await;
+        send(
+            writer,
+            Frame::Success {
+                id: request_id(offset),
+                result: json!({}),
+            },
+        )
+        .await;
+    } else {
+        send(
+            writer,
+            Frame::Success {
+                id: request_id(offset),
+                result: json!({"stopReason":reason}),
+            },
+        )
+        .await;
+    }
+}
+
+async fn open(
+    stream: DuplexStream,
+) -> AcpTextSession<BufReader<tokio::io::ReadHalf<DuplexStream>>, tokio::io::WriteHalf<DuplexStream>>
+{
+    let (read, write) = split(stream);
+    AcpTextSession::open(BufReader::new(read), write, &client(), cwd(), pending())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn one_fresh_session_handles_two_prompts_and_v1_or_v2_frames() {
+    for generation in [ProtocolGeneration::V1, ProtocolGeneration::V2] {
+        let (client_stream, peer) = duplex(4096);
+        let startup = async move {
+            let mut session = open(client_stream).await;
+            assert_eq!(session.generation(), generation);
+            assert_eq!(
+                session
+                    .run_text("skipped", async {}, |_, _| panic!("sent text"))
+                    .await,
+                Ok(TextTurnOutcome::NotStarted)
+            );
+            assert_eq!(
+                session
+                    .run_text("", pending(), |_, _| panic!("sent text"))
+                    .await,
+                Err(TextSessionError::InvalidText)
+            );
+            for (prompt, message, expected) in [("one", "m1", "first "), ("two", "m2", "second ")] {
+                let mut seen = String::new();
+                let result = session
+                    .run_text(prompt, pending(), |text, id| {
+                        assert_eq!(
+                            id,
+                            (generation == ProtocolGeneration::V2).then_some(message)
+                        );
+                        seen.push_str(text);
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(result, TextTurnOutcome::Finished(PromptStopReason::EndTurn));
+                assert_eq!(seen, format!("{expected}reply"));
+            }
+        };
+        let peer = async move {
+            let (read, mut write) = split(peer);
+            let mut read = BufReader::with_capacity(7, read);
+            setup_peer(&mut read, &mut write, generation).await;
+            for (offset, prompt, message, prefix) in
+                [(2, "one", "m1", "first "), (3, "two", "m2", "second ")]
+            {
+                begin_prompt(&mut read, offset, prompt).await;
+                chunk(
+                    &mut write,
+                    generation,
+                    "wrong-session",
+                    message,
+                    "must not be forwarded",
+                )
+                .await;
+                chunk(&mut write, generation, SESSION, message, prefix).await;
+                chunk(&mut write, generation, SESSION, message, "reply").await;
+                terminal(&mut write, generation, offset, "end_turn").await;
+            }
+        };
+        timeout(TIME, async { tokio::join!(startup, peer) })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn distinguishes_stop_confirmation_and_crossing_non_cancelled_terminal() {
+    for (generation, reason, outcome) in [
+        (
+            ProtocolGeneration::V1,
+            "cancelled",
+            TextTurnOutcome::StopConfirmed,
+        ),
+        (
+            ProtocolGeneration::V2,
+            "cancelled",
+            TextTurnOutcome::StopConfirmed,
+        ),
+        (
+            ProtocolGeneration::V2,
+            "end_turn",
+            TextTurnOutcome::TerminalAfterStopRequested(PromptStopReason::EndTurn),
+        ),
+    ] {
+        let (client_stream, peer) = duplex(4096);
+        let (stop, signal) = oneshot::channel();
+        let client = async move {
+            let mut session = open(client_stream).await;
+            let result = session
+                .run_text(
+                    "cancel this",
+                    async {
+                        signal.await.unwrap();
+                    },
+                    |_, _| {},
+                )
+                .await;
+            assert_eq!(result, Ok(outcome));
+        };
+        let peer = async move {
+            let (read, mut write) = split(peer);
+            let mut read = BufReader::new(read);
+            setup_peer(&mut read, &mut write, generation).await;
+            begin_prompt(&mut read, 2, "cancel this").await;
+            stop.send(()).unwrap();
+            assert!(matches!(
+                receive(&mut read).await, Frame::Notification {method, params}
+                if method == "session/cancel" && params == Some(json!({"sessionId":SESSION}))
+            ));
+            terminal(&mut write, generation, 2, reason).await;
+        };
+        timeout(TIME, async { tokio::join!(client, peer) })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn rejects_callbacks_and_poisons_after_unsupported_requests_or_stale_ids() {
+    for stale in [false, true] {
+        let generation = ProtocolGeneration::V2;
+        let (client_stream, peer) = duplex(4096);
+        let client = async move {
+            let mut session = open(client_stream).await;
+            assert_eq!(
+                session.run_text("first", pending(), |_, _| {}).await,
+                Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))
+            );
+            let result = session
+                .run_text("second", pending(), |_, _| {
+                    panic!("unexpected text was forwarded")
+                })
+                .await;
+            assert_eq!(
+                result,
+                Err(if stale {
+                    TextSessionError::AssistantMessageCorrelation
+                } else {
+                    TextSessionError::Transport(TransportError::UnexpectedPromptFrame)
+                })
+            );
+            assert_eq!(
+                session.run_text("third", pending(), |_, _| {}).await,
+                Err(TextSessionError::Closed)
+            );
+        };
+        let peer = async move {
+            let (read, mut write) = split(peer);
+            let mut read = BufReader::new(read);
+            setup_peer(&mut read, &mut write, generation).await;
+            begin_prompt(&mut read, 2, "first").await;
+            chunk(&mut write, generation, SESSION, "previous-message", "ok").await;
+            terminal(&mut write, generation, 2, "end_turn").await;
+            begin_prompt(&mut read, 3, "second").await;
+            if stale {
+                chunk(&mut write, generation, SESSION, "previous-message", "late").await;
+                terminal(&mut write, generation, 3, "end_turn").await;
+            } else {
+                send(
+                    &mut write,
+                    Frame::Request {
+                        id: RequestId::String("callback".into()),
+                        method: "session/request_permission".into(),
+                        params: Some(json!({"sessionId":SESSION})),
+                    },
+                )
+                .await;
+            }
+            // The unusable stream was dropped without a response/permission.
+            let mut eof = Vec::new();
+            assert_eq!(read.read_until(b'\n', &mut eof).await.unwrap(), 0);
+        };
+        timeout(TIME, async { tokio::join!(client, peer) })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cancellation_of_open_sends_nothing_and_abandoned_run_closes_stream() {
+    let (client_stream, mut peer) = duplex(4096);
+    let (read, write) = split(client_stream);
+    assert!(matches!(
+        AcpTextSession::open(BufReader::new(read), write, &client(), cwd(), async {}).await,
+        Err(TextSessionError::StartupCancelled)
+    ));
+    let mut buffer = Vec::new();
+    let mut peer_read = BufReader::new(&mut peer);
+    assert_eq!(peer_read.read_until(b'\n', &mut buffer).await.unwrap(), 0);
+
+    let (client_stream, peer) = duplex(4096);
+    let (started, ready) = oneshot::channel();
+    let client = async move {
+        let mut session = open(client_stream).await;
+        tokio::select! {
+            outcome = session.run_text("abandon", pending(), |_, _| {}) => panic!("unexpected {outcome:?}"),
+            result = ready => result.unwrap(),
+        }
+        assert_eq!(
+            session.run_text("never sent", pending(), |_, _| {}).await,
+            Err(TextSessionError::Closed)
+        );
+    };
+    let peer = async move {
+        let (read, mut write) = split(peer);
+        let mut read = BufReader::new(read);
+        setup_peer(&mut read, &mut write, ProtocolGeneration::V2).await;
+        begin_prompt(&mut read, 2, "abandon").await;
+        started.send(()).unwrap();
+        let mut eof = Vec::new();
+        assert_eq!(read.read_until(b'\n', &mut eof).await.unwrap(), 0);
+    };
+    timeout(TIME, async { tokio::join!(client, peer) })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn adoption_requires_the_negotiated_session_and_fresh_counter() {
+    let generation = ProtocolGeneration::V2;
+    for (declared, id, offset) in [
+        (ProtocolGeneration::V1, SESSION, 2),
+        (generation, "wrong-session", 2),
+        (generation, SESSION, 1),
+        (generation, SESSION, u64::MAX),
+    ] {
+        let (client_stream, peer) = duplex(4096);
+        let client = async move {
+            let (read, write) = split(client_stream);
+            let mut transport = AcpTransport::new(BufReader::new(read), write);
+            transport
+                .initialize(request_id(0), &client())
+                .await
+                .unwrap();
+            transport.new_session(request_id(1), cwd()).await.unwrap();
+            assert!(matches!(
+                AcpTextSession::adopt_initialized(transport, declared, id.to_owned(), offset),
+                Err(TextSessionError::Transport(
+                    TransportError::InvalidSessionRequest
+                ))
+            ));
+        };
+        let peer = async move {
+            let (read, mut write) = split(peer);
+            let mut read = BufReader::new(read);
+            setup_peer(&mut read, &mut write, generation).await;
+            let mut eof = Vec::new();
+            assert_eq!(read.read_until(b'\n', &mut eof).await.unwrap(), 0);
+        };
+        timeout(TIME, async { tokio::join!(client, peer) })
+            .await
+            .unwrap();
+    }
+}

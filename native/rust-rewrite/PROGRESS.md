@@ -688,3 +688,21 @@ real T3 user state are not changed by these passes.
   cannot trigger file reads. Opening another project does not expose the
   bound Files panel, including when two projects share a title. The
   association lasts only for the launch and never supplies context to chat.
+
+### Reuse an ACP session across text turns; read real staged and unstaged patches
+
+- Rust now owns a reusable, sequential, text-only ACP session above the
+  existing transport. The ordinary synthetic chat path uses it. Tests send
+  multiple prompts on the same negotiated v1 and v2 streams, distinguish
+  a confirmed Stop from a terminal response that wins the race, and reject
+  a reused v2 message ID or unsupported callback. An interrupted or
+  malformed exchange can close the session; no uncertain stream is reused.
+- The dedicated Rust catalog keeps an internal, opaque reference to an
+  explicitly admitted session, scoped to one provider, thread and active
+  generation. Archive/restore invalidates stale references. No installed
+  provider, upstream ID, secret, path or authentication is stored or accessed
+  by this internal API. It is not provider resume.
+- Fixed Git commands now also produce actual staged and unstaged unified
+  patches from generated Linux repositories, partitioned by stage with
+  verified line counts. No user repository, alternate executable, revision
+  argument, Git write UI or forge is exposed.

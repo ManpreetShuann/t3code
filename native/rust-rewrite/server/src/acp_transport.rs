@@ -559,6 +559,24 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         result
     }
 
+    /// Only used by the crate's text-only runner to adopt an already prepared
+    /// transport. Calls using raw endpoints still own their request ID sequence.
+    pub(crate) fn matches_text_session(
+        &self,
+        generation: ProtocolGeneration,
+        session_id: &str,
+        first_prompt_id: u64,
+    ) -> bool {
+        let earlier = |id: &RequestId| matches!(id, RequestId::Number(number) if number.as_u64().is_some_and(|value| value < first_prompt_id));
+        self.usable
+            && self.generation == Some(generation)
+            && self.initialize_id.as_ref().is_some_and(earlier)
+            && self
+                .latest_session
+                .as_ref()
+                .is_some_and(|(session, id)| session == session_id && earlier(id))
+    }
+
     /// Submit a text-only prompt to this stream's most recently set up session.
     /// Delivers each matching assistant text chunk in order (not tool calls,
     /// thoughts, attachments or message replacements). The callback must be
