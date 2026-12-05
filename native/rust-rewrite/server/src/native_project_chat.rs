@@ -17,7 +17,7 @@ pub struct ChatRequest {
     pub text: String,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatTurn {
     pub ordinal: u64,
@@ -122,6 +122,22 @@ fn prepared(
 }
 
 impl ProjectStore {
+    /// Return a completed receipt scoped to this exact thread and command.
+    /// The caller must authenticate first; interrupted runs are never stored.
+    pub fn chat_receipt(&self, thread_id: &str, command_id: &str) -> Result<ChatTurn, StoreError> {
+        if !valid_id(thread_id) || !valid_id(command_id) {
+            return Err(StoreError::Invalid);
+        }
+        self.connect(true)?
+            .query_row(
+                "SELECT ordinal, command_id, text, reply FROM chat_turns
+                 WHERE thread_id = ?1 AND command_id = ?2",
+                params![thread_id, command_id],
+                find_turn,
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound)
+    }
     /// Latest bounded page or the rows strictly older than the ordinal cursor.
     pub fn chat_history(
         &self,

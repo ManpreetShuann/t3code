@@ -86,6 +86,7 @@ if (( ! run_desktop )); then
     python3 tools/smoke_native_project_chat.py "$server"
 fi
 python3 tools/smoke_acp_chat.py "$server"
+python3 tools/smoke_native_project_runs.py "$server"
 python3 tools/smoke_keybinding_config.py "$server" "${schema[@]}"
 
 if (( run_desktop )); then

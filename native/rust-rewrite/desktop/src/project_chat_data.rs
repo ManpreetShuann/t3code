@@ -9,12 +9,12 @@ pub const SCOPE: &str = "native-projects:synthetic-chat";
 pub const MAX_MESSAGE_BYTES: usize = 512;
 pub const MAX_REPLY_BYTES: usize = 1024;
 pub const MAX_PAGE_BYTES: u64 = 32 * 1024;
-pub const MAX_TURN_BYTES: u64 = 4 * 1024;
+pub(crate) const MAX_RUN_BYTES: u64 = 8 * 1024;
 const MAX_REQUEST_BYTES: usize = 2048;
 const PAGE_ROWS: usize = 8;
 pub(crate) const MAX_ORDINAL: u64 = 64;
 pub const INVALID_HISTORY: &str = "The server returned invalid synthetic chat history.";
-pub const INVALID_TURN: &str = "The server did not confirm this synthetic chat turn.";
+pub(crate) const INVALID_RUN: &str = "The server returned an invalid synthetic run status.";
 const INVALID_TEXT: &str =
     "Use a message of 1–512 bytes without control characters other than a line break or tab.";
 
@@ -98,12 +98,10 @@ impl ChatTurn {
             && valid_message(&self.reply, MAX_REPLY_BYTES)
     }
 
-    pub(crate) fn checked(self, request: &ChatRequest) -> Result<Self, &'static str> {
-        if self.valid() && self.command_id == request.command_id && self.text == request.text {
-            Ok(self)
-        } else {
-            Err(INVALID_TURN)
-        }
+    fn matches_request(&self, command_id: &str, submitted_text: Option<&str>) -> bool {
+        self.valid()
+            && self.command_id == command_id
+            && submitted_text.is_none_or(|submitted| submitted == self.text)
     }
 }
 
@@ -113,6 +111,74 @@ pub(crate) fn thread_turns_path(thread_id: &str) -> Result<String, &'static str>
     } else {
         Err("The native thread ID is invalid.")
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum RunPhase {
+    Running,
+    Stopping,
+    Committing,
+    Completed,
+    Stopped,
+    Failed,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RunSnapshot {
+    pub phase: RunPhase,
+    pub text: String,
+    #[serde(deserialize_with = "required_nullable_turn")]
+    pub turn: Option<ChatTurn>,
+}
+
+fn required_nullable_turn<'de, D: Deserializer<'de>>(
+    value: D,
+) -> Result<Option<ChatTurn>, D::Error> {
+    Option::<ChatTurn>::deserialize(value)
+}
+
+impl RunSnapshot {
+    pub(crate) fn checked(
+        self,
+        command_id: &str,
+        submitted_text: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        if !valid_id(command_id) || !valid_literal(&self.text, MAX_REPLY_BYTES) {
+            return Err(INVALID_RUN);
+        }
+        match (&self.phase, &self.turn) {
+            (RunPhase::Completed, Some(turn))
+                if turn.matches_request(command_id, submitted_text) && turn.reply == self.text =>
+            {
+                Ok(self)
+            }
+            (RunPhase::Completed, _) | (_, Some(_)) => Err(INVALID_RUN),
+            (_, None) => Ok(self),
+        }
+    }
+}
+
+pub(crate) fn thread_runs_path(thread_id: &str) -> Result<String, &'static str> {
+    if valid_id(thread_id) {
+        Ok(format!("/api/native-projects/threads/{thread_id}/runs"))
+    } else {
+        Err("The native thread ID is invalid.")
+    }
+}
+
+pub(crate) fn run_path(
+    thread_id: &str,
+    command_id: &str,
+    stop: bool,
+) -> Result<String, &'static str> {
+    let collection = thread_runs_path(thread_id)?;
+    if !valid_id(command_id) {
+        return Err("The synthetic chat command ID is invalid.");
+    }
+    let suffix = if stop { "/stop" } else { "" };
+    Ok(format!("{collection}/{command_id}{suffix}"))
 }
 
 fn valid_id(value: &str) -> bool {
@@ -125,8 +191,11 @@ fn valid_id(value: &str) -> bool {
 }
 
 fn valid_message(value: &str, max_bytes: usize) -> bool {
+    !value.trim().is_empty() && valid_literal(value, max_bytes)
+}
+
+fn valid_literal(value: &str, max_bytes: usize) -> bool {
     value.len() <= max_bytes
-        && !value.trim().is_empty()
         && !value.chars().any(|ch| {
             (ch.is_control() && !matches!(ch, '\n' | '\t'))
                 || matches!(
@@ -240,44 +309,131 @@ mod tests {
     }
 
     #[test]
+    fn run_paths_accept_only_canonical_ids() {
+        assert_eq!(
+            thread_runs_path(THREAD).unwrap(),
+            format!("/api/native-projects/threads/{THREAD}/runs")
+        );
+        assert_eq!(
+            run_path(THREAD, COMMAND, false).unwrap(),
+            format!("/api/native-projects/threads/{THREAD}/runs/{COMMAND}")
+        );
+        assert_eq!(
+            run_path(THREAD, COMMAND, true).unwrap(),
+            format!("/api/native-projects/threads/{THREAD}/runs/{COMMAND}/stop")
+        );
+        assert!(run_path(THREAD, "../wrong", true).is_err());
+        assert!(run_path("wrong?x=1", COMMAND, false).is_err());
+    }
+
+    #[test]
+    fn run_status_requires_exact_fields_phase_and_matching_terminal_commit() {
+        let row = turn(10);
+        let mut value = json!({
+            "phase":"completed","text": row.reply,
+            "turn": {
+                "ordinal": row.ordinal, "commandId": row.command_id,
+                "text": row.text, "reply": row.reply
+            }
+        });
+        let snapshot = serde_json::from_value::<RunSnapshot>(value.clone()).unwrap();
+        assert_eq!(snapshot.phase, RunPhase::Completed);
+        assert!(
+            snapshot
+                .clone()
+                .checked(&row.command_id, Some(&row.text))
+                .is_ok()
+        );
+        assert!(
+            snapshot
+                .clone()
+                .checked(&row.command_id, Some("not my submission"))
+                .is_err()
+        );
+        assert!(snapshot.checked(COMMAND, None).is_err());
+        value["text"] = json!("different");
+        assert!(
+            serde_json::from_value::<RunSnapshot>(value.clone())
+                .unwrap()
+                .checked(&row.command_id, None)
+                .is_err()
+        );
+        value["phase"] = json!("stopped");
+        assert!(
+            serde_json::from_value::<RunSnapshot>(value)
+                .unwrap()
+                .checked(&row.command_id, None)
+                .is_err()
+        );
+
+        for phase in ["running", "stopping", "committing", "stopped", "failed"] {
+            let wire = json!({"phase":phase,"text":" \n\t","turn":null});
+            assert!(
+                serde_json::from_value::<RunSnapshot>(wire)
+                    .unwrap()
+                    .checked(COMMAND, None)
+                    .is_ok()
+            );
+        }
+        assert!(
+            serde_json::from_value::<RunSnapshot>(json!({"phase":"running","text":""})).is_err()
+        );
+        assert!(
+            serde_json::from_value::<RunSnapshot>(json!({"phase":"unknown","text":"","turn":null}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<RunSnapshot>(
+                json!({"phase":"running","text":"","turn":null,"extra":1})
+            )
+            .is_err()
+        );
+        for invalid in ["\u{202e}", "\0", &"x".repeat(1025)] {
+            let wire = json!({"phase":"running","text":invalid,"turn":null});
+            assert!(
+                serde_json::from_value::<RunSnapshot>(wire)
+                    .unwrap()
+                    .checked(COMMAND, None)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn confirmations_cannot_apply_to_another_request() {
         let value = turn(1);
         let request = ChatRequest {
             text: value.text.clone(),
             command_id: value.command_id.clone(),
         };
-        assert!(value.clone().checked(&request).is_ok());
+        assert!(value.matches_request(&request.command_id, Some(&request.text)));
         assert!(
-            ChatTurn {
+            !ChatTurn {
                 command_id: COMMAND.into(),
                 ..value.clone()
             }
-            .checked(&request)
-            .is_err()
+            .matches_request(&request.command_id, Some(&request.text))
         );
         assert!(
-            ChatTurn {
+            !ChatTurn {
                 text: "different".into(),
                 ..value.clone()
             }
-            .checked(&request)
-            .is_err()
+            .matches_request(&request.command_id, Some(&request.text))
         );
         assert!(
-            ChatTurn {
+            !ChatTurn {
                 ordinal: MAX_ORDINAL + 1,
                 ..value.clone()
             }
-            .checked(&request)
-            .is_err()
+            .matches_request(&request.command_id, Some(&request.text))
         );
         assert!(
-            ChatTurn {
+            !ChatTurn {
                 reply: "x".repeat(1025),
                 ..value
             }
-            .checked(&request)
-            .is_err()
+            .matches_request(&request.command_id, Some(&request.text))
         );
     }
 }

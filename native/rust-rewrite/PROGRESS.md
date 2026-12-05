@@ -489,3 +489,16 @@ real T3 user state are not changed by these passes.
   archive, and restart. Native headless transport reloads the persisted
   messages without printing them. This does not verify graphical behavior,
   production streaming or cancellation, real ACP, or the original RPC.
+
+### Stream and stop in a native project thread preview
+
+- In opt-in synthetic ACP mode, GPUI shows bounded intermediate reply
+  text and a Stop action on the selected native thread. Stopping retains
+  the composer draft. Intermediate output is never durable.
+- Signed-in loopback runs are scoped to a session, thread and command
+  ID. Stop wins before commit; after commit begins it cannot claim
+  the reply was stopped. A completed reply is recovered from SQLite even
+  after restarting; stopped IDs are held only for the running server.
+- Headless checks exercise real loopback incremental delivery, Stop without
+  a stored partial turn, thread isolation and completed restart replay.
+  This does not launch or test live ACP providers or verify GPUI pixels.

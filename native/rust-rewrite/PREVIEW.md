@@ -114,3 +114,7 @@ window labels the mode. User and fixture messages are stored together
 in the selected thread; closed or archived threads retain their history.
 Supply a dedicated `--state-dir` to keep the preview records across
 launches. Do not use an existing T3 workspace or credential.
+
+In synthetic chat, reply text appears as it arrives. **Stop** requests
+cancellation before the completed reply is stored. The draft remains
+available if Stop is confirmed; only completed replies are in history.

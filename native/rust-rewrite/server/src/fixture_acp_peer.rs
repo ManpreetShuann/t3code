@@ -22,6 +22,7 @@ use crate::{
 const SESSION: &str = "deterministic-acp-fixture";
 const MESSAGE: &str = "fixture-text-response";
 const CHUNK_PAUSE: Duration = Duration::from_millis(160);
+const PROJECT_CHUNK_PAUSE: Duration = Duration::from_millis(650);
 const OPTION_TIMEOUT: Duration = Duration::from_secs(5);
 const FIXTURE_OPTION: &str = "model";
 const DEFAULT_MODEL: &str = "fixture-default";
@@ -148,6 +149,24 @@ pub async fn run_fixture_turn(
     run_fixture_profile(FixtureProfile::CurrentNew, text, cancel, on_chunk).await
 }
 
+/// Drive the opt-in project preview with the same in-memory peer and enough
+/// time between chunks for the native Stop control to be usable.
+pub async fn run_project_fixture_turn(
+    text: &str,
+    cancel: impl Future<Output = ()> + Send,
+    on_chunk: impl FnMut(&str) + Send,
+) -> Result<PromptStopReason, TransportError> {
+    run_fixture_model_with_pause(
+        FixtureProfile::CurrentNew,
+        FixtureModel::default(),
+        PROJECT_CHUNK_PAUSE,
+        text,
+        cancel,
+        on_chunk,
+    )
+    .await
+}
+
 /// Exercise a fixed session setup against the actual ACP transport. Restored
 /// history only exists inside this synthetic peer; no saved app thread, provider
 /// configuration, process, or arbitrary session identity is used.
@@ -163,6 +182,17 @@ pub async fn run_fixture_profile(
 pub async fn run_fixture_model(
     profile: FixtureProfile,
     model: FixtureModel,
+    text: &str,
+    cancel: impl Future<Output = ()> + Send,
+    on_chunk: impl FnMut(&str) + Send,
+) -> Result<PromptStopReason, TransportError> {
+    run_fixture_model_with_pause(profile, model, CHUNK_PAUSE, text, cancel, on_chunk).await
+}
+
+async fn run_fixture_model_with_pause(
+    profile: FixtureProfile,
+    model: FixtureModel,
+    chunk_pause: Duration,
     text: &str,
     cancel: impl Future<Output = ()> + Send,
     mut on_chunk: impl FnMut(&str) + Send,
@@ -231,7 +261,10 @@ pub async fn run_fixture_model(
             .await
     };
 
-    let (stop, ()) = tokio::try_join!(client_turn, fixture_peer(peer, profile, model, cwd))?;
+    let (stop, ()) = tokio::try_join!(
+        client_turn,
+        fixture_peer(peer, profile, model, cwd, chunk_pause)
+    )?;
     Ok(stop)
 }
 
@@ -302,6 +335,7 @@ async fn fixture_peer(
     profile: FixtureProfile,
     model: FixtureModel,
     cwd: &str,
+    chunk_pause: Duration,
 ) -> Result<(), TransportError> {
     let (read, write) = split(duplex);
     // Separate peer reader and writer so one read can stay pending across
@@ -384,12 +418,12 @@ async fn fixture_peer(
     let stop_reason = tokio::select! {
         biased;
         cancelled = wait_cancel.as_mut() => { cancelled?; "cancelled" }
-        () = sleep(CHUNK_PAUSE) => {
+        () = sleep(chunk_pause) => {
             write_chunk(&mut writer, profile, prompt).await?;
             tokio::select! {
                 biased;
                 cancelled = wait_cancel.as_mut() => { cancelled?; "cancelled" }
-                () = sleep(CHUNK_PAUSE) => "end_turn",
+                () = sleep(chunk_pause) => "end_turn",
             }
         }
     };
@@ -526,6 +560,29 @@ mod tests {
             assert_eq!(chunks, [profile.reply_prefix()]);
             assert_eq!(stop, PromptStopReason::Cancelled);
         }
+    }
+
+    #[tokio::test]
+    async fn project_fixture_cancels_before_echo_after_first_chunk() {
+        let (send, canceled) = tokio::sync::oneshot::channel();
+        let mut send = Some(send);
+        let mut chunks = Vec::new();
+        let turn = run_project_fixture_turn(
+            "must not be emitted",
+            async { canceled.await.unwrap() },
+            |chunk| {
+                chunks.push(chunk.to_owned());
+                if let Some(send) = send.take() {
+                    send.send(()).unwrap();
+                }
+            },
+        );
+        let stop = timeout(Duration::from_secs(5), turn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(chunks, ["ACP fixture: "]);
+        assert_eq!(stop, PromptStopReason::Cancelled);
     }
 
     #[tokio::test]

@@ -1,16 +1,20 @@
 //! Native workspace-free catalog of app-owned project and thread metadata.
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::BTreeMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     App, Application, Bounds, Context, Div, Entity, FocusHandle, KeyDownEvent, SharedString,
-    Stateful, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
+    Stateful, Task, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
 };
 use uuid::Uuid;
 
 use crate::{
     appearance::{self, Appearance, Palette},
     composer::{self, Composer, SendRequested},
-    project_chat_data::{self, ChatPage, ChatRequest, ChatTurn},
+    project_chat_data::{self, ChatPage, ChatRequest, ChatTurn, RunPhase, RunSnapshot},
     project_data::{self, Command, Snapshot},
     thread::Session,
 };
@@ -101,6 +105,24 @@ struct Edit {
 }
 
 const MAX_SHOWN_TURNS: usize = 128;
+const RUN_POLL_INTERVAL: Duration = Duration::from_millis(160);
+const RUN_POLL_LIMIT: Duration = Duration::from_secs(8);
+
+struct RunKey {
+    thread_id: String,
+    command_id: String,
+    epoch: u64,
+    attempt: u64,
+}
+
+fn phase_rank(phase: RunPhase) -> u8 {
+    match phase {
+        RunPhase::Running => 0,
+        RunPhase::Stopping => 1,
+        RunPhase::Committing => 2,
+        RunPhase::Completed | RunPhase::Stopped | RunPhase::Failed => 3,
+    }
+}
 
 #[derive(Default)]
 struct ProjectChat {
@@ -112,6 +134,11 @@ struct ProjectChat {
     loading: bool,
     writing: bool,
     pending: Option<ChatRequest>,
+    run_attempt: u64,
+    phase: Option<RunPhase>,
+    partial: String,
+    stop_pending: bool,
+    run_notice: Option<&'static str>,
     history_error: Option<&'static str>,
     send_error: Option<&'static str>,
 }
@@ -158,6 +185,8 @@ struct ProjectView {
     chat_send_focus: FocusHandle,
     chat_history_focus: FocusHandle,
     chat_reload_focus: FocusHandle,
+    chat_stop_focus: FocusHandle,
+    chat_poll: Option<Task<()>>,
     busy: bool,
     stale: bool,
     error: Option<&'static str>,
@@ -459,6 +488,7 @@ impl ProjectView {
             input.set_pending(false, false, cx);
             input.set_draft(&draft, cx);
         });
+        self.chat_poll = None;
         self.chat = ProjectChat {
             thread_id: next,
             epoch: self.chat.epoch.wrapping_add(1),
@@ -544,37 +574,226 @@ impl ProjectView {
         else {
             return;
         };
+        self.chat_poll = None;
         self.chat.writing = true;
         self.chat.send_error = None;
+        self.chat.run_notice = None;
+        self.chat.phase = None;
+        self.chat.partial.clear();
+        self.chat.stop_pending = false;
+        self.chat.run_attempt = self.chat.run_attempt.wrapping_add(1);
         self.chat_input
             .update(cx, |input, cx| input.set_pending(true, false, cx));
-        let epoch = self.chat.epoch;
+        let key = RunKey {
+            thread_id: thread_id.clone(),
+            command_id: request.command_id.clone(),
+            epoch: self.chat.epoch,
+            attempt: self.chat.run_attempt,
+        };
         let session = self.session.clone();
         let request = cx
             .background_executor()
-            .spawn(async move { session.project_chat_send(&thread_id, &request) });
+            .spawn(async move { session.project_run_start(&thread_id, &request) });
         cx.spawn(async move |view, cx| {
             let result = request.await;
             let _ = view.update(cx, |view, cx| {
-                if view.chat.epoch != epoch {
+                if !view.matches_run(&key) {
                     return;
                 }
-                view.chat.writing = false;
                 match result {
-                    Ok(_) => {
-                        // The server confirmed storage; recover only with reads,
-                        // even if fetching the latest history now fails.
-                        view.chat.pending = None;
-                        view.chat.initialized = false;
-                        view.chat_input
-                            .update(cx, |input, cx| input.set_pending(false, true, cx));
-                        view.load_chat(false, cx);
+                    Ok(snapshot) if view.apply_run_snapshot(&key, &snapshot, cx) => {
+                        view.watch_run(key, cx);
                     }
+                    Ok(_) => {}
                     Err(error) => {
+                        view.chat.writing = false;
                         view.chat.send_error = Some(error);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn matches_run(&self, key: &RunKey) -> bool {
+        self.chat.epoch == key.epoch
+            && self.chat.run_attempt == key.attempt
+            && self.chat.thread_id.as_deref() == Some(key.thread_id.as_str())
+            && self
+                .chat
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.command_id == key.command_id)
+    }
+
+    fn watch_run(&mut self, key: RunKey, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let executor = cx.background_executor().clone();
+        self.chat_poll = Some(cx.spawn(async move |view, cx| {
+            let started = Instant::now();
+            loop {
+                executor.timer(RUN_POLL_INTERVAL).await;
+                if started.elapsed() >= RUN_POLL_LIMIT {
+                    let _ = view.update(cx, |view, cx| {
+                        if view.matches_run(&key) {
+                            view.chat.writing = false;
+                            view.chat.stop_pending = false;
+                            view.chat.send_error =
+                                Some("Run status was not confirmed before the deadline.");
+                            cx.notify();
+                        }
+                    });
+                    break;
+                }
+                let check = view.update(cx, |view, _| view.matches_run(&key) && view.chat.writing);
+                if !check.unwrap_or(false) {
+                    break;
+                }
+                let thread_id = key.thread_id.clone();
+                let command_id = key.command_id.clone();
+                let session = session.clone();
+                let result = executor
+                    .spawn(async move { session.project_run_status(&thread_id, &command_id) })
+                    .await;
+                let keep_going = view
+                    .update(cx, |view, cx| {
+                        if !view.matches_run(&key) {
+                            return false;
+                        }
+                        match result {
+                            Ok(snapshot) => view.apply_run_snapshot(&key, &snapshot, cx),
+                            Err(_) => true,
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn apply_run_snapshot(
+        &mut self,
+        key: &RunKey,
+        snapshot: &RunSnapshot,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.matches_run(key) {
+            return false;
+        }
+        match snapshot.phase {
+            RunPhase::Completed => {
+                // Do not promote ephemeral snapshots into transcript rows.
+                // Confirm the receipt is bound to our exact text and then read
+                // authoritative history, even after a too-late Stop.
+                let confirmed = snapshot.turn.as_ref().is_some_and(|turn| {
+                    turn.command_id == key.command_id
+                        && self
+                            .chat
+                            .pending
+                            .as_ref()
+                            .is_some_and(|request| request.text == turn.text)
+                });
+                if !confirmed {
+                    self.chat.writing = false;
+                    self.chat.send_error = Some("Completion did not confirm this message.");
+                    cx.notify();
+                    return false;
+                }
+                if self.chat.stop_pending || self.chat.phase == Some(RunPhase::Stopping) {
+                    self.chat.run_notice = Some("The reply completed before Stop took effect.");
+                }
+                self.chat.pending = None;
+                self.chat.writing = false;
+                self.chat.stop_pending = false;
+                self.chat.send_error = None;
+                self.chat.partial.clear();
+                self.chat.initialized = false;
+                self.chat_input
+                    .update(cx, |input, cx| input.set_pending(false, true, cx));
+                self.load_chat(false, cx);
+            }
+            RunPhase::Stopped | RunPhase::Failed => {
+                self.chat.pending = None;
+                self.chat.writing = false;
+                self.chat.stop_pending = false;
+                self.chat.send_error = None;
+                self.chat.partial.clear();
+                self.chat.run_notice = Some(if snapshot.phase == RunPhase::Stopped {
+                    "Stopped. Your message remains in the composer."
+                } else {
+                    "Synthetic run failed. Your message remains in the composer."
+                });
+                self.chat_input
+                    .update(cx, |input, cx| input.set_pending(false, false, cx));
+            }
+            phase => {
+                if self
+                    .chat
+                    .phase
+                    .is_none_or(|prior| phase_rank(phase) >= phase_rank(prior))
+                {
+                    self.chat.phase = Some(phase);
+                    if snapshot.text.len() > self.chat.partial.len()
+                        && snapshot.text.starts_with(&self.chat.partial)
+                    {
+                        self.chat.partial.clone_from(&snapshot.text);
                     }
                 }
                 cx.notify();
+                return true;
+            }
+        }
+        self.chat.phase = Some(snapshot.phase);
+        cx.notify();
+        false
+    }
+
+    fn stop_chat(&mut self, cx: &mut Context<Self>) {
+        if !self.chat.writing
+            || self.chat.stop_pending
+            || self.chat.phase != Some(RunPhase::Running)
+        {
+            return;
+        }
+        let (Some(thread_id), Some(pending)) =
+            (self.chat.thread_id.clone(), self.chat.pending.as_ref())
+        else {
+            return;
+        };
+        self.chat.stop_pending = true;
+        self.chat.send_error = None;
+        let key = RunKey {
+            thread_id,
+            command_id: pending.command_id.clone(),
+            epoch: self.chat.epoch,
+            attempt: self.chat.run_attempt,
+        };
+        let thread_id = key.thread_id.clone();
+        let command_id = key.command_id.clone();
+        let session = self.session.clone();
+        let request = cx
+            .background_executor()
+            .spawn(async move { session.project_run_stop(&thread_id, &command_id) });
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                if !view.matches_run(&key) {
+                    return;
+                }
+                match result {
+                    Ok(snapshot) => {
+                        view.apply_run_snapshot(&key, &snapshot, cx);
+                    }
+                    Err(error) => {
+                        view.chat.stop_pending = false;
+                        view.chat.send_error = Some(error);
+                        cx.notify();
+                    }
+                }
             });
         })
         .detach();
@@ -585,9 +804,13 @@ impl ProjectView {
         if self.chat.writing || self.chat.pending.is_none() {
             return;
         }
+        self.chat_poll = None;
         self.chat.pending = None;
         self.chat.send_error = None;
         self.chat.initialized = false;
+        self.chat.phase = None;
+        self.chat.partial.clear();
+        self.chat.stop_pending = false;
         self.chat_input
             .update(cx, |input, cx| input.set_pending(false, true, cx));
         self.load_chat(false, cx);
@@ -635,6 +858,20 @@ impl ProjectView {
                 window,
                 cx,
                 |view, _, cx| view.reload_chat_without_retrying(cx),
+            )
+        });
+        let stop = (self.chat.writing
+            && !self.chat.stop_pending
+            && self.chat.phase == Some(RunPhase::Running))
+        .then(|| {
+            control(
+                palette,
+                "project-chat-stop",
+                "Stop".into(),
+                &self.chat_stop_focus,
+                window,
+                cx,
+                |view, _, cx| view.stop_chat(cx),
             )
         });
         let history = (!self.chat.loading && !self.chat.writing && !pending)
@@ -708,6 +945,27 @@ impl ProjectView {
                         )
                         .child(div().child(turn.reply.clone()))
                 }))
+                .children((pending && !self.chat.partial.is_empty()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(palette.composer_surface))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(palette.muted))
+                                .child("Live synthetic response · uncommitted"),
+                        )
+                        .child(self.chat.partial.clone())
+                }))
+                .children(
+                    self.chat
+                        .run_notice
+                        .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice)),
+                )
                 .children((!archived).then(|| div().child(self.chat_input.clone())))
                 .children(
                     self.chat
@@ -716,9 +974,17 @@ impl ProjectView {
                 )
                 .children(pending.then(|| {
                     div().text_sm().child(if self.chat.writing {
-                        "Sending…"
+                        match self.chat.phase {
+                            Some(RunPhase::Committing) => "Saving reply…",
+                            _ if self.chat.stop_pending => {
+                                "Stop requested. Waiting for confirmation…"
+                            }
+                            Some(RunPhase::Stopping) => "Stopping…",
+                            Some(RunPhase::Running) => "Generating synthetic reply…",
+                            _ => "Starting synthetic run…",
+                        }
                     } else {
-                        "Send was not confirmed. Retry keeps the same request ID."
+                        "Run was not confirmed. Retry keeps the same request ID."
                     })
                 }))
                 .child(
@@ -727,6 +993,7 @@ impl ProjectView {
                         .flex_wrap()
                         .gap_2()
                         .children(send)
+                        .children(stop)
                         .children(retry)
                         .children(recover),
                 ),
@@ -1158,6 +1425,8 @@ pub fn run(session: Session, appearance: Appearance) {
                         chat_send_focus: cx.focus_handle(),
                         chat_history_focus: cx.focus_handle(),
                         chat_reload_focus: cx.focus_handle(),
+                        chat_stop_focus: cx.focus_handle(),
+                        chat_poll: None,
                         snapshot: None,
                         min_sequence: 0,
                         selection: None,
@@ -1194,6 +1463,14 @@ pub fn run(session: Session, appearance: Appearance) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_poll_cannot_regress_the_visible_stop_or_commit_phase() {
+        assert!(phase_rank(RunPhase::Running) < phase_rank(RunPhase::Stopping));
+        assert!(phase_rank(RunPhase::Stopping) < phase_rank(RunPhase::Committing));
+        assert!(phase_rank(RunPhase::Committing) < phase_rank(RunPhase::Completed));
+        assert!(phase_rank(RunPhase::Committing) < phase_rank(RunPhase::Stopped));
+    }
 
     #[test]
     fn chat_older_page_keeps_order_and_rejects_an_overlapping_tail() {

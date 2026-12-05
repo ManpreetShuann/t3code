@@ -2,6 +2,9 @@
 //! The names are metadata only: neither endpoint opens a workspace,
 //! constructs a path, launches a provider, or implements the old RPC wire.
 
+#[path = "project_runs.rs"]
+mod project_runs;
+
 use std::{
     collections::HashSet,
     future::pending,
@@ -19,6 +22,7 @@ use axum::{
 };
 use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use uuid::Uuid;
 
 use super::{BrowserAuth, authenticated_session, no_store, unique_header};
 use crate::{
@@ -41,6 +45,8 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .route(SNAPSHOT_PATH, get(snapshot))
         .route(DISPATCH_PATH, post(dispatch))
         .route(TURNS_PATH, get(history).post(send_turn))
+        .merge(project_runs::routes())
+        .layer(Extension(Arc::new(project_runs::Runs::new())))
         .layer(Extension(Arc::new(ActiveThreads::default())))
         .layer(Extension(Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS))))
         .layer(middleware::from_fn(no_cache))
@@ -234,6 +240,13 @@ fn authorize_chat(
     Ok((store, permit))
 }
 
+fn project_run_owner(auth: &BrowserAuth, headers: &HeaderMap) -> Result<Uuid, Failure> {
+    let state = auth.shared.state.lock().map_err(|_| Failure::Busy)?;
+    authenticated_session(&state, headers, &auth.shared.cookie_name, Instant::now())
+        .map(|session| session.id)
+        .ok_or(Failure::Unauthorized)
+}
+
 fn before_cursor(query: Option<&str>) -> Result<Option<u64>, Failure> {
     query
         .map(|query| {
@@ -272,6 +285,7 @@ async fn send_turn(
     State(auth): State<BrowserAuth>,
     Extension(slots): Extension<Arc<Semaphore>>,
     Extension(threads): Extension<Arc<ActiveThreads>>,
+    Extension(runs): Extension<Arc<project_runs::Runs>>,
     Path(thread_id): Path<String>,
     mut request: Request,
 ) -> Response {
@@ -300,6 +314,11 @@ async fn send_turn(
         Ok(turn) => turn,
         Err(error) => return error.response(),
     };
+    match runs.reserved(&thread_id, &input.command_id) {
+        Ok(false) => {}
+        Ok(true) => return Failure::Store(StoreError::Conflict).response(),
+        Err(error) => return error.response(),
+    }
     let probe_store = store.clone();
     let prepared = tokio::task::spawn_blocking(move || {
         let result = probe_store.prepare_chat(&thread_id, &input);

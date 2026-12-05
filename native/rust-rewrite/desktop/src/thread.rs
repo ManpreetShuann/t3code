@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    project_chat_data::{self, ChatPage, ChatRequest, ChatTurn},
+    project_chat_data::{self, ChatPage, ChatRequest, RunSnapshot},
     project_data::{self, Command, Receipt, Snapshot},
 };
 use serde::{Deserialize, Serialize};
@@ -371,6 +371,23 @@ fn encode_acp_draft(value: &Value) -> PreviewResult<Vec<u8>> {
         .ok()
         .filter(|body| body.len() <= ACP_DRAFT_REQUEST_LIMIT && value.is_object())
         .ok_or("Use a valid test ACP draft no larger than 1 KiB.")
+}
+
+fn decode_project_run(
+    mut response: ureq::http::Response<ureq::Body>,
+    command_id: &str,
+    submitted_text: Option<&str>,
+) -> PreviewResult<RunSnapshot> {
+    if response.status().as_u16() != 200 {
+        return Err(project_chat_data::INVALID_RUN);
+    }
+    let snapshot: RunSnapshot = response
+        .body_mut()
+        .with_config()
+        .limit(project_chat_data::MAX_RUN_BYTES)
+        .read_json()
+        .map_err(|_| project_chat_data::INVALID_RUN)?;
+    snapshot.checked(command_id, submitted_text)
 }
 
 fn project_chat_http_error(error: ureq::Error) -> &'static str {
@@ -898,31 +915,54 @@ impl Session {
         page.checked(before)
     }
 
-    pub fn project_chat_send(
+    pub fn project_run_start(
         &self,
         thread_id: &str,
         request: &ChatRequest,
-    ) -> PreviewResult<ChatTurn> {
+    ) -> PreviewResult<RunSnapshot> {
         let origin = self.project_chat_origin()?;
-        let path = project_chat_data::thread_turns_path(thread_id)?;
+        let path = project_chat_data::thread_runs_path(thread_id)?;
         let body = request.encoded()?;
-        let mut response = http_agent_with_timeout(PROJECT_CHAT_TIMEOUT)
+        let response = http_agent_with_timeout(PROJECT_CHAT_TIMEOUT)
             .post(format!("{origin}{path}"))
             .header("Origin", &origin)
             .header("Cookie", &self.cookie)
             .header("Content-Type", "application/json")
             .send(&body[..])
             .map_err(project_chat_http_error)?;
-        if response.status().as_u16() != 200 {
-            return Err(project_chat_data::INVALID_TURN);
-        }
-        let turn: ChatTurn = response
-            .body_mut()
-            .with_config()
-            .limit(project_chat_data::MAX_TURN_BYTES)
-            .read_json()
-            .map_err(|_| project_chat_data::INVALID_TURN)?;
-        turn.checked(request)
+        decode_project_run(response, &request.command_id, Some(&request.text))
+    }
+
+    pub fn project_run_status(
+        &self,
+        thread_id: &str,
+        command_id: &str,
+    ) -> PreviewResult<RunSnapshot> {
+        let origin = self.project_chat_origin()?;
+        let path = project_chat_data::run_path(thread_id, command_id, false)?;
+        let response = http_agent()
+            .get(format!("{origin}{path}"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .call()
+            .map_err(project_chat_http_error)?;
+        decode_project_run(response, command_id, None)
+    }
+
+    pub fn project_run_stop(
+        &self,
+        thread_id: &str,
+        command_id: &str,
+    ) -> PreviewResult<RunSnapshot> {
+        let origin = self.project_chat_origin()?;
+        let path = project_chat_data::run_path(thread_id, command_id, true)?;
+        let response = http_agent()
+            .post(format!("{origin}{path}"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .send_empty()
+            .map_err(project_chat_http_error)?;
+        decode_project_run(response, command_id, None)
     }
 
     fn project_origin(&self) -> PreviewResult<String> {
