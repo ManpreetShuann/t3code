@@ -1,0 +1,14 @@
+[workspace]
+members = ["protocol", "server"]
+exclude = ["desktop"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+t3-native-protocol = { path = "protocol" }

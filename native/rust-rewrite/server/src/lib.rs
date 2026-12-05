@@ -1,0 +1,98 @@
+use std::{fs, io, path::Path};
+
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use hmac::{Hmac, Mac};
+use serde::Deserialize;
+use sha2::Sha256;
+use t3_native_protocol::{DESKTOP_READINESS_PATH, ENVIRONMENT_PATH, EnvironmentDescriptor};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub descriptor: EnvironmentDescriptor,
+    pub readiness_secret: Option<std::sync::Arc<str>>,
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route(ENVIRONMENT_PATH, get(environment))
+        .route(DESKTOP_READINESS_PATH, get(readiness))
+        .with_state(state)
+}
+
+async fn environment(State(state): State<AppState>) -> Json<EnvironmentDescriptor> {
+    Json(state.descriptor)
+}
+
+#[derive(Deserialize)]
+struct ReadinessQuery {
+    challenge: Option<String>,
+}
+
+async fn readiness(
+    State(state): State<AppState>,
+    query: Result<Query<ReadinessQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let (
+        Some(secret),
+        Ok(Query(ReadinessQuery {
+            challenge: Some(challenge),
+        })),
+    ) = (state.readiness_secret, query)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if challenge.is_empty() || challenge.encode_utf16().count() > 128 {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let mut hmac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts all key lengths");
+    hmac.update(b"t3-desktop-readiness:");
+    hmac.update(challenge.as_bytes());
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        hex::encode(hmac.finalize().into_bytes()),
+    )
+        .into_response()
+}
+
+pub fn load_or_create_identity(state_dir: &Path) -> io::Result<Uuid> {
+    fs::create_dir_all(state_dir)?;
+    let path = state_dir.join("environment-id");
+    match read_identity(&path) {
+        Ok(id) => return Ok(id),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let id = Uuid::new_v4();
+    let pending = state_dir.join(format!(".environment-id-{id}"));
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&pending)?;
+    let publish = (|| {
+        writeln!(file, "{id}")?;
+        file.sync_all()?;
+        fs::hard_link(&pending, &path)
+    })();
+    drop(file);
+    let _ = fs::remove_file(&pending);
+    match publish {
+        Ok(()) => Ok(id),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => read_identity(&path),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_identity(path: &Path) -> io::Result<Uuid> {
+    let id = fs::read_to_string(path)?;
+    id.trim().parse().map_err(io::Error::other)
+}

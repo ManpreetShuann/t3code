@@ -1,0 +1,16 @@
+[package]
+name = "t3-native-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+gpui = "=0.2.2"
+t3-native-protocol = { path = "../protocol" }
+ureq = { version = "3", default-features = false, features = ["json"] }
+
+# GPUI 0.2.2 pulls xattr 0.2 through zed-async-tar. Linux libc no longer exports ENOATTR.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }
