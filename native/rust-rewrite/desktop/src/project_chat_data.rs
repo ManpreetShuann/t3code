@@ -18,11 +18,44 @@ pub(crate) const INVALID_RUN: &str = "The server returned an invalid synthetic r
 const INVALID_TEXT: &str =
     "Use a message of 1–512 bytes without control characters other than a line break or tab.";
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProjectAcpProfile {
+    #[default]
+    CurrentNew,
+    LegacyLoad,
+    CurrentResume,
+}
+
+impl ProjectAcpProfile {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProjectAcpModel {
+    #[default]
+    Alternate,
+    Baseline,
+}
+
+impl ProjectAcpModel {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatRequest {
     pub command_id: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "ProjectAcpProfile::is_default")]
+    pub profile: ProjectAcpProfile,
+    #[serde(default, skip_serializing_if = "ProjectAcpModel::is_default")]
+    pub model: ProjectAcpModel,
 }
 
 impl ChatRequest {
@@ -81,13 +114,17 @@ impl ChatPage {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatTurn {
     pub ordinal: u64,
     pub command_id: String,
     pub text: String,
     pub reply: String,
+    #[serde(default, skip_serializing_if = "ProjectAcpProfile::is_default")]
+    pub profile: ProjectAcpProfile,
+    #[serde(default, skip_serializing_if = "ProjectAcpModel::is_default")]
+    pub model: ProjectAcpModel,
 }
 
 impl ChatTurn {
@@ -98,10 +135,12 @@ impl ChatTurn {
             && valid_message(&self.reply, MAX_REPLY_BYTES)
     }
 
-    fn matches_request(&self, command_id: &str, submitted_text: Option<&str>) -> bool {
+    pub fn matches_submission(&self, submitted: &ChatRequest) -> bool {
         self.valid()
-            && self.command_id == command_id
-            && submitted_text.is_none_or(|submitted| submitted == self.text)
+            && self.command_id == submitted.command_id
+            && self.text == submitted.text
+            && self.profile == submitted.profile
+            && self.model == submitted.model
     }
 }
 
@@ -143,14 +182,17 @@ impl RunSnapshot {
     pub(crate) fn checked(
         self,
         command_id: &str,
-        submitted_text: Option<&str>,
+        submitted: Option<&ChatRequest>,
     ) -> Result<Self, &'static str> {
         if !valid_id(command_id) || !valid_literal(&self.text, MAX_REPLY_BYTES) {
             return Err(INVALID_RUN);
         }
         match (&self.phase, &self.turn) {
             (RunPhase::Completed, Some(turn))
-                if turn.matches_request(command_id, submitted_text) && turn.reply == self.text =>
+                if turn.valid()
+                    && turn.command_id == command_id
+                    && turn.reply == self.text
+                    && submitted.is_none_or(|request| turn.matches_submission(request)) =>
             {
                 Ok(self)
             }
@@ -226,6 +268,8 @@ mod tests {
             command_id: format!("3a70db81-4494-43ba-bfd1-{ordinal:012}"),
             text: "Line\n\t🚀 ".into(),
             reply: "Synthetic response.".into(),
+            profile: ProjectAcpProfile::default(),
+            model: ProjectAcpModel::default(),
         }
     }
 
@@ -248,6 +292,8 @@ mod tests {
         let request = ChatRequest {
             command_id: COMMAND.into(),
             text: " One\n\ttwo🚀 ".into(),
+            profile: ProjectAcpProfile::default(),
+            model: ProjectAcpModel::default(),
         };
         let wire: Value = serde_json::from_slice(&request.encoded().unwrap()).unwrap();
         assert_eq!(
@@ -258,6 +304,54 @@ mod tests {
             assert_eq!(validate_text(invalid), Err(INVALID_TEXT));
         }
         assert!(validate_text(&"🚀".repeat(128)).is_ok());
+    }
+
+    #[test]
+    fn project_acp_choices_keep_the_legacy_default_wire_and_reject_wrong_shapes() {
+        let old = json!({"commandId": COMMAND, "text": "sample"});
+        let request: ChatRequest = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(request.profile, ProjectAcpProfile::CurrentNew);
+        assert_eq!(request.model, ProjectAcpModel::Alternate);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request.encoded().unwrap()).unwrap(),
+            old
+        );
+        let requested = ChatRequest {
+            profile: ProjectAcpProfile::LegacyLoad,
+            model: ProjectAcpModel::Baseline,
+            ..request.clone()
+        };
+        assert_eq!(
+            serde_json::from_slice::<Value>(&requested.encoded().unwrap()).unwrap(),
+            json!({"commandId": COMMAND, "text": "sample", "profile": "legacy-load", "model": "baseline"})
+        );
+        let old_turn = json!({
+            "ordinal":1,"commandId":COMMAND,"text":"sample","reply":"synthetic"
+        });
+        let turn: ChatTurn = serde_json::from_value(old_turn.clone()).unwrap();
+        assert!(turn.matches_submission(&request));
+        assert!(!turn.matches_submission(&requested));
+        assert_eq!(serde_json::to_value(&turn).unwrap(), old_turn);
+        let newer = json!({
+            "ordinal":1,"commandId":COMMAND,"text":"sample","reply":"synthetic",
+            "profile":"current-resume","model":"baseline"
+        });
+        let turn = serde_json::from_value::<ChatTurn>(newer.clone()).unwrap();
+        assert_eq!(turn.profile, ProjectAcpProfile::CurrentResume);
+        assert_eq!(turn.model, ProjectAcpModel::Baseline);
+        assert_eq!(serde_json::to_value(&turn).unwrap(), newer);
+        assert!(
+            serde_json::from_value::<ChatRequest>(json!({
+                "commandId": COMMAND, "text": "sample", "profile": "custom"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChatTurn>(json!({
+                "ordinal":1,"commandId":COMMAND,"text":"sample","reply":"synthetic","config":{}
+            }))
+            .is_err()
+        );
     }
 
     #[test]
@@ -338,18 +432,39 @@ mod tests {
         });
         let snapshot = serde_json::from_value::<RunSnapshot>(value.clone()).unwrap();
         assert_eq!(snapshot.phase, RunPhase::Completed);
+        let request = ChatRequest {
+            command_id: row.command_id.clone(),
+            text: row.text.clone(),
+            profile: row.profile,
+            model: row.model,
+        };
         assert!(
             snapshot
                 .clone()
-                .checked(&row.command_id, Some(&row.text))
+                .checked(&row.command_id, Some(&request))
                 .is_ok()
         );
-        assert!(
-            snapshot
-                .clone()
-                .checked(&row.command_id, Some("not my submission"))
-                .is_err()
-        );
+        for mismatch in [
+            ChatRequest {
+                text: "not my submission".into(),
+                ..request.clone()
+            },
+            ChatRequest {
+                profile: ProjectAcpProfile::CurrentResume,
+                ..request.clone()
+            },
+            ChatRequest {
+                model: ProjectAcpModel::Baseline,
+                ..request
+            },
+        ] {
+            assert!(
+                snapshot
+                    .clone()
+                    .checked(&row.command_id, Some(&mismatch))
+                    .is_err()
+            );
+        }
         assert!(snapshot.checked(COMMAND, None).is_err());
         value["text"] = json!("different");
         assert!(
@@ -405,35 +520,37 @@ mod tests {
         let request = ChatRequest {
             text: value.text.clone(),
             command_id: value.command_id.clone(),
+            profile: value.profile,
+            model: value.model,
         };
-        assert!(value.matches_request(&request.command_id, Some(&request.text)));
+        assert!(value.matches_submission(&request));
         assert!(
             !ChatTurn {
                 command_id: COMMAND.into(),
                 ..value.clone()
             }
-            .matches_request(&request.command_id, Some(&request.text))
+            .matches_submission(&request)
         );
         assert!(
             !ChatTurn {
                 text: "different".into(),
                 ..value.clone()
             }
-            .matches_request(&request.command_id, Some(&request.text))
+            .matches_submission(&request)
         );
         assert!(
             !ChatTurn {
                 ordinal: MAX_ORDINAL + 1,
                 ..value.clone()
             }
-            .matches_request(&request.command_id, Some(&request.text))
+            .matches_submission(&request)
         );
         assert!(
             !ChatTurn {
                 reply: "x".repeat(1025),
                 ..value
             }
-            .matches_request(&request.command_id, Some(&request.text))
+            .matches_submission(&request)
         );
     }
 }

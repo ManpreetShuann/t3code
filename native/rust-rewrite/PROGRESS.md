@@ -513,3 +513,16 @@ real T3 user state are not changed by these passes.
   has a bounded result list; dismissing the picker preserves the draft.
 - Ranking and key handling are tested without a window. Original global
   content/actions search and graphical keyboard/focus checks remain open.
+
+### Choose an ACP session path and model in native project chat
+
+- The opt-in project composer selects Current New, Legacy Load or
+  Current Resume and Alternate or Baseline for the next synthetic run.
+  It actually negotiates those known values with the built-in ACP peer.
+- The chosen pair is bound to the durable idempotency receipt and
+  displayed in completed history when nondefault. Retrying a command with
+  changed options is refused. A metadata migration preserves old rows and
+  the default wire shape.
+- Headless tests exercise current and legacy protocol generations,
+  replay, restart, and mismatches. No live provider, installer, login,
+  user credentials or graphical parity are verified by this slice.

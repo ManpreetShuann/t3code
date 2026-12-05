@@ -27,7 +27,7 @@ use uuid::Uuid;
 use super::{BrowserAuth, authenticated_session, no_store, unique_header};
 use crate::{
     acp_transport::PromptStopReason,
-    fixture_acp_peer::run_fixture_turn,
+    fixture_acp_peer::run_fixture_model,
     native_project_store::{ChatPreparation, ChatRequest, Command, ProjectStore, StoreError},
 };
 
@@ -334,19 +334,25 @@ async fn send_turn(
         Err(_) => return Failure::Busy.response(),
     };
 
-    // The requester controls only bounded literal text passed to the
-    // in-memory fixture, never paths, credentials, programs or providers.
+    // The requester selects fixed in-memory fixture options and bounded
+    // literal text, never paths, credentials, programs or providers.
     let mut reply = String::new();
     let mut overflow = false;
     let done = tokio::time::timeout(
         MAX_TURN_TIME,
-        run_fixture_turn(&input.text, pending(), |chunk| {
-            if reply.len().saturating_add(chunk.len()) > MAX_TURN_REPLY {
-                overflow = true;
-            } else {
-                reply.push_str(chunk);
-            }
-        }),
+        run_fixture_model(
+            input.profile,
+            input.model,
+            &input.text,
+            pending(),
+            |chunk| {
+                if reply.len().saturating_add(chunk.len()) > MAX_TURN_REPLY {
+                    overflow = true;
+                } else {
+                    reply.push_str(chunk);
+                }
+            },
+        ),
     )
     .await;
     if overflow || !matches!(done, Ok(Ok(PromptStopReason::EndTurn))) {

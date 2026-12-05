@@ -52,6 +52,27 @@ def smoke(binary):
     _, cross_status, cross_stop = routes(second, interrupted["commandId"])
     expected = turn(1, committed)
     final = {"phase": "completed", "text": expected["reply"], "turn": expected}
+    legacy = {
+        **send("Generated ACP version one conversation"),
+        "profile": "legacy-load",
+        "model": "baseline",
+    }
+    resumed = {
+        **send("Generated ACP version two conversation"),
+        "profile": "current-resume",
+    }
+    option_cases = [
+        (legacy, "ACP legacy load fixture: [Baseline] ", 2),
+        (resumed, "ACP current resume fixture: ", 3),
+    ]
+    selected = []
+    for payload, prefix, ordinal in option_cases:
+        _, status, _ = routes(second, payload["commandId"])
+        reply = prefix + payload["text"]
+        result = {"phase": "completed", "text": reply,
+                  "turn": {"ordinal": ordinal, **payload, "reply": reply}}
+        selected.append((payload, status, result))
+    history = {"turns": [expected] + [entry[2]["turn"] for entry in selected], "before": None}
 
     with tempfile.TemporaryDirectory(prefix="t3-project-runs-smoke-") as scratch:
         state = Path(scratch).resolve() / "catalog"
@@ -117,20 +138,46 @@ def smoke(binary):
             assert expect(request("GET", path(second), headers=cookie), 200) == {
                 "turns": [expected], "before": None,
             }
+            for invalid in (
+                {**send("Invalid fixture profile"), "profile": "unknown"},
+                {**send("Invalid fixture model"), "model": "unknown"},
+            ):
+                expect(request("POST", right, invalid, cookie), 400)
+                expect(request("POST", path(second), invalid, cookie), 400)
+            for payload, status, result in selected:
+                snapshot(request("POST", right, payload, cookie))
+                complete = wait(
+                    lambda: snapshot(request("GET", status, headers=cookie)),
+                    lambda status: status["phase"] == "completed",
+                )
+                assert complete == result
+                assert snapshot(request("POST", right, payload, cookie)) == result
+                expect(request("POST", right, {**payload, "profile": "current-new"}, cookie), 409)
+                other_model = "alternate" if payload.get("model") == "baseline" else "baseline"
+                expect(request("POST", right, {**payload, "model": other_model}, cookie), 409)
+            assert expect(request("GET", path(second), headers=cookie), 200) == history
 
         with launch(binary, state, True) as (request, nonce, _):
             expect(request("GET", right_status, headers=cookie), 401)
             cookie = login(request, nonce, True)
             assert expect(request("GET", path(first), headers=cookie), 200) == EMPTY
-            assert expect(request("GET", path(second), headers=cookie), 200) == {
-                "turns": [expected], "before": None,
-            }
+            assert expect(request("GET", path(second), headers=cookie), 200) == history
             assert snapshot(request("GET", right_status, headers=cookie)) == final
             assert snapshot(request("POST", right, committed, cookie)) == final
+            for payload, status, result in selected:
+                assert snapshot(request("GET", status, headers=cookie)) == result
+                assert snapshot(request("POST", right, payload, cookie)) == result
+                assert expect(request("POST", path(second), payload, cookie), 200) == result["turn"]
+                expect(request("POST", path(second), {**payload, "profile": "current-new"}, cookie),
+                       409)
+                other_model = "alternate" if payload.get("model") == "baseline" else "baseline"
+                expect(request("POST", path(second), {**payload, "model": other_model}, cookie),
+                       409)
+            assert expect(request("GET", path(second), headers=cookie), 200) == history
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
     smoke(parser.parse_args().server.resolve())
-    print("Synthetic project live runs verified: incremental reply, Stop, and durable completion.")
+    print("Synthetic project runs verified: incremental reply, Stop, and durable ACP options.")

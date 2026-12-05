@@ -376,7 +376,7 @@ fn encode_acp_draft(value: &Value) -> PreviewResult<Vec<u8>> {
 fn decode_project_run(
     mut response: ureq::http::Response<ureq::Body>,
     command_id: &str,
-    submitted_text: Option<&str>,
+    submitted: Option<&ChatRequest>,
 ) -> PreviewResult<RunSnapshot> {
     if response.status().as_u16() != 200 {
         return Err(project_chat_data::INVALID_RUN);
@@ -387,7 +387,7 @@ fn decode_project_run(
         .limit(project_chat_data::MAX_RUN_BYTES)
         .read_json()
         .map_err(|_| project_chat_data::INVALID_RUN)?;
-    snapshot.checked(command_id, submitted_text)
+    snapshot.checked(command_id, submitted)
 }
 
 fn project_chat_http_error(error: ureq::Error) -> &'static str {
@@ -930,7 +930,7 @@ impl Session {
             .header("Content-Type", "application/json")
             .send(&body[..])
             .map_err(project_chat_http_error)?;
-        decode_project_run(response, &request.command_id, Some(&request.text))
+        decode_project_run(response, &request.command_id, Some(request))
     }
 
     pub fn project_run_status(

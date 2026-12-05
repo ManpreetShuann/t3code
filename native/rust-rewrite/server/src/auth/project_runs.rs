@@ -55,7 +55,7 @@ struct Key {
 }
 
 struct Entry {
-    request: String,
+    request: ChatRequest,
     phase: Phase,
     text: String,
     turn: Option<ChatTurn>,
@@ -63,7 +63,7 @@ struct Entry {
 }
 
 impl Entry {
-    fn completed(request: String, turn: ChatTurn) -> Self {
+    fn completed(request: ChatRequest, turn: ChatTurn) -> Self {
         Self {
             request,
             phase: Phase::Completed,
@@ -88,7 +88,7 @@ impl Entry {
     }
 
     fn exact_replay(&self, request: &ChatRequest) -> Result<Response, Failure> {
-        if self.request != request.text {
+        if &self.request != request {
             return Err(Failure::Store(StoreError::Conflict));
         }
         Ok(self.response())
@@ -258,7 +258,7 @@ async fn start_inner(
     }
     let generation = match prepared.map_err(Failure::Store)? {
         ChatPreparation::Replay(turn) => {
-            let completed = Entry::completed(input.text, turn);
+            let completed = Entry::completed(input, turn);
             let response = completed.response();
             if entries.len() < MAX_RECORDS {
                 entries.insert(key, completed);
@@ -283,7 +283,7 @@ async fn start_inner(
     let pending = threads.start(key.thread.clone())?;
     let (cancel, signal) = oneshot::channel();
     let entry = Entry {
-        request: input.text.clone(),
+        request: input.clone(),
         phase: Phase::Running,
         text: String::new(),
         turn: None,
@@ -314,7 +314,7 @@ async fn run(
     };
     let outcome = tokio::time::timeout(
         MAX_TURN_TIME,
-        run_project_fixture_turn(&input.text, cancel, |chunk| {
+        run_project_fixture_turn(input.profile, input.model, &input.text, cancel, |chunk| {
             if overflow || reply.len().saturating_add(chunk.len()) > MAX_TURN_REPLY {
                 overflow = true;
                 return;
@@ -422,18 +422,25 @@ async fn control(
     .await
     .map_err(|_| Failure::Busy)?
     .map_err(Failure::Store)?;
-    Ok(Entry::completed(turn.text.clone(), turn).response())
+    let input = ChatRequest {
+        command_id: turn.command_id.clone(),
+        text: turn.text.clone(),
+        profile: turn.profile,
+        model: turn.model,
+    };
+    Ok(Entry::completed(input, turn).response())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture_acp_peer::{FixtureModel, FixtureProfile};
 
     fn entry() -> (Entry, oneshot::Receiver<()>) {
         let (cancel, signal) = oneshot::channel();
         (
             Entry {
-                request: "Exact prompt".into(),
+                request: request("Exact prompt"),
                 phase: Phase::Running,
                 text: "Transient fixture text".into(),
                 turn: None,
@@ -447,6 +454,8 @@ mod tests {
         ChatRequest {
             command_id: Uuid::new_v4().to_string(),
             text: text.into(),
+            profile: FixtureProfile::default(),
+            model: FixtureModel::default(),
         }
     }
 
@@ -461,11 +470,27 @@ mod tests {
         assert_eq!(entry.phase, Phase::Stopped);
         assert!(entry.text.is_empty());
         assert!(entry.turn.is_none());
-        assert!(entry.exact_replay(&request("Exact prompt")).is_ok());
-        assert!(matches!(
-            entry.exact_replay(&request("Exact prompt ")),
-            Err(Failure::Store(StoreError::Conflict))
-        ));
+        let original = entry.request.clone();
+        assert!(entry.exact_replay(&original).is_ok());
+        for changed in [
+            ChatRequest {
+                text: "Exact prompt ".into(),
+                ..original.clone()
+            },
+            ChatRequest {
+                profile: FixtureProfile::CurrentResume,
+                ..original.clone()
+            },
+            ChatRequest {
+                model: FixtureModel::Baseline,
+                ..original
+            },
+        ] {
+            assert!(matches!(
+                entry.exact_replay(&changed),
+                Err(Failure::Store(StoreError::Conflict))
+            ));
+        }
     }
 
     #[test]
@@ -480,6 +505,8 @@ mod tests {
             command_id: Uuid::new_v4().to_string(),
             text: "Exact prompt".into(),
             reply: "Complete reply".into(),
+            profile: FixtureProfile::default(),
+            model: FixtureModel::default(),
         }));
         entry.stop();
         assert_eq!(entry.phase, Phase::Completed);

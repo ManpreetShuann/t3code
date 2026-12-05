@@ -152,19 +152,13 @@ pub async fn run_fixture_turn(
 /// Drive the opt-in project preview with the same in-memory peer and enough
 /// time between chunks for the native Stop control to be usable.
 pub async fn run_project_fixture_turn(
+    profile: FixtureProfile,
+    model: FixtureModel,
     text: &str,
     cancel: impl Future<Output = ()> + Send,
     on_chunk: impl FnMut(&str) + Send,
 ) -> Result<PromptStopReason, TransportError> {
-    run_fixture_model_with_pause(
-        FixtureProfile::CurrentNew,
-        FixtureModel::default(),
-        PROJECT_CHUNK_PAUSE,
-        text,
-        cancel,
-        on_chunk,
-    )
-    .await
+    run_fixture_model_with_pause(profile, model, PROJECT_CHUNK_PAUSE, text, cancel, on_chunk).await
 }
 
 /// Exercise a fixed session setup against the actual ACP transport. Restored
@@ -568,6 +562,8 @@ mod tests {
         let mut send = Some(send);
         let mut chunks = Vec::new();
         let turn = run_project_fixture_turn(
+            FixtureProfile::LegacyLoad,
+            FixtureModel::Baseline,
             "must not be emitted",
             async { canceled.await.unwrap() },
             |chunk| {
@@ -581,7 +577,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(chunks, ["ACP fixture: "]);
+        assert_eq!(chunks, ["ACP legacy load fixture: [Baseline] "]);
         assert_eq!(stop, PromptStopReason::Cancelled);
     }
 

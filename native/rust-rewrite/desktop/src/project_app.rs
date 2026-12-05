@@ -15,7 +15,10 @@ use uuid::Uuid;
 use crate::{
     appearance::{self, Appearance, Palette},
     composer::{self, Composer, SendRequested},
-    project_chat_data::{self, ChatPage, ChatRequest, ChatTurn, RunPhase, RunSnapshot},
+    project_chat_data::{
+        self, ChatPage, ChatRequest, ChatTurn, ProjectAcpModel, ProjectAcpProfile, RunPhase,
+        RunSnapshot,
+    },
     project_data::{self, Command, Snapshot},
     project_picker::{self, ResultRow, Target},
     thread::Session,
@@ -126,9 +129,50 @@ fn phase_rank(phase: RunPhase) -> u8 {
     }
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+struct AcpChoice {
+    profile: ProjectAcpProfile,
+    model: ProjectAcpModel,
+}
+
+impl AcpChoice {
+    fn request(self, command_id: String, text: String) -> ChatRequest {
+        ChatRequest {
+            command_id,
+            text,
+            profile: self.profile,
+            model: self.model,
+        }
+    }
+
+    fn label(self) -> String {
+        format!(
+            "{} · {}",
+            profile_label(self.profile),
+            model_label(self.model)
+        )
+    }
+}
+
+fn profile_label(profile: ProjectAcpProfile) -> &'static str {
+    match profile {
+        ProjectAcpProfile::CurrentNew => "Current New",
+        ProjectAcpProfile::LegacyLoad => "Legacy Load",
+        ProjectAcpProfile::CurrentResume => "Current Resume",
+    }
+}
+
+fn model_label(model: ProjectAcpModel) -> &'static str {
+    match model {
+        ProjectAcpModel::Alternate => "Alternate",
+        ProjectAcpModel::Baseline => "Baseline",
+    }
+}
+
 #[derive(Default)]
 struct ProjectChat {
     thread_id: Option<String>,
+    choice: AcpChoice,
     epoch: u64,
     turns: Vec<ChatTurn>,
     before: Option<u64>,
@@ -219,10 +263,13 @@ struct ProjectView {
     picker_close_focus: FocusHandle,
     chat: ProjectChat,
     chat_drafts: BTreeMap<String, String>,
+    chat_choices: BTreeMap<String, AcpChoice>,
     chat_send_focus: FocusHandle,
     chat_history_focus: FocusHandle,
     chat_reload_focus: FocusHandle,
     chat_stop_focus: FocusHandle,
+    chat_profile_focus: [FocusHandle; 3],
+    chat_model_focus: [FocusHandle; 2],
     chat_poll: Option<Task<()>>,
     busy: bool,
     stale: bool,
@@ -509,6 +556,11 @@ impl ProjectView {
             return;
         }
         if let Some(previous) = self.chat.thread_id.take() {
+            if self.chat.choice == AcpChoice::default() {
+                self.chat_choices.remove(&previous);
+            } else {
+                self.chat_choices.insert(previous.clone(), self.chat.choice);
+            }
             let draft = self.chat_input.read(cx).draft();
             if draft.is_empty() {
                 self.chat_drafts.remove(&previous);
@@ -527,6 +579,11 @@ impl ProjectView {
         });
         self.chat_poll = None;
         self.chat = ProjectChat {
+            choice: next
+                .as_ref()
+                .and_then(|id| self.chat_choices.get(id))
+                .copied()
+                .unwrap_or_default(),
             thread_id: next,
             epoch: self.chat.epoch.wrapping_add(1),
             ..ProjectChat::default()
@@ -601,10 +658,7 @@ impl ProjectView {
                 cx.notify();
                 return;
             }
-            self.chat.pending = Some(ChatRequest {
-                command_id: new_id(),
-                text: text.to_owned(),
-            });
+            self.chat.pending = Some(self.chat.choice.request(new_id(), text.to_owned()));
         }
         let (Some(thread_id), Some(request)) =
             (self.chat.thread_id.clone(), self.chat.pending.clone())
@@ -726,14 +780,11 @@ impl ProjectView {
                 // Do not promote ephemeral snapshots into transcript rows.
                 // Confirm the receipt is bound to our exact text and then read
                 // authoritative history, even after a too-late Stop.
-                let confirmed = snapshot.turn.as_ref().is_some_and(|turn| {
-                    turn.command_id == key.command_id
-                        && self
-                            .chat
-                            .pending
-                            .as_ref()
-                            .is_some_and(|request| request.text == turn.text)
-                });
+                let confirmed = snapshot
+                    .turn
+                    .as_ref()
+                    .zip(self.chat.pending.as_ref())
+                    .is_some_and(|(turn, request)| turn.matches_submission(request));
                 if !confirmed {
                     self.chat.writing = false;
                     self.chat.send_error = Some("Completion did not confirm this message.");
@@ -853,10 +904,127 @@ impl ProjectView {
         self.load_chat(false, cx);
     }
 
+    fn can_configure_chat(&self, cx: &App) -> bool {
+        !self.busy
+            && !self.stale
+            && !self.picker.open
+            && self.edit.is_none()
+            && self.pending.is_none()
+            && !self.chat.writing
+            && self.chat.pending.is_none()
+            && !self.chat_input.read(cx).is_composing()
+            && self
+                .selected_thread()
+                .is_some_and(|thread| thread.archived_sequence.is_none())
+    }
+
+    fn render_chat_choices(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let palette = appearance::current(cx);
+        let profile = self.chat.choice.profile;
+        let model = self.chat.choice.model;
+        let summary = div()
+            .text_xs()
+            .text_color(rgb(palette.muted))
+            .child(format!(
+                "Synthetic session path · model: {}",
+                self.chat.choice.label()
+            ));
+        let mut body = div().flex().flex_col().gap_1().child(summary);
+        if self.can_configure_chat(cx) {
+            let profile_buttons = [
+                ProjectAcpProfile::CurrentNew,
+                ProjectAcpProfile::LegacyLoad,
+                ProjectAcpProfile::CurrentResume,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, target)| {
+                let active = profile == target;
+                control(
+                    palette,
+                    ("project-chat-profile", index),
+                    profile_label(target).into(),
+                    &self.chat_profile_focus[index],
+                    window,
+                    cx,
+                    move |view, _, cx| {
+                        if view.can_configure_chat(cx) {
+                            view.chat.choice.profile = target;
+                            cx.notify();
+                        }
+                    },
+                )
+                .bg(rgb(if active {
+                    palette.action
+                } else {
+                    palette.composer_surface
+                }))
+                .text_color(rgb(if active {
+                    palette.action_foreground
+                } else {
+                    palette.foreground
+                }))
+            })
+            .collect::<Vec<_>>();
+            let model_buttons = [ProjectAcpModel::Alternate, ProjectAcpModel::Baseline]
+                .into_iter()
+                .enumerate()
+                .map(|(index, target)| {
+                    let active = model == target;
+                    control(
+                        palette,
+                        ("project-chat-model", index),
+                        model_label(target).into(),
+                        &self.chat_model_focus[index],
+                        window,
+                        cx,
+                        move |view, _, cx| {
+                            if view.can_configure_chat(cx) {
+                                view.chat.choice.model = target;
+                                cx.notify();
+                            }
+                        },
+                    )
+                    .bg(rgb(if active {
+                        palette.action
+                    } else {
+                        palette.composer_surface
+                    }))
+                    .text_color(rgb(if active {
+                        palette.action_foreground
+                    } else {
+                        palette.foreground
+                    }))
+                })
+                .collect::<Vec<_>>();
+            body = body
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(div().text_xs().child("Synthetic session path"))
+                        .children(profile_buttons),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(div().text_xs().child("Synthetic model"))
+                        .children(model_buttons),
+                );
+        }
+        body
+    }
+
     fn render_chat(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         self.chat.thread_id.as_ref()?;
         let archived = self.selected_thread()?.archived_sequence.is_some();
         let palette = appearance::current(cx);
+        let choices = (!archived).then(|| self.render_chat_choices(window, cx));
         let pending = self.chat.pending.is_some();
         let can_send = !archived
             && !self.stale
@@ -965,6 +1133,10 @@ impl ProjectView {
                     }),
                 )
                 .children(self.chat.turns.iter().map(|turn| {
+                    let choice = AcpChoice {
+                        profile: turn.profile,
+                        model: turn.model,
+                    };
                     div()
                         .flex()
                         .flex_col()
@@ -974,12 +1146,13 @@ impl ProjectView {
                         .bg(rgb(palette.composer_surface))
                         .child(div().text_sm().text_color(rgb(palette.muted)).child("You"))
                         .child(div().child(turn.text.clone()))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(palette.muted))
-                                .child("Synthetic ACP"),
-                        )
+                        .child(div().text_sm().text_color(rgb(palette.muted)).child(
+                            if choice == AcpChoice::default() {
+                                "Synthetic ACP".into()
+                            } else {
+                                format!("Synthetic ACP · {}", choice.label())
+                            },
+                        ))
                         .child(div().child(turn.reply.clone()))
                 }))
                 .children((pending && !self.chat.partial.is_empty()).then(|| {
@@ -1003,6 +1176,7 @@ impl ProjectView {
                         .run_notice
                         .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice)),
                 )
+                .children(choices)
                 .children((!archived).then(|| div().child(self.chat_input.clone())))
                 .children(
                     self.chat
@@ -1806,10 +1980,13 @@ pub fn run(session: Session, appearance: Appearance) {
                         picker_close_focus: cx.focus_handle(),
                         chat: ProjectChat::default(),
                         chat_drafts: BTreeMap::new(),
+                        chat_choices: BTreeMap::new(),
                         chat_send_focus: cx.focus_handle(),
                         chat_history_focus: cx.focus_handle(),
                         chat_reload_focus: cx.focus_handle(),
                         chat_stop_focus: cx.focus_handle(),
+                        chat_profile_focus: std::array::from_fn(|_| cx.focus_handle()),
+                        chat_model_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_poll: None,
                         snapshot: None,
                         min_sequence: 0,
@@ -1866,6 +2043,21 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_request_freezes_the_chosen_session_path_and_model() {
+        let mut choice = AcpChoice {
+            profile: ProjectAcpProfile::LegacyLoad,
+            model: ProjectAcpModel::Baseline,
+        };
+        let request = choice.request("command".into(), " Exact ".into());
+        assert_eq!(choice.label(), "Legacy Load · Baseline");
+        choice.profile = ProjectAcpProfile::CurrentResume;
+        assert_eq!(request.profile, ProjectAcpProfile::LegacyLoad);
+        assert_eq!(request.model, ProjectAcpModel::Baseline);
+        assert_eq!(request.text, " Exact ");
+        assert_eq!(choice.label(), "Current Resume · Baseline");
+    }
+
+    #[test]
     fn delayed_poll_cannot_regress_the_visible_stop_or_commit_phase() {
         assert!(phase_rank(RunPhase::Running) < phase_rank(RunPhase::Stopping));
         assert!(phase_rank(RunPhase::Stopping) < phase_rank(RunPhase::Committing));
@@ -1880,6 +2072,8 @@ mod tests {
             command_id: format!("turn-{ordinal}"),
             text: "Question".into(),
             reply: "Synthetic reply".into(),
+            profile: ProjectAcpProfile::default(),
+            model: ProjectAcpModel::default(),
         };
         let page = |ordinals: &[u64], before| ChatPage {
             turns: ordinals.iter().map(|ordinal| turn(*ordinal)).collect(),

@@ -18,7 +18,8 @@ pub const STORE_FILE: &str = "native-projects.sqlite";
 const APPLICATION_ID: u32 = 0x5433_504d; // T3PM
 const INITIAL_VERSION: u32 = 1;
 const ARCHIVE_VERSION: u32 = 2;
-const VERSION: u32 = 3;
+const CHAT_VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const MAX_PROJECTS: u64 = 32;
 const MAX_THREADS: u64 = 256;
 const MAX_COMMANDS: u64 = 4096;
@@ -278,6 +279,7 @@ impl ProjectStore {
             )?;
             add_archive_column(&tx)?;
             chat::create_schema(&tx)?;
+            chat::add_fixture_choices(&tx)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else {
             match identity(&tx)? {
@@ -285,10 +287,16 @@ impl ProjectStore {
                 (APPLICATION_ID, INITIAL_VERSION) => {
                     add_archive_column(&tx)?;
                     chat::create_schema(&tx)?;
+                    chat::add_fixture_choices(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, ARCHIVE_VERSION) => {
                     chat::create_schema(&tx)?;
+                    chat::add_fixture_choices(&tx)?;
+                    tx.pragma_update(None, "user_version", VERSION)?;
+                }
+                (APPLICATION_ID, CHAT_VERSION) => {
+                    chat::add_fixture_choices(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 _ => return Err(StoreError::Storage),
@@ -530,6 +538,7 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
         || (header[60..64] != VERSION.to_be_bytes()
+            && header[60..64] != CHAT_VERSION.to_be_bytes()
             && header[60..64] != ARCHIVE_VERSION.to_be_bytes()
             && header[60..64] != INITIAL_VERSION.to_be_bytes())
         || header[68..72] != APPLICATION_ID.to_be_bytes()

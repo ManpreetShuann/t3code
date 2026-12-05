@@ -5,16 +5,21 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ProjectStore, StoreError, valid_id};
+use crate::fixture_acp_peer::{FixtureModel, FixtureProfile};
 
 const PAGE_SIZE: usize = 8;
 const MAX_TURNS_PER_THREAD: u64 = 64;
 const MAX_TURNS_TOTAL: u64 = 1024;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatRequest {
     pub command_id: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub profile: FixtureProfile,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub model: FixtureModel,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -24,6 +29,10 @@ pub struct ChatTurn {
     pub command_id: String,
     pub text: String,
     pub reply: String,
+    #[serde(skip_serializing_if = "is_default")]
+    pub profile: FixtureProfile,
+    #[serde(skip_serializing_if = "is_default")]
+    pub model: FixtureModel,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -53,6 +62,35 @@ pub(super) fn create_schema(conn: &Connection) -> Result<(), StoreError> {
         ) STRICT, WITHOUT ROWID;",
     )?;
     Ok(())
+}
+
+pub(super) fn add_fixture_choices(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(
+        "ALTER TABLE chat_turns ADD COLUMN profile TEXT NOT NULL DEFAULT 'current-new'
+         CHECK (profile IN ('current-new', 'legacy-load', 'current-resume'));
+         ALTER TABLE chat_turns ADD COLUMN model TEXT NOT NULL DEFAULT 'alternate'
+         CHECK (model IN ('alternate', 'baseline'));",
+    )?;
+    Ok(())
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+fn profile_name(profile: FixtureProfile) -> &'static str {
+    match profile {
+        FixtureProfile::CurrentNew => "current-new",
+        FixtureProfile::LegacyLoad => "legacy-load",
+        FixtureProfile::CurrentResume => "current-resume",
+    }
+}
+
+fn model_name(model: FixtureModel) -> &'static str {
+    match model {
+        FixtureModel::Alternate => "alternate",
+        FixtureModel::Baseline => "baseline",
+    }
 }
 
 fn valid_text(value: &str, limit: usize) -> bool {
@@ -91,6 +129,17 @@ fn find_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatTurn> {
         command_id: row.get(1)?,
         text: row.get(2)?,
         reply: row.get(3)?,
+        profile: match row.get_ref(4)?.as_str()? {
+            "current-new" => FixtureProfile::CurrentNew,
+            "legacy-load" => FixtureProfile::LegacyLoad,
+            "current-resume" => FixtureProfile::CurrentResume,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        },
+        model: match row.get_ref(5)?.as_str()? {
+            "alternate" => FixtureModel::Alternate,
+            "baseline" => FixtureModel::Baseline,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        },
     })
 }
 
@@ -102,14 +151,17 @@ fn prepared(
     let (archived, generation) = thread_state(conn, thread_id)?;
     let existing = conn
         .query_row(
-            "SELECT ordinal, command_id, text, reply FROM chat_turns
+            "SELECT ordinal, command_id, text, reply, profile, model FROM chat_turns
          WHERE thread_id = ?1 AND command_id = ?2",
             params![thread_id, request.command_id],
             find_turn,
         )
         .optional()?;
     if let Some(turn) = existing {
-        return if turn.text == request.text {
+        return if turn.text == request.text
+            && turn.profile == request.profile
+            && turn.model == request.model
+        {
             Ok(ChatPreparation::Replay(turn))
         } else {
             Err(StoreError::Conflict)
@@ -130,7 +182,7 @@ impl ProjectStore {
         }
         self.connect(true)?
             .query_row(
-                "SELECT ordinal, command_id, text, reply FROM chat_turns
+                "SELECT ordinal, command_id, text, reply, profile, model FROM chat_turns
                  WHERE thread_id = ?1 AND command_id = ?2",
                 params![thread_id, command_id],
                 find_turn,
@@ -154,7 +206,7 @@ impl ProjectStore {
         thread_state(&tx, thread_id)?;
         let mut turns = {
             let mut query = tx.prepare(
-                "SELECT ordinal, command_id, text, reply FROM chat_turns
+                "SELECT ordinal, command_id, text, reply, profile, model FROM chat_turns
                  WHERE thread_id = ?1 AND ordinal < ?2 ORDER BY ordinal DESC LIMIT ?3",
             )?;
             query
@@ -214,9 +266,17 @@ impl ProjectStore {
         }
         let ordinal = next_ordinal(&tx, thread_id)?;
         tx.execute(
-            "INSERT INTO chat_turns (thread_id, ordinal, command_id, text, reply)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![thread_id, ordinal, request.command_id, request.text, reply],
+            "INSERT INTO chat_turns (thread_id, ordinal, command_id, text, reply, profile, model)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                thread_id,
+                ordinal,
+                request.command_id,
+                request.text,
+                reply,
+                profile_name(request.profile),
+                model_name(request.model),
+            ],
         )?;
         tx.commit()?;
         Ok(ChatTurn {
@@ -224,6 +284,8 @@ impl ProjectStore {
             command_id: request.command_id.clone(),
             text: request.text.clone(),
             reply: reply.to_owned(),
+            profile: request.profile,
+            model: request.model,
         })
     }
 }
@@ -244,7 +306,7 @@ fn next_ordinal(conn: &Connection, thread_id: &str) -> Result<u64, StoreError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        super::{ARCHIVE_VERSION, Command, VERSION, identity},
+        super::{ARCHIVE_VERSION, CHAT_VERSION, Command, VERSION, identity},
         *,
     };
     use uuid::Uuid;
@@ -257,6 +319,8 @@ mod tests {
         ChatRequest {
             command_id: uuid(),
             text: text.into(),
+            profile: FixtureProfile::default(),
+            model: FixtureModel::default(),
         }
     }
 
@@ -382,8 +446,9 @@ mod tests {
             store.prepare_chat(
                 &a,
                 &ChatRequest {
-                    command_id: typed.command_id,
-                    text: "Keep exact whitespace".into()
+                    command_id: typed.command_id.clone(),
+                    text: "Keep exact whitespace".into(),
+                    ..typed.clone()
                 }
             ),
             Err(StoreError::Conflict)
@@ -474,6 +539,102 @@ mod tests {
             panic!("expected previously committed turn");
         };
         assert_eq!(turn.ordinal, 1);
+    }
+
+    #[test]
+    fn profile_and_model_are_binding_parts_of_the_exact_receipt() {
+        let (_dir, store, thread_id, _) = setup();
+        let original = ChatRequest {
+            profile: FixtureProfile::CurrentResume,
+            model: FixtureModel::Baseline,
+            ..request("Options")
+        };
+        let result = store
+            .commit_chat(&thread_id, &original, "Generated", 0)
+            .unwrap();
+        assert_eq!(result.profile, original.profile);
+        assert_eq!(result.model, original.model);
+        assert_eq!(
+            store.prepare_chat(&thread_id, &original),
+            Ok(ChatPreparation::Replay(result.clone()))
+        );
+        let profile = ChatRequest {
+            profile: FixtureProfile::LegacyLoad,
+            ..original.clone()
+        };
+        let model = ChatRequest {
+            model: FixtureModel::Alternate,
+            ..original.clone()
+        };
+        for modified in [profile, model] {
+            assert_eq!(
+                store.prepare_chat(&thread_id, &modified),
+                Err(StoreError::Conflict)
+            );
+            assert_eq!(
+                store.commit_chat(&thread_id, &modified, "Other", 0),
+                Err(StoreError::Conflict)
+            );
+        }
+        assert_eq!(
+            store.chat_receipt(&thread_id, &original.command_id),
+            Ok(result.clone())
+        );
+        assert_eq!(
+            store
+                .chat_history(&thread_id, None)
+                .unwrap()
+                .turns
+                .as_slice(),
+            std::slice::from_ref(&result)
+        );
+        let wire = serde_json::to_value(&result).unwrap();
+        assert_eq!(wire["profile"], "current-resume");
+        assert_eq!(wire["model"], "baseline");
+    }
+
+    #[test]
+    fn v3_migration_preserves_legacy_turn_wire_and_default_replay() {
+        let (dir, store, thread_id, _) = setup();
+        let original = request("Keep original exact wire ");
+        let conn = store.connect(true).unwrap();
+        // Recreate the exact v3 schema before inserting its legacy row.
+        conn.execute_batch(
+            "DROP TABLE chat_turns; ALTER TABLE threads DROP COLUMN chat_generation;",
+        )
+        .unwrap();
+        create_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO chat_turns VALUES (?1, 1, ?2, ?3, ?4)",
+            params![thread_id, original.command_id, original.text, "Old answer"],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", CHAT_VERSION)
+            .unwrap();
+        drop(conn);
+        drop(store);
+        let store = ProjectStore::open(dir.path()).unwrap();
+        let turn = store
+            .chat_receipt(&thread_id, &original.command_id)
+            .unwrap();
+        assert_eq!(turn.profile, FixtureProfile::CurrentNew);
+        assert_eq!(turn.model, FixtureModel::Alternate);
+        assert_eq!(
+            serde_json::to_value(&turn).unwrap(),
+            serde_json::json!({
+                "ordinal":1, "commandId": original.command_id, "text":original.text, "reply":"Old answer"
+            })
+        );
+        let default_wire =
+            serde_json::json!({"commandId":original.command_id,"text":original.text});
+        let legacy: ChatRequest = serde_json::from_value(default_wire.clone()).unwrap();
+        assert_eq!(legacy, original);
+        assert_eq!(serde_json::to_value(&legacy).unwrap(), default_wire);
+        assert_eq!(
+            store.prepare_chat(&thread_id, &legacy),
+            Ok(ChatPreparation::Replay(turn))
+        );
+        assert_eq!(store.snapshot().unwrap().sequence, 3);
     }
 
     #[test]

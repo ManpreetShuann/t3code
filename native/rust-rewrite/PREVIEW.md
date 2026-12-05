@@ -121,3 +121,7 @@ available if Stop is confirmed; only completed replies are in history.
 
 Use Ctrl/Cmd+K to switch between existing projects or threads by title.
 Archived threads are excluded unless you check **Include archived**.
+
+The synthetic thread composer can also select a session path (Current
+New, Legacy Load, or Current Resume) and a fixture model before sending.
+These exercise different ACP negotiations without connecting a provider.
