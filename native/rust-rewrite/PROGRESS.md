@@ -526,3 +526,13 @@ real T3 user state are not changed by these passes.
 - Headless tests exercise current and legacy protocol generations,
   replay, restart, and mismatches. No live provider, installer, login,
   user credentials or graphical parity are verified by this slice.
+
+### Format and copy completed native project messages
+
+- Completed assistant replies use the shared bounded Markdown renderer.
+  User text and in-flight output stay literal, and links remain inert.
+- Completed user/reply text has separate keyboard- or click-activated Copy
+  controls with exact-source payloads. Copy also works in archived threads;
+  a draft or partial turn is never offered. Clipboard contents are not read.
+- Unit coverage checks role and exact text selection. Native clipboard and
+  rendered appearance still need graphical interaction checks.

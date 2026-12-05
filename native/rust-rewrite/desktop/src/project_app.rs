@@ -22,6 +22,7 @@ use crate::{
     project_data::{self, Command, Snapshot},
     project_picker::{self, ResultRow, Target},
     thread::Session,
+    transcript_actions::CopyFeedback,
 };
 
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
@@ -169,6 +170,68 @@ fn model_label(model: ProjectAcpModel) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum MessageRole {
+    User,
+    Assistant,
+}
+
+impl MessageRole {
+    fn key(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+        }
+    }
+
+    fn copy_label(self) -> &'static str {
+        match self {
+            Self::User => "Copy message",
+            Self::Assistant => "Copy reply",
+        }
+    }
+
+    fn body(self, turn: &ChatTurn) -> &str {
+        match self {
+            Self::User => &turn.text,
+            Self::Assistant => &turn.reply,
+        }
+    }
+}
+
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+struct MessageKey {
+    ordinal: u64,
+    command_id: String,
+    role: MessageRole,
+}
+
+impl MessageKey {
+    fn new(turn: &ChatTurn, role: MessageRole) -> Self {
+        Self {
+            ordinal: turn.ordinal,
+            command_id: turn.command_id.clone(),
+            role,
+        }
+    }
+
+    fn feedback_id(&self, thread_id: &str) -> String {
+        format!(
+            "project-copy:{thread_id}:{}:{}:{}",
+            self.ordinal,
+            self.command_id,
+            self.role.key()
+        )
+    }
+
+    fn copy_source<'a>(&self, turns: &'a [ChatTurn]) -> Option<&'a str> {
+        turns
+            .iter()
+            .find(|turn| turn.ordinal == self.ordinal && turn.command_id == self.command_id)
+            .and_then(|turn| CopyFeedback::payload(self.role.body(turn)))
+    }
+}
+
 #[derive(Default)]
 struct ProjectChat {
     thread_id: Option<String>,
@@ -271,6 +334,9 @@ struct ProjectView {
     chat_profile_focus: [FocusHandle; 3],
     chat_model_focus: [FocusHandle; 2],
     chat_poll: Option<Task<()>>,
+    chat_copy_focus: BTreeMap<MessageKey, FocusHandle>,
+    chat_copy_feedback: CopyFeedback,
+    chat_copy_task: Option<Task<()>>,
     busy: bool,
     stale: bool,
     error: Option<&'static str>,
@@ -578,6 +644,9 @@ impl ProjectView {
             input.set_draft(&draft, cx);
         });
         self.chat_poll = None;
+        self.chat_copy_task = None;
+        self.chat_copy_feedback = CopyFeedback::default();
+        self.chat_copy_focus.clear();
         self.chat = ProjectChat {
             choice: next
                 .as_ref()
@@ -626,6 +695,9 @@ impl ProjectView {
                 view.chat.history_error = result
                     .and_then(|page| view.chat.install_page(page, older))
                     .err();
+                if view.chat.history_error.is_none() {
+                    view.sync_chat_copy_focus(cx);
+                }
                 cx.notify();
             });
         })
@@ -1020,8 +1092,104 @@ impl ProjectView {
         body
     }
 
+    fn sync_chat_copy_focus(&mut self, cx: &mut Context<Self>) {
+        let mut previous = std::mem::take(&mut self.chat_copy_focus);
+        self.chat_copy_focus = self
+            .chat
+            .turns
+            .iter()
+            .take(MAX_SHOWN_TURNS)
+            .flat_map(|turn| {
+                [MessageRole::User, MessageRole::Assistant]
+                    .into_iter()
+                    .filter(|role| CopyFeedback::can_copy(role.body(turn)))
+                    .map(|role| MessageKey::new(turn, role))
+            })
+            .map(|key| {
+                let focus = previous.remove(&key).unwrap_or_else(|| cx.focus_handle());
+                (key, focus)
+            })
+            .collect();
+    }
+
+    fn copy_chat_message(
+        &mut self,
+        thread_id: &str,
+        epoch: u64,
+        key: &MessageKey,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat.epoch != epoch
+            || self.chat.thread_id.as_deref() != Some(thread_id)
+            || !matches!(&self.selection, Some(Selection::Thread(id)) if id == thread_id)
+            || self.picker.open
+            || self.busy
+            || self.edit.is_some()
+            || self.pending.is_some()
+        {
+            return;
+        }
+        let id = key.feedback_id(thread_id);
+        if self.chat_copy_feedback.is_active(&id) {
+            return;
+        }
+        let Some(payload) = key.copy_source(&self.chat.turns) else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(payload.to_owned()));
+        let generation = self.chat_copy_feedback.mark(&id);
+        let timer = cx.background_executor().timer(Duration::from_secs(1));
+        self.chat_copy_task = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.chat.epoch == epoch && view.chat_copy_feedback.expire(generation) {
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn render_chat_copy(
+        &self,
+        thread_id: &str,
+        turn: &ChatTurn,
+        role: MessageRole,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let palette = appearance::current(cx);
+        let key = MessageKey::new(turn, role);
+        let focus = self.chat_copy_focus.get(&key)?;
+        let id = key.feedback_id(thread_id);
+        let thread_id = thread_id.to_owned();
+        let copied = self.chat_copy_feedback.is_active(&id);
+        let epoch = self.chat.epoch;
+        Some(
+            control(
+                palette,
+                SharedString::from(id),
+                if copied {
+                    "Copied".into()
+                } else {
+                    role.copy_label().into()
+                },
+                focus,
+                window,
+                cx,
+                move |view, _, cx| view.copy_chat_message(&thread_id, epoch, &key, cx),
+            )
+            .text_xs()
+            .text_color(rgb(if copied {
+                palette.action
+            } else {
+                palette.muted
+            })),
+        )
+    }
+
     fn render_chat(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        self.chat.thread_id.as_ref()?;
+        let thread_id = self.chat.thread_id.as_deref()?;
         let archived = self.selected_thread()?.archived_sequence.is_some();
         let palette = appearance::current(cx);
         let choices = (!archived).then(|| self.render_chat_choices(window, cx));
@@ -1102,6 +1270,54 @@ impl ProjectView {
                 })
             })
             .flatten();
+        let stored_rows = self
+            .chat
+            .turns
+            .iter()
+            .map(|turn| {
+                let choice = AcpChoice {
+                    profile: turn.profile,
+                    model: turn.model,
+                };
+                let user_copy =
+                    self.render_chat_copy(thread_id, turn, MessageRole::User, window, cx);
+                let reply_copy =
+                    self.render_chat_copy(thread_id, turn, MessageRole::Assistant, window, cx);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(palette.composer_surface))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_sm().text_color(rgb(palette.muted)).child("You"))
+                            .children(user_copy),
+                    )
+                    .child(div().child(turn.text.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_sm().text_color(rgb(palette.muted)).child(
+                                if choice == AcpChoice::default() {
+                                    "Synthetic ACP".into()
+                                } else {
+                                    format!("Synthetic ACP · {}", choice.label())
+                                },
+                            ))
+                            .children(reply_copy),
+                    )
+                    .child(crate::transcript_markup::render(&turn.reply, palette))
+            })
+            .collect::<Vec<_>>();
         Some(
             div()
                 .flex()
@@ -1132,29 +1348,7 @@ impl ProjectView {
                             .child("No messages yet.")
                     }),
                 )
-                .children(self.chat.turns.iter().map(|turn| {
-                    let choice = AcpChoice {
-                        profile: turn.profile,
-                        model: turn.model,
-                    };
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .p_2()
-                        .rounded_md()
-                        .bg(rgb(palette.composer_surface))
-                        .child(div().text_sm().text_color(rgb(palette.muted)).child("You"))
-                        .child(div().child(turn.text.clone()))
-                        .child(div().text_sm().text_color(rgb(palette.muted)).child(
-                            if choice == AcpChoice::default() {
-                                "Synthetic ACP".into()
-                            } else {
-                                format!("Synthetic ACP · {}", choice.label())
-                            },
-                        ))
-                        .child(div().child(turn.reply.clone()))
-                }))
+                .children(stored_rows)
                 .children((pending && !self.chat.partial.is_empty()).then(|| {
                     div()
                         .flex()
@@ -1988,6 +2182,9 @@ pub fn run(session: Session, appearance: Appearance) {
                         chat_profile_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_model_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_poll: None,
+                        chat_copy_focus: BTreeMap::new(),
+                        chat_copy_feedback: CopyFeedback::default(),
+                        chat_copy_task: None,
                         snapshot: None,
                         min_sequence: 0,
                         selection: None,
@@ -2025,6 +2222,41 @@ pub fn run(session: Session, appearance: Appearance) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_resolves_only_the_exact_committed_turn_and_role() {
+        let turn = ChatTurn {
+            ordinal: 2,
+            command_id: "command".into(),
+            text: "  exact user text  ".into(),
+            reply: "plain reply\n".into(),
+            profile: ProjectAcpProfile::default(),
+            model: ProjectAcpModel::default(),
+        };
+        let user = MessageKey::new(&turn, MessageRole::User);
+        let reply = MessageKey::new(&turn, MessageRole::Assistant);
+        let turns = [turn];
+        assert_eq!(user.copy_source(&turns), Some("  exact user text  "));
+        assert_eq!(reply.copy_source(&turns), Some("plain reply\n"));
+        assert_ne!(user.feedback_id("thread"), reply.feedback_id("thread"));
+        assert_ne!(user.feedback_id("thread"), user.feedback_id("other-thread"));
+        assert_eq!(
+            MessageKey {
+                ordinal: 3,
+                ..user.clone()
+            }
+            .copy_source(&turns),
+            None
+        );
+        assert_eq!(
+            MessageKey {
+                command_id: "stale".into(),
+                ..user
+            }
+            .copy_source(&turns),
+            None
+        );
+    }
 
     #[test]
     fn picker_only_accepts_exact_platform_chord_and_steps_with_wrap() {

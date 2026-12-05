@@ -125,3 +125,6 @@ Archived threads are excluded unless you check **Include archived**.
 The synthetic thread composer can also select a session path (Current
 New, Legacy Load, or Current Resume) and a fixture model before sending.
 These exercise different ACP negotiations without connecting a provider.
+
+Completed replies render supported Markdown. Use the message's **Copy**
+control to copy its original text, not the rendered formatting.
