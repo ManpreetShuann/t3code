@@ -410,6 +410,27 @@ fn picker_chord(event: &KeyDownEvent) -> bool {
         && event.keystroke.modifiers.number_of_modifiers() == 1
 }
 
+#[derive(Default)]
+struct SidebarRoute {
+    picker: bool,
+    files: bool,
+    find: bool,
+    composing: bool,
+}
+
+impl SidebarRoute {
+    fn allowed(&self) -> bool {
+        !(self.picker || self.files || self.find || self.composing)
+    }
+}
+
+fn project_sidebar_chord(event: &KeyDownEvent) -> bool {
+    !event.is_held
+        && event.keystroke.key == "b"
+        && event.keystroke.modifiers.secondary()
+        && event.keystroke.modifiers.number_of_modifiers() == 1
+}
+
 struct ProjectView {
     session: Session,
     approved_files: Option<Entity<project_files::View>>,
@@ -419,6 +440,10 @@ struct ProjectView {
     min_sequence: u64,
     selection: Option<Selection>,
     row_focus: BTreeMap<Selection, FocusHandle>,
+    sidebar_visible: bool,
+    sidebar_focus: FocusHandle,
+    sidebar_toggle_focus: FocusHandle,
+    sidebar_scroll: ScrollHandle,
     edit: Option<Edit>,
     // Retain the exact command and candidate ID after an unconfirmed request.
     pending: Option<(Command, Selection)>,
@@ -710,11 +735,7 @@ impl ProjectView {
                         if view.error.is_some() {
                             view.stale = true;
                         }
-                        view.selection
-                            .as_ref()
-                            .and_then(|item| view.row_focus.get(item))
-                            .unwrap_or(&view.reload_focus)
-                            .focus(window);
+                        view.focus_catalog_selection(&view.reload_focus, window);
                     }
                 }
                 cx.notify();
@@ -1991,12 +2012,12 @@ impl ProjectView {
             Target::Project(id) => Selection::Project(id.clone()),
             Target::Thread(id) => Selection::Thread(id.clone()),
         };
-        let Some(focus) = self.row_focus.get(&selection).cloned() else {
+        if !self.row_focus.contains_key(&selection) {
             return;
-        };
+        }
         self.close_picker(window, cx);
         self.select(selection, cx);
-        focus.focus(window);
+        self.focus_catalog_selection(&self.picker_open_focus, window);
     }
 
     fn picker_keydown(
@@ -2390,6 +2411,43 @@ fn control(
 }
 
 impl ProjectView {
+    fn focus_catalog_selection(&self, visible_fallback: &FocusHandle, window: &mut Window) {
+        let focus = if self.sidebar_visible {
+            self.selection
+                .as_ref()
+                .and_then(|item| self.row_focus.get(item))
+                .unwrap_or(visible_fallback)
+        } else {
+            &self.sidebar_toggle_focus
+        };
+        focus.focus(window);
+    }
+
+    fn can_toggle_sidebar(&self, cx: &App) -> bool {
+        SidebarRoute {
+            picker: self.picker.open,
+            files: self.files_open,
+            find: self.chat_find.open,
+            composing: self.input.read(cx).is_composing()
+                || self.chat_input.read(cx).is_composing()
+                || self.find_input.read(cx).is_composing()
+                || self.picker_input.read(cx).is_composing(),
+        }
+        .allowed()
+    }
+
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.can_toggle_sidebar(cx) {
+            return false;
+        }
+        if self.sidebar_visible && self.sidebar_focus.contains_focused(window, cx) {
+            self.sidebar_toggle_focus.focus(window);
+        }
+        self.sidebar_visible = !self.sidebar_visible;
+        cx.notify();
+        true
+    }
+
     fn can_open_files(&self, cx: &App) -> bool {
         self.approved_files.is_some()
             && !self.files_open
@@ -2443,9 +2501,42 @@ impl ProjectView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
+                    .min_w_0()
                     .items_center()
                     .gap_2()
                     .child(appearance::selector(cx, window, &self.appearance_focus))
+                    .child(
+                        control(
+                            palette,
+                            "native-catalog-sidebar-toggle",
+                            if self.sidebar_visible {
+                                "Toggle Sidebar"
+                            } else {
+                                "Show sidebar"
+                            }
+                            .into(),
+                            &self.sidebar_toggle_focus,
+                            window,
+                            cx,
+                            |view, window, cx| {
+                                view.toggle_sidebar(window, cx);
+                            },
+                        )
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .gap_1()
+                        .child(
+                            div().text_xs().text_color(rgb(palette.muted)).child(
+                                if cfg!(target_os = "macos") {
+                                    "⌘B"
+                                } else {
+                                    "Ctrl+B"
+                                },
+                            ),
+                        ),
+                    )
                     .child(control(
                         palette,
                         "catalog-picker-open",
@@ -2491,39 +2582,44 @@ impl ProjectView {
                         }),
                     ),
             );
-        let sidebar = div()
-            .w(px(
-                (f32::from(window.viewport_size().width) * 0.34).clamp(120., 280.)
-            ))
-            .flex_shrink_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(palette.sidebar))
-            .text_color(rgb(palette.sidebar_foreground))
-            .border_r_1()
-            .border_color(rgba(palette.border_rgba))
-            .child(div().p_2().text_sm().child("Projects and threads"))
-            .children(can_edit.then(|| {
-                div().px_2().pb_2().child(control(
-                    palette,
-                    "native-catalog-new-project",
-                    "New project".into(),
-                    &self.new_project_focus,
-                    window,
-                    cx,
-                    |view, window, cx| view.edit(EditKind::CreateProject, window, cx),
+        let sidebar = self.sidebar_visible.then(|| {
+            div()
+                .id("native-catalog-sidebar")
+                .track_focus(&self.sidebar_focus)
+                .w(px(
+                    (f32::from(window.viewport_size().width) * 0.34).clamp(120., 280.)
                 ))
-            }))
-            .child(
-                div()
-                    .id("native-catalog-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .children(self.list(window, cx)),
-            );
+                .flex_shrink_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(palette.sidebar))
+                .text_color(rgb(palette.sidebar_foreground))
+                .border_r_1()
+                .border_color(rgba(palette.border_rgba))
+                .child(div().p_2().text_sm().child("Projects and threads"))
+                .children(can_edit.then(|| {
+                    div().px_2().pb_2().child(control(
+                        palette,
+                        "native-catalog-new-project",
+                        "New project".into(),
+                        &self.new_project_focus,
+                        window,
+                        cx,
+                        |view, window, cx| view.edit(EditKind::CreateProject, window, cx),
+                    ))
+                }))
+                .child(
+                    div()
+                        .id("native-catalog-list")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.sidebar_scroll)
+                        .p_2()
+                        .children(self.list(window, cx)),
+                )
+        });
         let chat = if self.edit.is_none() && self.pending.is_none() && !self.busy {
             self.render_chat(window, cx)
         } else {
@@ -2645,7 +2741,7 @@ impl ProjectView {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .child(sidebar)
+                    .children(sidebar)
                     .child(details),
             )
     }
@@ -2668,7 +2764,9 @@ impl Render for ProjectView {
                 if view.files_open {
                     return;
                 }
-                if view.find_keydown(event, window, cx) {
+                if view.find_keydown(event, window, cx)
+                    || (project_sidebar_chord(event) && view.toggle_sidebar(window, cx))
+                {
                     cx.stop_propagation();
                 } else {
                     view.picker_keydown(event, window, cx);
@@ -2800,6 +2898,10 @@ pub fn run(session: Session, appearance: Appearance, approved_files: Option<Loca
                         min_sequence: 0,
                         selection: None,
                         row_focus: BTreeMap::new(),
+                        sidebar_visible: true,
+                        sidebar_focus: cx.focus_handle(),
+                        sidebar_toggle_focus: cx.focus_handle(),
+                        sidebar_scroll: ScrollHandle::new(),
                         edit: None,
                         pending: None,
                         busy: false,
@@ -2940,6 +3042,50 @@ mod tests {
         assert!(phase_rank(RunPhase::Stopping) < phase_rank(RunPhase::Committing));
         assert!(phase_rank(RunPhase::Committing) < phase_rank(RunPhase::Completed));
         assert!(phase_rank(RunPhase::Committing) < phase_rank(RunPhase::Stopped));
+    }
+
+    #[test]
+    fn catalog_sidebar_toggle_is_an_exact_unrepeated_platform_shortcut() {
+        let check = |raw, is_held| {
+            project_sidebar_chord(&KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(raw).unwrap(),
+                is_held,
+            })
+        };
+        assert!(check("secondary-b", false));
+        assert!(!check("secondary-b", true));
+        for wrong in ["b", "secondary-shift-b", "secondary-alt-b", "secondary-k"] {
+            assert!(!check(wrong, false));
+        }
+        #[cfg(target_os = "macos")]
+        assert!(!check("ctrl-b", false));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!check("cmd-b", false));
+    }
+
+    #[test]
+    fn catalog_sidebar_toggle_does_not_take_over_local_input_modes() {
+        assert!(SidebarRoute::default().allowed());
+        for context in [
+            SidebarRoute {
+                picker: true,
+                ..SidebarRoute::default()
+            },
+            SidebarRoute {
+                files: true,
+                ..SidebarRoute::default()
+            },
+            SidebarRoute {
+                find: true,
+                ..SidebarRoute::default()
+            },
+            SidebarRoute {
+                composing: true,
+                ..SidebarRoute::default()
+            },
+        ] {
+            assert!(!context.allowed());
+        }
     }
 
     #[test]

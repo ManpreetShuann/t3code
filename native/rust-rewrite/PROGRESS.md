@@ -621,7 +621,24 @@ real T3 user state are not changed by these passes.
 - The Files tree also has a keyboard-accessible Expand all / Collapse all
   control that operates on already-loaded folders and does not trigger a
   read. Collapsing a folder removes a preview if the file becomes hidden.
-- Next: maintain separate approved workspace state across Reload, add
-  breadcrumb navigation, and integrate workspace assignment into actual
-  project workflows. Cross-platform file confinement, original route
-  compatibility and native visual/interaction acceptance remain open.
+- Workspace assignment to an actual project remains a separate task.
+  Cross-platform file confinement, original route compatibility and
+  native visual/interaction acceptance remain open.
+
+### Native project sidebar and Files breadcrumb navigation
+
+- Ctrl/Cmd+B and the focusable sidebar control toggle the native project
+  list. Hiding it does not select a different item or change saved data.
+  The shortcut leaves Find, Quick Switch, Files and IME input alone.
+- The Files preview draws keyboard-accessible parent breadcrumbs when
+  search is clear. Activating a breadcrumb reveals that loaded folder
+  and moves focus to the tree, without reading another file or changing
+  the current preview. Hidden, stale or unapproved ancestors do not
+  resolve or request bytes.
+- Reload keeps valid folder expansion, query, cursor and selection. It
+  clears previously displayed bytes before the request and reads only the
+  exact still-visible approved selection again; errors never show old
+  contents or substitute another file. The launch manifest is unchanged.
+- Unit tests cover shortcuts, protected input contexts, bounded ancestor
+  lookup and reload reconciliation. Native focus, scroll layout and
+  screenshot comparison remain graphical acceptance items.

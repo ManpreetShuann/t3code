@@ -74,6 +74,20 @@ impl View {
         let generation = self.read.opened();
         self.panel.update(cx, |panel, cx| panel.set_loading(cx));
         self.panel.read(cx).focus(window);
+        self.load_manifest(generation, false, cx);
+    }
+
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.read.open {
+            return;
+        }
+        let generation = self.read.opened();
+        self.panel.update(cx, |panel, cx| panel.begin_refresh(cx));
+        self.reload_focus.focus(window);
+        self.load_manifest(generation, true, cx);
+    }
+
+    fn load_manifest(&self, generation: u64, refresh: bool, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let task = cx
             .background_executor()
@@ -82,8 +96,13 @@ impl View {
             let result = task.await;
             let _ = view.update(cx, |view, cx| {
                 if view.read.matches(generation) {
-                    view.panel
-                        .update(cx, |panel, cx| panel.set_result(result, cx));
+                    view.panel.update(cx, |panel, cx| {
+                        if refresh {
+                            panel.finish_refresh(result, cx);
+                        } else {
+                            panel.set_result(result, cx);
+                        }
+                    });
                 }
             });
         })
@@ -153,7 +172,7 @@ impl View {
             .child(label)
             .on_click(cx.listener(move |view, _, window, cx| {
                 if reload {
-                    view.open(window, cx);
+                    view.reload(window, cx);
                 } else {
                     cx.emit(Dismiss);
                 }
@@ -164,7 +183,7 @@ impl View {
                     && matches!(event.keystroke.key.as_str(), "enter" | "space")
                 {
                     if reload {
-                        view.open(window, cx);
+                        view.reload(window, cx);
                     } else {
                         cx.emit(Dismiss);
                     }

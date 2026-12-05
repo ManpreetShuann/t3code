@@ -106,6 +106,10 @@ bash tools/run_native_projects.sh --approved-files /absolute/project README.md s
 
 The catalog shows **Approved Files** in its header. The separate Files
 screen offers search, folder expansion, numbered text and **Reload files**.
+When search is clear, click or focus a parent breadcrumb above a preview
+to reveal it in the loaded tree without reading any other document.
+Reload keeps still-valid navigation and reads the selected approved path
+again; it never shows stale bytes while waiting or after a failed read.
 Use **Back to projects** to return. The same manifest applies for this
 launch only. It is not bound to a project or thread and is never saved in
 the catalog, added to chat, or sent to a provider.

@@ -129,6 +129,7 @@ available if Stop is confirmed; only completed replies are in history.
 
 Use Ctrl/Cmd+K to switch between existing projects or threads by title.
 The picker highlights matching text in the result and its project name.
+Use Ctrl/Cmd+B or **Toggle Sidebar** to hide or show the project list.
 Archived threads are excluded unless you check **Include archived**.
 
 The synthetic thread composer can also select a session path (Current
