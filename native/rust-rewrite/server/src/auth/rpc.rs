@@ -1,3 +1,6 @@
+#[path = "rpc/native_metadata.rs"]
+pub(super) mod native_metadata;
+
 use axum::{
     Json, Router,
     extract::{
@@ -189,8 +192,13 @@ fn incompatible() -> Response {
     ))
 }
 
+fn title_compat_origin(auth: &BrowserAuth, headers: &HeaderMap) -> bool {
+    auth.project_rpc_title_compat.is_none()
+        || super::unique_header(headers, header::ORIGIN) == Some(Some(auth.shared.origin.as_str()))
+}
+
 async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
-    if !auth.local_request(&headers) {
+    if !auth.local_request(&headers) || !title_compat_origin(&auth, &headers) {
         return no_store(StatusCode::FORBIDDEN);
     }
     let Ok(mut state) = auth.shared.state.lock() else {
@@ -201,6 +209,9 @@ async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
     else {
         return denied();
     };
+    if auth.project_rpc_title_compat.is_some() && !session.project_metadata_write {
+        return no_store(StatusCode::FORBIDDEN);
+    }
     let parent = session.id;
     let ttl = TICKET_TTL.min(session.deadline - now);
     state
@@ -280,7 +291,7 @@ async fn upgrade(
     query: Result<Query<UpgradeQuery>, axum::extract::rejection::QueryRejection>,
     socket: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    if !auth.local_request(&headers) {
+    if !auth.local_request(&headers) || !title_compat_origin(&auth, &headers) {
         return no_store(StatusCode::FORBIDDEN);
     }
     let Ok(Query(query)) = query else {
@@ -306,7 +317,7 @@ async fn upgrade(
     // printed in the original descriptor or register any shortcut actions.
     let fixture_keybindings = auth.test_thread.is_some()
         && std::env::var_os("T3_NATIVE_TEST_KEYBINDINGS").is_some_and(|value| value == "1");
-    let (expiry, configuration, web_startup_environment, fixture_operate, can_read) = {
+    let (expiry, configuration, web_startup_environment, fixture_operate, can_read, title_compat) = {
         let Ok(mut state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
         };
@@ -321,6 +332,14 @@ async fn upgrade(
         };
         let Some(session) = eligible else {
             return denied();
+        };
+        let title_compat = if let Some(lane) = auth.project_rpc_title_compat.as_ref() {
+            if ticket_digest.is_none() || !session.project_metadata_write {
+                return denied();
+            }
+            Some((lane.clone(), session.deadline))
+        } else {
+            None
         };
         let parent = session.id;
         let expiry = session.deadline;
@@ -351,6 +370,7 @@ async fn upgrade(
             web_startup_environment,
             fixture_operate,
             can_read,
+            title_compat,
         )
     };
     let test_thread = auth.test_thread;
@@ -370,6 +390,7 @@ async fn upgrade(
                             fixture_operate,
                             can_read,
                             fixture_catalog,
+                            title_compat,
                             ..Default::default()
                         },
                     ),
@@ -518,6 +539,7 @@ struct Connection {
     fixture_operate: bool,
     can_read: bool,
     fixture_catalog: bool,
+    title_compat: Option<(Arc<native_metadata::Lane>, Instant)>,
 }
 
 struct Subscription {
@@ -584,7 +606,14 @@ async fn serve(socket: &mut WebSocket, mut connection: Connection) -> Option<&'s
         };
         let message = match frame {
             Message::Text(text) => {
-                let reply = if connection.test_thread.is_some() {
+                let title_reply = if let Some((lane, expiry)) = &connection.title_compat {
+                    lane.handle(text.as_str(), *expiry).await
+                } else {
+                    None
+                };
+                let reply = if let Some(reply) = title_reply {
+                    reply.map(Some)
+                } else if connection.test_thread.is_some() {
                     // A fixture request can touch SQLite and must not block the async reactor.
                     let (state, reply) = tokio::task::spawn_blocking(move || {
                         let reply = connection.handle_message(text.as_str());

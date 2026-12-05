@@ -22,7 +22,8 @@ const ARCHIVE_VERSION: u32 = 2;
 const CHAT_VERSION: u32 = 3;
 const FIXTURE_CHOICE_VERSION: u32 = 4;
 const DATES_VERSION: u32 = 5;
-const VERSION: u32 = 6;
+const PROVIDER_IDENTITY_VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const MAX_PROJECTS: u64 = 32;
 const MAX_THREADS: u64 = 256;
 const MAX_COMMANDS: u64 = 4096;
@@ -30,12 +31,18 @@ const MAX_TITLE_BYTES: usize = 160;
 
 #[path = "native_project_chat.rs"]
 mod chat;
+#[path = "native_project_store/compat_rename.rs"]
+mod compat_rename;
+pub use compat_rename::CompatThreadRename;
 #[path = "native_project_store/dates.rs"]
 mod dates;
+#[path = "native_project_store/project_workspace.rs"]
+mod project_workspace;
 #[path = "native_project_store/provider_identity.rs"]
 mod provider_identity;
 pub use chat::{ChatPage, ChatPreparation, ChatRequest, ChatTurn};
 pub use dates::{MetadataDates, SnapshotWithDates, ThreadMetadataDates};
+pub use project_workspace::LinkedProjectShell;
 pub use provider_identity::{OpaqueProviderSessionKey, ProviderInstanceKey, ProviderSessionScope};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -291,6 +298,7 @@ impl ProjectStore {
             chat::add_fixture_choices(&tx)?;
             dates::migrate(&tx)?;
             provider_identity::migrate(&tx)?;
+            project_workspace::migrate(&tx)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else {
             match identity(&tx)? {
@@ -301,6 +309,7 @@ impl ProjectStore {
                     chat::add_fixture_choices(&tx)?;
                     dates::migrate(&tx)?;
                     provider_identity::migrate(&tx)?;
+                    project_workspace::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, ARCHIVE_VERSION) => {
@@ -308,21 +317,29 @@ impl ProjectStore {
                     chat::add_fixture_choices(&tx)?;
                     dates::migrate(&tx)?;
                     provider_identity::migrate(&tx)?;
+                    project_workspace::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, CHAT_VERSION) => {
                     chat::add_fixture_choices(&tx)?;
                     dates::migrate(&tx)?;
                     provider_identity::migrate(&tx)?;
+                    project_workspace::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, FIXTURE_CHOICE_VERSION) => {
                     dates::migrate(&tx)?;
                     provider_identity::migrate(&tx)?;
+                    project_workspace::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, DATES_VERSION) => {
                     provider_identity::migrate(&tx)?;
+                    project_workspace::migrate(&tx)?;
+                    tx.pragma_update(None, "user_version", VERSION)?;
+                }
+                (APPLICATION_ID, PROVIDER_IDENTITY_VERSION) => {
+                    project_workspace::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 _ => return Err(StoreError::Storage),
@@ -587,6 +604,7 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
         || (header[60..64] != VERSION.to_be_bytes()
+            && header[60..64] != PROVIDER_IDENTITY_VERSION.to_be_bytes()
             && header[60..64] != DATES_VERSION.to_be_bytes()
             && header[60..64] != FIXTURE_CHOICE_VERSION.to_be_bytes()
             && header[60..64] != CHAT_VERSION.to_be_bytes()
@@ -1174,6 +1192,7 @@ mod tests {
         let expected = store.snapshot().unwrap();
 
         let conn = store.connect(true).unwrap();
+        project_workspace::remove_table_for_migration_test(&conn).unwrap();
         provider_identity::remove_table_for_migration_test(&conn).unwrap();
         dates::remove_columns_for_migration_test(&conn).unwrap();
         conn.pragma_update(None, "user_version", FIXTURE_CHOICE_VERSION)

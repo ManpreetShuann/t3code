@@ -88,6 +88,8 @@ if (( ! run_desktop )); then
 fi
 python3 tools/smoke_acp_chat.py "$server"
 python3 tools/smoke_native_project_registry.py "$server"
+python3 tools/smoke_original_thread_rename.py "$server" "${schema[@]}"
+python3 tools/smoke_native_workspace_link.py "$server"
 if (( ! run_desktop )); then
     python3 tools/smoke_native_project_runs.py "$server"
 fi

@@ -357,6 +357,7 @@ mod tests {
         let (dir, store, thread) = setup();
         let old = store.snapshot_with_dates().unwrap();
         let conn = store.connect(true).unwrap();
+        super::super::project_workspace::remove_table_for_migration_test(&conn).unwrap();
         remove_table_for_migration_test(&conn).unwrap();
         conn.pragma_update(None, "user_version", DATES_VERSION)
             .unwrap();

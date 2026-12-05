@@ -136,3 +136,20 @@ This selects the bound project at launch. The Files control is unavailable
 in other projects, even when their titles are identical. The path and
 binding are never saved in the catalog. Reapplying the option is necessary
 on a later launch, and access is still only to the explicitly listed files.
+
+## Store workspace identity without granting Files access
+
+Select a project and use **Copy project ID**. Close the running preview
+before using this offline command on its dedicated private catalog:
+
+```sh
+cargo run --locked -p t3-native-server -- \
+  --link-native-project-workspace PROJECT_UUID \
+  --native-project-workspace-path /absolute/canonical/project \
+  --state-dir /absolute/private/catalog
+```
+
+This records which existing local directory the project belongs to. It
+does not enumerate or read files, run Git, or share that path through the
+current catalog API. The Files manifest and its separate authorization
+still apply. Links are immutable in this slice; an exact retry is safe.

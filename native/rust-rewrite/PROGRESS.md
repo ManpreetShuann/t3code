@@ -706,3 +706,23 @@ real T3 user state are not changed by these passes.
   patches from generated Linux repositories, partitioned by stage with
   verified line counts. No user repository, alternate executable, revision
   argument, Git write UI or forge is exposed.
+
+### Share one original RPC write with the native project catalog
+
+- The opt-in original `orchestration.dispatchCommand` handler now accepts
+  the title-only form of `thread.metadata.update` on a same-origin,
+  single-use WebSocket ticket. It uses the same Rust store and receipt as a
+  native title edit, so exact retry works across both paths and restart.
+  Unsupported fields, including workspace, worktree, regeneration or
+  continuation, fail closed instead of being silently dropped. Other
+  original commands and client startup are not implied by this slice.
+- The offline workspace-link command accepts an explicitly chosen existing
+  project ID and canonical local directory. It records workspace identity
+  without reading file contents, granting Files/Git access, or returning
+  the absolute path through existing API snapshots. The native project
+  view lets you copy the project ID. Rebinding a project or assigning an
+  already-linked folder to a second project is not supported here.
+- The Bitbucket Data Center merge response can be decoded into bounded,
+  typed blockers for later PR UI integration. Conflict, approval and
+  build gates are separate, while arbitrary host descriptions are
+  redacted. This is not a live forge connection or merge operation.

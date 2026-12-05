@@ -6,11 +6,13 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files /absolute/project relative/source [relative/source ...]]
+Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--rpc-title-compat] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files /absolute/project relative/source [relative/source ...]]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 Metadata never opens project directories or providers. --synthetic-chat
 sends plain text to an in-memory test peer, with local transcript storage.
+--rpc-title-compat allows only the original ticketed thread-title edit;
+it does not advertise full original-client or orchestration support.
 --acp-drafts opts into separately stored, disabled local ACP setup drafts.
 It never runs a command or connects to a provider. Do not enter secrets.
 --approved-files, if used, must be last and requires Linux. It starts a
@@ -33,6 +35,7 @@ cargo_extra=()
 server_args=()
 synthetic_chat=0
 acp_drafts=0
+rpc_title_compat=0
 # Remove any caller export flags on variables that will hold approved paths.
 unset project file workspace_binding
 project=
@@ -44,6 +47,7 @@ while (($#)); do
         --headless) mode=--check-native-projects ;;
         --synthetic-chat) synthetic_chat=1 ;;
         --acp-drafts) acp_drafts=1 ;;
+        --rpc-title-compat) rpc_title_compat=1 ;;
         --no-build) build=0 ;;
         --offline) cargo_extra=(--offline) ;;
         --appearance=dark|--appearance=light|--appearance=system)
@@ -84,6 +88,7 @@ fi
 
 if ((synthetic_chat)); then server_args+=(--enable-synthetic-project-chat); fi
 if ((acp_drafts)); then server_args+=(--enable-project-acp-drafts); fi
+if ((rpc_title_compat)); then server_args+=(--enable-project-rpc-title-compat); fi
 
 case "$(uname -s)" in
     Linux)

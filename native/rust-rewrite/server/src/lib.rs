@@ -6,6 +6,7 @@ pub mod acp_registry_settings;
 pub mod acp_text_session;
 pub mod acp_transport;
 pub mod auth;
+pub mod bitbucket_server_merge_checks;
 pub mod fixture_acp_peer;
 mod fixture_acp_permission;
 pub mod git_diff_summary;

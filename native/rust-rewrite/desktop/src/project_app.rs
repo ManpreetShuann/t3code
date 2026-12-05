@@ -488,6 +488,8 @@ struct ProjectView {
     new_thread_focus: FocusHandle,
     rename_focus: FocusHandle,
     archive_focus: FocusHandle,
+    project_id_focus: FocusHandle,
+    copied_project_id: Option<String>,
     save_focus: FocusHandle,
     cancel_focus: FocusHandle,
     appearance_focus: [FocusHandle; 3],
@@ -592,6 +594,29 @@ impl ProjectView {
                 .find(|item| item.id == *id)
                 .map(|item| item.title.as_str()),
         }
+    }
+
+    fn copyable_project_id(&self) -> Option<&str> {
+        let Some(Selection::Project(id)) = self.selection.as_ref() else {
+            return None;
+        };
+        let project = self
+            .snapshot
+            .as_ref()?
+            .projects
+            .iter()
+            .find(|row| row.id == *id)?;
+        (!self.stale && !self.busy && self.edit.is_none() && self.pending.is_none())
+            .then_some(project.id.as_str())
+    }
+
+    fn copy_project_id(&mut self, expected_id: &str, cx: &mut Context<Self>) {
+        if self.copyable_project_id() != Some(expected_id) {
+            return;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(expected_id.to_owned()));
+        self.copied_project_id = Some(expected_id.to_owned());
+        cx.notify();
     }
 
     fn selected_project(&self) -> Option<&str> {
@@ -2233,6 +2258,9 @@ impl ProjectView {
     }
 
     fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        if self.selection.as_ref() != Some(&selection) {
+            self.copied_project_id = None;
+        }
         if !self.busy
             && self.edit.is_none()
             && self.pending.is_none()
@@ -2765,6 +2793,19 @@ impl ProjectView {
                     .children((is_thread && !self.session.can_chat_projects()).then(|| div().child("This thread has metadata only; chat is not connected.")))
                     .children((archive_label == Some("Restore thread")).then(|| div().text_sm().child("Archived thread")))
                     .child(div().flex().flex_wrap().gap_2()
+                        .children(self.copyable_project_id().map(|project_id| {
+                            let id = project_id.to_owned();
+                            let label = if self.copied_project_id.as_deref() == Some(project_id) {
+                                "Copied project ID"
+                            } else {
+                                "Copy project ID"
+                            };
+                            control(
+                                palette, "native-catalog-copy-project-id", label.into(),
+                                &self.project_id_focus, window, cx,
+                                move |view, _, cx| view.copy_project_id(&id, cx),
+                            )
+                        }))
                         .children(can_create_thread.then(|| control(
                             palette, "native-catalog-new-thread", "New thread".into(),
                             &self.new_thread_focus, window, cx,
@@ -3012,6 +3053,8 @@ pub fn run(
                         new_thread_focus: cx.focus_handle(),
                         rename_focus: cx.focus_handle(),
                         archive_focus: cx.focus_handle(),
+                        project_id_focus: cx.focus_handle(),
+                        copied_project_id: None,
                         save_focus: cx.focus_handle(),
                         cancel_focus: cx.focus_handle(),
                         appearance_focus: std::array::from_fn(|_| cx.focus_handle()),

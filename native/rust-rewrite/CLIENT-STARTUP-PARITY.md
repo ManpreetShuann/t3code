@@ -138,3 +138,13 @@ and rendering are still unverified. Preserve the clean original commit and
 asset manifest with any future browser evidence. The harness supplies static
 assets only and does not substitute a session, a WebSocket ticket, backend
 responses, or authentication.
+
+## Original thread title edit on actual native metadata
+
+With `--enable-project-rpc-title-compat` on the dedicated native project
+server (launcher alias `--rpc-title-compat`), an authenticated same-origin
+single-use socket ticket enables **only** the `thread.metadata.update`
+title form of `orchestration.dispatchCommand`. It edits actual catalog
+records and shares exact receipts with the native endpoint. The server
+continues to advertise no full original orchestration support in this
+mode, and the unchanged full web/mobile clients do not yet use this slice.

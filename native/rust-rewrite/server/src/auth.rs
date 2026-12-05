@@ -71,6 +71,7 @@ pub struct BrowserAuth {
     test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
     test_web_startup: bool,
     project_metadata: Option<Arc<crate::native_project_store::ProjectStore>>,
+    project_rpc_title_compat: Option<Arc<rpc::native_metadata::Lane>>,
     project_acp_drafts: Option<Arc<crate::acp_instance_store::AcpInstanceStore>>,
     synthetic_project_chat: bool,
     test_acp_chat: Option<Arc<acp_chat::Turns>>,
@@ -172,6 +173,7 @@ impl BrowserAuth {
             test_acp_drafts: None,
             test_web_startup: false,
             project_metadata: None,
+            project_rpc_title_compat: None,
             project_acp_drafts: None,
             synthetic_project_chat: false,
             test_acp_chat: None,
@@ -220,6 +222,29 @@ impl BrowserAuth {
             ));
         }
         self.project_metadata = Some(Arc::new(store));
+        Ok(self)
+    }
+
+    pub fn with_project_rpc_title_compat(mut self) -> io::Result<Self> {
+        let Some(store) = self.project_metadata.as_ref() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Title RPC compatibility requires native metadata.",
+            ));
+        };
+        if self.test_thread.is_some()
+            || self.test_acp_drafts.is_some()
+            || self.test_acp_chat.is_some()
+            || self.test_web_startup
+            || self.config.is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Title RPC compatibility requires a dedicated native metadata server.",
+            ));
+        }
+        self.project_rpc_title_compat =
+            Some(Arc::new(rpc::native_metadata::Lane::new(store.clone())));
         Ok(self)
     }
 
