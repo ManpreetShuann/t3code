@@ -202,7 +202,10 @@ pub fn review_local_command(command: &crate::acp_draft::LocalCommand) -> Div {
         )
 }
 
-pub fn saved_acp_drafts(result: &Result<Vec<crate::thread::SavedAcpDraft>, &'static str>) -> Div {
+pub fn saved_acp_drafts(
+    result: &Result<Vec<crate::thread::SavedAcpDraft>, &'static str>,
+    mut action: impl FnMut(&crate::thread::SavedAcpDraft) -> Option<gpui::AnyElement>,
+) -> Div {
     use crate::thread::AcpDraftSource;
     let body = group().p_4().flex().flex_col().gap_2().child(
         div()
@@ -224,6 +227,7 @@ pub fn saved_acp_drafts(result: &Result<Vec<crate::thread::SavedAcpDraft>, &'sta
                         .to_owned(),
                 )
                 .child(muted(format!("{source} · Disabled · {}", row.instance_id)))
+                .children(action(row))
         })),
         Err(error) => body.child(muted(*error)),
     }

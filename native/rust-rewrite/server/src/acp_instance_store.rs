@@ -142,6 +142,23 @@ impl AcpInstanceStore {
         Ok(())
     }
 
+    /// Remove exactly one draft from this disposable database. All rows in
+    /// this store are disabled by construction; no provider is uninstalled
+    /// and no executable, live state, or original settings are touched.
+    pub fn remove_disabled_draft(&self, id: &str) -> Result<bool, StoreError> {
+        if !valid_id(id) {
+            return Err(StoreError::InvalidDraft);
+        }
+        let mut conn = self.connect(false)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = tx.execute("DELETE FROM acp_drafts WHERE instance_id = ?1", [id])?;
+        if removed > 1 {
+            return Err(StoreError::Storage);
+        }
+        tx.commit()?;
+        Ok(removed == 1)
+    }
+
     pub fn list(&self) -> Result<Vec<StoredAcpInstance>, StoreError> {
         let conn = self.connect(false)?;
         let mut query = conn.prepare(
@@ -330,6 +347,85 @@ mod tests {
     }
 
     #[test]
+    fn remove_only_deletes_exact_inactive_id_and_keeps_other_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AcpInstanceStore::open(&dir).unwrap();
+        store.create(registry("ToRemove")).unwrap();
+        store
+            .create(draft(json!({
+                "selection": {
+                    "source": "local",
+                    "commandPath": "/missing/literal-path",
+                    "commandArgs": ["never executed"]
+                },
+                "instanceIdOverride": "toRemove",
+                "label": "Other disabled draft"
+            })))
+            .unwrap();
+        let rows = store.list().unwrap();
+        let other = rows
+            .iter()
+            .find(|row| row.instance_id == "toRemove")
+            .unwrap();
+        let get_preview = |store: &AcpInstanceStore| {
+            store
+                .connect(false)
+                .unwrap()
+                .query_row(
+                    "SELECT preview FROM acp_drafts WHERE instance_id = ?1",
+                    ["toRemove"],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap()
+        };
+        let before = get_preview(&store);
+        for bad in [
+            "",
+            "../ToRemove",
+            "ToRemove\0",
+            "ToRemove'; --",
+            &"x".repeat(65),
+        ] {
+            assert_eq!(
+                store.remove_disabled_draft(bad),
+                Err(StoreError::InvalidDraft)
+            );
+        }
+        assert_eq!(store.remove_disabled_draft("unknown"), Ok(false));
+        assert_eq!(store.list().unwrap(), rows);
+        assert_eq!(store.remove_disabled_draft("ToRemove"), Ok(true));
+        assert_eq!(store.remove_disabled_draft("ToRemove"), Ok(false));
+        drop(store);
+        let reopened = AcpInstanceStore::open(&dir).unwrap();
+        assert_eq!(
+            reopened.list().unwrap().iter().collect::<Vec<_>>(),
+            vec![other]
+        );
+        assert_eq!(get_preview(&reopened), before);
+    }
+
+    #[test]
+    fn concurrent_remove_reports_exactly_one_deleted_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AcpInstanceStore::open(&dir).unwrap();
+        store.create(registry("single")).unwrap();
+        let gate = Barrier::new(2);
+        thread::scope(|scope| {
+            let remove = || {
+                gate.wait();
+                store.remove_disabled_draft("single")
+            };
+            let a = scope.spawn(remove);
+            let b = scope.spawn(remove);
+            assert!(matches!(
+                (a.join().unwrap(), b.join().unwrap()),
+                (Ok(true), Ok(false)) | (Ok(false), Ok(true))
+            ));
+        });
+        assert!(store.list().unwrap().is_empty());
+    }
+
+    #[test]
     fn rejects_oversize_drafts_and_caps_instance_count() {
         let dir = tempfile::tempdir().unwrap();
         let store = AcpInstanceStore::open(&dir).unwrap();
@@ -385,6 +481,10 @@ mod tests {
             StoreError::Storage
         );
         assert_eq!(store.list(), Err(StoreError::Storage));
+        assert_eq!(
+            store.remove_disabled_draft("valid"),
+            Err(StoreError::Storage)
+        );
     }
 
     #[cfg(unix)]

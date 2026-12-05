@@ -93,6 +93,12 @@ pub struct SavedAcpDraft {
     enabled: bool,
 }
 
+impl SavedAcpDraft {
+    pub fn is_disabled(&self) -> bool {
+        !self.enabled
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SavedAcpDraftId {
@@ -473,6 +479,29 @@ impl Session {
             return Err("The server returned an invalid test ACP draft receipt.");
         }
         Ok(reply.instance_id)
+    }
+
+    pub fn remove_acp_draft(&self, instance_id: &str) -> PreviewResult<()> {
+        let origin = self.acp_draft_origin()?;
+        if !valid_acp_instance_id(instance_id) {
+            return Err("The ACP test draft ID is invalid.");
+        }
+        let body = encode_acp_draft(&json!({"instanceId": instance_id}))?;
+        let response = http_agent()
+            .post(format!("{origin}{ACP_DRAFT_ENDPOINT}/remove"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .header("Content-Type", "application/json")
+            .send(&body[..])
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(404) => "This test ACP draft is no longer available.",
+                ureq::Error::StatusCode(400 | 401 | 403) => acp_draft_http_error(error),
+                _ => "Could not confirm removal of the test ACP draft.",
+            })?;
+        if response.status().as_u16() != 204 {
+            return Err("The server did not confirm test ACP draft removal.");
+        }
+        Ok(())
     }
 
     pub fn list_acp_drafts(&self) -> PreviewResult<Vec<SavedAcpDraft>> {
@@ -1496,6 +1525,7 @@ mod tests {
         let denied = "Test ACP draft storage is not enabled.";
         assert_eq!(session.save_acp_draft(json!({})), Err(denied));
         assert_eq!(session.list_acp_drafts(), Err(denied));
+        assert_eq!(session.remove_acp_draft("test_acp"), Err(denied));
     }
 
     #[test]

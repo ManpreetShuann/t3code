@@ -45,8 +45,9 @@ builds download Rust crates and can take several minutes; reruns reuse builds.
    **Fixture Baseline** to exercise different negotiated ACP options; both are
    deterministic test choices, not live models.
 3. In **Providers**, browse/search the sample ACP Registry or try saving a
-   disabled configuration draft. Nothing is installed or executed. Never
-   enter secrets or real provider credentials.
+   disabled configuration draft. You can confirm removal of one saved draft
+   without affecting the others. Nothing is installed, executed, or
+   uninstalled. Never enter secrets or real provider credentials.
 
 Close the app (or press Ctrl-C in the launcher terminal) to stop the
 server and remove the temporary transcript, drafts, and private server log.

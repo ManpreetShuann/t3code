@@ -257,3 +257,14 @@ real T3 user state are not changed by these passes.
   writes. Composer editing defers to marked IME input. The workspace file-tree
   projection covers supplied records, sorting and search but has no app route
   or live filesystem integration yet.
+
+### Remove a temporary ACP draft
+
+- Providers can confirm removal of one saved, disabled ACP draft. The local
+  write scope and exact Origin gate remain mandatory. The isolated store
+  removes one exact ID transactionally without changing another draft. This
+  does not uninstall, configure, or contact a real ACP provider.
+- The real HTTP smoke checks an unchanged peer draft, repeat 404, recreating
+  an ID, malformed requests, forbidden origins, disabled/read-only modes,
+  and cleanup. The headless native client exercises the same removal and
+  refresh transport; only rendered dialog/input behavior remains unverified.

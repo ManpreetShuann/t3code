@@ -6,8 +6,9 @@ use axum::{
     extract::{State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode, header::ORIGIN},
     response::Response,
-    routing::get,
+    routing::{get, post},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -18,6 +19,7 @@ use crate::{
 };
 
 const PATH: &str = "/api/native-test/acp-drafts";
+const REMOVE_PATH: &str = "/api/native-test/acp-drafts/remove";
 
 pub(super) struct ScratchDrafts {
     store: AcpInstanceStore,
@@ -36,7 +38,9 @@ impl ScratchDrafts {
 }
 
 pub(super) fn routes() -> Router<BrowserAuth> {
-    Router::new().route(PATH, get(list).post(create))
+    Router::new()
+        .route(PATH, get(list).post(create))
+        .route(REMOVE_PATH, post(remove))
 }
 
 fn authorized(
@@ -105,6 +109,15 @@ impl Failure {
     }
 }
 
+fn invalid_body(error: JsonRejection) -> Response {
+    let status = if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        StatusCode::PAYLOAD_TOO_LARGE
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    no_store((status, Json(json!({"code": "invalid_draft"}))))
+}
+
 async fn list(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
     let drafts = match authorized(&auth, &headers, false) {
         Ok(drafts) => drafts,
@@ -130,16 +143,7 @@ async fn create(
     };
     let Json(draft) = match value {
         Ok(draft) => draft,
-        Err(error) => {
-            return no_store((
-                if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                    StatusCode::PAYLOAD_TOO_LARGE
-                } else {
-                    StatusCode::BAD_REQUEST
-                },
-                Json(json!({"code": "invalid_draft"})),
-            ));
-        }
+        Err(error) => return invalid_body(error),
     };
     let result = tokio::task::spawn_blocking(move || {
         let known = drafts.store.ids().map_err(Failure::Store)?;
@@ -155,6 +159,37 @@ async fn create(
             Json(json!({"instanceId": instance_id, "enabled": false})),
         )),
         Ok(Err(failure)) => failure.response(),
+        Err(_) => Failure::Store(StoreError::Storage).response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoveDraft {
+    instance_id: String,
+}
+
+async fn remove(
+    State(auth): State<BrowserAuth>,
+    headers: HeaderMap,
+    value: Result<Json<RemoveDraft>, JsonRejection>,
+) -> Response {
+    let drafts = match authorized(&auth, &headers, true) {
+        Ok(drafts) => drafts,
+        Err(status) => return auth_error(status),
+    };
+    let Json(request) = match value {
+        Ok(request) => request,
+        Err(error) => return invalid_body(error),
+    };
+    match tokio::task::spawn_blocking(move || {
+        drafts.store.remove_disabled_draft(&request.instance_id)
+    })
+    .await
+    {
+        Ok(Ok(true)) => no_store(StatusCode::NO_CONTENT),
+        Ok(Ok(false)) => no_store(StatusCode::NOT_FOUND),
+        Ok(Err(error)) => Failure::Store(error).response(),
         Err(_) => Failure::Store(StoreError::Storage).response(),
     }
 }

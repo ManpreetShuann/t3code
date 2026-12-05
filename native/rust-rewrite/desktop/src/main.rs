@@ -8,6 +8,7 @@ mod thread;
 mod transcript_markup;
 
 use std::{
+    collections::HashMap,
     io::{self, Write},
     net::SocketAddr,
     thread as os_thread,
@@ -125,6 +126,12 @@ struct Preview {
     acp_saved: Option<Result<Vec<thread::SavedAcpDraft>, &'static str>>,
     acp_save_request: u64,
     acp_save_focus: FocusHandle,
+    acp_remove_candidate: Option<String>,
+    acp_remove_pending: bool,
+    acp_remove_error: Option<&'static str>,
+    acp_remove_row_focus: HashMap<String, FocusHandle>,
+    acp_remove_cancel_focus: FocusHandle,
+    acp_remove_confirm_focus: FocusHandle,
     acp_origin_row: Option<usize>,
     acp_local_focus: FocusHandle,
     acp_add_argument_focus: FocusHandle,
@@ -644,6 +651,7 @@ impl Preview {
         self.provider_screen = ProviderScreen::Loading;
         self.back_focus.focus(window);
         let session = session.clone();
+        self.set_saved_acp_drafts(None, cx);
         let request = cx.background_executor().spawn(async move {
             let providers = session.providers();
             let saved = session
@@ -662,7 +670,7 @@ impl Preview {
                 view.provider_row_focus.clear();
                 let (providers, saved) = result;
                 if view.acp_save_request == draft_epoch {
-                    view.acp_saved = saved;
+                    view.set_saved_acp_drafts(saved, cx);
                 }
                 view.provider_screen = match providers {
                     Ok(entries) => {
@@ -692,7 +700,184 @@ impl Preview {
             .map(|draft| draft.instance_id.as_str())
     }
 
+    fn set_saved_acp_drafts(
+        &mut self,
+        saved: Option<Result<Vec<thread::SavedAcpDraft>, &'static str>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.acp_saved = saved;
+        self.acp_remove_row_focus = self
+            .saved_acp_ids()
+            .map(|id| (id.to_owned(), cx.focus_handle()))
+            .collect();
+    }
+
+    fn choose_acp_draft_removal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_save_acp_drafts()
+            || self.acp_remove_candidate.is_some()
+            || self.acp_remove_pending
+            || !self.saved_acp_ids().any(|known| known == id)
+        {
+            return;
+        }
+        self.acp_remove_candidate = Some(id.to_owned());
+        self.acp_remove_error = None;
+        self.acp_remove_cancel_focus.focus(window);
+        cx.notify();
+    }
+
+    fn cancel_acp_draft_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.acp_remove_pending {
+            return;
+        }
+        if let Some(id) = self.acp_remove_candidate.take() {
+            self.acp_remove_row_focus
+                .get(&id)
+                .unwrap_or(&self.back_focus)
+                .focus(window);
+            cx.notify();
+        }
+    }
+
+    fn remove_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let TestThread::Ready(session, _) = &self.test_thread else {
+            return;
+        };
+        let Some(id) = self.acp_remove_candidate.clone() else {
+            return;
+        };
+        if self.acp_remove_pending
+            || !session.can_save_acp_drafts()
+            || !self.saved_acp_ids().any(|known| known == id)
+        {
+            return;
+        }
+        self.acp_remove_pending = true;
+        self.acp_remove_error = None;
+        self.acp_save_request = self.acp_save_request.wrapping_add(1);
+        let epoch = self.acp_save_request;
+        self.back_focus.focus(window);
+        let session = session.clone();
+        let request = cx.background_executor().spawn(async move {
+            let removed = session.remove_acp_draft(&id);
+            // An ambiguous response can mean the server removed the row.
+            // Refresh instead of retrying that destructive action automatically.
+            (removed, session.list_acp_drafts())
+        });
+        cx.spawn(async move |view, cx| {
+            let (removed, saved) = request.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.acp_save_request != epoch {
+                    return;
+                }
+                view.acp_remove_pending = false;
+                view.acp_remove_candidate = None;
+                view.acp_remove_error = removed.err();
+                view.set_saved_acp_drafts(Some(saved), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_acp_draft_removal(
+        &self,
+        row: &thread::SavedAcpDraft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !row.is_disabled() || !self.can_save_acp_drafts() {
+            return None;
+        }
+        match self.acp_remove_candidate.as_deref() {
+            Some(id) if id != row.instance_id => return None,
+            Some(_) if self.acp_remove_pending => {
+                return Some(provider_ui::muted("Removing temporary draft…").into_any_element());
+            }
+            Some(_) => {
+                let name = row.display_name.as_deref().unwrap_or(&row.instance_id);
+                let cancel = Self::registry_control(
+                    "cancel-acp-draft-removal",
+                    "Cancel",
+                    &self.acp_remove_cancel_focus,
+                    window,
+                )
+                .on_click(
+                    cx.listener(|view, _, window, cx| view.cancel_acp_draft_removal(window, cx)),
+                )
+                .on_key_down(cx.listener(
+                    |view, event: &KeyDownEvent, window, cx| {
+                        if activation_key(event) {
+                            view.cancel_acp_draft_removal(window, cx);
+                            cx.stop_propagation();
+                        }
+                    },
+                ));
+                let confirm = Self::registry_control(
+                    "confirm-acp-draft-removal",
+                    "Remove temporary draft",
+                    &self.acp_remove_confirm_focus,
+                    window,
+                )
+                .text_color(rgb(0xfca5a5))
+                .on_click(cx.listener(|view, _, window, cx| view.remove_acp_draft(window, cx)))
+                .on_key_down(cx.listener(
+                    |view, event: &KeyDownEvent, window, cx| {
+                        if activation_key(event) {
+                            view.remove_acp_draft(window, cx);
+                            cx.stop_propagation();
+                        }
+                    },
+                ));
+                return Some(
+                    div()
+                        .py_2()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(format!("Remove the {name} provider draft?"))
+                        .child(provider_ui::muted(
+                            "Only the disabled test draft is removed. No provider is uninstalled.",
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(cancel)
+                                .child(confirm),
+                        )
+                        .into_any_element(),
+                );
+            }
+            None => {}
+        }
+        let id = row.instance_id.clone();
+        let key = gpui::SharedString::from(format!("remove-acp-draft-{id}"));
+        let click_id = id.clone();
+        let focus = self.acp_remove_row_focus.get(&id)?;
+        Some(
+            Self::registry_control(key, "Remove…", focus, window)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.choose_acp_draft_removal(&click_id, window, cx)
+                }))
+                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                    if activation_key(event) {
+                        view.choose_acp_draft_removal(&id, window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn close_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.acp_remove_candidate.is_some() {
+            self.cancel_acp_draft_removal(window, cx);
+            return;
+        }
+        self.acp_remove_error = None;
         self.provider_screen = ProviderScreen::Closed;
         self.provider_row_focus.clear();
         self.providers_focus.focus(window);
@@ -726,6 +911,9 @@ impl Preview {
     }
 
     fn open_registry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.acp_remove_candidate.is_some() {
+            return;
+        }
         self.registry_screen = RegistryScreen::Ready(Vec::new());
         self.registry_query.read(cx).focus(window);
         self.search_registry(cx);
@@ -833,6 +1021,9 @@ impl Preview {
     }
 
     fn open_local_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.acp_remove_candidate.is_some() {
+            return;
+        }
         let draft = acp_draft::Draft::from_local();
         let known = match &self.provider_screen {
             ProviderScreen::Ready(rows) => rows.as_slice(),
@@ -1026,7 +1217,7 @@ impl Preview {
                 match result {
                     Ok(saved) => {
                         draft.save_state = acp_draft::SaveState::Saved;
-                        view.acp_saved = Some(saved);
+                        view.set_saved_acp_drafts(Some(saved), cx);
                     }
                     Err(error) => {
                         draft.save_state = acp_draft::SaveState::Ready;
@@ -1554,7 +1745,10 @@ impl Preview {
                     })))
                 .child(div().flex().flex_wrap().gap_2().child(registry).child(local))
                 .child(body)
-                .children(self.acp_saved.as_ref().map(provider_ui::saved_acp_drafts)))
+                .children(self.acp_remove_error.map(|error| div().text_color(rgb(0xfca5a5)).child(error)))
+                .children(self.acp_saved.as_ref().map(|saved| {
+                    provider_ui::saved_acp_drafts(saved, |row| self.render_acp_draft_removal(row, window, cx))
+                })))
     }
 
     fn refresh_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -2238,7 +2432,22 @@ fn headless_acp_drafts(server: SocketAddr) -> Result<(), &'static str> {
     {
         return Err("The test server did not list the two saved drafts.");
     }
-    println!("Created and listed two disabled test ACP drafts.");
+    if session.remove_acp_draft("missing_fixture")
+        != Err("This test ACP draft is no longer available.")
+        || session.remove_acp_draft("../outside") != Err("The ACP test draft ID is invalid.")
+    {
+        return Err("The test server accepted an invalid removal.");
+    }
+    session.remove_acp_draft("acptest_local")?;
+    let remaining = session.list_acp_drafts()?;
+    if remaining.len() != 1
+        || remaining[0].instance_id != "acptest_registry"
+        || session.remove_acp_draft("acptest_local")
+            != Err("This test ACP draft is no longer available.")
+    {
+        return Err("Draft removal did not preserve the other disabled draft.");
+    }
+    println!("Created two disabled test ACP drafts, removed one, and verified the other remains.");
     Ok(())
 }
 
@@ -2442,6 +2651,12 @@ fn main() {
                         acp_saved: None,
                         acp_save_request: 0,
                         acp_save_focus: cx.focus_handle(),
+                        acp_remove_candidate: None,
+                        acp_remove_pending: false,
+                        acp_remove_error: None,
+                        acp_remove_row_focus: HashMap::new(),
+                        acp_remove_cancel_focus: cx.focus_handle(),
+                        acp_remove_confirm_focus: cx.focus_handle(),
                         acp_origin_row: None,
                         acp_local_focus: cx.focus_handle(),
                         acp_add_argument_focus: cx.focus_handle(),

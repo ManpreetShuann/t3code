@@ -221,15 +221,19 @@ The native Providers screen can review registry and custom local ACP drafts.
 To expose **Save draft**, launch the server with a fresh application state
 directory, `--test-thread-fixture`, `--test-acp-drafts`, and an explicit
 bootstrap nonce. Open the native app with `--test-thread` and the same fresh
-nonce. Saving shows a disabled record in Providers. The app does not check
-that executable paths exist or run them. Do not enter secrets in draft fields.
+nonce. Saving shows a disabled record in Providers. Confirm **Remove** to
+discard one saved draft; this cannot uninstall or enable any provider. The
+app does not check that executable paths exist or run them. Do not enter
+secrets in draft fields.
 
 A separately scoped browser session can use
 `GET /api/native-test/acp-drafts` to list disabled draft metadata and
 `POST /api/native-test/acp-drafts` with an exact loopback Origin to write an
-inert draft. The runner exercises the server routes and native client's shared
-save/list transport headlessly, not the actual rendered button. These routes are not the original
-settings API. They do not configure or launch a provider. The scratch
+inert draft. A separate scope-checked POST to
+`/api/native-test/acp-drafts/remove` discards one validated fixture ID. The
+runner exercises save, list and remove through the headless native client and
+real loopback transport, not the rendered controls. These routes are not
+the original settings API. They do not configure or launch a provider. The scratch
 database is independent of T3 user settings and removed on clean exit.
 
 

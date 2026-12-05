@@ -29,7 +29,7 @@ def run(server, desktop, enabled):
                 assert "fixture executable" not in result.stdout + result.stderr
                 if enabled:
                     assert result.returncode == 0, result.stderr
-                    assert result.stdout.strip() == "Created and listed two disabled test ACP drafts."
+                    assert result.stdout.strip() == "Created two disabled test ACP drafts, removed one, and verified the other remains."
                 else:
                     assert result.returncode == 1 and not result.stdout
                     assert "did not enable temporary ACP draft saving" in result.stderr
@@ -46,4 +46,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     run(args.server, args.desktop, False)
     run(args.server, args.desktop, True)
-    print("Native ACP drafts verified disabled by default, opt-in save/list and cleanup.")
+    print("Native ACP drafts verified disabled by default, opt-in save/list/remove and cleanup.")
