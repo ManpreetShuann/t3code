@@ -227,3 +227,17 @@ real T3 user state are not changed by these passes.
   live registry/provider support.
 - A synthetic read-only settings shape also matches the pinned schema in both
   directions. It is not an RPC and reads no user settings.
+
+### Original web build and startup details
+
+- Built the unchanged pinned `manpreets-code` browser bundle using its frozen
+  lockfile with Node 26.13.1 and pnpm 12.14.0. This proves the sources build,
+  not that they boot in a browser against Rust. The pinned Playwright Chromium
+  download was unavailable (HTTP 403) on the validation host.
+- The authenticated read-only browser fixture now accepts the original
+  `server.getSettings({})` request, and its pinned TypeScript codec round-trips
+  the fixed synthetic settings. Default and ticketed sockets, malformed
+  payloads, and writes remain denied.
+- In the native demo, synthetic ACP refusals, output limits and request limits
+  have distinct friendly status messages and do not save failed partials.
+  Simple Markdown web link labels render as inert text with no navigation.

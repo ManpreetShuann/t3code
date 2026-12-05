@@ -42,11 +42,21 @@ enum Phase {
     Failed,
 }
 
+#[derive(Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum IncompleteReason {
+    Refusal,
+    MaxTokens,
+    MaxTurnRequests,
+}
+
 #[derive(Clone, Serialize)]
 struct Snapshot {
     id: String,
     text: String,
     status: Phase,
+    #[serde(rename = "stopReason", skip_serializing_if = "Option::is_none")]
+    stop_reason: Option<IncompleteReason>,
 }
 
 struct Entry {
@@ -210,6 +220,7 @@ fn begin(
         id: input.id.clone(),
         status: Phase::Running,
         text: String::new(),
+        stop_reason: None,
     };
     entries.insert(
         input.id.clone(),
@@ -262,7 +273,7 @@ async fn drive(
     input: Input,
     signal: oneshot::Receiver<()>,
 ) {
-    let id = input.id;
+    let id = &input.id;
     let mut overflow = false;
     let result = tokio::time::timeout(
         DEADLINE,
@@ -276,7 +287,7 @@ async fn drive(
             },
             |chunk| {
                 if let Ok(mut entries) = turns.0.lock()
-                    && let Some(entry) = entries.get_mut(&id)
+                    && let Some(entry) = entries.get_mut(id)
                     && entry.snapshot.status == Phase::Running
                 {
                     if entry.snapshot.text.len() + chunk.len() <= MAX_OUTPUT {
@@ -289,14 +300,30 @@ async fn drive(
         ),
     )
     .await;
-    let status = match (overflow, result) {
-        (false, Ok(Ok(PromptStopReason::EndTurn))) => {
+    // Deadline/transport failures and too much output are generic failures.
+    let stop = if overflow {
+        None
+    } else {
+        result.ok().and_then(Result::ok)
+    };
+    settle(&turns, store, input, stop).await;
+}
+
+async fn settle(
+    turns: &Turns,
+    store: Arc<FixtureStore>,
+    input: Input,
+    stop: Option<PromptStopReason>,
+) {
+    let id = input.id;
+    let (status, stop_reason) = match stop {
+        Some(PromptStopReason::EndTurn) => {
             let reply = turns
                 .0
                 .lock()
                 .ok()
                 .and_then(|entries| entries.get(&id).map(|entry| entry.snapshot.text.clone()));
-            match reply {
+            let status = match reply {
                 Some(reply) => {
                     if commit(store, id.clone(), input.text, reply).await {
                         Phase::Completed
@@ -305,16 +332,23 @@ async fn drive(
                     }
                 }
                 None => Phase::Failed,
-            }
+            };
+            (status, None)
         }
-        (false, Ok(Ok(PromptStopReason::Cancelled))) => Phase::Cancelled,
-        _ => Phase::Failed,
+        Some(PromptStopReason::Cancelled) => (Phase::Cancelled, None),
+        Some(PromptStopReason::Refusal) => (Phase::Failed, Some(IncompleteReason::Refusal)),
+        Some(PromptStopReason::MaxTokens) => (Phase::Failed, Some(IncompleteReason::MaxTokens)),
+        Some(PromptStopReason::MaxTurnRequests) => {
+            (Phase::Failed, Some(IncompleteReason::MaxTurnRequests))
+        }
+        Some(PromptStopReason::Other) | None => (Phase::Failed, None),
     };
     if let Ok(mut entries) = turns.0.lock()
         && let Some(entry) = entries.get_mut(&id)
     {
         entry.cancel = None;
         entry.snapshot.status = status;
+        entry.snapshot.stop_reason = stop_reason;
     }
 }
 
@@ -344,6 +378,7 @@ async fn read_saved(
                             id,
                             text,
                             status: Phase::Completed,
+                            stop_reason: None,
                         },
                     )
                 })
@@ -469,6 +504,63 @@ mod tests {
         assert!(
             serde_json::from_str::<Input>(
                 r#"{"id":"legacy","text":"hello","profile":"external-agent"}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn typed_incomplete_reasons_remain_transient_and_do_not_commit_partial_turns() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(FixtureStore::open(directory.path(), true).unwrap());
+        let turns = Turns::default();
+        let owner = Uuid::new_v4();
+        for (id, reason, expected) in [
+            ("refusal", Some(PromptStopReason::Refusal), Some("refusal")),
+            (
+                "tokens",
+                Some(PromptStopReason::MaxTokens),
+                Some("max_tokens"),
+            ),
+            (
+                "requests",
+                Some(PromptStopReason::MaxTurnRequests),
+                Some("max_turn_requests"),
+            ),
+            ("unknown", Some(PromptStopReason::Other), None),
+            ("transport_failure", None, None),
+        ] {
+            let input = input(id, "fixture");
+            let (starting, signal) = begin(&turns, owner, &input).unwrap();
+            assert!(signal.is_some());
+            assert!(
+                serde_json::to_value(starting)
+                    .unwrap()
+                    .get("stopReason")
+                    .is_none()
+            );
+            {
+                let mut entries = turns.0.lock().unwrap();
+                entries.get_mut(id).unwrap().snapshot.text = "partial fixture text".into();
+            }
+            // No public input can select these outcomes. Inject them at the
+            // same turn settlement used after the in-memory transport returns.
+            settle(&turns, store.clone(), input, reason).await;
+            let snapshot = lookup(&turns, owner, id, false).unwrap();
+            let wire = serde_json::to_value(snapshot).unwrap();
+            assert_eq!(wire["status"], "failed");
+            assert_eq!(wire["text"], "partial fixture text");
+            assert_eq!(
+                wire.get("stopReason").and_then(|reason| reason.as_str()),
+                expected
+            );
+            assert_eq!(wire.get("stopReason").is_some(), expected.is_some());
+            assert!(store.read_acp_completed(id).unwrap().is_none());
+        }
+
+        assert!(
+            serde_json::from_str::<Input>(
+                r#"{"id":"forged","text":"fixture","stopReason":"refusal"}"#
             )
             .is_err()
         );

@@ -67,7 +67,9 @@ pub fn turn(
         return None;
     }
     let label = match snapshot {
-        Some(value) => status_label(value.status, pending),
+        Some(value) => value
+            .failure_message()
+            .unwrap_or_else(|| status_label(value.status, pending)),
         None if pending => "Starting test turn…",
         None => return None,
     };

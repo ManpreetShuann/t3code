@@ -13,6 +13,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "../../../packages/contracts/src/environment.ts";
 import { OrchestrationV2RpcSchemas, OrchestrationV2ShellHttpSnapshot } from "../../../packages/contracts/src/orchestrationV2.ts";
+import { WS_METHODS, WsRpcGroup } from "../../../packages/contracts/src/rpc.ts";
 import { ServerConfigStreamEvent, ServerLifecycleStreamEvent } from "../../../packages/contracts/src/server.ts";
 
 const require = createRequire(new URL("../../../packages/contracts/package.json", import.meta.url));
@@ -77,6 +78,15 @@ if (wire.lifecycle !== undefined) {
     assert.equal(welcome.payload.bootstrapThreadId, "launch-check-thread");
   }
   console.log("Pinned TypeScript lifecycle codec accepted welcome and its reconnect replay.");
+}
+if (wire.settings !== undefined) {
+  const rpc = WsRpcGroup.requests.get(WS_METHODS.serverGetSettings);
+  assert.ok(rpc);
+  assert.deepEqual(decode("get settings request", rpc.payloadSchema, wire.settingsRequest), {});
+  const settings = decode("get settings result", rpc.successSchema, wire.settings);
+  assert.deepEqual(Schema.encodeSync(Schema.toCodecJson(rpc.successSchema))(settings), wire.settings,
+    "Fixture settings must round-trip exactly through the pinned RPC codec.");
+  console.log("Pinned TypeScript getSettings request and result codecs accepted the read-only defaults.");
 }
 console.log("Pinned TypeScript discovery, authentication, config and shell codecs accepted startup.");
 

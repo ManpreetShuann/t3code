@@ -115,12 +115,22 @@ pub enum AcpTurnStatus {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum AcpTurnStopReason {
+    Refusal,
+    MaxTokens,
+    MaxTurnRequests,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AcpTurnSnapshot {
     id: String,
     pub text: String,
     pub status: AcpTurnStatus,
+    #[serde(default, rename = "stopReason")]
+    stop_reason: Option<AcpTurnStopReason>,
 }
 
 #[derive(Deserialize)]
@@ -134,6 +144,18 @@ impl AcpTurnSnapshot {
         &self.id
     }
 
+    pub fn failure_message(&self) -> Option<&'static str> {
+        match self.stop_reason? {
+            AcpTurnStopReason::Refusal => {
+                Some("The agent refused the request. Its next turn won’t include this exchange.")
+            }
+            AcpTurnStopReason::MaxTokens => Some("The agent reached its output token limit."),
+            AcpTurnStopReason::MaxTurnRequests => {
+                Some("The agent reached its request limit for this turn.")
+            }
+        }
+    }
+
     fn decode(response: &mut ureq::Body, id: &str) -> PreviewResult<Self> {
         let snapshot: Self = response
             .with_config()
@@ -144,7 +166,10 @@ impl AcpTurnSnapshot {
     }
 
     fn validate(self, id: &str) -> PreviewResult<Self> {
-        if self.id != id || self.text.len() > ACP_TURN_TEXT_LIMIT {
+        if self.id != id
+            || self.text.len() > ACP_TURN_TEXT_LIMIT
+            || (self.stop_reason.is_some() && self.status != AcpTurnStatus::Failed)
+        {
             return Err("The server returned an invalid ACP test turn.");
         }
         Ok(self)
@@ -1336,6 +1361,33 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn fixture_acp_stops_decode_only_known_failure_reasons() {
+        let read = |status, reason| {
+            serde_json::from_value::<AcpTurnSnapshot>(
+                json!({"id":"fixture", "text":"partial", "status":status, "stopReason":reason}),
+            )
+        };
+        for (reason, label) in [
+            (
+                "refusal",
+                "The agent refused the request. Its next turn won’t include this exchange.",
+            ),
+            ("max_tokens", "The agent reached its output token limit."),
+            (
+                "max_turn_requests",
+                "The agent reached its request limit for this turn.",
+            ),
+        ] {
+            let snapshot = read("failed", reason).unwrap().validate("fixture").unwrap();
+            assert_eq!(snapshot.failure_message(), Some(label));
+            for phase in ["running", "completed", "cancelled"] {
+                assert!(read(phase, reason).unwrap().validate("fixture").is_err());
+            }
+        }
+        assert!(read("failed", "untrusted peer text").is_err());
     }
 
     #[test]

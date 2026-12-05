@@ -26,6 +26,7 @@ use super::{BrowserAuth, authenticated_session, denied, descriptor, no_store, th
 use crate::{
     acp_catalog::{CatalogAgent, CatalogHost, MAX_AGENTS, search_catalog},
     lifecycle_fixture::launch_fixture_welcome,
+    settings_read_fixture::read_only_server_settings_fixture,
 };
 
 const TICKET_TTL: Duration = Duration::from_secs(30);
@@ -256,6 +257,23 @@ fn web_fixture_cookie_session<'a>(
         .filter(|session| !session.fixture_operate && !session.fixture_acp_write)
 }
 
+/// Called after a successful WebSocket upgrade authentication. Only the
+/// exact-origin ticketless cookie path grants these inert fixture views.
+fn read_only_web_environment(
+    auth: &BrowserAuth,
+    uses_ticket: bool,
+    can_read: bool,
+) -> Option<EnvironmentDescriptor> {
+    if uses_ticket || !can_read || !auth.test_web_startup {
+        return None;
+    }
+    auth.config
+        .as_ref()
+        .map(|source| &source.environment)
+        .filter(|environment| environment.orchestration_protocol_version == Some(2))
+        .cloned()
+}
+
 async fn upgrade(
     State(auth): State<BrowserAuth>,
     headers: HeaderMap,
@@ -288,7 +306,7 @@ async fn upgrade(
     // printed in the original descriptor or register any shortcut actions.
     let fixture_keybindings = auth.test_thread.is_some()
         && std::env::var_os("T3_NATIVE_TEST_KEYBINDINGS").is_some_and(|value| value == "1");
-    let (expiry, configuration, lifecycle_welcome, fixture_operate, can_read) = {
+    let (expiry, configuration, web_startup_environment, fixture_operate, can_read) = {
         let Ok(mut state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
         };
@@ -325,23 +343,12 @@ async fn upgrade(
                 fixture_keybindings,
             )
         });
-        let lifecycle_welcome = if ticket_digest.is_none() && can_read {
-            // The ticketless upgrade already passed the exact-origin web
-            // fixture gate. Do not expose a lifecycle for ticket or ordinary
-            // server connections, or read the host working directory here.
-            auth.config
-                .as_ref()
-                .filter(|source| source.environment.orchestration_protocol_version == Some(2))
-                .and_then(|source| {
-                    serde_json::to_value(launch_fixture_welcome(&source.environment)).ok()
-                })
-        } else {
-            None
-        };
+        let web_startup_environment =
+            read_only_web_environment(&auth, ticket_digest.is_some(), can_read);
         (
             expiry,
             configuration,
-            lifecycle_welcome,
+            web_startup_environment,
             fixture_operate,
             can_read,
         )
@@ -358,7 +365,7 @@ async fn upgrade(
                         &mut socket,
                         Connection {
                             configuration,
-                            lifecycle_welcome,
+                            web_startup_environment,
                             test_thread,
                             fixture_operate,
                             can_read,
@@ -503,7 +510,7 @@ fn fixture_registry_agents() -> &'static [CatalogAgent] {
 struct Connection {
     configuration: Option<Value>,
     config_subscription: Option<Value>,
-    lifecycle_welcome: Option<Value>,
+    web_startup_environment: Option<EnvironmentDescriptor>,
     lifecycle_subscriptions: Vec<Value>,
     thread_subscription: Option<Subscription>,
     shell_subscription: Option<Subscription>,
@@ -765,6 +772,14 @@ impl Connection {
             Some("server.getConfig") if payload.is_empty() => {
                 Ok(Some(success(id, self.configuration.clone().ok_or(())?)))
             }
+            Some("server.getSettings")
+                if payload.is_empty() && self.web_startup_environment.is_some() =>
+            {
+                // No user settings or private state are read or changed.
+                let fixture =
+                    serde_json::to_value(read_only_server_settings_fixture()).map_err(|_| ())?;
+                Ok(Some(success(id, fixture)))
+            }
             Some("subscribeServerConfig")
                 if self.config_subscription.is_none()
                     && payload.values().all(Value::is_boolean) =>
@@ -785,7 +800,9 @@ impl Connection {
                 if payload.is_empty()
                     && self.lifecycle_subscriptions.len() < MAX_LIFECYCLE_SUBSCRIPTIONS =>
             {
-                let welcome = self.lifecycle_welcome.clone().ok_or(())?;
+                let environment = self.web_startup_environment.as_ref().ok_or(())?;
+                let welcome =
+                    serde_json::to_value(launch_fixture_welcome(environment)).map_err(|_| ())?;
                 // The original stream remains open after the snapshot. The
                 // fixture has no live lifecycle source, so Ack is a no-op.
                 self.lifecycle_subscriptions.push(id.clone());
@@ -1025,6 +1042,58 @@ mod tests {
         assert!(connection.handle_message(subscribe).is_ok());
     }
 
+    fn web_test_environment() -> EnvironmentDescriptor {
+        serde_json::from_value(json!({
+            "environmentId": "test-fixture-environment",
+            "label": "Launch Check Test",
+            "platform": {"os": "linux", "arch": "x64"},
+            "serverVersion": "0.0.0",
+            "orchestrationProtocolVersion": 2,
+            "capabilities": {"repositoryIdentity": false}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn browser_settings_rpc_returns_only_the_exact_read_only_fixture() {
+        let empty =
+            r#"{"_tag":"Request","id":"settings-1","tag":"server.getSettings","payload":{}}"#;
+        let mut auth =
+            BrowserAuth::new("127.0.0.1:12345".parse().unwrap(), Uuid::new_v4(), None).unwrap();
+
+        let mut connection = Connection::default();
+        assert!(connection.handle_message(empty).is_err());
+        auth.config = Some(Arc::new(ConfigSource {
+            environment: web_test_environment(),
+            cwd: PathBuf::from("/never-read/cwd"),
+            state_dir: PathBuf::from("/never-read/settings-state"),
+        }));
+        assert!(read_only_web_environment(&auth, false, true).is_none());
+        auth.test_web_startup = true;
+        for (uses_ticket, can_read) in [(true, true), (true, false), (false, false)] {
+            connection.web_startup_environment =
+                read_only_web_environment(&auth, uses_ticket, can_read);
+            assert!(connection.handle_message(empty).is_err());
+        }
+        connection.web_startup_environment = read_only_web_environment(&auth, false, true);
+
+        for invalid in [
+            r#"{"_tag":"Request","id":"settings-1","tag":"server.getSettings"}"#,
+            r#"{"_tag":"Request","id":"settings-1","tag":"server.getSettings","payload":null}"#,
+            r#"{"_tag":"Request","id":"settings-1","tag":"server.getSettings","payload":[]}"#,
+            r#"{"_tag":"Request","id":"settings-1","tag":"server.getSettings","payload":{"path":"unrecognized"}}"#,
+            r#"{"_tag":"Request","id":"settings-1","tag":"server.updateSettings","payload":{"patch":{}}}"#,
+        ] {
+            assert!(connection.handle_message(invalid).is_err());
+        }
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../fixtures/read-only-server-settings.json"
+        ))
+        .unwrap();
+        let reply = connection.handle_message(empty).unwrap().unwrap();
+        assert_eq!(reply, success(&json!("settings-1"), fixture));
+    }
+
     #[test]
     fn browser_lifecycle_welcome_is_opt_in_and_keeps_its_stream_id_until_interrupt() {
         let subscribe = |id: &str, payload: Value| {
@@ -1033,18 +1102,10 @@ mod tests {
         };
         let request = subscribe("lifecycle", json!({}));
         assert!(Connection::default().handle_message(&request).is_err());
-        let environment: EnvironmentDescriptor = serde_json::from_value(json!({
-            "environmentId": "test-fixture-environment",
-            "label": "Launch Check Test",
-            "platform": {"os": "linux", "arch": "x64"},
-            "serverVersion": "0.0.0",
-            "orchestrationProtocolVersion": 2,
-            "capabilities": {"repositoryIdentity": false}
-        }))
-        .unwrap();
+        let environment = web_test_environment();
         let welcome = serde_json::to_value(launch_fixture_welcome(&environment)).unwrap();
         let mut connection = Connection {
-            lifecycle_welcome: Some(welcome.clone()),
+            web_startup_environment: Some(environment),
             config_subscription: Some(json!("other-stream")),
             ..Default::default()
         };

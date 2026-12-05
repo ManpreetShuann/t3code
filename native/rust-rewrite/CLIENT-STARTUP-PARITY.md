@@ -108,3 +108,30 @@ and WebSocket reach Rust directly; a differently hosted Vite proxy cannot
 satisfy strict Host/Origin. Verify that the original app signs in and shows the
 seeded project/thread and welcome; loading a bundle alone is not acceptance.
 No live provider, remote auth, native visual or mobile claim follows.
+
+### Pinned build recipe
+
+In a clean checkout of original commit
+`02d727552763da9f5440b9c96271f8152dae2454` with Node 26.13.1 and pnpm 12.14.0:
+
+```sh
+pnpm --filter '@t3tools/web...' install --ignore-scripts --frozen-lockfile
+T3CODE_SINGLE_ORIGIN_DEV=1 T3CODE_BUILT_DEV=1 T3CODE_WEB_SOURCEMAP=0 \
+  pnpm --filter @t3tools/web run build
+```
+
+The documented dev build watches; stop it after the first successful build.
+Install the web workspace's pinned Playwright Chromium on a compatible host,
+then use this branch's candidate smoke harness with an explicit original
+`apps/web/dist`:
+
+```sh
+node tools/smoke_original_browser.mjs /path/to/t3-native-server /path/to/original/apps/web/dist
+```
+
+The bundle built successfully; the harness is syntax-checked but this
+validation host could not download Chromium (HTTP 403), so actual UI boot
+and rendering are still unverified. Preserve the clean original commit and
+asset manifest with any future browser evidence. The harness supplies static
+assets only and does not substitute a session, a WebSocket ticket, backend
+responses, or authentication.

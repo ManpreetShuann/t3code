@@ -24,6 +24,7 @@ from smoke_fixture_turn import control, rpc
 SESSION = "/api/auth/session"
 DESCRIPTOR = "/.well-known/t3/environment"
 SHELL = "/api/orchestration/shell"
+SERVER_SETTINGS = Path(__file__).resolve().parents[1] / "server/fixtures/read-only-server-settings.json"
 PROTOCOL = {"X-T3-Orchestration-Protocol": "2"}
 WS_QUERY = "?orchestrationProtocol=2"
 
@@ -149,21 +150,29 @@ def interrupt_lifecycle(socket, request_id):
     assert [item["_tag"] for item in reply["exit"]["cause"]] == ["Interrupt"]
 
 
-def check_lifecycle_policy(socket, request_id, payload=None):
+def check_rpc_policy(socket, method, request_id, payload):
     try:
-        rpc(socket, "subscribeServerLifecycle", {} if payload is None else payload, request_id)
+        rpc(socket, method, payload, request_id)
     except ConnectionClosedError as error:
         assert error.rcvd is not None and error.rcvd.code == 1008
     else:
-        raise AssertionError("Unsupported lifecycle request did not close with policy denial")
+        raise AssertionError(f"Unsupported {method} request did not close with policy denial")
 
 
-def check_ticket_lifecycle_denied(address, origin, cookie):
+def check_ticket_rpc_denied(address, origin, cookie, method):
     _, grant = request(address, "POST", "/api/auth/websocket-ticket/rpc",
                        headers={**cookie, "Origin": origin})
     ticket_url = f"ws://{address}/ws{WS_QUERY}&wsTicket={grant['ticket']}"
     with ws(ticket_url, origin=origin) as socket:
-        check_lifecycle_policy(socket, "ticket-lifecycle")
+        check_rpc_policy(socket, method, "ticket-rpc", {})
+
+
+def fixture_settings(socket, request_id):
+    reply = rpc(socket, "server.getSettings", {}, request_id)
+    assert reply["_tag"] == "Exit" and reply["exit"]["_tag"] == "Success"
+    settings = reply["exit"]["value"]
+    assert settings == json.loads(SERVER_SETTINGS.read_text(encoding="utf-8"))
+    return settings
 
 
 def check_no_write(socket):
@@ -192,7 +201,8 @@ def smoke(server_binary, verify_schema):
             cookie, *_ = login(address, origin, nonce)
             deny(f"ws://{address}/ws{WS_QUERY}", {401}, origin=origin,
                  additional_headers=cookie)
-            check_ticket_lifecycle_denied(address, origin, cookie)
+            for method in ("subscribeServerLifecycle", "server.getSettings"):
+                check_ticket_rpc_denied(address, origin, cookie, method)
 
         with server(server_binary, root / "browser", startup=True) as (address, origin, nonce):
             _, descriptor = request(address, "GET", DESCRIPTOR)
@@ -221,7 +231,8 @@ def smoke(server_binary, verify_schema):
                 deny(socket_url + "&wsTicket=" + invalid_ticket, {401}, origin=origin,
                      additional_headers=cookie)
 
-            check_ticket_lifecycle_denied(address, origin, cookie)
+            for method in ("subscribeServerLifecycle", "server.getSettings"):
+                check_ticket_rpc_denied(address, origin, cookie, method)
 
             _, shell_http = request(address, "GET", SHELL, headers={**cookie, **PROTOCOL})
             assert shell_http["snapshotSequence"] == 2
@@ -232,6 +243,7 @@ def smoke(server_binary, verify_schema):
                               "knownProjectIdentities": shell_http["projectIdentities"]}
             with ws(socket_url, origin=origin, additional_headers=cookie) as socket:
                 config_event = initial_config(socket, descriptor)
+                settings = fixture_settings(socket, "boot-settings")
                 welcome = initial_lifecycle(socket, descriptor, shell_http, "boot-lifecycle")
                 initial, marker = rpc(socket, "orchestration.subscribeShell", options,
                                       "boot-shell")["values"]
@@ -248,6 +260,7 @@ def smoke(server_binary, verify_schema):
 
             with ws(socket_url, origin=origin, additional_headers=cookie) as socket:
                 assert initial_config(socket, descriptor) == config_event
+                assert fixture_settings(socket, "reconnect-settings") == settings
                 reconnected = initial_lifecycle(socket, descriptor, shell_http, "reconnect-lifecycle")
                 assert reconnected == welcome
                 replay = rpc(socket, "orchestration.subscribeShell", resume_options,
@@ -263,9 +276,16 @@ def smoke(server_binary, verify_schema):
                 assert initial_lifecycle(socket, descriptor, shell_http, "first-lifecycle") == welcome
                 # The second subscription is still active despite interrupting
                 # the first. Reusing its ID must be rejected.
-                check_lifecycle_policy(socket, "second-lifecycle")
+                check_rpc_policy(socket, "subscribeServerLifecycle", "second-lifecycle", {})
             with ws(socket_url, origin=origin, additional_headers=cookie) as socket:
-                check_lifecycle_policy(socket, "malformed-lifecycle", {"afterSequence": 1})
+                check_rpc_policy(socket, "subscribeServerLifecycle", "malformed-lifecycle",
+                                 {"afterSequence": 1})
+            for invalid in (None, [], {"extra": True}):
+                with ws(socket_url, origin=origin, additional_headers=cookie) as socket:
+                    check_rpc_policy(socket, "server.getSettings", "malformed-settings", invalid)
+            with ws(socket_url, origin=origin, additional_headers=cookie) as socket:
+                check_rpc_policy(socket, "server.updateSettings", "denied-settings-write",
+                                 {"patch": {"defaultTheme": "dark"}})
             assert request(address, "GET", SHELL, headers={**cookie, **PROTOCOL})[1] == shell_http
 
             if verify_schema:
@@ -279,6 +299,7 @@ def smoke(server_binary, verify_schema):
                         "shellEvents": [initial, marker],
                         "shellInputs": [options, resume_options],
                         "lifecycle": [welcome, resubscribed, reconnected],
+                        "settingsRequest": {}, "settings": settings,
                     }), text=True, check=True, timeout=15,
                 )
 
@@ -289,4 +310,4 @@ if __name__ == "__main__":
     parser.add_argument("--verify-original-schema", action="store_true")
     args = parser.parse_args()
     smoke(args.server, args.verify_original_schema)
-    print("Read-only web fixture discovery, cookie startup, lifecycle welcome/replay, shell replay and denials passed.")
+    print("Read-only web fixture discovery, cookie startup, lifecycle, settings, shell replay and denials passed.")

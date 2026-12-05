@@ -17,6 +17,7 @@ const MAX_MARKUP_BYTES: usize = 64 * 1024;
 const MAX_MARKUP_LINES: usize = 256;
 const MAX_INLINE_BYTES: usize = 4096;
 const MAX_INLINE_DELIMITERS: usize = 128;
+const MAX_INLINE_LINK_LABELS: usize = 16;
 const MAX_TABLE_COLUMNS: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -382,10 +383,77 @@ fn closing_delimiter(
     None
 }
 
+/// Render a simple inline external-link label as normal text. Drop the
+/// destination entirely; it never reaches a widget, click handler or URL parser.
+/// Images, local file links, thread links, references, escaped/nested syntax and
+/// partially streamed expressions remain literal.
+fn inline_link_labels(text: &str) -> Option<Vec<Span<'_>>> {
+    if text.contains(['\\', '`']) {
+        return None;
+    }
+    let mut remaining = text;
+    let mut spans = Vec::new();
+    let mut count = 0;
+    while let Some(open) = remaining.find('[') {
+        let before = &remaining[..open];
+        if before.ends_with('!') || before.contains(']') || count == MAX_INLINE_LINK_LABELS {
+            return None;
+        }
+        let (label, rest) = remaining[open + 1..].split_once("](")?;
+        if label.trim().is_empty()
+            || label.contains(['[', ']', '*', '_', '~'])
+            || label.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let (destination, rest) = rest.split_once(')')?;
+        let target = destination
+            .strip_prefix("https://")
+            .or_else(|| destination.strip_prefix("http://"))?;
+        if !target
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            || !target.bytes().all(|byte| {
+                byte.is_ascii_graphic()
+                    && !matches!(byte, b'(' | b'[' | b']' | b'"' | b'\'' | b'@' | b'>')
+            })
+        {
+            return None;
+        }
+        if !before.is_empty() {
+            spans.push(Span {
+                text: before,
+                style: InlineStyle::Plain,
+            });
+        }
+        spans.push(Span {
+            text: label,
+            style: InlineStyle::Plain,
+        });
+        remaining = rest;
+        count += 1;
+    }
+    if remaining.contains(']') {
+        return None;
+    }
+    if !remaining.is_empty() {
+        spans.push(Span {
+            text: remaining,
+            style: InlineStyle::Plain,
+        });
+    }
+    Some(spans)
+}
+
 fn inline(text: &str) -> Vec<Span<'_>> {
-    // Preserve raw HTML and link/image expressions literally, including
-    // punctuation inside them. No URL parser or navigation is involved.
-    if text.len() > MAX_INLINE_BYTES || text.contains(['\n', '<', '[']) || text.contains("://") {
+    if text.len() > MAX_INLINE_BYTES || text.contains(['\n', '<']) {
+        return literal_inline(text);
+    }
+    if text.contains('[') {
+        return inline_link_labels(text).unwrap_or_else(|| literal_inline(text));
+    }
+    if text.contains("://") {
         return literal_inline(text);
     }
     let mut spans = Vec::new();
@@ -886,6 +954,47 @@ mod tests {
         }
         let many = "* ".repeat(MAX_INLINE_DELIMITERS + 1);
         assert_eq!(inline(&many), literal_inline(&many));
+    }
+
+    #[test]
+    fn simple_external_links_emit_only_inert_unicode_labels() {
+        assert_eq!(
+            formatted(
+                "Read [設計資料](https://example.invalid/guide#intro) or [notes](http://example.invalid/?v=2)."
+            ),
+            [
+                ("Read ", InlineStyle::Plain),
+                ("設計資料", InlineStyle::Plain),
+                (" or ", InlineStyle::Plain),
+                ("notes", InlineStyle::Plain),
+                (".", InlineStyle::Plain),
+            ],
+        );
+    }
+
+    #[test]
+    fn unsupported_links_and_ambiguous_lines_stay_literal() {
+        for text in [
+            "![image](https://example.invalid/image.png)",
+            "[repo](src/main.rs)",
+            "[thread](t3://thread/123)",
+            "[target](javascript:alert(1))",
+            "[target](//example.invalid)",
+            "[target](https:///broken)",
+            "[target](https://x.invalid/hello(world))",
+            "[target](https://x.invalid \"title\")",
+            "[target](https://x.invalid/path",
+            "[target](https://x.invalid)]",
+            "[[nested]](https://x.invalid)",
+            "`[code](https://example.invalid)`",
+            r"\[escape](https://example.invalid)",
+            "[target][ref]",
+            "[valid](https://example.invalid) [unfinished",
+        ] {
+            assert_eq!(inline(text), literal_inline(text), "{text}");
+        }
+        let excessive = "[x](https://example.invalid) ".repeat(MAX_INLINE_LINK_LABELS + 1);
+        assert_eq!(inline(&excessive), literal_inline(&excessive));
     }
 
     #[test]
