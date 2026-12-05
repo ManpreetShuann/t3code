@@ -536,3 +536,14 @@ real T3 user state are not changed by these passes.
   a draft or partial turn is never offered. Clipboard contents are not read.
 - Unit coverage checks role and exact text selection. Native clipboard and
   rendered appearance still need graphical interaction checks.
+
+### Find saved text in a native project thread
+
+- Ctrl/Cmd+F searches the loaded committed user messages and replies
+  as literal text, not live output or drafts. Enter/Shift+Enter and the
+  Find controls move between matches, with active message highlighting.
+- Loading an earlier page retains the same match when possible. Escape
+  closes Find and restores focus. Only the selected native project thread
+  is searched; this does not implement original server-wide search.
+- Tests exercise matched roles and preservation after prepending a page.
+  Key, scroll, and focus behavior still require graphical verification.

@@ -22,6 +22,7 @@ use crate::{
     project_data::{self, Command, Snapshot},
     project_picker::{self, ResultRow, Target},
     thread::Session,
+    thread_find,
     transcript_actions::CopyFeedback,
 };
 
@@ -232,6 +233,34 @@ impl MessageKey {
     }
 }
 
+fn loaded_find_rows<'a>(thread_id: &str, turns: &'a [ChatTurn]) -> Vec<(String, &'a str)> {
+    turns
+        .iter()
+        .flat_map(|turn| {
+            [MessageRole::User, MessageRole::Assistant].map(|role| {
+                (
+                    MessageKey::new(turn, role).feedback_id(thread_id),
+                    role.body(turn),
+                )
+            })
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct ProjectFind {
+    open: bool,
+    matcher: thread_find::State,
+    return_focus: Option<FocusHandle>,
+}
+
+fn project_find_chord(event: &KeyDownEvent) -> bool {
+    !event.is_held
+        && event.keystroke.key == "f"
+        && event.keystroke.modifiers.secondary()
+        && event.keystroke.modifiers.number_of_modifiers() == 1
+}
+
 #[derive(Default)]
 struct ProjectChat {
     thread_id: Option<String>,
@@ -319,6 +348,11 @@ struct ProjectView {
     pending: Option<(Command, Selection)>,
     input: Entity<Composer>,
     chat_input: Entity<Composer>,
+    find_input: Entity<Composer>,
+    chat_find: ProjectFind,
+    chat_scroll: ScrollHandle,
+    find_open_focus: FocusHandle,
+    find_controls: [FocusHandle; 3],
     picker_input: Entity<Composer>,
     picker: CatalogPicker,
     picker_open_focus: FocusHandle,
@@ -647,6 +681,10 @@ impl ProjectView {
         self.chat_copy_task = None;
         self.chat_copy_feedback = CopyFeedback::default();
         self.chat_copy_focus.clear();
+        self.chat_find = ProjectFind::default();
+        self.chat_scroll = ScrollHandle::new();
+        self.find_input
+            .update(cx, |input, cx| input.set_draft("", cx));
         self.chat = ProjectChat {
             choice: next
                 .as_ref()
@@ -697,6 +735,11 @@ impl ProjectView {
                     .err();
                 if view.chat.history_error.is_none() {
                     view.sync_chat_copy_focus(cx);
+                    if view.chat_find.open {
+                        view.refresh_chat_find(cx);
+                    } else if !older && !view.chat.turns.is_empty() {
+                        view.chat_scroll.scroll_to_item(view.chat.turns.len() - 1);
+                    }
                 }
                 cx.notify();
             });
@@ -1188,10 +1231,196 @@ impl ProjectView {
         )
     }
 
+    fn can_open_find(&self, cx: &App) -> bool {
+        self.chat.thread_id.is_some()
+            && self.chat.initialized
+            && !self.picker.open
+            && !self.busy
+            && self.edit.is_none()
+            && self.pending.is_none()
+            && !self.chat_input.read(cx).is_composing()
+            && !self.find_input.read(cx).is_composing()
+    }
+
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.can_open_find(cx) {
+            return false;
+        }
+        if !self.chat_find.open {
+            self.chat_find.open = true;
+            self.chat_find.return_focus = window.focused(cx);
+            self.refresh_chat_find(cx);
+        } else {
+            self.find_input
+                .update(cx, |input, cx| input.select_for_find(cx));
+        }
+        self.find_input.read(cx).focus(window);
+        cx.notify();
+        true
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chat_find.open || self.find_input.read(cx).is_composing() {
+            return;
+        }
+        let focus = self.chat_find.return_focus.take();
+        self.chat_find = ProjectFind::default();
+        self.find_input
+            .update(cx, |input, cx| input.set_draft("", cx));
+        focus
+            .as_ref()
+            .unwrap_or(&self.find_open_focus)
+            .focus(window);
+        cx.notify();
+    }
+
+    fn refresh_chat_find(&mut self, cx: &Context<Self>) {
+        let Some(thread_id) = self.chat.thread_id.as_deref() else {
+            return;
+        };
+        let rows = loaded_find_rows(thread_id, &self.chat.turns);
+        if self.chat_find.matcher.refresh(
+            self.find_input.read(cx).draft(),
+            rows.iter().map(|(id, body)| (id.as_str(), *body)),
+        ) {
+            self.scroll_to_chat_find();
+        }
+    }
+
+    fn scroll_to_chat_find(&self) {
+        if let Some(hit) = self.chat_find.matcher.current() {
+            // The scroll container has one direct child per stored turn;
+            // the matcher has two stable role rows for each of those turns.
+            self.chat_scroll.scroll_to_item(hit.row_index / 2);
+        }
+    }
+
+    fn step_chat_find(&mut self, backwards: bool, cx: &mut Context<Self>) {
+        if self.chat_find.open
+            && !self.picker.open
+            && !self.find_input.read(cx).is_composing()
+            && self.chat_find.matcher.step(backwards)
+        {
+            self.scroll_to_chat_find();
+            cx.notify();
+        }
+    }
+
+    fn find_keydown(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.picker.open
+            || self.find_input.read(cx).is_composing()
+            || self.chat_input.read(cx).is_composing()
+        {
+            return false;
+        }
+        if project_find_chord(event) {
+            return self.open_find(window, cx);
+        }
+        if !self.chat_find.open
+            || self.edit.is_some()
+            || self.pending.is_some()
+            || self.busy
+            || event.is_held
+        {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        if key == "escape" && modifiers.number_of_modifiers() == 0 {
+            self.close_find(window, cx);
+            return true;
+        }
+        if key == "enter"
+            && modifiers.shift
+            && modifiers.number_of_modifiers() == 1
+            && self.find_input.read(cx).is_focused(window)
+        {
+            self.step_chat_find(true, cx);
+            return true;
+        }
+        false
+    }
+
+    fn render_find(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let palette = appearance::current(cx);
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(div().text_sm().child("Find in loaded messages"))
+            .child(
+                div()
+                    .id("project-find-input")
+                    .min_w(px(140.))
+                    .flex_1()
+                    .child(self.find_input.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.muted))
+                    .child(self.chat_find.matcher.label()),
+            );
+        if self.chat_find.matcher.has_matches() {
+            bar = bar
+                .child(control(
+                    palette,
+                    "project-find-previous",
+                    "Previous".into(),
+                    &self.find_controls[0],
+                    window,
+                    cx,
+                    |view, _, cx| view.step_chat_find(true, cx),
+                ))
+                .child(control(
+                    palette,
+                    "project-find-next",
+                    "Next".into(),
+                    &self.find_controls[1],
+                    window,
+                    cx,
+                    |view, _, cx| view.step_chat_find(false, cx),
+                ));
+        }
+        bar.child(control(
+            palette,
+            "project-find-close",
+            "Close Find".into(),
+            &self.find_controls[2],
+            window,
+            cx,
+            |view, window, cx| view.close_find(window, cx),
+        ))
+    }
+
     fn render_chat(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let thread_id = self.chat.thread_id.as_deref()?;
         let archived = self.selected_thread()?.archived_sequence.is_some();
         let palette = appearance::current(cx);
+        let find_toggle = (!self.chat_find.open && self.can_open_find(cx)).then(|| {
+            control(
+                palette,
+                "project-find-open",
+                if cfg!(target_os = "macos") {
+                    "Find ⌘F".into()
+                } else {
+                    "Find Ctrl+F".into()
+                },
+                &self.find_open_focus,
+                window,
+                cx,
+                |view, window, cx| {
+                    view.open_find(window, cx);
+                },
+            )
+        });
+        let find = self.chat_find.open.then(|| self.render_find(window, cx));
         let choices = (!archived).then(|| self.render_chat_choices(window, cx));
         let pending = self.chat.pending.is_some();
         let can_send = !archived
@@ -1283,6 +1512,22 @@ impl ProjectView {
                     self.render_chat_copy(thread_id, turn, MessageRole::User, window, cx);
                 let reply_copy =
                     self.render_chat_copy(thread_id, turn, MessageRole::Assistant, window, cx);
+                let current = |role| {
+                    self.chat_find.matcher.current().is_some_and(|hit| {
+                        hit.message_id == MessageKey::new(turn, role).feedback_id(thread_id)
+                    })
+                };
+                let outline = |role| {
+                    div()
+                        .rounded_md()
+                        .border_1()
+                        .p_1()
+                        .border_color(if current(role) {
+                            rgb(palette.action)
+                        } else {
+                            rgba(0)
+                        })
+                };
                 div()
                     .flex()
                     .flex_col()
@@ -1291,31 +1536,39 @@ impl ProjectView {
                     .rounded_md()
                     .bg(rgb(palette.composer_surface))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(div().text_sm().text_color(rgb(palette.muted)).child("You"))
-                            .children(user_copy),
+                        outline(MessageRole::User)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div().text_sm().text_color(rgb(palette.muted)).child("You"),
+                                    )
+                                    .children(user_copy),
+                            )
+                            .child(div().child(turn.text.clone())),
                     )
-                    .child(div().child(turn.text.clone()))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(div().text_sm().text_color(rgb(palette.muted)).child(
-                                if choice == AcpChoice::default() {
-                                    "Synthetic ACP".into()
-                                } else {
-                                    format!("Synthetic ACP · {}", choice.label())
-                                },
-                            ))
-                            .children(reply_copy),
+                        outline(MessageRole::Assistant)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(div().text_sm().text_color(rgb(palette.muted)).child(
+                                        if choice == AcpChoice::default() {
+                                            "Synthetic ACP".into()
+                                        } else {
+                                            format!("Synthetic ACP · {}", choice.label())
+                                        },
+                                    ))
+                                    .children(reply_copy),
+                            )
+                            .child(crate::transcript_markup::render(&turn.reply, palette)),
                     )
-                    .child(crate::transcript_markup::render(&turn.reply, palette))
             })
             .collect::<Vec<_>>();
         Some(
@@ -1339,6 +1592,8 @@ impl ProjectView {
                         .history_error
                         .map(|error| div().text_sm().text_color(rgb(palette.error)).child(error)),
                 )
+                .children(find_toggle)
+                .children(find)
                 .children(history)
                 .children(
                     (self.chat.initialized && self.chat.turns.is_empty()).then(|| {
@@ -1348,7 +1603,19 @@ impl ProjectView {
                             .child("No messages yet.")
                     }),
                 )
-                .children(stored_rows)
+                .children((!stored_rows.is_empty()).then(|| {
+                    div()
+                        .id("project-chat-stored-scroll")
+                        .max_h(px(
+                            (f32::from(window.viewport_size().height) * 0.45).clamp(140., 480.)
+                        ))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.chat_scroll)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(stored_rows)
+                }))
                 .children((pending && !self.chat.partial.is_empty()).then(|| {
                     div()
                         .flex()
@@ -2100,7 +2367,11 @@ impl Render for ProjectView {
         div()
             .size_full()
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                view.picker_keydown(event, window, cx);
+                if view.find_keydown(event, window, cx) {
+                    cx.stop_propagation();
+                } else {
+                    view.picker_keydown(event, window, cx);
+                }
             }))
             .child(body)
     }
@@ -2163,10 +2434,32 @@ pub fn run(session: Session, appearance: Appearance) {
                         }
                     })
                     .detach();
+                    let find_input =
+                        cx.new(|cx| Composer::with_placeholder("Find loaded messages…", true, cx));
+                    cx.subscribe_in(
+                        &find_input,
+                        window,
+                        |view: &mut ProjectView, _, _: &SendRequested, _, cx| {
+                            view.step_chat_find(false, cx);
+                        },
+                    )
+                    .detach();
+                    cx.observe(&find_input, |view: &mut ProjectView, input, cx| {
+                        if view.chat_find.open && !input.read(cx).is_composing() {
+                            view.refresh_chat_find(cx);
+                            cx.notify();
+                        }
+                    })
+                    .detach();
                     let mut view = ProjectView {
                         session,
                         input,
                         chat_input,
+                        find_input,
+                        chat_find: ProjectFind::default(),
+                        chat_scroll: ScrollHandle::new(),
+                        find_open_focus: cx.focus_handle(),
+                        find_controls: std::array::from_fn(|_| cx.focus_handle()),
                         picker_input,
                         picker: CatalogPicker::default(),
                         picker_open_focus: cx.focus_handle(),
@@ -2222,6 +2515,40 @@ pub fn run(session: Session, appearance: Appearance) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_find_keeps_stable_role_match_when_older_turns_prepend() {
+        let turn = |ordinal| ChatTurn {
+            ordinal,
+            command_id: format!("turn-{ordinal}"),
+            text: "Needle".into(),
+            reply: "needle needle".into(),
+            profile: ProjectAcpProfile::default(),
+            model: ProjectAcpModel::default(),
+        };
+        let mut matcher = thread_find::State::default();
+        let recent_turns = [turn(2)];
+        let recent = loaded_find_rows("thread", &recent_turns);
+        matcher.refresh(
+            "needle",
+            recent.iter().map(|(id, text)| (id.as_str(), *text)),
+        );
+        matcher.step(true);
+        let prior = matcher.current().unwrap().clone();
+        assert_eq!(prior.row_index, 1);
+        assert_eq!(prior.occurrence, 1);
+        let older_turns = [turn(1), turn(2)];
+        let expanded = loaded_find_rows("thread", &older_turns);
+        matcher.refresh(
+            "needle",
+            expanded.iter().map(|(id, text)| (id.as_str(), *text)),
+        );
+        let current = matcher.current().unwrap();
+        assert_eq!(current.message_id, prior.message_id);
+        assert_eq!(current.occurrence, prior.occurrence);
+        assert_eq!(current.row_index / 2, 1);
+        assert_eq!(matcher.label(), "6/6");
+    }
 
     #[test]
     fn copy_resolves_only_the_exact_committed_turn_and_role() {

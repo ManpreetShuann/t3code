@@ -128,3 +128,6 @@ These exercise different ACP negotiations without connecting a provider.
 
 Completed replies render supported Markdown. Use the message's **Copy**
 control to copy its original text, not the rendered formatting.
+
+In a thread, Ctrl/Cmd+F searches the loaded saved messages. Load older
+messages to include them in Find. Escape closes Find and returns focus.
