@@ -144,6 +144,11 @@ fi
 
 if [[ "$(uname -s)" == Linux ]] && [[ -x /usr/bin/git ]]; then
     python3 tools/smoke_generated_git_status.py "$server"
+    if (( run_desktop )); then
+        python3 tools/smoke_linked_git_index.py "$server" --desktop "$desktop"
+    else
+        python3 tools/smoke_linked_git_index.py "$server"
+    fi
 fi
 
 if [[ "$(uname -s)" == Linux ]]; then

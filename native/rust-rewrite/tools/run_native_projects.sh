@@ -6,13 +6,15 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--rpc-title-compat] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files /absolute/project relative/source [relative/source ...]]
+Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--rpc-title-compat] [--git-index] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files /absolute/project relative/source [relative/source ...]]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 Metadata never opens project directories or providers. --synthetic-chat
 sends plain text to an in-memory test peer, with local transcript storage.
 --rpc-title-compat allows only the original ticketed thread-title edit;
 it does not advertise full original-client or orchestration support.
+--git-index allows reading the tracked-file index of explicitly linked
+Linux repositories without invoking Git or reading working-tree files.
 --acp-drafts opts into separately stored, disabled local ACP setup drafts.
 It never runs a command or connects to a provider. Do not enter secrets.
 --approved-files, if used, must be last and requires Linux. It starts a
@@ -36,6 +38,8 @@ server_args=()
 synthetic_chat=0
 acp_drafts=0
 rpc_title_compat=0
+git_index=0
+git_index_args=()
 # Remove any caller export flags on variables that will hold approved paths.
 unset project file workspace_binding
 project=
@@ -48,6 +52,7 @@ while (($#)); do
         --synthetic-chat) synthetic_chat=1 ;;
         --acp-drafts) acp_drafts=1 ;;
         --rpc-title-compat) rpc_title_compat=1 ;;
+        --git-index) git_index=1 ;;
         --no-build) build=0 ;;
         --offline) cargo_extra=(--offline) ;;
         --appearance=dark|--appearance=light|--appearance=system)
@@ -89,6 +94,14 @@ fi
 if ((synthetic_chat)); then server_args+=(--enable-synthetic-project-chat); fi
 if ((acp_drafts)); then server_args+=(--enable-project-acp-drafts); fi
 if ((rpc_title_compat)); then server_args+=(--enable-project-rpc-title-compat); fi
+if ((git_index)); then
+    if [[ -z $state ]]; then
+        echo 'The Git index requires an explicit private catalog directory.' >&2
+        exit 2
+    fi
+    server_args+=(--enable-project-git-index)
+    if [[ $mode == --native-projects ]]; then git_index_args=(--project-git-index); fi
+fi
 
 case "$(uname -s)" in
     Linux)
@@ -97,8 +110,8 @@ case "$(uname -s)" in
             exit 2
         fi ;;
     Darwin)
-        if [[ -n $project ]]; then
-            echo 'Approved local files currently require Linux.' >&2
+        if [[ -n $project ]] || ((git_index)); then
+            echo 'Approved local files and the Git index currently require Linux.' >&2
             exit 2
         fi ;;
     *) echo 'The native project preview launcher supports Linux and macOS only.' >&2; exit 2 ;;
@@ -216,10 +229,12 @@ if [[ -n $workspace_pid ]]; then
     T3_NATIVE_WORKSPACE_TOKEN="$workspace_bearer" \
         "$desktop" --server "$addr" --approved-files-server "http://$workspace_addr" \
         "$mode" ${workspace_binding_args[@]+"${workspace_binding_args[@]}"} \
+        ${git_index_args[@]+"${git_index_args[@]}"} \
         ${appearance_args[@]+"${appearance_args[@]}"} >"$scratch/desktop.log" 2>&1 &
 else
     TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
-        "$desktop" --server "$addr" "$mode" ${appearance_args[@]+"${appearance_args[@]}"} &
+        "$desktop" --server "$addr" "$mode" ${git_index_args[@]+"${git_index_args[@]}"} \
+        ${appearance_args[@]+"${appearance_args[@]}"} &
 fi
 desktop_pid=$!
 status=0

@@ -86,6 +86,29 @@ impl ProjectStore {
         Ok(())
     }
 
+    /// Return one explicit stored root to the separately gated local reader.
+    /// Does not resolve/stat the workspace or return any unrelated project data.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn linked_workspace_root(&self, project_id: &str) -> Result<PathBuf, StoreError> {
+        if !valid_id(project_id) {
+            return Err(StoreError::Invalid);
+        }
+        let conn = self.connect(true)?;
+        let workspace = conn
+            .query_row(
+                "SELECT workspace_root FROM native_project_workspaces
+                 JOIN projects ON projects.id = native_project_workspaces.project_id
+                 WHERE native_project_workspaces.project_id = ?1",
+                [project_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound)?;
+        let workspace = PathBuf::from(workspace);
+        path_text(&workspace).map_err(|_| StoreError::Storage)?;
+        Ok(workspace)
+    }
+
     /// Read the actual selected metadata only. Do not expose this over network
     /// routes without an explicit path-disclosure/rights boundary.
     ///

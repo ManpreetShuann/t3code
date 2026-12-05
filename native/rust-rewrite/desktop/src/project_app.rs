@@ -50,6 +50,8 @@ fn picker_highlight(title: String, query: &str, color: u32) -> gpui::StyledText 
 
 #[path = "project_files.rs"]
 mod project_files;
+#[path = "project_git_view.rs"]
+mod project_git_view;
 #[path = "project_providers.rs"]
 mod project_providers;
 
@@ -442,6 +444,11 @@ struct ProjectView {
     providers: Option<Entity<project_providers::View>>,
     providers_open: bool,
     providers_focus: FocusHandle,
+    git_index_enabled: bool,
+    git_index: project_git_view::View,
+    git_open_focus: FocusHandle,
+    git_close_focus: FocusHandle,
+    git_refresh_focus: FocusHandle,
     snapshot: Option<Snapshot>,
     min_sequence: u64,
     selection: Option<Selection>,
@@ -533,6 +540,9 @@ impl ProjectView {
         }
         self.snapshot = Some(snapshot);
         self.stale = false;
+        if self.git_index.target().is_some() && self.git_index.target() != self.selected_project() {
+            self.git_index.close();
+        }
         self.sync_chat(cx);
         Ok(())
     }
@@ -885,6 +895,7 @@ impl ProjectView {
     fn send_chat_with_permission(&mut self, permission_demo: bool, cx: &mut Context<Self>) {
         if self.files_open
             || self.providers_open
+            || self.git_index.target().is_some()
             || self.busy
             || self.stale
             || self.edit.is_some()
@@ -2258,6 +2269,9 @@ impl ProjectView {
     }
 
     fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        if self.git_index.target().is_some() {
+            return;
+        }
         if self.selection.as_ref() != Some(&selection) {
             self.copied_project_id = None;
         }
@@ -2461,7 +2475,7 @@ impl ProjectView {
     fn can_toggle_sidebar(&self, cx: &App) -> bool {
         SidebarRoute {
             picker: self.picker.open,
-            files: self.files_open || self.providers_open,
+            files: self.files_open || self.providers_open || self.git_index.target().is_some(),
             find: self.chat_find.open,
             composing: self.input.read(cx).is_composing()
                 || self.chat_input.read(cx).is_composing()
@@ -2487,6 +2501,7 @@ impl ProjectView {
         self.providers.is_some()
             && !self.providers_open
             && !self.files_open
+            && self.git_index.target().is_none()
             && !self.picker.open
             && !self.chat_find.open
             && !self.busy
@@ -2530,6 +2545,7 @@ impl ProjectView {
             && !self.stale
             && !self.files_open
             && !self.providers_open
+            && self.git_index.target().is_none()
             && !self.picker.open
             && !self.chat_find.open
             && !self.busy
@@ -2561,6 +2577,136 @@ impl ProjectView {
         }
         self.files_focus.focus(window);
         cx.notify();
+    }
+
+    fn known_git_selection(&self) -> Option<&str> {
+        if !self.git_index_enabled || self.stale {
+            return None;
+        }
+        let selected = self.selected_project()?;
+        self.snapshot
+            .as_ref()?
+            .projects
+            .iter()
+            .any(|project| project.id == selected)
+            .then_some(selected)
+    }
+
+    fn can_open_git(&self, cx: &App) -> bool {
+        self.known_git_selection().is_some()
+            && self.git_index.target().is_none()
+            && !self.picker.open
+            && !self.files_open
+            && !self.providers_open
+            && !self.chat_find.open
+            && !self.busy
+            && self.edit.is_none()
+            && self.pending.is_none()
+            && !self.chat.writing
+            && self.chat.pending.is_none()
+            && !self.input.read(cx).is_composing()
+            && !self.chat_input.read(cx).is_composing()
+    }
+
+    fn open_git(&mut self, expected: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_open_git(cx) || self.known_git_selection() != Some(expected) {
+            return;
+        }
+        self.git_close_focus.focus(window);
+        self.load_git(expected.to_owned(), cx);
+    }
+
+    fn reload_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.git_index.target() else {
+            return;
+        };
+        if self.known_git_selection() != Some(target)
+            || matches!(self.git_index.state, project_git_view::State::Loading)
+        {
+            return;
+        }
+        self.git_close_focus.focus(window);
+        self.load_git(target.to_owned(), cx);
+    }
+
+    fn load_git(&mut self, target: String, cx: &mut Context<Self>) {
+        let request = self.git_index.start(target.clone());
+        let session = self.session.clone();
+        let load = cx
+            .background_executor()
+            .spawn(async move { session.project_git_inventory(&target) });
+        cx.spawn(async move |view, cx| {
+            let result = load.await;
+            let _ = view.update(cx, |view, cx| {
+                let selected = view.known_git_selection().map(str::to_owned);
+                if view
+                    .git_index
+                    .applies(&request, selected.as_deref(), result)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn close_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.git_index.target().is_some();
+        self.git_index.close();
+        if visible && self.can_open_git(cx) {
+            self.git_open_focus.focus(window);
+        } else {
+            self.sidebar_toggle_focus.focus(window);
+        }
+        cx.notify();
+    }
+
+    fn render_git(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let palette = appearance::current(cx);
+        let title = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .projects
+                .iter()
+                .find(|project| Some(project.id.as_str()) == self.git_index.target())
+        });
+        let retry = match self.git_index.state {
+            project_git_view::State::Error(_) => Some("Retry"),
+            project_git_view::State::Loaded(_) => Some("Refresh"),
+            _ => None,
+        };
+        div()
+            .id("native-project-git-index")
+            .size_full()
+            .min_h_0()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .bg(rgb(palette.canvas))
+            .text_color(rgb(palette.foreground))
+            .child(
+                div().flex().items_center().flex_wrap().gap_2()
+                    .child(control(
+                        palette, "native-project-git-close", "Back to projects".into(),
+                        &self.git_close_focus, window, cx,
+                        |view, window, cx| view.close_git(window, cx),
+                    ))
+                    .child("Git Index")
+                    .children(retry.map(|label| control(
+                        palette, "native-project-git-refresh", label.into(),
+                        &self.git_refresh_focus, window, cx,
+                        |view, window, cx| view.reload_git(window, cx),
+                    ))),
+            )
+            .children(title.map(|project| div().text_sm().child(project.title.clone())))
+            .child(div().text_xs().text_color(rgb(palette.muted)).child(
+                "Read-only Git index. Paths and index stages only. No file contents or working-tree status.",
+            ))
+            .child(
+                div().id("native-project-git-scroll").flex_1().min_h_0().overflow_y_scroll()
+                    .child(project_git_view::results(&self.git_index.state, palette)),
+            )
     }
 
     fn render_catalog(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2806,6 +2952,14 @@ impl ProjectView {
                                 move |view, _, cx| view.copy_project_id(&id, cx),
                             )
                         }))
+                        .children(self.known_git_selection().filter(|_| self.can_open_git(cx)).map(|project_id| {
+                            let expected = project_id.to_owned();
+                            control(
+                                palette, "native-catalog-open-git-index", "Git Index".into(),
+                                &self.git_open_focus, window, cx,
+                                move |view, window, cx| view.open_git(&expected, window, cx),
+                            )
+                        }))
                         .children(can_create_thread.then(|| control(
                             palette, "native-catalog-new-thread", "New thread".into(),
                             &self.new_thread_focus, window, cx,
@@ -2852,7 +3006,11 @@ impl ProjectView {
 
 impl Render for ProjectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.providers_open
+        let body = if self.git_index.target().is_some()
+            && self.git_index.target() == self.known_git_selection()
+        {
+            self.render_git(window, cx).into_any_element()
+        } else if self.providers_open
             && let Some(providers) = &self.providers
         {
             providers.clone().into_any_element()
@@ -2868,6 +3026,16 @@ impl Render for ProjectView {
         div()
             .size_full()
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if view.git_index.target().is_some() {
+                    if !event.is_held
+                        && event.keystroke.key == "escape"
+                        && event.keystroke.modifiers.number_of_modifiers() == 0
+                    {
+                        view.close_git(window, cx);
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if view.files_open || view.providers_open {
                     return;
                 }
@@ -2892,6 +3060,7 @@ pub fn run(
     appearance: Appearance,
     approved_files: Option<LocalWorkspace>,
     approved_files_project: Option<String>,
+    git_index_enabled: bool,
 ) {
     Application::new().run(move |cx: &mut App| {
         appearance::install(cx, appearance);
@@ -3008,6 +3177,11 @@ pub fn run(
                         providers,
                         providers_open: false,
                         providers_focus: cx.focus_handle(),
+                        git_index_enabled,
+                        git_index: project_git_view::View::default(),
+                        git_open_focus: cx.focus_handle(),
+                        git_close_focus: cx.focus_handle(),
+                        git_refresh_focus: cx.focus_handle(),
                         input,
                         chat_input,
                         find_input,

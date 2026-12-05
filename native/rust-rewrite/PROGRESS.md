@@ -726,3 +726,18 @@ real T3 user state are not changed by these passes.
   typed blockers for later PR UI integration. Conflict, approval and
   build gates are separate, while arbitrary host descriptions are
   redacted. This is not a live forge connection or merge operation.
+
+### Show a linked project's actual Git index in GPUI
+
+- On Linux, the opt-in **Git Index** view uses an existing explicit
+  workspace link to read only `.git/index` via a confined file descriptor.
+  Rust verifies the complete bounded SHA-1/v2 index and displays tracked
+  relative paths, modes and conflict stages. The view does not run Git,
+  open repository config or inspect any worktree file.
+- The same-origin read route refuses sessions without access or projects
+  without a link. The preview bounds its response and doesn't print
+  workspace roots, object IDs or source content. The GUI reports unavailable,
+  empty, error and truncated states separately.
+- This is real tracked-file inventory for supported linked repositories,
+  not status, source diff, editing, worktrees, or a networked forge. It
+  also does not verify how the GPUI window looks on a native display.

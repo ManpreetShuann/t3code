@@ -72,6 +72,7 @@ pub struct BrowserAuth {
     test_web_startup: bool,
     project_metadata: Option<Arc<crate::native_project_store::ProjectStore>>,
     project_rpc_title_compat: Option<Arc<rpc::native_metadata::Lane>>,
+    project_git_index: bool,
     project_acp_drafts: Option<Arc<crate::acp_instance_store::AcpInstanceStore>>,
     synthetic_project_chat: bool,
     test_acp_chat: Option<Arc<acp_chat::Turns>>,
@@ -174,6 +175,7 @@ impl BrowserAuth {
             test_web_startup: false,
             project_metadata: None,
             project_rpc_title_compat: None,
+            project_git_index: false,
             project_acp_drafts: None,
             synthetic_project_chat: false,
             test_acp_chat: None,
@@ -245,6 +247,17 @@ impl BrowserAuth {
         }
         self.project_rpc_title_compat =
             Some(Arc::new(rpc::native_metadata::Lane::new(store.clone())));
+        Ok(self)
+    }
+
+    pub fn with_project_git_index(mut self) -> io::Result<Self> {
+        if self.project_metadata.is_none() || self.test_thread.is_some() || self.config.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Project Git index viewing requires native metadata.",
+            ));
+        }
+        self.project_git_index = true;
         Ok(self)
     }
 

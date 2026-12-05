@@ -897,6 +897,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "subtle",
  "t3-native-protocol",

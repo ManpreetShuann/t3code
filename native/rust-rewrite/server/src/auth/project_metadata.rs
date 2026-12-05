@@ -1,6 +1,9 @@
 //! Private loopback metadata API for native Rust projects and threads.
-//! The names are metadata only: neither endpoint opens a workspace,
-//! constructs a path, launches a provider, or implements the old RPC wire.
+//! The metadata endpoints do not open workspaces or launch providers. An
+//! explicitly enabled, separately scoped viewer can read a bound Git index.
+
+#[path = "project_git_index.rs"]
+mod project_git_index;
 
 #[path = "project_runs.rs"]
 mod project_runs;
@@ -46,6 +49,7 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .route(DISPATCH_PATH, post(dispatch))
         .route(TURNS_PATH, get(history).post(send_turn))
         .merge(project_runs::routes())
+        .merge(project_git_index::routes())
         .layer(Extension(Arc::new(project_runs::Runs::new())))
         .layer(Extension(Arc::new(ActiveThreads::default())))
         .layer(Extension(Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS))))

@@ -10,6 +10,7 @@ pub mod bitbucket_server_merge_checks;
 pub mod fixture_acp_peer;
 mod fixture_acp_permission;
 pub mod git_diff_summary;
+pub mod git_index_inventory;
 pub mod git_local_probe;
 pub mod git_patch_preview;
 pub mod git_refs;
@@ -17,6 +18,7 @@ pub mod git_review;
 pub mod git_status;
 pub mod keybinding_config;
 pub mod lifecycle_fixture;
+pub mod linked_git_index;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub mod local_workspace;

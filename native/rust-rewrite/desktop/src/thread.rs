@@ -11,6 +11,10 @@ use crate::{
     project_chat_data::{self, ChatPage, ChatRequest, RunSnapshot},
     project_data::{self, Command, Receipt, Snapshot},
 };
+#[path = "project_git_data.rs"]
+mod project_git_data;
+pub use project_git_data::{ProjectGitEntry, ProjectGitInventory};
+
 #[path = "project_provider_data.rs"]
 mod project_provider_data;
 
@@ -1056,6 +1060,45 @@ impl Session {
             .read_json()
             .map_err(|_| project_data::INVALID_SNAPSHOT)?;
         value.checked()
+    }
+
+    /// Read only an explicitly enabled native project Git index from this
+    /// Session's exact numeric loopback origin. Paths remain display labels.
+    pub fn project_git_inventory(&self, project_id: &str) -> PreviewResult<ProjectGitInventory> {
+        let origin = self.project_origin()?;
+        let path = project_git_data::endpoint(project_id)?;
+        let mut response = http_agent()
+            .get(format!("{origin}{path}"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .call()
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(401 | 403) => {
+                    "This session cannot access the Git inventory."
+                }
+                ureq::Error::StatusCode(404) => {
+                    "Git inventory is not enabled or the project is not linked."
+                }
+                ureq::Error::StatusCode(503) => "The project Git index is unavailable.",
+                _ => "Could not reach the project Git inventory.",
+            })?;
+        if response.status().as_u16() != 200
+            || !response
+                .headers()
+                .get("Content-Type")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(';').next())
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+        {
+            return Err(project_git_data::INVALID);
+        }
+        let inventory: ProjectGitInventory = response
+            .body_mut()
+            .with_config()
+            .limit(project_git_data::MAX_BODY)
+            .read_json()
+            .map_err(|_| project_git_data::INVALID)?;
+        inventory.checked()
     }
 
     pub fn project_dispatch(&self, command: &Command) -> PreviewResult<Receipt> {

@@ -153,3 +153,19 @@ This records which existing local directory the project belongs to. It
 does not enumerate or read files, run Git, or share that path through the
 current catalog API. The Files manifest and its separate authorization
 still apply. Links are immutable in this slice; an exact retry is safe.
+
+### Read the Git index of a linked Linux project
+
+With the same private catalog, start the browser with:
+
+```sh
+bash tools/run_native_projects.sh --state-dir /absolute/private/catalog --git-index
+```
+
+Select the linked project and open **Git Index**. It shows tracked paths,
+modes and conflict stages from the existing SHA-1 Git index version 2.
+It does not show staged-vs-unstaged changes or untracked files. No Git
+executable, repository configuration or worktree file is opened in this
+mode. Linked worktrees, split/sparse indices, symlinked index paths and
+other versions are not supported. Index access is off by default and is
+separate from the approved Files manifest.

@@ -40,6 +40,9 @@ struct Args {
     /// Enable the title-only native thread edit over the original dispatch RPC.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_rpc_title_compat: bool,
+    /// Read the index only for a linked workspace; no Git process or working-file reads.
+    #[arg(long, requires = "native_project_metadata")]
+    enable_project_git_index: bool,
     #[arg(long, env = "T3_NATIVE_DESKTOP_READINESS_SECRET", hide = true)]
     readiness_secret: Option<String>,
     /// Enable a synthetic, read-only transcript in a disposable environment.
@@ -165,6 +168,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             args.enable_synthetic_project_chat,
             args.enable_project_acp_drafts,
             args.enable_project_rpc_title_compat,
+            args.enable_project_git_index,
         )
         .await;
     }
@@ -367,9 +371,13 @@ async fn serve_project_metadata(
     synthetic_chat: bool,
     project_acp_drafts: bool,
     project_rpc_title_compat: bool,
+    project_git_index: bool,
 ) -> Result<(), Box<dyn Error>> {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err("Native project metadata is supported on Linux and macOS.".into());
+    }
+    if project_git_index && !cfg!(target_os = "linux") {
+        return Err("Reading a linked workspace Git index currently requires Linux.".into());
     }
     let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
         .map_err(|_| "Native project metadata needs a fresh bootstrap credential.")?;
@@ -405,6 +413,11 @@ async fn serve_project_metadata(
     };
     let auth = if project_rpc_title_compat {
         auth.with_project_rpc_title_compat()?
+    } else {
+        auth
+    };
+    let auth = if project_git_index {
+        auth.with_project_git_index()?
     } else {
         auth
     };
