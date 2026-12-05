@@ -130,6 +130,10 @@ struct FixtureAcpCapability {
 }
 
 impl AcpTurnSnapshot {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     fn decode(response: &mut ureq::Body, id: &str) -> PreviewResult<Self> {
         let snapshot: Self = response
             .with_config()
@@ -916,6 +920,29 @@ fn decode_message(item: &Value) -> PreviewResult<Option<TranscriptMessage>> {
 }
 
 impl Transcript {
+    /// Find the actual durable assistant row, not a transient output or a
+    /// different turn with identical text. Used to retire the temporary panel
+    /// only once the committed row is already visible in the transcript.
+    pub fn acp_reply_text(&self, turn_id: &str) -> Option<&str> {
+        if !valid_acp_turn_id(turn_id) {
+            return None;
+        }
+        self.messages
+            .iter()
+            .find(|row| {
+                row.author == "Assistant"
+                    && row
+                        .id
+                        .strip_prefix("fixture-item:fixture-reply:acp-fixture:")
+                        == Some(turn_id)
+            })
+            .map(|row| row.text.as_str())
+    }
+
+    pub fn has_acp_reply(&self, turn_id: &str) -> bool {
+        self.acp_reply_text(turn_id).is_some()
+    }
+
     fn apply(&mut self, envelope: &Value) -> PreviewResult<bool> {
         let invalid = "Invalid live test update sequence.";
         let sequence = envelope["sequence"].as_u64().ok_or(invalid)?;
@@ -1047,6 +1074,48 @@ mod tests {
         assert!(!transcript.read_if_current(stale));
         assert_eq!(transcript.messages.len(), 1);
         assert_eq!(transcript.messages[0].text, "updated");
+    }
+
+    #[test]
+    fn acp_reply_identity_is_independent_of_text_and_waits_for_the_committed_row() {
+        let draft = Draft::new("ACP fixture text".into()).unwrap();
+        let other = Draft::new("ACP fixture text".into()).unwrap();
+        let row_id = |turn: &str| format!("fixture-item:fixture-reply:acp-fixture:{turn}");
+        let original = json!({
+            "kind": "snapshot",
+            "snapshotSequence": 3,
+            "projection": {
+                "thread": {"id": THREAD_ID, "title": "Example"},
+                "visibleTurnItems": [
+                    {"item": {"id": row_id(&other.id), "ordinal": 2,
+                              "type": "assistant_message", "text": "identical"}},
+                    {"item": {"id": row_id(&draft.id), "ordinal": 3,
+                              "type": "user_message", "text": "identical"}}
+                ]
+            }
+        });
+        let stale = decode_snapshot(&original).unwrap();
+        let mut transcript = stale.clone();
+        assert!(transcript.has_acp_reply(&other.id));
+        assert!(!transcript.has_acp_reply(&draft.id));
+        assert_eq!(transcript.acp_reply_text(&draft.id), None);
+        assert_eq!(transcript.acp_reply_text("not-a-turn-id"), None);
+        assert!(
+            transcript
+                .apply(&json!({
+                    "kind": "event",
+                    "sequence": 4,
+                    "event": {
+                        "type": "turn-item.updated", "threadId": THREAD_ID,
+                        "payload": {"id": row_id(&draft.id), "ordinal": 4,
+                                    "type": "assistant_message", "text": "identical"}
+                    }
+                }))
+                .unwrap()
+        );
+        assert!(!transcript.read_if_current(stale));
+        assert!(transcript.has_acp_reply(&draft.id));
+        assert_eq!(transcript.acp_reply_text(&draft.id), Some("identical"));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Test-only ACP chat adapter for the native composer. It cannot spawn a
 //! subprocess, access provider configuration, or mutate original chat state.
+//! Completed synthetic turns live in the existing separate fixture database.
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -18,7 +19,10 @@ use serde_json::json;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::{BrowserAuth, authenticated_session, denied, no_store, unique_header};
+use super::{
+    BrowserAuth, authenticated_session, denied, no_store, thread_fixture::FixtureStore,
+    unique_header,
+};
 use crate::{acp_transport::PromptStopReason, fixture_acp_peer::run_fixture_turn};
 
 const MAX_TURNS: usize = 32;
@@ -51,6 +55,8 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Turns(Mutex<HashMap<String, Entry>>);
+
+type Access = (Uuid, Arc<Turns>, Arc<FixtureStore>);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,11 +105,7 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .layer(DefaultBodyLimit::max(4096))
 }
 
-fn access(
-    auth: &BrowserAuth,
-    headers: &HeaderMap,
-    write: bool,
-) -> Result<(Uuid, Arc<Turns>), StatusCode> {
+fn access(auth: &BrowserAuth, headers: &HeaderMap, write: bool) -> Result<Access, StatusCode> {
     if !auth.local_request(headers)
         || (write && unique_header(headers, ORIGIN) != Some(Some(&auth.shared.origin)))
     {
@@ -120,7 +122,11 @@ fn access(
     if !session.fixture_operate {
         return Err(StatusCode::FORBIDDEN);
     }
-    Ok((session.id, turns))
+    Ok((
+        session.id,
+        turns,
+        auth.test_thread.clone().ok_or(StatusCode::NOT_FOUND)?,
+    ))
 }
 
 fn reject(status: StatusCode) -> Response {
@@ -196,7 +202,7 @@ async fn start(
     headers: HeaderMap,
     input: Result<Json<Input>, JsonRejection>,
 ) -> Response {
-    let (owner, turns) = match access(&auth, &headers, true) {
+    let (owner, turns, store) = match access(&auth, &headers, true) {
         Ok(access) => access,
         Err(error) => return reject(error),
     };
@@ -207,10 +213,16 @@ async fn start(
         }
         _ => return reject(StatusCode::BAD_REQUEST),
     };
+    match read_saved(store.clone(), &input.id).await {
+        Ok(Some((prompt, _))) if prompt != input.text => return reject(StatusCode::CONFLICT),
+        Ok(Some((_, snapshot))) => return no_store((StatusCode::ACCEPTED, Json(snapshot))),
+        Ok(None) => {}
+        Err(error) => return reject(error),
+    }
     match begin(&turns, owner, &input) {
         Ok((snapshot, signal)) => {
             if let Some(signal) = signal {
-                tokio::spawn(drive(turns, input, signal));
+                tokio::spawn(drive(turns, store, input, signal));
             }
             no_store((StatusCode::ACCEPTED, Json(snapshot)))
         }
@@ -218,7 +230,12 @@ async fn start(
     }
 }
 
-async fn drive(turns: Arc<Turns>, input: Input, signal: oneshot::Receiver<()>) {
+async fn drive(
+    turns: Arc<Turns>,
+    store: Arc<FixtureStore>,
+    input: Input,
+    signal: oneshot::Receiver<()>,
+) {
     let id = input.id;
     let mut overflow = false;
     let result = tokio::time::timeout(
@@ -245,15 +262,85 @@ async fn drive(turns: Arc<Turns>, input: Input, signal: oneshot::Receiver<()>) {
         ),
     )
     .await;
+    let status = match (overflow, result) {
+        (false, Ok(Ok(PromptStopReason::EndTurn))) => {
+            let reply = turns
+                .0
+                .lock()
+                .ok()
+                .and_then(|entries| entries.get(&id).map(|entry| entry.snapshot.text.clone()));
+            match reply {
+                Some(reply) => {
+                    if commit(store, id.clone(), input.text, reply).await {
+                        Phase::Completed
+                    } else {
+                        Phase::Failed
+                    }
+                }
+                None => Phase::Failed,
+            }
+        }
+        (false, Ok(Ok(PromptStopReason::Cancelled))) => Phase::Cancelled,
+        _ => Phase::Failed,
+    };
     if let Ok(mut entries) = turns.0.lock()
         && let Some(entry) = entries.get_mut(&id)
     {
         entry.cancel = None;
-        entry.snapshot.status = match (overflow, result) {
-            (false, Ok(Ok(PromptStopReason::EndTurn))) => Phase::Completed,
-            (false, Ok(Ok(PromptStopReason::Cancelled))) => Phase::Cancelled,
-            _ => Phase::Failed,
-        };
+        entry.snapshot.status = status;
+    }
+}
+
+async fn commit(store: Arc<FixtureStore>, id: String, prompt: String, reply: String) -> bool {
+    tokio::task::spawn_blocking(move || store.append_acp_completed(&id, &prompt, &reply).is_ok())
+        .await
+        .unwrap_or(false)
+}
+
+async fn read_saved(
+    store: Arc<FixtureStore>,
+    id: &str,
+) -> Result<Option<(String, Snapshot)>, StatusCode> {
+    if !valid_id(id) {
+        return Ok(None);
+    }
+    let id = id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        store
+            .read_acp_completed(&id)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+            .map(|value| {
+                value.map(|(prompt, text)| {
+                    (
+                        prompt,
+                        Snapshot {
+                            id,
+                            text,
+                            status: Phase::Completed,
+                        },
+                    )
+                })
+            })
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+}
+
+async fn lookup_or_saved(
+    auth: &BrowserAuth,
+    headers: &HeaderMap,
+    id: &str,
+    stop: bool,
+) -> Result<Snapshot, StatusCode> {
+    let (owner, turns, store) = access(auth, headers, stop)?;
+    match lookup(&turns, owner, id, stop) {
+        // A restart removes transient state but preserves successful turns
+        // within this same authenticated disposable thread environment.
+        Err(StatusCode::NOT_FOUND) => read_saved(store, id)
+            .await?
+            .map(|(_, snapshot)| snapshot)
+            .ok_or(StatusCode::NOT_FOUND),
+        result => result,
     }
 }
 
@@ -280,9 +367,7 @@ async fn read(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    match access(&auth, &headers, false)
-        .and_then(|(owner, turns)| lookup(&turns, owner, &id, false))
-    {
+    match lookup_or_saved(&auth, &headers, &id, false).await {
         Ok(snapshot) => no_store(Json(snapshot)),
         Err(error) => reject(error),
     }
@@ -293,8 +378,7 @@ async fn cancel(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    match access(&auth, &headers, true).and_then(|(owner, turns)| lookup(&turns, owner, &id, true))
-    {
+    match lookup_or_saved(&auth, &headers, &id, true).await {
         Ok(snapshot) => no_store((StatusCode::ACCEPTED, Json(snapshot))),
         Err(error) => reject(error),
     }

@@ -170,12 +170,23 @@ real T3 user state are not changed by these passes.
 - **Native ACP fixture chat:** The explicit ACP test mode connects the
   native composer to a deterministic in-memory ACP v2 peer through an
   authenticated loopback adapter. It shows partial text and supports Stop.
-  The bounded run state is transient, separate from the saved thread. It
-  never starts a provider executable or touches real credentials.
+  In-progress state is transient. No provider executable or real credentials
+  are involved.
 - **More review UI groundwork:** Transcript dividers and simple Setext titles
   render as native blocks. The Git review tree projects file statuses and
   ordered directory changes from supplied paths, with no Git or forge calls.
-- **Next:** Integrate the ACP turn lifecycle with durable thread events and
-  original reconnect behavior, then exercise provider selection and resume.
-  Real provider turns, full original web/mobile startup and paired visual
-  captures remain open.
+- **Durable ACP fixture completion:** A successful prompt and reply commit
+  atomically into the existing disposable transcript. The original snapshot
+  and cursor replay recover the pair after server restart; identical retries
+  reuse it, and the native view replaces rather than duplicates the preview
+  once the saved item arrives. Cancelled partials and in-progress runs are not
+  restored.
+- **ACP session restore framing:** Capability-gated load/resume exchanges
+  follow the pinned v1/v2 wire shapes. The bounded load slice retains only
+  same-session text sent before the response. App wiring, message upserts,
+  late replay and real provider validation remain open.
+- **Composer editing:** The native input supports word movement, extension and
+  deletion with platform modifiers and keeps IME composition intact.
+- **Next:** Exercise loaded sessions and provider selection end to end with
+  disposable fixtures, and expand original settings and client startup
+  compatibility. Real provider turns and paired visual captures remain open.

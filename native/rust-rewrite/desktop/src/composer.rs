@@ -21,6 +21,12 @@ actions!(
         Right,
         SelectLeft,
         SelectRight,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        EraseWordLeft,
+        EraseWordRight,
         Home,
         End,
         SelectAll,
@@ -31,6 +37,13 @@ actions!(
         Paste
     ]
 );
+
+// Match the pinned web composer's platform editor affordances. GPUI does
+// not inherit Chromium's default word-editing commands in this view.
+#[cfg(target_os = "macos")]
+const WORD_MODIFIER: &str = "alt";
+#[cfg(not(target_os = "macos"))]
+const WORD_MODIFIER: &str = "ctrl";
 
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
@@ -47,6 +60,36 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("secondary-c", Copy, Some("TestComposer")),
         KeyBinding::new("secondary-x", Cut, Some("TestComposer")),
         KeyBinding::new("secondary-v", Paste, Some("TestComposer")),
+        KeyBinding::new(
+            &format!("{WORD_MODIFIER}-left"),
+            WordLeft,
+            Some("TestComposer"),
+        ),
+        KeyBinding::new(
+            &format!("{WORD_MODIFIER}-right"),
+            WordRight,
+            Some("TestComposer"),
+        ),
+        KeyBinding::new(
+            &format!("{WORD_MODIFIER}-shift-left"),
+            SelectWordLeft,
+            Some("TestComposer"),
+        ),
+        KeyBinding::new(
+            &format!("{WORD_MODIFIER}-shift-right"),
+            SelectWordRight,
+            Some("TestComposer"),
+        ),
+        KeyBinding::new(
+            &format!("{WORD_MODIFIER}-backspace"),
+            EraseWordLeft,
+            Some("TestComposer"),
+        ),
+        KeyBinding::new(
+            &format!("{WORD_MODIFIER}-delete"),
+            EraseWordRight,
+            Some("TestComposer"),
+        ),
     ]);
 }
 
@@ -167,6 +210,41 @@ impl Composer {
         self.move_to(position, extend, cx);
     }
 
+    fn word_edit(&mut self, forward: bool, extend: bool, erase: bool, cx: &mut Context<Self>) {
+        if self.locked {
+            return;
+        }
+        if self.marked.is_some() {
+            // While the user is composing, don't move the marked selection
+            // or delete text underneath the platform IME.
+            cx.propagate();
+            return;
+        }
+        let selected = self.selection();
+        if erase {
+            let range = if selected.is_empty() {
+                let target = word_target(&self.text, self.caret, forward, false);
+                target.min(self.caret)..target.max(self.caret)
+            } else {
+                selected
+            };
+            if !range.is_empty() {
+                self.replace(range, "", cx);
+            }
+        } else {
+            let target = if !extend && !selected.is_empty() {
+                if forward {
+                    selected.end
+                } else {
+                    selected.start
+                }
+            } else {
+                word_target(&self.text, self.caret, forward, !cfg!(target_os = "macos"))
+            };
+            self.move_to(target, extend, cx);
+        }
+    }
+
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) -> Range<usize> {
         let text = text.replace(['\r', '\n', '\t'], " ");
         let room = MAX_DRAFT_BYTES.saturating_sub(self.text.len() - range.len());
@@ -223,6 +301,28 @@ impl Composer {
     fn to_utf16(&self, range: Range<usize>) -> Range<usize> {
         self.text[..range.start].encode_utf16().count()
             ..self.text[..range.end].encode_utf16().count()
+    }
+}
+
+fn word_target(text: &str, caret: usize, forward: bool, next_start: bool) -> usize {
+    if !forward {
+        // Word begins inside Unicode text are byte offsets, never UTF-16
+        // indexes; compare them without slicing at the supplied caret.
+        text.unicode_word_indices()
+            .take_while(|(start, _)| *start < caret)
+            .last()
+            .map_or(0, |(start, _)| start)
+    } else {
+        text.unicode_word_indices()
+            .map(|(start, word)| {
+                if next_start {
+                    start
+                } else {
+                    start + word.len()
+                }
+            })
+            .find(|offset| *offset > caret)
+            .unwrap_or(text.len())
     }
 }
 
@@ -381,6 +481,24 @@ impl Render for Composer {
             .on_action(cx.listener(|input, _: &Right, _, cx| input.arrow(true, false, cx)))
             .on_action(cx.listener(|input, _: &SelectLeft, _, cx| input.arrow(false, true, cx)))
             .on_action(cx.listener(|input, _: &SelectRight, _, cx| input.arrow(true, true, cx)))
+            .on_action(
+                cx.listener(|input, _: &WordLeft, _, cx| input.word_edit(false, false, false, cx)),
+            )
+            .on_action(
+                cx.listener(|input, _: &WordRight, _, cx| input.word_edit(true, false, false, cx)),
+            )
+            .on_action(cx.listener(|input, _: &SelectWordLeft, _, cx| {
+                input.word_edit(false, true, false, cx)
+            }))
+            .on_action(cx.listener(|input, _: &SelectWordRight, _, cx| {
+                input.word_edit(true, true, false, cx)
+            }))
+            .on_action(cx.listener(|input, _: &EraseWordLeft, _, cx| {
+                input.word_edit(false, false, true, cx)
+            }))
+            .on_action(cx.listener(|input, _: &EraseWordRight, _, cx| {
+                input.word_edit(true, false, true, cx)
+            }))
             .on_action(cx.listener(|input, _: &Home, _, cx| input.move_to(0, false, cx)))
             .on_action(
                 cx.listener(|input, _: &End, _, cx| input.move_to(input.text.len(), false, cx)),
@@ -476,7 +594,29 @@ impl Render for Composer {
 
 #[cfg(test)]
 mod tests {
-    use super::from_utf16;
+    use super::{from_utf16, word_target};
+
+    #[test]
+    fn word_boundaries_preserve_combining_text_and_skip_separators() {
+        let text = "cafe\u{301}, 👩‍💻  déjà";
+        let first_end = "cafe\u{301}".len();
+        let second_start = text.find("déjà").unwrap();
+        assert_eq!(word_target(text, 2, true, false), first_end);
+        assert_eq!(word_target(text, 2, true, true), second_start);
+        assert_eq!(word_target(text, first_end, true, true), second_start);
+        assert_eq!(word_target(text, second_start, false, false), 0);
+        assert_eq!(word_target(text, text.len(), false, false), second_start);
+        assert_eq!(word_target(text, first_end, true, false), text.len());
+    }
+
+    #[test]
+    fn empty_and_non_word_drafts_stay_on_valid_boundaries() {
+        for text in ["", " — 🦀 ", "   "] {
+            assert_eq!(word_target(text, 0, false, false), 0);
+            assert_eq!(word_target(text, 0, true, false), text.len());
+            assert_eq!(word_target(text, 0, true, true), text.len());
+        }
+    }
 
     #[test]
     fn offsets_never_split_a_utf8_character() {

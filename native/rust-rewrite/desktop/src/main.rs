@@ -374,6 +374,9 @@ impl Preview {
                     match response {
                         Ok(snapshot) => {
                             let status = snapshot.status;
+                            let refresh_saved = status == AcpTurnStatus::Completed
+                                && matches!(&view.test_thread, TestThread::Ready(_, transcript)
+                                    if !transcript.has_acp_reply(snapshot.id()));
                             view.acp_turn = Some(snapshot);
                             if status != AcpTurnStatus::Running {
                                 view.pending = None;
@@ -382,6 +385,9 @@ impl Preview {
                                 view.acp_stop = Stop::None;
                                 let confirmed = matches!(status, AcpTurnStatus::Completed | AcpTurnStatus::Cancelled);
                                 view.composer.update(cx, |input, cx| input.set_pending(false, confirmed, cx));
+                                if refresh_saved {
+                                    view.refresh_saved_acp_reply(session.clone(), cx);
+                                }
                                 view.transcript_scroll.scroll_to_bottom();
                                 cx.notify();
                                 return None;
@@ -446,6 +452,21 @@ impl Preview {
                 }
             }
         }).detach();
+    }
+
+    fn refresh_saved_acp_reply(&mut self, session: thread::Session, cx: &mut Context<Self>) {
+        let request = cx
+            .background_executor()
+            .spawn(async move { session.transcript() });
+        cx.spawn(async move |view, cx| {
+            if let Ok(transcript) = request.await {
+                let _ = view.update(cx, |view, cx| {
+                    view.adopt_transcript(transcript);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn request_acp_stop(&mut self, cx: &mut Context<Self>) {
@@ -1633,7 +1654,7 @@ impl Render for Preview {
                         .py_3()
                         .child(div().text_xs().text_color(rgb(DARK.muted)).child(
                             if self.acp_chat && self.acp_chat_enabled {
-                                "Synthetic ACP chat. Replies come from an in-memory test peer and are not saved."
+                                "Synthetic ACP chat. Completed test replies are saved; stopped replies are temporary."
                             } else if self.acp_chat {
                                 "Synthetic ACP chat is unavailable. Enable the test mode on the server; no fallback is used."
                             } else if session.can_send() {
@@ -1672,7 +1693,7 @@ impl Render for Preview {
                             }
                         }))
                         .children(self.acp_chat.then(|| {
-                            fixture_acp_ui::turn(self.acp_turn.as_ref(), self.sending)
+                            fixture_acp_ui::turn(self.acp_turn.as_ref(), thread, self.sending)
                         }).flatten()),
                 )
                 .into_any_element(),

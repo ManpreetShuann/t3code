@@ -26,12 +26,15 @@ const SCHEMA_VERSION: i64 = 2;
 const MAX_ITEMS: usize = 128;
 const MAX_RECORD_BYTES: usize = 8192;
 const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024;
+const MAX_ACP_PROMPT_BYTES: usize = 512;
+const MAX_ACP_REPLY_BYTES: usize = MAX_TRANSCRIPT_BYTES;
 // Original compatibility projection policy. Fixture metadata plus the complete
 // fixture transcript are already bounded well below its one MiB byte budget.
 const PROJECTION_MAX_USER_TURNS: usize = 10;
 const PROJECTION_MAX_WITHOUT_USER_TURNS: usize = 75;
 
 type StoreResult<T> = Result<T, Box<dyn Error>>;
+type FixtureReceipt = (String, String, u64);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,51 +115,110 @@ impl FixtureStore {
     }
 
     fn append(&self, command: &TestCommand) -> StoreResult<u64> {
+        self.append_turn(
+            &command.command_id,
+            &command.message_id,
+            &command.text,
+            &format!("Fixture reply: {}", command.text),
+            false,
+        )
+    }
+
+    /// Commit a successful synthetic ACP prompt and reply together. This uses
+    /// the fixture transcript only, not provider resume or production state.
+    pub(super) fn append_acp_completed(
+        &self,
+        id: &str,
+        prompt: &str,
+        output: &str,
+    ) -> StoreResult<u64> {
+        if !valid_id(id) || !valid_acp_text(prompt, output) {
+            return Err(invalid("Completed ACP fixture turn is invalid."));
+        }
+        self.append_turn(
+            &format!("acp-fixture:{id}"),
+            &format!("acp-fixture-user:{id}"),
+            prompt,
+            output,
+            true,
+        )
+    }
+
+    pub(super) fn read_acp_completed(&self, id: &str) -> StoreResult<Option<(String, String)>> {
+        if !valid_id(id) {
+            return Err(invalid("ACP fixture turn ID is invalid."));
+        }
+        let mut db = self.connect(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = db.transaction()?;
+        verify_schema(&tx)?;
+        let command_id = format!("acp-fixture:{id}");
+        let expected_user = format!("acp-fixture-user:{id}");
+        let found = match self.receipt(&tx, &command_id)? {
+            Some((user, prompt, seq)) if user == expected_user => {
+                let output = acp_reply(&tx, seq, &command_id, &user, &prompt)?;
+                Some((prompt, output))
+            }
+            Some(_) => return Err(invalid("ACP fixture completion receipt does not match.")),
+            None => None,
+        };
+        tx.commit()?;
+        Ok(found)
+    }
+
+    fn receipt(
+        &self,
+        tx: &Transaction<'_>,
+        command_id: &str,
+    ) -> StoreResult<Option<FixtureReceipt>> {
+        Ok(tx.query_row(
+            "SELECT CASE WHEN length(CAST(message_id AS BLOB)) <= 128 THEN message_id ELSE NULL END,
+                    CASE WHEN length(CAST(text AS BLOB)) <= 512 THEN text ELSE NULL END, seq
+             FROM fixture_receipt WHERE id = ?1",
+            [command_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?)
+    }
+
+    fn append_turn(
+        &self,
+        command_id: &str,
+        message_id: &str,
+        prompt: &str,
+        output: &str,
+        verify_acp_retry: bool,
+    ) -> StoreResult<u64> {
         if !self.writable {
             return Err(invalid("The test transcript is read-only."));
         }
         let mut db = self.connect(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         verify_schema(&tx)?;
-        if let Some((message_id, text, seq)) = tx
-            .query_row(
-                "SELECT message_id, text, seq FROM fixture_receipt WHERE id = ?1",
-                [&command.command_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, u64>(2)?,
-                    ))
-                },
-            )
-            .optional()?
-        {
-            if message_id != command.message_id || text != command.text {
+        if let Some((stored_message_id, text, seq)) = self.receipt(&tx, command_id)? {
+            if stored_message_id != message_id || text != prompt {
                 return Err(invalid(
                     "Command ID already used for a different test message.",
+                ));
+            }
+            if verify_acp_retry && acp_reply(&tx, seq, command_id, message_id, prompt)? != output {
+                return Err(invalid(
+                    "ACP fixture completion differs from its saved reply.",
                 ));
             }
             return Ok(seq);
         }
         let mut launch = load(&tx)?;
+        let reply_id = format!("fixture-reply:{command_id}");
         if launch
             .turn_items
             .iter()
-            .any(|item| item["messageId"] == command.message_id)
+            .any(|item| item["messageId"] == message_id || item["messageId"] == reply_id)
         {
             return Err(invalid("Message ID already exists in the test transcript."));
         }
         let time = OffsetDateTime::now_utc().format(&Rfc3339)?;
         let seq = launch.turn_items.len() + 1;
-        let user = test_message(&command.message_id, seq, &command.text, &time, false);
-        let reply = test_message(
-            &format!("fixture-reply:{}", command.command_id),
-            seq + 1,
-            &format!("Fixture reply: {}", command.text),
-            &time,
-            true,
-        );
+        let user = test_message(message_id, seq, prompt, &time, false);
+        let reply = test_message(&reply_id, seq + 1, output, &time, true);
         for (index, item) in [user, reply].into_iter().enumerate() {
             tx.execute(
                 "INSERT INTO fixture_turn_item (seq, body) VALUES (?1, ?2)",
@@ -170,7 +232,7 @@ impl FixtureStore {
         )?;
         tx.execute(
             "INSERT INTO fixture_receipt (id, message_id, text, seq) VALUES (?1, ?2, ?3, ?4)",
-            params![command.command_id, command.message_id, command.text, seq],
+            params![command_id, message_id, prompt, seq],
         )?;
         // Among other things, this rejects an overfull transcript atomically.
         load(&tx)?;
@@ -180,6 +242,49 @@ impl FixtureStore {
         self.updates.send_modify(|_| {});
         Ok(seq as u64)
     }
+}
+
+fn valid_acp_text(prompt: &str, output: &str) -> bool {
+    !prompt.trim().is_empty()
+        && prompt.len() <= MAX_ACP_PROMPT_BYTES
+        && !output.is_empty()
+        && output.len() <= MAX_ACP_REPLY_BYTES
+}
+
+fn acp_reply(
+    tx: &Transaction<'_>,
+    seq: u64,
+    command_id: &str,
+    user_message_id: &str,
+    prompt: &str,
+) -> StoreResult<String> {
+    let corrupt = || invalid("ACP fixture completion receipt does not match.");
+    let launch = load(tx)?;
+    let user_seq = usize::try_from(seq).map_err(|_| corrupt())?;
+    let user = launch
+        .turn_items
+        .get(user_seq.checked_sub(1).ok_or_else(corrupt)?)
+        .ok_or_else(corrupt)?;
+    let reply = launch.turn_items.get(user_seq).ok_or_else(corrupt)?;
+    let reply_id = format!("fixture-reply:{command_id}");
+    let output = reply["text"].as_str().ok_or_else(corrupt)?;
+    if user["messageId"] != user_message_id
+        || user["id"] != format!("fixture-item:{user_message_id}")
+        || user["type"] != "user_message"
+        || user["status"] != "completed"
+        || user["ordinal"].as_u64() != Some(seq)
+        || user["text"] != prompt
+        || reply["messageId"] != reply_id
+        || reply["id"] != format!("fixture-item:{reply_id}")
+        || reply["type"] != "assistant_message"
+        || reply["status"] != "completed"
+        || reply["ordinal"].as_u64() != seq.checked_add(1)
+        || reply["streaming"] != false
+        || !valid_acp_text(prompt, output)
+    {
+        return Err(corrupt());
+    }
+    Ok(output.to_owned())
 }
 
 fn verify_schema(tx: &Transaction<'_>) -> StoreResult<()> {
@@ -978,6 +1083,130 @@ mod tests {
         db.execute("DELETE FROM fixture_turn_item WHERE seq = 1", [])
             .unwrap();
         assert!(FixtureStore::open(state.path(), false).is_err());
+    }
+
+    #[test]
+    fn completed_acp_pair_commits_once_and_replays_after_reopening() {
+        let state = tempfile::tempdir().unwrap();
+        let store = FixtureStore::open(state.path(), true).unwrap();
+        let mut updates = store.watch_updates();
+        let user = "A short synthetic ACP prompt.";
+        let output = "ACP fixture: A short synthetic ACP prompt.";
+        assert_eq!(store.read_acp_completed("same-id").unwrap(), None);
+        assert_eq!(
+            store.append_acp_completed("same-id", user, output).unwrap(),
+            3
+        );
+        assert!(updates.has_changed().unwrap());
+        drop(updates.borrow_and_update());
+        assert_eq!(
+            store.append_acp_completed("same-id", user, output).unwrap(),
+            3
+        );
+        assert!(
+            store
+                .append_acp_completed("same-id", user, "different")
+                .is_err()
+        );
+        assert!(
+            store
+                .append_acp_completed("same-id", "different", output)
+                .is_err()
+        );
+        assert!(!updates.has_changed().unwrap());
+        drop(store);
+        let store = FixtureStore::open(state.path(), false).unwrap();
+        assert_eq!(
+            store.read_acp_completed("same-id").unwrap(),
+            Some((user.to_owned(), output.to_owned()))
+        );
+        let (sequence, events) = store.live_items(2).unwrap();
+        assert_eq!(sequence, 4);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["sequence"], 3);
+        assert_eq!(
+            events[0]["event"]["payload"]["messageId"],
+            "acp-fixture-user:same-id"
+        );
+        assert_eq!(events[1]["sequence"], 4);
+        assert_eq!(
+            events[1]["event"]["payload"]["id"],
+            "fixture-item:fixture-reply:acp-fixture:same-id"
+        );
+        assert_eq!(events[1]["event"]["payload"]["text"], output);
+        assert!(store.append_acp_completed("other", user, output).is_err());
+    }
+
+    #[test]
+    fn acp_and_echo_receipts_have_disjoint_names() {
+        let state = tempfile::tempdir().unwrap();
+        let store = FixtureStore::open(state.path(), true).unwrap();
+        let echo = serde_json::from_value::<TestCommand>(json!({
+            "type":"message.dispatch","threadId":THREAD, "commandId":"echo", "messageId":"echo",
+            "text":"synthetic", "createdBy":"user", "creationSource":"web", "attachments":[],
+            "dispatchMode":{"type":"start_immediately"}
+        }))
+        .unwrap();
+        echo.submit(&store).unwrap();
+        store
+            .append_acp_completed("echo", "synthetic", "ACP fixture: synthetic")
+            .unwrap();
+        let (_, events) = store.live_items(2).unwrap();
+        assert_eq!(
+            events[1]["event"]["payload"]["text"],
+            "Fixture reply: synthetic"
+        );
+        assert_eq!(
+            events[3]["event"]["payload"]["text"],
+            "ACP fixture: synthetic"
+        );
+    }
+
+    #[test]
+    fn malformed_and_over_capacity_acp_writes_are_atomic() {
+        let state = tempfile::tempdir().unwrap();
+        let store = FixtureStore::open(state.path(), true).unwrap();
+        assert!(
+            store
+                .append_acp_completed("bad/id", "prompt", "output")
+                .is_err()
+        );
+        assert!(store.append_acp_completed("id", " ", "output").is_err());
+        assert!(
+            store
+                .append_acp_completed("id", &"a".repeat(513), "output")
+                .is_err()
+        );
+        assert!(store.append_acp_completed("id", "prompt", "").is_err());
+        assert!(
+            store
+                .append_acp_completed("id", "prompt", &"a".repeat(MAX_RECORD_BYTES))
+                .is_err()
+        );
+        assert!(store.read_acp_completed("id").unwrap().is_none());
+        assert_eq!(store.read().unwrap().turn_items.len(), 2);
+    }
+
+    #[test]
+    fn conflicting_stored_acp_receipt_fails_closed() {
+        let state = tempfile::tempdir().unwrap();
+        let store = FixtureStore::open(state.path(), true).unwrap();
+        store
+            .append_acp_completed("id", "prompt", "output")
+            .unwrap();
+        let db = Connection::open(state.path().join(DB_NAME)).unwrap();
+        db.execute(
+            "UPDATE fixture_receipt SET text = ?1 WHERE id = ?2",
+            ["corrupt", "acp-fixture:id"],
+        )
+        .unwrap();
+        assert!(store.read_acp_completed("id").is_err());
+        assert!(
+            store
+                .append_acp_completed("id", "corrupt", "output")
+                .is_err()
+        );
+        assert_eq!(store.read().unwrap().turn_items.len(), 4);
     }
 
     #[test]

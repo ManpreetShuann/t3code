@@ -1,4 +1,4 @@
-"""Exercise the disposable ACP text-stream API over authenticated loopback HTTP."""
+"""Exercise disposable ACP text streaming, durable thread replay, and restart."""
 import argparse
 from contextlib import contextmanager
 import http.client
@@ -11,8 +11,13 @@ import subprocess
 import tempfile
 import time
 
+from websockets.sync.client import connect
+
+from smoke_fixture_turn import control, no_frame, rpc
+
 PATH = "/api/native-test/acp-turns"
 SENTINEL = "should-not-return-an-unvalidated-private-value"
+THREAD = {"threadId": "launch-check-thread", "requestCompletionMarker": True}
 
 
 def wait_until(read, done, description, timeout=6):
@@ -132,13 +137,51 @@ def opt_in_and_auth(binary, scratch):
             expect(request, 404, "POST", PATH + "/fixture-authorization/cancel", headers=write)
 
 
+def check_thread(request, address, cookie, turn_id, prompt, reply):
+    ticket = expect(request, 200, "POST", "/api/auth/websocket-ticket/rpc", headers=cookie)
+    url = f"ws://{address}/ws?orchestrationProtocol=2&wsTicket={ticket['ticket']}"
+    with connect(url, origin=f"http://{address}", proxy=None, open_timeout=4, close_timeout=1) as socket:
+        method = "orchestration.subscribeThread"
+        initial = rpc(socket, method, THREAD, "acp-snapshot")
+        assert initial["_tag"] == "Chunk"
+        snapshot_frame, marker = initial["values"]
+        assert snapshot_frame["kind"] == "snapshot" and snapshot_frame["snapshotSequence"] == 4
+        assert marker == {"kind": "synchronized"}
+        rows = [row["item"] for row in snapshot_frame["projection"]["visibleTurnItems"]]
+        assert len(rows) == 4, "Only the seeds and the single completed ACP turn should persist"
+        user, assistant = rows[-2:]
+        assert user["messageId"] == f"acp-fixture-user:{turn_id}" and user["text"] == prompt
+        assert assistant["messageId"] == f"fixture-reply:acp-fixture:{turn_id}"
+        assert assistant["text"] == reply and assistant["streaming"] is False
+
+        control(socket, "Interrupt", requestId="acp-snapshot", interruptors=[])
+        interrupted = json.loads(socket.recv(timeout=4))
+        assert interrupted["requestId"] == "acp-snapshot"
+        assert interrupted["exit"]["cause"][0]["_tag"] == "Interrupt"
+
+        replay = rpc(socket, method, {**THREAD, "afterSequence": 2}, "acp-resume")
+        assert replay["_tag"] == "Chunk"
+        user_event, assistant_event, marker = replay["values"]
+        assert [user_event["kind"], assistant_event["kind"]] == ["event", "event"]
+        assert [user_event["sequence"], assistant_event["sequence"]] == [3, 4]
+        assert user_event["event"]["payload"] == user
+        assert assistant_event["event"]["payload"] == assistant
+        assert marker == {"kind": "synchronized"}
+        control(socket, "Ack", requestId="acp-resume")
+        no_frame(socket)
+
+
 def stream_and_cancel(binary, scratch):
     root = scratch / "stream"
     root.mkdir()
+    completed_id, prompt = "fixture-stream", "stream this synthetic text"
+    cancelled_id = "fixture-cancel"
     with server(binary, root, True, True) as (address, nonce):
+        first_nonce = nonce
         request = client(address)
         origin = f"http://{address}"
         cookie = login(request, nonce, origin)
+        first_cookie = cookie
         write = {**cookie, "Content-Type": "application/json", "Origin": origin}
 
         def start(turn_id, text):
@@ -151,8 +194,7 @@ def stream_and_cancel(binary, scratch):
                 turn_id, {"running", "completed", "cancelled", "failed"},
             )
 
-        turn_id = "fixture-stream"
-        text = "stream this synthetic text"
+        turn_id, text = completed_id, prompt
         initial = start(turn_id, text)
         assert initial["status"] == "running"
         expect(request, 409, "POST", body={"id": "other-active-id", "text": text}, headers=write)
@@ -169,19 +211,47 @@ def stream_and_cancel(binary, scratch):
         assert start(turn_id, text) == final and read(turn_id) == final
         error = expect(request, 409, "POST", body={"id": turn_id, "text": SENTINEL}, headers=write)
         assert SENTINEL not in json.dumps(error) and read(turn_id) == final
+        completed = final
 
-        turn_id = "fixture-cancel"
+        turn_id = cancelled_id
         assert start(turn_id, "cancel this synthetic text")["status"] == "running"
         path = PATH + "/" + turn_id + "/cancel"
         expect(request, 403, "POST", path, headers={**cookie, "Origin": "https://foreign.invalid"})
+        cancelled_partial = wait_until(
+            lambda: read(turn_id), lambda item: item["status"] == "running" and bool(item["text"]),
+            "transient partial assistant text before cancelling",
+        )
         first = expect(request, 202, "POST", path, headers=write)
         snapshot(first, turn_id, {"running", "cancelled"})
         final = wait_until(
             lambda: read(turn_id), lambda item: item["status"] != "running", "confirmed cancellation",
         )
         assert final["status"] == "cancelled"
+        assert final["text"].startswith(cancelled_partial["text"])
         assert expect(request, 202, "POST", path, headers=write) == final
         assert start(turn_id, "cancel this synthetic text") == final
+        check_thread(request, address, cookie, completed_id, prompt, completed["text"])
+
+    # The same fixture directory is reopened by a new server process and
+    # authenticated with a new nonce; no in-memory ACP turn map survives.
+    with server(binary, root, True, True) as (address, nonce):
+        assert nonce != first_nonce
+        request = client(address)
+        origin = f"http://{address}"
+        completed_path = PATH + "/" + completed_id
+        expect(request, 401, "GET", completed_path, headers=first_cookie)
+        cookie = login(request, nonce, origin)
+        write = {**cookie, "Content-Type": "application/json", "Origin": origin}
+        assert expect(request, 200, "GET", completed_path, headers=cookie) == completed
+        assert expect(
+            request, 202, "POST", body={"id": completed_id, "text": prompt}, headers=write,
+        ) == completed
+        conflict = expect(
+            request, 409, "POST", body={"id": completed_id, "text": SENTINEL}, headers=write,
+        )
+        assert SENTINEL not in json.dumps(conflict)
+        expect(request, 404, "GET", PATH + "/" + cancelled_id, headers=cookie)
+        check_thread(request, address, cookie, completed_id, prompt, completed["text"])
 
 
 def smoke(binary):
@@ -222,4 +292,4 @@ if __name__ == "__main__":
         print("Native client completed and stopped the ACP chat fixture; default disabled.")
     else:
         smoke(options.server)
-        print("ACP fixture auth, partial text, completion, cancellation and idempotency passed.")
+        print("ACP fixture auth, streaming, cancellation, durable restart, and thread replay passed.")

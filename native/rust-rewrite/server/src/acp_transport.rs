@@ -17,6 +17,9 @@ pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const FIRST_TYPED_REQUEST_ID: u64 = 1 << 30;
 const INITIALIZE_FRAME_LIMIT: usize = 16;
 const SESSION_NEW_TIMEOUT: Duration = Duration::from_secs(10);
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(10);
+const RESTORE_FRAME_LIMIT: usize = 1024;
+const RESTORE_REPLAY_BYTES: usize = 256 * 1024;
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
 const PROMPT_FRAME_LIMIT: usize = 4096;
@@ -78,6 +81,10 @@ pub enum TransportError {
     SessionCreationRejected,
     UnexpectedSessionFrame,
     SessionCreationTimedOut,
+    RestoreCapabilityNotAdvertised,
+    RestoreRejected,
+    RestoreTimedOut,
+    RestoreLimitReached,
     InvalidPromptRequest,
     InvalidPromptResult,
     UnexpectedPromptFrame,
@@ -254,6 +261,7 @@ pub struct AcpTransport<R, W> {
     usable: bool,
     generation: Option<ProtocolGeneration>,
     initialize_id: Option<RequestId>,
+    capabilities: AgentCapabilities,
     latest_session: Option<(String, RequestId)>,
 }
 
@@ -265,6 +273,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
             usable: true,
             generation: None,
             initialize_id: None,
+            capabilities: AgentCapabilities::default(),
             latest_session: None,
         }
     }
@@ -370,6 +379,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         if let Ok(metadata) = &result {
             self.generation = Some(metadata.generation);
             self.initialize_id = Some(id);
+            self.capabilities = metadata.capabilities.clone();
         } else {
             self.usable = false;
         }
@@ -382,11 +392,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         let generation = self
             .generation
             .ok_or(TransportError::SessionNotInitialized)?;
-        if self.initialize_id.as_ref() == Some(&id)
-            || !std::path::Path::new(cwd).is_absolute()
-            || cwd.contains('\0')
-            || cwd.len() > 16 * 1024
-        {
+        if self.initialize_id.as_ref() == Some(&id) || !valid_session_cwd(cwd) {
             return Err(TransportError::InvalidSessionRequest);
         }
         let result = tokio::time::timeout(SESSION_NEW_TIMEOUT, async {
@@ -423,7 +429,119 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         result
     }
 
-    /// Submit a text-only prompt to this stream's most recently created session.
+    /// Adopt a known session through the pinned ACP setup exchange. No filesystem
+    /// access or process start occurs here; the caller owns the streams and cwd.
+    /// Loading retains only inert text chunks observed before the correlated
+    /// response. This is not a complete history reconstruction.
+    pub async fn restore_session(
+        &mut self,
+        id: RequestId,
+        session_id: &str,
+        cwd: &str,
+        mode: RestoreMode,
+    ) -> TransportResult<RestoredSession> {
+        let generation = self
+            .generation
+            .ok_or(TransportError::SessionNotInitialized)?;
+        if !valid_session_cwd(cwd)
+            || !valid_session_id(session_id)
+            || self.initialize_id.as_ref() == Some(&id)
+            || self
+                .latest_session
+                .as_ref()
+                .is_some_and(|(_, last)| last == &id)
+        {
+            return Err(TransportError::InvalidSessionRequest);
+        }
+        if !match mode {
+            RestoreMode::Load => self.capabilities.load_session,
+            RestoreMode::Resume => self.capabilities.session_resume,
+        } {
+            return Err(TransportError::RestoreCapabilityNotAdvertised);
+        }
+        let mut params = json!({"sessionId": session_id, "cwd": cwd, "mcpServers": []});
+        let method = match (generation, mode) {
+            (ProtocolGeneration::V1, RestoreMode::Load) => "session/load",
+            (ProtocolGeneration::V2, RestoreMode::Load) => {
+                params["replayFrom"] = json!({"type":"start"});
+                "session/resume"
+            }
+            (_, RestoreMode::Resume) => "session/resume",
+        };
+        let result = tokio::time::timeout(RESTORE_TIMEOUT, async {
+            self.write_frame(&Frame::Request {
+                id: id.clone(),
+                method: method.into(),
+                params: Some(params),
+            })
+            .await?;
+            let mut text_chunks = Vec::new();
+            let mut bytes_left = RESTORE_REPLAY_BYTES;
+            for _ in 0..RESTORE_FRAME_LIMIT {
+                match self.read_frame().await? {
+                    Some(Frame::Success {
+                        id: reply_id,
+                        mut result,
+                    }) if reply_id == id => {
+                        let result_object = result
+                            .as_object_mut()
+                            .ok_or(TransportError::InvalidSessionResult)?;
+                        if result_object
+                            .get("sessionId")
+                            .is_some_and(|returned| returned.as_str() != Some(session_id))
+                            || result_object
+                                .get("_meta")
+                                .is_some_and(|meta| !meta.is_null() && !meta.is_object())
+                        {
+                            return Err(TransportError::InvalidSessionResult);
+                        }
+                        // Both pinned setup replies omit sessionId for an existing
+                        // session, unlike NewSessionResponse.
+                        result_object.insert("sessionId".into(), json!(session_id));
+                        return Ok(RestoredSession {
+                            setup: session_setup(result, generation)?,
+                            text_chunks,
+                        });
+                    }
+                    Some(Frame::Failure {
+                        id: Some(reply_id), ..
+                    }) if reply_id == id => {
+                        return Err(TransportError::RestoreRejected);
+                    }
+                    Some(Frame::Notification { method, params })
+                        if mode == RestoreMode::Load && method == "session/update" =>
+                    {
+                        let params = params.ok_or(TransportError::UnexpectedSessionFrame)?;
+                        let receiving = params["sessionId"]
+                            .as_str()
+                            .ok_or(TransportError::UnexpectedSessionFrame)?;
+                        if receiving != session_id {
+                            continue;
+                        }
+                        if let Some(chunk) =
+                            replay_text(&params["update"], generation, &mut bytes_left)?
+                        {
+                            text_chunks.push(chunk);
+                        }
+                    }
+                    Some(Frame::Notification { .. }) => (),
+                    // The client advertises no capabilities and never answers
+                    // permission, filesystem, terminal, or other callbacks.
+                    _ => return Err(TransportError::UnexpectedSessionFrame),
+                }
+            }
+            Err(TransportError::RestoreLimitReached)
+        })
+        .await
+        .unwrap_or(Err(TransportError::RestoreTimedOut));
+        match &result {
+            Ok(restored) => self.latest_session = Some((restored.setup.session_id.clone(), id)),
+            Err(_) => self.usable = false,
+        }
+        result
+    }
+
+    /// Submit a text-only prompt to this stream's most recently set up session.
     /// Delivers each matching assistant text chunk in order (not tool calls,
     /// thoughts, attachments or message replacements). The callback must be
     /// quick and nonblocking. If the turn fails, emitted chunks are partial.
@@ -617,6 +735,75 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         }
         result
     }
+}
+
+fn valid_session_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= SESSION_ID_BYTES && !value.contains('\0')
+}
+
+fn valid_session_cwd(value: &str) -> bool {
+    std::path::Path::new(value).is_absolute() && !value.contains('\0') && value.len() <= 16 * 1024
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RestoreMode {
+    /// Reattach without requesting replay.
+    Resume,
+    /// Ask for replay from the beginning in the upstream protocol.
+    Load,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReplayAuthor {
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReplayTextChunk {
+    pub author: ReplayAuthor,
+    pub message_id: Option<String>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RestoredSession {
+    pub setup: SessionSetup,
+    /// Same-session plain text chunks received before the reply, not complete
+    /// history. In particular message upserts, tools, plans and late replay
+    /// are not projected here.
+    pub text_chunks: Vec<ReplayTextChunk>,
+}
+
+fn replay_text(
+    update: &Value,
+    generation: ProtocolGeneration,
+    bytes_left: &mut usize,
+) -> TransportResult<Option<ReplayTextChunk>> {
+    let error = TransportError::UnexpectedSessionFrame;
+    let author = match update["sessionUpdate"].as_str().ok_or(error)? {
+        "agent_message_chunk" => ReplayAuthor::Assistant,
+        "user_message_chunk" => ReplayAuthor::User,
+        _ => return Ok(None),
+    };
+    let content = &update["content"];
+    if content["type"].as_str().ok_or(error)? != "text" {
+        return Ok(None);
+    }
+    let message_id = match &update["messageId"] {
+        Value::Null if generation == ProtocolGeneration::V1 => None,
+        Value::String(value) if valid_session_id(value) => Some(value),
+        _ => return Err(error),
+    };
+    let text = content["text"].as_str().ok_or(error)?;
+    *bytes_left = bytes_left
+        .checked_sub(text.len() + message_id.map_or(0, String::len))
+        .ok_or(TransportError::RestoreLimitReached)?;
+    Ok(Some(ReplayTextChunk {
+        author,
+        message_id: message_id.cloned(),
+        text: text.into(),
+    }))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1857,6 +2044,259 @@ mod prompt_tests {
                 Err(TransportError::PromptLimitReached),
             );
             assert_eq!(seen, expected);
+        }
+    }
+
+    fn restore_initialize(version: u8, supports: bool) -> Frame {
+        let init = if version == 1 {
+            json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": supports,
+                    "sessionCapabilities": {"resume": if supports { json!({}) } else { Value::Null }},
+                }
+            })
+        } else {
+            json!({
+                "protocolVersion": 2, "info":{"name":"fixture","version":"1"},
+                "capabilities": if supports { json!({"session":{}}) } else { json!({}) },
+            })
+        };
+        Frame::Success {
+            id: id(1),
+            result: init,
+        }
+    }
+
+    fn restore_workspace() -> &'static str {
+        if cfg!(windows) {
+            r"C:\fixture"
+        } else {
+            "/fixture"
+        }
+    }
+
+    #[tokio::test]
+    async fn restores_correlated_sessions_with_exact_v1_and_v2_method_shapes() {
+        const SESSION: &str = "fixture-resume-session";
+        for (version, mode, method, cursor) in [
+            (1, RestoreMode::Load, "session/load", None),
+            (
+                2,
+                RestoreMode::Load,
+                "session/resume",
+                Some(json!({"type":"start"})),
+            ),
+            (1, RestoreMode::Resume, "session/resume", None),
+            (2, RestoreMode::Resume, "session/resume", None),
+        ] {
+            let (client, peer) = duplex(4096);
+            let (reader, writer) = split(client);
+            let mut transport = AcpTransport::new(BufReader::new(reader), writer);
+            let (peer_reader, mut peer_writer) = split(peer);
+            let mut peer_reader = BufReader::new(peer_reader);
+            let peer = async {
+                assert!(
+                    matches!(read_peer(&mut peer_reader).await, Frame::Request {method, ..} if method == "initialize")
+                );
+                peer_writer
+                    .write_all(&encode_frame(&restore_initialize(version, true)).unwrap())
+                    .await
+                    .unwrap();
+                let mut expected =
+                    json!({"sessionId":SESSION,"cwd":restore_workspace(),"mcpServers":[]});
+                if let Some(cursor) = cursor {
+                    expected["replayFrom"] = cursor;
+                }
+                assert!(matches!(read_peer(&mut peer_reader).await,
+                    Frame::Request {id: actual, method: name, params: Some(value)} if actual == id(2) && name == method && value == expected));
+                let frames = [
+                    chunk("wrong-session", "foreign", "not ours"),
+                    notification(
+                        SESSION,
+                        json!({
+                            "sessionUpdate":"user_message_chunk","messageId":"user",
+                            "content":{"type":"text","text":"one"}
+                        }),
+                    ),
+                    chunk(SESSION, "assistant", "two ✅"),
+                    notification(SESSION, json!({"sessionUpdate":"plan_update","entries":[]})),
+                    Frame::Success {
+                        id: id(2),
+                        result: json!({}),
+                    },
+                ];
+                for frame in frames {
+                    peer_writer
+                        .write_all(&encode_frame(&frame).unwrap())
+                        .await
+                        .unwrap();
+                }
+                assert!(matches!(read_peer(&mut peer_reader).await,
+                    Frame::Request {method, params: Some(value), ..} if method == "session/prompt" && value["sessionId"] == SESSION));
+                if version == 2 {
+                    peer_writer.write_all(&encode_frame(&notification(SESSION, json!({
+                        "sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"
+                    }))).unwrap()).await.unwrap();
+                }
+                let result = if version == 1 {
+                    json!({"stopReason":"end_turn"})
+                } else {
+                    json!({})
+                };
+                peer_writer
+                    .write_all(&encode_frame(&Frame::Success { id: id(3), result }).unwrap())
+                    .await
+                    .unwrap();
+            };
+            let client = async {
+                transport.initialize(id(1), &info()).await.unwrap();
+                let restored = transport
+                    .restore_session(id(2), SESSION, restore_workspace(), mode)
+                    .await
+                    .unwrap();
+                assert_eq!(restored.setup.session_id, SESSION);
+                if mode == RestoreMode::Load {
+                    assert_eq!(restored.text_chunks.len(), 2);
+                    assert_eq!(restored.text_chunks[0].author, ReplayAuthor::User);
+                    assert_eq!(restored.text_chunks[0].message_id.as_deref(), Some("user"));
+                    assert_eq!(restored.text_chunks[1].author, ReplayAuthor::Assistant);
+                    assert_eq!(restored.text_chunks[1].text, "two ✅");
+                } else {
+                    assert!(restored.text_chunks.is_empty());
+                }
+                assert_eq!(
+                    transport
+                        .prompt_text(id(3), SESSION, "next", |_, _| {})
+                        .await,
+                    Ok(PromptStopReason::EndTurn)
+                );
+            };
+            timeout_test(async {
+                tokio::join!(peer, client);
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_gates_capability_workspace_and_id_before_writing() {
+        let response = encode_frame(&restore_initialize(1, false)).unwrap();
+        let mut t = AcpTransport::new(BufReader::new(response.as_slice()), Vec::new());
+        assert_eq!(
+            t.restore_session(id(2), "old", restore_workspace(), RestoreMode::Load)
+                .await,
+            Err(TransportError::SessionNotInitialized)
+        );
+        t.initialize(id(1), &info()).await.unwrap();
+        let sent = t.writer.len();
+        assert_eq!(
+            t.restore_session(id(2), "old", "relative/cwd", RestoreMode::Load)
+                .await,
+            Err(TransportError::InvalidSessionRequest)
+        );
+        assert_eq!(
+            t.restore_session(id(1), "old", restore_workspace(), RestoreMode::Load)
+                .await,
+            Err(TransportError::InvalidSessionRequest)
+        );
+        assert_eq!(
+            t.restore_session(id(2), "bad\0id", restore_workspace(), RestoreMode::Resume)
+                .await,
+            Err(TransportError::InvalidSessionRequest)
+        );
+        for mode in [RestoreMode::Load, RestoreMode::Resume] {
+            assert_eq!(
+                t.restore_session(id(2), "old", restore_workspace(), mode)
+                    .await,
+                Err(TransportError::RestoreCapabilityNotAdvertised)
+            );
+        }
+        assert_eq!(t.writer.len(), sent);
+        assert!(t.usable);
+    }
+
+    #[tokio::test]
+    async fn restore_rejects_unrelated_responses_bad_session_and_callbacks() {
+        for (frame, want) in [
+            (
+                Frame::Success {
+                    id: id(3),
+                    result: json!({}),
+                },
+                TransportError::UnexpectedSessionFrame,
+            ),
+            (
+                Frame::Success {
+                    id: id(2),
+                    result: json!({"sessionId":"someone-else"}),
+                },
+                TransportError::InvalidSessionResult,
+            ),
+            (
+                Frame::Success {
+                    id: id(2),
+                    result: Value::Null,
+                },
+                TransportError::InvalidSessionResult,
+            ),
+            (
+                Frame::Request {
+                    id: id(11),
+                    method: "session/request_permission".into(),
+                    params: None,
+                },
+                TransportError::UnexpectedSessionFrame,
+            ),
+            (
+                Frame::Failure {
+                    id: Some(id(2)),
+                    error: RpcFailure {
+                        code: -1,
+                        message: "PRIVATE_VALUE".into(),
+                        data: None,
+                    },
+                },
+                TransportError::RestoreRejected,
+            ),
+        ] {
+            let input = [
+                encode_frame(&restore_initialize(1, true)).unwrap(),
+                encode_frame(&frame).unwrap(),
+            ]
+            .concat();
+            let mut t = AcpTransport::new(BufReader::new(input.as_slice()), Vec::new());
+            t.initialize(id(1), &info()).await.unwrap();
+            let error = t
+                .restore_session(id(2), "old", restore_workspace(), RestoreMode::Load)
+                .await
+                .unwrap_err();
+            assert_eq!(error, want);
+            assert!(!error.to_string().contains("PRIVATE_VALUE"));
+            assert!(!t.usable);
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_bounds_replay_frames_and_cumulative_bytes() {
+        for frames in [
+            vec![encode_frame(&chunk("old", "m", &"x".repeat(140_000))).unwrap(); 2],
+            vec![
+                encode_frame(&notification("old", json!({"sessionUpdate":"plan_update"}))).unwrap();
+                RESTORE_FRAME_LIMIT
+            ],
+        ] {
+            let mut input = encode_frame(&restore_initialize(2, true)).unwrap();
+            for frame in frames {
+                input.extend(frame);
+            }
+            let mut t = AcpTransport::new(BufReader::new(input.as_slice()), tokio::io::sink());
+            t.initialize(id(1), &info()).await.unwrap();
+            assert_eq!(
+                t.restore_session(id(2), "old", restore_workspace(), RestoreMode::Load)
+                    .await,
+                Err(TransportError::RestoreLimitReached)
+            );
         }
     }
 }

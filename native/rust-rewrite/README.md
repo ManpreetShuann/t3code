@@ -238,7 +238,11 @@ state directory, `--test-thread-fixture --test-turn-submit`, and
 is unavailable. The composer can send a short prompt, display partial text, and
 request Stop. Cancellation is reported only after the peer confirms it.
 
-These turns come from the Rust transport exchanging ACP v2 frames with a
-deterministic in-memory peer. They are separate from the saved fixture thread,
-disappear at server exit, and do not access an executable, registry, network
-provider, or real credentials. The test API is not an original T3 contract.
+The Rust transport exchanges ACP v2 frames with a deterministic in-memory
+peer. On success, the user message and final reply are saved together in the
+isolated fixture transcript and available through the existing thread snapshot
+and cursor replay. Retrying a saved turn ID does not duplicate it, including
+after a restart with the same disposable state directory. In-flight runs and
+cancelled partial replies are not restored. The test API is not an original
+T3 contract. It does not access an executable, registry, network provider,
+or real credentials.
