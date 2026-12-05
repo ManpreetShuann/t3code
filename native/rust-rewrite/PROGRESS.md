@@ -759,3 +759,14 @@ real T3 user state are not changed by these passes.
 - A bounded Jira workflow-status decoder preserves safe display names
   and maps only the exact `done` category to closed. It does not accept
   full Jira issues, reach a server or perform transitions.
+
+### Keep native project appearance between launches
+
+- An explicit Dark, Light or System choice in the GPUI project browser
+  now persists in the private preview catalog. A launch flag can override
+  that session without rewriting the saved choice, and a platform theme
+  change while using System does not overwrite the preference.
+- The same-origin Rust settings route only accepts the three exact enum
+  values. Existing project rows, dates, roots, chat and sequence are
+  unchanged, and no original settings or actual device theme are edited.
+  The separate fixed demo remains session-only.

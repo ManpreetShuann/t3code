@@ -2,6 +2,9 @@
 //! The metadata endpoints do not open workspaces or launch providers. An
 //! explicitly enabled, separately scoped viewer can read a bound Git index.
 
+#[path = "project_appearance.rs"]
+mod project_appearance;
+
 #[path = "project_git_index.rs"]
 mod project_git_index;
 
@@ -50,6 +53,7 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .route(TURNS_PATH, get(history).post(send_turn))
         .merge(project_runs::routes())
         .merge(project_git_index::routes())
+        .merge(project_appearance::routes())
         .layer(Extension(Arc::new(project_runs::Runs::new())))
         .layer(Extension(Arc::new(ActiveThreads::default())))
         .layer(Extension(Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS))))

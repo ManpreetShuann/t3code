@@ -83,6 +83,7 @@ python3 tools/smoke_acp_search.py "$server" "${schema[@]}"
 python3 tools/smoke_acp_drafts.py "$server"
 if (( ! run_desktop )); then
     python3 tools/smoke_native_projects.py "$server"
+    python3 tools/smoke_native_project_appearance.py "$server"
     python3 tools/smoke_native_project_chat.py "$server"
     python3 tools/smoke_native_project_acp_drafts.py "$server"
 fi
@@ -117,6 +118,7 @@ if (( run_desktop )); then
         exit 1
     fi
     python3 tools/smoke_native_projects.py "$server" --desktop "$desktop"
+    python3 tools/smoke_native_project_appearance.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_project_chat.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_project_acp_drafts.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_project_runs.py "$server" --desktop "$desktop"

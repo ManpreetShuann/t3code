@@ -67,9 +67,21 @@ struct Args {
     /// Read the linked project's index without opening a window or printing names.
     #[arg(long, value_name = "PROJECT_UUID", value_parser = native_files_project_id, requires = "check_native_projects", conflicts_with_all = ["check_native_project_chat", "check_native_project_acp_drafts", "approved_files_server"])]
     check_native_project_git_index: Option<String>,
-    /// Choose a native theme for this launch.
-    #[arg(long, value_enum, default_value = "dark")]
-    appearance: Appearance,
+    /// Report the project launch appearance without opening a window or saving.
+    #[arg(
+        long,
+        requires = "check_native_projects",
+        conflicts_with_all = [
+            "check_native_project_chat",
+            "check_native_project_acp_drafts",
+            "check_native_project_git_index",
+            "approved_files_server"
+        ]
+    )]
+    check_native_project_appearance: bool,
+    /// Override the native theme for this launch without saving.
+    #[arg(long, value_enum)]
+    appearance: Option<Appearance>,
     /// Check the selected native appearance without opening a window.
     #[arg(long)]
     check_appearance: bool,
@@ -4061,8 +4073,27 @@ fn headless_approved_files_chat(
     Ok(())
 }
 
+fn resolve_project_appearance(
+    explicit: Option<Appearance>,
+    read_saved: impl FnOnce() -> Result<Option<Appearance>, &'static str>,
+) -> Result<Appearance, &'static str> {
+    match explicit {
+        Some(appearance) => Ok(appearance),
+        None => read_saved().map(Option::unwrap_or_default),
+    }
+}
+
+fn appearance_name(mode: Appearance) -> &'static str {
+    match mode {
+        Appearance::Dark => "dark",
+        Appearance::Light => "light",
+        Appearance::System => "system",
+    }
+}
+
 fn main() {
     let args = Args::parse();
+    let legacy_appearance = args.appearance.unwrap_or_default();
     if args.native_projects || args.check_native_projects || args.check_native_project_run {
         let project_session = || {
             let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
@@ -4095,7 +4126,12 @@ fn main() {
             if args.check_native_project_run {
                 project_run_check::check(&session)?;
             } else if args.check_native_projects {
-                if args.check_native_project_acp_drafts {
+                if args.check_native_project_appearance {
+                    let mode = resolve_project_appearance(args.appearance, || {
+                        session.project_appearance()
+                    })?;
+                    println!("Native project appearance: {}", appearance_name(mode));
+                } else if args.check_native_project_acp_drafts {
                     project_drafts_check::check(&session)?;
                 } else if let Some(project_id) = args.check_native_project_git_index.as_deref() {
                     let inventory = session.project_git_inventory(project_id)?;
@@ -4117,9 +4153,11 @@ fn main() {
                     println!("Loaded native project and thread metadata.");
                 }
             } else {
+                let mode =
+                    resolve_project_appearance(args.appearance, || session.project_appearance())?;
                 project_app::run(
                     session,
-                    args.appearance,
+                    mode,
                     approved_files,
                     args.approved_files_project,
                     args.project_git_index,
@@ -4171,12 +4209,7 @@ fn main() {
         return;
     }
     if args.check_appearance {
-        let name = match args.appearance {
-            Appearance::Dark => "dark",
-            Appearance::Light => "light",
-            Appearance::System => "system",
-        };
-        println!("Native appearance: {name}");
+        println!("Native appearance: {}", appearance_name(legacy_appearance));
         return;
     }
     if args.local_workspace || args.check_local_workspace {
@@ -4184,7 +4217,7 @@ fn main() {
             .map_err(|_| "A local workspace token is required.")
             .and_then(|token| thread::LocalWorkspace::new(args.server, &token));
         match client {
-            Ok(client) if args.local_workspace => workspace_app::run(client, args.appearance),
+            Ok(client) if args.local_workspace => workspace_app::run(client, legacy_appearance),
             Ok(client) => {
                 if let Err(error) = workspace_app::check(&client) {
                     eprintln!("{error}");
@@ -4325,7 +4358,7 @@ fn main() {
         }
     }
     Application::new().run(move |cx: &mut App| {
-        appearance::install(cx, args.appearance);
+        appearance::install(cx, legacy_appearance);
         composer::bind(cx);
         let bounds = Bounds::centered(
             None,
@@ -4702,6 +4735,58 @@ mod approved_files_tests {
             ])
             .is_ok()
         );
+    }
+}
+
+#[cfg(test)]
+mod project_appearance_flag_tests {
+    use super::*;
+
+    #[test]
+    fn project_launch_uses_override_then_saved_preference_then_dark() {
+        assert_eq!(
+            resolve_project_appearance(Some(Appearance::Dark), || {
+                panic!("An explicit launch override should not inspect or write preferences")
+            }),
+            Ok(Appearance::Dark),
+        );
+        assert_eq!(
+            resolve_project_appearance(None, || Ok(Some(Appearance::System))),
+            Ok(Appearance::System),
+        );
+        assert_eq!(
+            resolve_project_appearance(None, || Ok(None)),
+            Ok(Appearance::Dark)
+        );
+        assert_eq!(
+            resolve_project_appearance(None, || Err("failed")),
+            Err("failed")
+        );
+    }
+
+    #[test]
+    fn project_appearance_diagnostic_requires_explicit_project_mode_and_no_competing_check() {
+        let flag = "--check-native-project-appearance";
+        assert!(Args::try_parse_from(["app", flag]).is_err());
+        let entry = ["app", "--check-native-projects", flag];
+        assert_eq!(Args::try_parse_from(entry).unwrap().appearance, None);
+        assert_eq!(
+            Args::try_parse_from(entry.into_iter().chain(["--appearance=dark"]))
+                .unwrap()
+                .appearance,
+            Some(Appearance::Dark),
+        );
+        for conflicting in [
+            vec!["--check-native-project-chat", "thread"],
+            vec!["--check-native-project-acp-drafts"],
+            vec![
+                "--check-native-project-git-index",
+                "15cb42f2-1ae1-4940-977b-ce5449cdb173",
+            ],
+            vec!["--approved-files-server", "http://127.0.0.1:8131"],
+        ] {
+            assert!(Args::try_parse_from(entry.into_iter().chain(conflicting)).is_err());
+        }
     }
 }
 

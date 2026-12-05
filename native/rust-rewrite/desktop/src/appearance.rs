@@ -153,7 +153,7 @@ pub(crate) fn current(cx: &App) -> Palette {
     active(cx).palette
 }
 
-fn select(cx: &mut App, window: &mut Window, selected: Appearance) {
+pub(crate) fn select(cx: &mut App, window: &mut Window, selected: Appearance) {
     if active(cx).selected == selected {
         return;
     }
@@ -188,6 +188,19 @@ pub(crate) fn follow_window(window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn selector(cx: &App, window: &Window, focus: &[FocusHandle; 3]) -> impl IntoElement {
+    selector_with(cx, window, focus, |mode, window, cx| {
+        select(cx, window, mode)
+    })
+}
+
+/// Only deliberate activation calls this handler. Installing startup appearance
+/// and following the operating-system theme never call it.
+pub(crate) fn selector_with(
+    cx: &App,
+    window: &Window,
+    focus: &[FocusHandle; 3],
+    pick: impl Fn(Appearance, &mut Window, &mut App) + Clone + 'static,
+) -> impl IntoElement {
     let active = active(cx);
     let palette = active.palette;
     div().flex().flex_wrap().items_center().gap_1().children(
@@ -202,6 +215,8 @@ pub(crate) fn selector(cx: &App, window: &Window, focus: &[FocusHandle; 3]) -> i
             let chosen = mode == active.selected;
             let focused = focus.is_focused(window);
             let click_focus = focus.clone();
+            let click_pick = pick.clone();
+            let key_pick = pick.clone();
             div()
                 .id(id)
                 .track_focus(focus)
@@ -235,14 +250,14 @@ pub(crate) fn selector(cx: &App, window: &Window, focus: &[FocusHandle; 3]) -> i
                 .child(label)
                 .on_click(move |_, window, cx| {
                     window.focus(&click_focus);
-                    select(cx, window, mode);
+                    click_pick(mode, window, cx);
                 })
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
                     if !event.is_held
                         && event.keystroke.modifiers.number_of_modifiers() == 0
                         && matches!(event.keystroke.key.as_str(), "enter" | "space")
                     {
-                        select(cx, window, mode);
+                        key_pick(mode, window, cx);
                         cx.stop_propagation();
                     }
                 })

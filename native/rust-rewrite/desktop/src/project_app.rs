@@ -435,6 +435,41 @@ fn project_sidebar_chord(event: &KeyDownEvent) -> bool {
         && event.keystroke.modifiers.number_of_modifiers() == 1
 }
 
+/// At most one write is in flight. While it runs, only the newest explicit
+/// chooser selection is relevant; palette or OS-theme changes never enter here.
+#[derive(Default)]
+struct AppearanceSave {
+    active: Option<Appearance>,
+    queued: Option<Appearance>,
+    failed: Option<Appearance>,
+}
+
+impl AppearanceSave {
+    fn choose(&mut self, choice: Appearance) -> Option<Appearance> {
+        self.failed = None;
+        if let Some(active) = self.active {
+            self.queued = (active != choice).then_some(choice);
+            None
+        } else {
+            self.active = Some(choice);
+            Some(choice)
+        }
+    }
+
+    fn done(&mut self, choice: Appearance, saved: bool) -> Option<Appearance> {
+        if self.active != Some(choice) {
+            return None;
+        }
+        self.active = self.queued.take();
+        self.failed = if self.active.is_none() && !saved {
+            Some(choice)
+        } else {
+            None
+        };
+        self.active
+    }
+}
+
 struct ProjectView {
     session: Session,
     approved_files: Option<Entity<project_files::View>>,
@@ -502,6 +537,8 @@ struct ProjectView {
     save_focus: FocusHandle,
     cancel_focus: FocusHandle,
     appearance_focus: [FocusHandle; 3],
+    appearance_retry_focus: FocusHandle,
+    appearance_save: AppearanceSave,
 }
 
 impl ProjectView {
@@ -2737,6 +2774,92 @@ impl ProjectView {
             )
     }
 
+    fn choose_appearance(
+        &mut self,
+        choice: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        appearance::select(cx, window, choice);
+        if let Some(choice) = self.appearance_save.choose(choice) {
+            self.save_appearance(choice, cx);
+        }
+        cx.notify();
+    }
+
+    fn save_appearance(&mut self, choice: Appearance, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let request = cx
+            .background_executor()
+            .spawn(async move { session.save_project_appearance(choice) });
+        cx.spawn(async move |view, cx| {
+            let saved = request.await.is_ok();
+            let _ = view.update(cx, |view, cx| {
+                if let Some(next) = view.appearance_save.done(choice, saved) {
+                    view.save_appearance(next, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_appearance(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let palette = appearance::current(cx);
+        let view = cx.weak_entity();
+        let chooser = appearance::selector_with(
+            cx,
+            window,
+            &self.appearance_focus,
+            move |choice, window, cx| {
+                let _ = view.update(cx, |view, cx| view.choose_appearance(choice, window, cx));
+            },
+        );
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(chooser)
+            .children(self.appearance_save.active.is_some().then(|| {
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.muted))
+                    .child("Saving appearance…")
+            }))
+            .children(self.appearance_save.failed.map(|choice| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(palette.error))
+                            .child("Could not save appearance."),
+                    )
+                    .child(control(
+                        palette,
+                        "native-appearance-retry",
+                        "Retry".into(),
+                        &self.appearance_retry_focus,
+                        window,
+                        cx,
+                        move |view, window, cx| {
+                            if view.appearance_save.failed == Some(choice) {
+                                let focus = match choice {
+                                    Appearance::Dark => &view.appearance_focus[0],
+                                    Appearance::Light => &view.appearance_focus[1],
+                                    Appearance::System => &view.appearance_focus[2],
+                                };
+                                focus.focus(window);
+                                view.choose_appearance(choice, window, cx);
+                            }
+                        },
+                    ))
+            }))
+    }
+
     fn render_catalog(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = appearance::current(cx);
         let can_edit = self.can_edit();
@@ -2758,7 +2881,7 @@ impl ProjectView {
                     .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child(appearance::selector(cx, window, &self.appearance_focus))
+                    .child(self.render_appearance(window, cx))
                     .child(
                         control(
                             palette,
@@ -3286,6 +3409,8 @@ pub fn run(
                         save_focus: cx.focus_handle(),
                         cancel_focus: cx.focus_handle(),
                         appearance_focus: std::array::from_fn(|_| cx.focus_handle()),
+                        appearance_retry_focus: cx.focus_handle(),
+                        appearance_save: AppearanceSave::default(),
                     };
                     view.picker_open_focus.focus(window);
                     view.reload(cx);
@@ -3550,6 +3675,25 @@ mod tests {
         );
         assert!(matches!(selection, Selection::Thread(id) if id == "thread"));
         assert_eq!(thread.title, "Unchanged");
+    }
+
+    #[test]
+    fn project_appearance_save_runs_serially_and_coalesces_to_the_latest_choice() {
+        let mut save = AppearanceSave::default();
+        assert_eq!(save.active, None); // startup installs a palette, not a write
+        assert_eq!(save.choose(Appearance::Dark), Some(Appearance::Dark));
+        assert_eq!(save.choose(Appearance::Light), None);
+        assert_eq!(save.choose(Appearance::System), None);
+        assert_eq!(save.done(Appearance::Light, true), None);
+        assert_eq!(save.done(Appearance::Dark, false), Some(Appearance::System));
+        assert_eq!(save.failed, None);
+        assert_eq!(save.done(Appearance::System, false), None);
+        assert_eq!(save.failed, Some(Appearance::System));
+        assert_eq!(save.choose(Appearance::System), Some(Appearance::System));
+        assert_eq!(save.choose(Appearance::Light), None);
+        assert_eq!(save.choose(Appearance::System), None);
+        assert_eq!(save.done(Appearance::System, true), None);
+        assert_eq!(save.failed, None);
     }
 
     #[test]

@@ -160,3 +160,8 @@ allows the authenticated recipient to see the saved absolute workspace
 paths; the default still never exposes them. Incomplete or unsupported
 catalogs fail closed. This is not a browser bootstrap, a thread stream,
 or full original client compatibility.
+
+The real project-only snapshot and title-edit loopback checks also passed
+their focused pinned Effect codec checks with the original dependencies
+available. Those checks verify the supported shapes, and do not load the
+unchanged browser or mobile application.

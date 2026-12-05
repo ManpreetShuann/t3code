@@ -102,6 +102,13 @@ project files, create folders, run tools, or launch providers in this mode.
 
 Use `--headless` to check the client/server connection without a display.
 
+In the project browser, clicking **Dark**, **Light**, or **System** saves
+that choice in the preview catalog. An explicit launch option such as
+`--appearance=light` only overrides the saved choice for that launch;
+it does not change the saved setting. Persistent choices require keeping
+the private `--state-dir`. Other disposable preview windows keep their
+existing session-only behavior.
+
 On Linux, you can also open an independent read-only Files screen in the
 catalog via [a launch-approved manifest](LOCAL-WORKSPACE.md#open-approved-files-in-the-native-project-browser).
 It does not associate the directory with a catalog project or chat.
