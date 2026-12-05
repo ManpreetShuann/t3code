@@ -1,4 +1,4 @@
-"""Exercise the native draft save/list gate without opening the GPUI window."""
+"""Exercise native draft management without opening the GPUI window."""
 import argparse
 from pathlib import Path
 import os
@@ -46,4 +46,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     run(args.server, args.desktop, False)
     run(args.server, args.desktop, True)
-    print("Native ACP drafts verified disabled by default, opt-in save/list/remove and cleanup.")
+    print("Native ACP drafts verified disabled by default, opt-in draft management and cleanup.")

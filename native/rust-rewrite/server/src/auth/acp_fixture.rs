@@ -8,18 +8,19 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::{BrowserAuth, authenticated_session, denied, no_store, unique_header};
 use crate::{
     acp_instance_draft::{AcpInstanceDraft, DraftError},
-    acp_instance_store::{AcpInstanceStore, StoreError, StoredAcpInstance},
+    acp_instance_store::{AcpInstanceStore, RenameDraftResult, StoreError, StoredAcpInstance},
 };
 
 const PATH: &str = "/api/native-test/acp-drafts";
 const REMOVE_PATH: &str = "/api/native-test/acp-drafts/remove";
+const RENAME_PATH: &str = "/api/native-test/acp-drafts/rename";
 
 pub(super) struct ScratchDrafts {
     store: AcpInstanceStore,
@@ -41,6 +42,7 @@ pub(super) fn routes() -> Router<BrowserAuth> {
     Router::new()
         .route(PATH, get(list).post(create))
         .route(REMOVE_PATH, post(remove))
+        .route(RENAME_PATH, post(rename))
 }
 
 fn authorized(
@@ -80,6 +82,7 @@ fn record(value: StoredAcpInstance) -> Value {
     json!({
         "instanceId": value.instance_id,
         "displayName": value.display_name,
+        "revision": value.revision,
         "source": value.source,
         "enabled": value.enabled,
     })
@@ -191,5 +194,85 @@ async fn remove(
         Ok(Ok(false)) => no_store(StatusCode::NOT_FOUND),
         Ok(Err(error)) => Failure::Store(error).response(),
         Err(_) => Failure::Store(StoreError::Storage).response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RenameDraft {
+    instance_id: String,
+    expected_revision: String,
+    // Explicit null clears the custom label; missing is not a write intent.
+    #[serde(deserialize_with = "nullable_display_name")]
+    display_name: Option<String>,
+}
+
+fn nullable_display_name<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(deserializer)
+}
+
+async fn rename(
+    State(auth): State<BrowserAuth>,
+    headers: HeaderMap,
+    value: Result<Json<RenameDraft>, JsonRejection>,
+) -> Response {
+    let drafts = match authorized(&auth, &headers, true) {
+        Ok(drafts) => drafts,
+        Err(status) => return auth_error(status),
+    };
+    let Json(request) = match value {
+        Ok(request) => request,
+        Err(error) => return invalid_body(error),
+    };
+    match tokio::task::spawn_blocking(move || {
+        drafts.store.rename_disabled_draft(
+            &request.instance_id,
+            &request.expected_revision,
+            request.display_name.as_deref(),
+        )
+    })
+    .await
+    {
+        Ok(Ok(RenameDraftResult::Renamed)) => no_store(StatusCode::NO_CONTENT),
+        Ok(Ok(RenameDraftResult::Missing)) => no_store(StatusCode::NOT_FOUND),
+        Ok(Ok(RenameDraftResult::Conflict)) => no_store(StatusCode::CONFLICT),
+        Ok(Err(error)) => Failure::Store(error).response(),
+        Err(_) => Failure::Store(StoreError::Storage).response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_accepts_only_a_complete_explicit_mutation() {
+        for (wire, expected_name) in [
+            (
+                r#"{"instanceId":"id","expectedRevision":"rev","displayName":null}"#,
+                None,
+            ),
+            (
+                r#"{"instanceId":"id","expectedRevision":"rev","displayName":"New"}"#,
+                Some("New"),
+            ),
+        ] {
+            let request: RenameDraft = serde_json::from_str(wire).unwrap();
+            assert_eq!(request.instance_id, "id");
+            assert_eq!(request.expected_revision, "rev");
+            assert_eq!(request.display_name.as_deref(), expected_name);
+        }
+        for invalid in [
+            r#"{"instanceId":"id","expectedRevision":"rev"}"#,
+            r#"{"instanceId":"id","displayName":null}"#,
+            r#"{"expectedRevision":"rev","displayName":"New"}"#,
+            r#"{"instanceId":"id","expectedRevision":"rev","displayName":null,"enabled":true}"#,
+            r#"{"instanceId":"id","expectedRevision":"rev","displayName":null,"displayName":null}"#,
+            r#"{"instanceId":"id","expectedRevision":"rev","displayName":3}"#,
+        ] {
+            assert!(serde_json::from_str::<RenameDraft>(invalid).is_err());
+        }
     }
 }

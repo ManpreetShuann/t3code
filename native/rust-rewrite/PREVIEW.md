@@ -45,8 +45,9 @@ builds download Rust crates and can take several minutes; reruns reuse builds.
    **Fixture Baseline** to exercise different negotiated ACP options; both are
    deterministic test choices, not live models.
 3. In **Providers**, browse/search the sample ACP Registry or try saving a
-   disabled configuration draft. You can confirm removal of one saved draft
-   without affecting the others. Nothing is installed, executed, or
+   disabled configuration draft. Use **Edit name…** to change its display name
+   (leave it blank to use the instance ID). You can also confirm removal of
+   one draft without affecting the others. Nothing is installed, executed, or
    uninstalled. Never enter secrets or real provider credentials.
 
 Press **Ctrl+K** (Linux) or **Cmd+K** (macOS) to switch between the seeded

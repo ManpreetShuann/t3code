@@ -4,15 +4,16 @@
 
 use std::{collections::HashSet, fmt, path::PathBuf, time::Duration};
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 use tempfile::TempDir;
+use uuid::{Uuid, Variant, Version};
 
 use crate::{acp_instance_draft::CreateAcpInstance, acp_registry_settings::AcpSource};
 
 const STORE_FILE: &str = "native-acp-drafts.sqlite";
 const APPLICATION_ID: u32 = 0x5433_4144; // T3AD
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_INSTANCES: usize = 32;
 const MAX_DRAFT_BYTES: usize = 4096;
 const MAX_DISPLAY_BYTES: usize = 256;
@@ -37,6 +38,14 @@ pub struct StoredAcpInstance {
     pub display_name: Option<String>,
     pub source: AcpSource,
     pub enabled: bool,
+    pub revision: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenameDraftResult {
+    Renamed,
+    Missing,
+    Conflict,
 }
 
 pub struct AcpInstanceStore {
@@ -77,7 +86,8 @@ impl AcpInstanceStore {
                         instance_id TEXT NOT NULL PRIMARY KEY,
                         display_name TEXT,
                         source TEXT NOT NULL,
-                        preview TEXT NOT NULL
+                        preview TEXT NOT NULL,
+                        revision TEXT NOT NULL
                     ) STRICT;",
                 )?;
             }
@@ -134,9 +144,15 @@ impl AcpInstanceStore {
             return Err(StoreError::Limit);
         }
         tx.execute(
-            "INSERT INTO acp_drafts (instance_id, display_name, source, preview)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![instance_id, display_name, source, preview],
+            "INSERT INTO acp_drafts (instance_id, display_name, source, preview, revision)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                instance_id,
+                display_name,
+                source,
+                preview,
+                Uuid::new_v4().to_string()
+            ],
         )?;
         tx.commit()?;
         Ok(())
@@ -159,10 +175,101 @@ impl AcpInstanceStore {
         Ok(removed == 1)
     }
 
+    /// Change only the display label of an existing disabled scratch draft.
+    /// The revision belongs to this row generation, not just to its ID, so
+    /// stale clients cannot rename a replacement that reused the same ID.
+    pub fn rename_disabled_draft(
+        &self,
+        id: &str,
+        expected_revision: &str,
+        display_name: Option<&str>,
+    ) -> Result<RenameDraftResult, StoreError> {
+        if !valid_id(id)
+            || !valid_revision(expected_revision)
+            || !valid_display(display_name)
+            || display_name
+                .is_some_and(|name| name.is_empty() || name.trim_matches(rename_whitespace) != name)
+        {
+            return Err(StoreError::InvalidDraft);
+        }
+        let mut conn = self.connect(false)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row = tx
+            .query_row(
+                "SELECT revision, display_name, preview FROM acp_drafts WHERE instance_id = ?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((revision, previous, preview)) = row else {
+            return Ok(RenameDraftResult::Missing);
+        };
+        if !valid_revision(&revision) {
+            return Err(StoreError::Storage);
+        }
+        if revision != expected_revision {
+            return Ok(RenameDraftResult::Conflict);
+        }
+        if !valid_display(previous.as_deref()) || preview.len() > MAX_DRAFT_BYTES {
+            return Err(StoreError::Storage);
+        }
+        let mut preview: Value = serde_json::from_str(&preview).map_err(|_| StoreError::Storage)?;
+        if preview.get("instanceId").and_then(Value::as_str) != Some(id) {
+            return Err(StoreError::Storage);
+        }
+        let instance = preview
+            .get_mut("instance")
+            .and_then(Value::as_object_mut)
+            .ok_or(StoreError::Storage)?;
+        let current = instance.get("displayName");
+        let matching_name = match (current, previous.as_deref()) {
+            (None, None) => true,
+            (Some(Value::String(current)), Some(previous)) => current == previous,
+            _ => false,
+        };
+        if instance.get("enabled").and_then(Value::as_bool) != Some(false) || !matching_name {
+            return Err(StoreError::Storage);
+        }
+        if previous.as_deref() == display_name {
+            return Ok(RenameDraftResult::Renamed);
+        }
+        if let Some(name) = display_name {
+            instance.insert("displayName".into(), Value::String(name.into()));
+        } else {
+            instance.remove("displayName");
+        }
+        let preview = serde_json::to_string(&preview).map_err(|_| StoreError::Storage)?;
+        if preview.len() > MAX_DRAFT_BYTES {
+            return Err(StoreError::Limit);
+        }
+        if tx.execute(
+            "UPDATE acp_drafts SET display_name = ?1, preview = ?2, revision = ?3
+             WHERE instance_id = ?4 AND revision = ?5",
+            params![
+                display_name,
+                preview,
+                Uuid::new_v4().to_string(),
+                id,
+                expected_revision
+            ],
+        )? != 1
+        {
+            return Err(StoreError::Storage);
+        }
+        tx.commit()?;
+        Ok(RenameDraftResult::Renamed)
+    }
+
     pub fn list(&self) -> Result<Vec<StoredAcpInstance>, StoreError> {
         let conn = self.connect(false)?;
         let mut query = conn.prepare(
-            "SELECT instance_id, display_name, source FROM acp_drafts
+            "SELECT instance_id, display_name, source, revision FROM acp_drafts
              ORDER BY instance_id LIMIT ?1",
         )?;
         let mut rows = query.query([MAX_INSTANCES + 1])?;
@@ -175,7 +282,9 @@ impl AcpInstanceStore {
                 "local" => AcpSource::Local,
                 _ => return Err(StoreError::Storage),
             };
+            let revision: String = row.get(3)?;
             if result.len() >= MAX_INSTANCES
+                || !valid_revision(&revision)
                 || !valid_id(&instance_id)
                 || !valid_display(display_name.as_deref())
             {
@@ -186,6 +295,7 @@ impl AcpInstanceStore {
                 display_name,
                 source,
                 enabled: false,
+                revision,
             });
         }
         Ok(result)
@@ -228,6 +338,24 @@ fn valid_id(id: &str) -> bool {
 
 fn valid_display(name: Option<&str>) -> bool {
     name.is_none_or(|name| name.len() <= MAX_DISPLAY_BYTES && !name.chars().any(char::is_control))
+}
+
+fn valid_revision(revision: &str) -> bool {
+    revision.len() == 36
+        && Uuid::try_parse(revision).is_ok_and(|id| {
+            id.get_variant() == Variant::RFC4122
+                && id.get_version() == Some(Version::Random)
+                && id.hyphenated().to_string() == revision
+        })
+}
+
+fn rename_whitespace(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |
+        '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' |
+        '\u{205f}' | '\u{3000}' | '\u{feff}'
+    )
 }
 
 #[cfg(test)]
@@ -298,6 +426,14 @@ mod tests {
             "literally; not invoked"
         );
         drop(conn);
+        let revisions = store
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.revision)
+            .collect::<Vec<_>>();
+        assert!(revisions.iter().all(|revision| valid_revision(revision)));
+        assert_ne!(revisions[0], revisions[1]);
         drop(store);
 
         let store = AcpInstanceStore::open(&dir).unwrap();
@@ -309,12 +445,14 @@ mod tests {
                     display_name: None,
                     source: AcpSource::Local,
                     enabled: false,
+                    revision: revisions[0].clone(),
                 },
                 StoredAcpInstance {
                     instance_id: "zRegistry".into(),
                     display_name: Some("Example".into()),
                     source: AcpSource::Registry,
                     enabled: false,
+                    revision: revisions[1].clone(),
                 }
             ]
         );
@@ -423,6 +561,163 @@ mod tests {
             ));
         });
         assert!(store.list().unwrap().is_empty());
+    }
+
+    fn read_preview(store: &AcpInstanceStore, id: &str) -> Value {
+        let raw: String = store
+            .connect(false)
+            .unwrap()
+            .query_row(
+                "SELECT preview FROM acp_drafts WHERE instance_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    #[test]
+    fn rename_updates_only_the_disabled_drafts_label_and_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AcpInstanceStore::open(&dir).unwrap();
+        store.create(registry("First")).unwrap();
+        store.create(registry("Second")).unwrap();
+        let before = store.list().unwrap();
+        let mut expected = read_preview(&store, "First");
+        let peer = read_preview(&store, "Second");
+
+        assert_eq!(
+            store.rename_disabled_draft("First", &before[0].revision, Some("Different 名")),
+            Ok(RenameDraftResult::Renamed),
+        );
+        let renamed = store.list().unwrap();
+        assert_ne!(renamed[0].revision, before[0].revision);
+        assert_eq!(renamed[0].display_name.as_deref(), Some("Different 名"));
+        assert_eq!(renamed[0].instance_id, before[0].instance_id);
+        assert_eq!(renamed[0].source, before[0].source);
+        assert!(!renamed[0].enabled);
+        assert_eq!(renamed[1], before[1]);
+        expected["instance"]["displayName"] = json!("Different 名");
+        assert_eq!(read_preview(&store, "First"), expected);
+
+        assert_eq!(
+            store.rename_disabled_draft("First", &renamed[0].revision, Some("Different 名")),
+            Ok(RenameDraftResult::Renamed),
+        );
+        assert_eq!(store.list().unwrap(), renamed);
+        assert_eq!(
+            store.rename_disabled_draft("First", &before[0].revision, Some("Stale")),
+            Ok(RenameDraftResult::Conflict),
+        );
+        assert_eq!(
+            store.rename_disabled_draft("First", &renamed[0].revision, None),
+            Ok(RenameDraftResult::Renamed),
+        );
+        let cleared = store.list().unwrap();
+        assert_eq!(cleared[0].display_name, None);
+        assert_ne!(cleared[0].revision, renamed[0].revision);
+        expected["instance"]
+            .as_object_mut()
+            .unwrap()
+            .remove("displayName");
+        assert_eq!(read_preview(&store, "First"), expected);
+        assert_eq!(read_preview(&store, "Second"), peer);
+    }
+
+    #[test]
+    fn stale_revision_cannot_rename_a_recreated_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AcpInstanceStore::open(&dir).unwrap();
+        store.create(registry("Reused")).unwrap();
+        let first = store.list().unwrap().remove(0);
+        assert_eq!(store.remove_disabled_draft("Reused"), Ok(true));
+        assert_eq!(
+            store.rename_disabled_draft("Reused", &first.revision, Some("Stale")),
+            Ok(RenameDraftResult::Missing),
+        );
+        store.create(registry("Reused")).unwrap();
+        let second = store.list().unwrap().remove(0);
+        assert_ne!(first.revision, second.revision);
+        assert_eq!(
+            store.rename_disabled_draft("Reused", &first.revision, Some("Stale")),
+            Ok(RenameDraftResult::Conflict),
+        );
+        assert_eq!(store.list().unwrap(), vec![second]);
+    }
+
+    #[test]
+    fn rejects_malformed_or_oversize_names_and_concurrent_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AcpInstanceStore::open(&dir).unwrap();
+        store.create(registry("Race")).unwrap();
+        let before = store.list().unwrap();
+        let revision = before[0].revision.as_str();
+        for (id, expected, name) in [
+            ("../Race", revision, "Valid"),
+            ("Race", "not-a-revision", "Valid"),
+            ("Race", "00000000-0000-0000-0000-000000000000", "Valid"),
+            ("Race", revision, ""),
+            ("Race", revision, " surrounding "),
+            ("Race", revision, "Control\nname"),
+            ("Race", revision, &"🦀".repeat(65)),
+        ] {
+            assert_eq!(
+                store.rename_disabled_draft(id, expected, Some(name)),
+                Err(StoreError::InvalidDraft),
+            );
+        }
+        assert_eq!(store.list().unwrap(), before);
+        let gate = Barrier::new(2);
+        let (a, b) = thread::scope(|scope| {
+            let rename = |name| {
+                gate.wait();
+                store.rename_disabled_draft("Race", revision, Some(name))
+            };
+            let a = scope.spawn(move || rename("First writer"));
+            let b = scope.spawn(move || rename("Second writer"));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert!(matches!(
+            (a, b),
+            (
+                Ok(RenameDraftResult::Renamed),
+                Ok(RenameDraftResult::Conflict)
+            ) | (
+                Ok(RenameDraftResult::Conflict),
+                Ok(RenameDraftResult::Renamed)
+            ),
+        ));
+        let after = store.list().unwrap().remove(0);
+        assert_ne!(after.revision, revision);
+    }
+
+    #[test]
+    fn rename_checks_combined_preview_budget_without_mutating() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AcpInstanceStore::open(&dir).unwrap();
+        let make = |id: &str, arg_len| {
+            draft(json!({
+                "selection": {
+                    "source": "local",
+                    "commandPath": "/missing/literal",
+                    "commandArgs": ["x".repeat(arg_len)]
+                },
+                "instanceIdOverride": id
+            }))
+        };
+        store.create(make("b", 0)).unwrap();
+        let base_len = serde_json::to_string(&read_preview(&store, "b"))
+            .unwrap()
+            .len();
+        store.create(make("a", MAX_DRAFT_BYTES - base_len)).unwrap();
+        let before = store.list().unwrap();
+        let preview = read_preview(&store, "a");
+        assert_eq!(
+            store.rename_disabled_draft("a", &before[0].revision, Some("Too large in total")),
+            Err(StoreError::Limit),
+        );
+        assert_eq!(store.list().unwrap(), before);
+        assert_eq!(read_preview(&store, "a"), preview);
     }
 
     #[test]

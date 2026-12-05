@@ -24,6 +24,7 @@ const ACP_DRAFT_ENDPOINT: &str = "/api/native-test/acp-drafts";
 const ACP_DRAFT_REQUEST_LIMIT: usize = 1024;
 const ACP_DRAFT_REPLY_LIMIT: u64 = 64 * 1024;
 const ACP_DRAFT_COUNT_LIMIT: usize = 32;
+const ACP_DISPLAY_NAME_LIMIT: usize = 256;
 const ACP_TURN_ENDPOINT: &str = "/api/native-test/acp-turns";
 const ACP_TURN_TEXT_LIMIT: usize = 16 * 1024;
 const ACP_TURN_REPLY_LIMIT: u64 = 128 * 1024;
@@ -130,6 +131,7 @@ pub struct SavedAcpDraft {
     pub instance_id: String,
     pub display_name: Option<String>,
     pub source: AcpDraftSource,
+    pub revision: String,
     enabled: bool,
 }
 
@@ -346,6 +348,54 @@ fn valid_acp_instance_id(id: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+fn valid_acp_draft_revision(revision: &str) -> bool {
+    revision.len() == 36
+        && uuid::Uuid::parse_str(revision).is_ok_and(|value| {
+            value.get_version() == Some(uuid::Version::Random)
+                && value.get_variant() == uuid::Variant::RFC4122
+                && revision == value.hyphenated().to_string()
+        })
+}
+
+pub fn trim_acp_display_name(name: &str) -> &str {
+    name.trim_matches(|ch| {
+        matches!(
+            ch,
+            '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |
+            '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' |
+            '\u{205f}' | '\u{3000}' | '\u{feff}'
+        )
+    })
+}
+
+fn valid_acp_display_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= ACP_DISPLAY_NAME_LIMIT
+        && name == trim_acp_display_name(name)
+        && !name.chars().any(char::is_control)
+}
+
+fn encode_acp_rename(
+    instance_id: &str,
+    expected_revision: &str,
+    display_name: Option<&str>,
+) -> PreviewResult<Vec<u8>> {
+    if !valid_acp_instance_id(instance_id) {
+        return Err("The ACP test draft ID is invalid.");
+    }
+    if !valid_acp_draft_revision(expected_revision) {
+        return Err("The ACP test draft revision is invalid.");
+    }
+    if display_name.is_some_and(|name| !valid_acp_display_name(name)) {
+        return Err("Use a trimmed display name up to 256 bytes without control characters.");
+    }
+    encode_acp_draft(&json!({
+        "instanceId": instance_id,
+        "expectedRevision": expected_revision,
+        "displayName": display_name,
+    }))
+}
+
 fn valid_acp_turn_id(id: &str) -> bool {
     [
         AcpFixtureProfile::CurrentNew,
@@ -420,10 +470,11 @@ fn validate_saved_acp_drafts(drafts: Vec<SavedAcpDraft>) -> PreviewResult<Vec<Sa
             draft.enabled
                 || !valid_acp_instance_id(&draft.instance_id)
                 || !ids.insert(&draft.instance_id)
+                || !valid_acp_draft_revision(&draft.revision)
                 || draft
                     .display_name
-                    .as_ref()
-                    .is_some_and(|name| name.len() > 256 || name.chars().any(char::is_control))
+                    .as_deref()
+                    .is_some_and(|name| !valid_acp_display_name(name))
         })
     {
         return Err("The server returned an invalid test ACP draft list.");
@@ -614,6 +665,37 @@ impl Session {
             })?;
         if response.status().as_u16() != 204 {
             return Err("The server did not confirm test ACP draft removal.");
+        }
+        Ok(())
+    }
+
+    pub fn rename_acp_draft(
+        &self,
+        instance_id: &str,
+        expected_revision: &str,
+        display_name: Option<&str>,
+    ) -> PreviewResult<()> {
+        let origin = self.acp_draft_origin()?;
+        if !self.server.ip().is_loopback() || self.server.port() == 0 {
+            return Err("Use a loopback test ACP draft server.");
+        }
+        let body = encode_acp_rename(instance_id, expected_revision, display_name)?;
+        let response = http_agent()
+            .post(format!("{origin}{ACP_DRAFT_ENDPOINT}/rename"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .header("Content-Type", "application/json")
+            .send(&body[..])
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(404) => "This test ACP draft is no longer available.",
+                ureq::Error::StatusCode(409) => {
+                    "This test ACP draft changed. Refresh before renaming it again."
+                }
+                ureq::Error::StatusCode(400 | 401 | 403 | 413) => acp_draft_http_error(error),
+                _ => "Could not confirm the test ACP draft rename.",
+            })?;
+        if response.status().as_u16() != 204 {
+            return Err("The server did not confirm the test ACP draft rename.");
         }
         Ok(())
     }
@@ -1704,6 +1786,7 @@ mod tests {
         assert_eq!(session.save_acp_draft(json!({})), Err(denied));
         assert_eq!(session.list_acp_drafts(), Err(denied));
         assert_eq!(session.remove_acp_draft("test_acp"), Err(denied));
+        assert_eq!(session.rename_acp_draft("test_acp", "", None), Err(denied));
     }
 
     #[test]
@@ -1728,7 +1811,13 @@ mod tests {
 
     #[test]
     fn acp_draft_list_accepts_only_disabled_public_metadata() {
-        let row = json!({"instanceId":"sample_1","displayName":"Fixture","source":"registry","enabled":false});
+        let row = json!({
+            "instanceId": "sample_1",
+            "displayName": "Fixture",
+            "source": "registry",
+            "revision": "9ae53e94-8bf4-40d7-a63c-4d0038f3b187",
+            "enabled": false,
+        });
         let read = |row: Value| serde_json::from_value::<SavedAcpDraft>(row);
         assert_eq!(
             validate_saved_acp_drafts(vec![read(row.clone()).unwrap()]).unwrap()[0].source,
@@ -1742,14 +1831,62 @@ mod tests {
             ("enabled", json!(true)),
             ("instanceId", json!("../outside")),
             ("displayName", json!("Line 1\nLine 2")),
+            ("displayName", json!(" Leading")),
+            ("revision", json!("9AE53E94-8BF4-40D7-A63C-4D0038F3B187")),
+            ("revision", json!("9ae53e94-8bf4-10d7-a63c-4d0038f3b187")),
+            ("revision", json!("9ae53e94-8bf4-40d7-063c-4d0038f3b187")),
         ] {
             let mut malformed = row.clone();
             malformed[key] = value;
             assert!(validate_saved_acp_drafts(vec![read(malformed).unwrap()]).is_err());
         }
+        let mut missing = row.clone();
+        missing.as_object_mut().unwrap().remove("revision");
+        assert!(read(missing).is_err());
         let mut extra = row;
         extra["commandPath"] = json!("private fixture path");
         assert!(read(extra).is_err());
+    }
+
+    #[test]
+    fn acp_rename_validates_paths_revision_and_label_before_connecting() {
+        const REV: &str = "9ae53e94-8bf4-40d7-a63c-4d0038f3b187";
+        let removed = encode_acp_rename("instance", REV, None).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&removed).unwrap(),
+            json!({"instanceId":"instance","expectedRevision":REV,"displayName":null})
+        );
+        let label = "é".repeat(128);
+        assert!(encode_acp_rename("instance", REV, Some(&label)).is_ok());
+        let too_long = format!("{label}x");
+        let session = Session {
+            server: "127.0.0.1:1".parse().unwrap(),
+            cookie: format!("t3_native_fixture={}", "a".repeat(64)),
+            writable: false,
+            acp_drafts_writable: true,
+        };
+        for name in ["", " name", "x\n", "a\t b", too_long.as_str()] {
+            assert_eq!(
+                session.rename_acp_draft("instance", REV, Some(name)),
+                Err("Use a trimmed display name up to 256 bytes without control characters.")
+            );
+        }
+        assert_eq!(
+            session.rename_acp_draft("../outside", REV, None),
+            Err("The ACP test draft ID is invalid.")
+        );
+        assert_eq!(
+            session.rename_acp_draft("instance", &REV.to_ascii_uppercase(), None),
+            Err("The ACP test draft revision is invalid.")
+        );
+        let remote = Session {
+            server: "192.0.2.1:43831".parse().unwrap(),
+            ..session
+        };
+        assert_eq!(
+            remote.rename_acp_draft("instance", REV, None),
+            Err("Use a loopback test ACP draft server.")
+        );
     }
 
     fn workspace_row(path: &str, kind: WorkspaceEntryKind) -> WorkspaceEntry {

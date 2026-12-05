@@ -307,3 +307,16 @@ real T3 user state are not changed by these passes.
   patch application or graphical capture is part of this slice.
 - Next: wire real, constrained project selection and add the original
   per-file diff navigation; keep the opt-in preview isolated.
+
+
+### Native ACP draft display names
+
+- Providers can edit the display name of a disabled local or registry ACP
+  draft. Leaving it blank restores the instance-ID fallback without changing
+  provider identity, executable, arguments, credentials, or enabled state.
+- A revision protects the exact draft against a competing edit or an ID
+  deleted and recreated. The Rust transport enforces write scope and exact
+  Origin. The UI reloads after a write rather than retrying it automatically.
+- The native headless and real HTTP checks cover rename, clear, stale and
+  missing drafts, and unchanged peers. This uses only the temporary
+  scratch store; it is not a settings import or evidence of live ACP parity.

@@ -1,4 +1,4 @@
-"""Check isolated ACP draft create/list/remove with no provider configured or launched."""
+"""Check isolated ACP draft create/list/rename/remove with no provider configured or launched."""
 import argparse
 from contextlib import contextmanager
 import http.client
@@ -8,9 +8,19 @@ from pathlib import Path
 import secrets
 import subprocess
 import tempfile
+from uuid import UUID
 
 PATH = "/api/native-test/acp-drafts"
 REMOVE_PATH = f"{PATH}/remove"
+RENAME_PATH = f"{PATH}/rename"
+UNKNOWN_REVISION = "8bda60c2-93c9-44b7-a1c1-c5a56e15c52c"
+
+
+def checked_revision(record):
+    value = record["revision"]
+    parsed = UUID(value)
+    assert str(parsed) == value and parsed.version == 4
+    return value
 
 
 @contextmanager
@@ -49,6 +59,11 @@ def smoke(binary):
         }
         registry = {"selection": {"source": "registry", "agentId": "example-acp"}}
         remove_local = {"instanceId": "custom_local"}
+        rename_unknown = {
+            **remove_local,
+            "expectedRevision": UNKNOWN_REVISION,
+            "displayName": "Renamed fixture",
+        }
         for enabled, populate, web_startup in [
             (False, False, False), (False, False, True), (True, True, False), (True, False, False),
         ]:
@@ -73,6 +88,9 @@ def smoke(binary):
                 assert request("POST", REMOVE_PATH, remove_local, {
                     "Content-Type": "application/json", "Origin": origin,
                 })[0] == (401 if enabled else 404)
+                assert request("POST", RENAME_PATH, rename_unknown, {
+                    "Content-Type": "application/json", "Origin": origin,
+                })[0] == (401 if enabled else 404)
                 code, headers, login = request(
                     "POST", "/api/auth/browser-session", {"credential": nonce},
                     {"Content-Type": "application/json", "Origin": origin},
@@ -88,11 +106,13 @@ def smoke(binary):
                     assert request("POST", body=local, headers=post)[0] == 404
                     code, _, empty = request("POST", REMOVE_PATH, remove_local, post)
                     assert (code, empty) == (404, None)
+                    assert request("POST", RENAME_PATH, rename_unknown, post)[0] == 404
                     continue
                 assert request("GET", headers=cookie)[2] == {"drafts": []}
                 if not populate:
                     code, _, empty = request("POST", REMOVE_PATH, remove_local, post)
                     assert (code, empty) == (404, None)
+                    assert request("POST", RENAME_PATH, rename_unknown, post)[0] == 404
                     continue
                 assert request("POST", body=local, headers={**post, "Cookie": ""})[0] == 401
                 assert request("POST", body=local, headers={**post, "Origin": "https://other.invalid"})[0] == 403
@@ -104,11 +124,19 @@ def smoke(binary):
                 assert request("POST", body=local, headers=post)[0] == 409
                 assert request("POST", body=registry, headers=post)[0] == 201
                 values = request("GET", headers=cookie)[2]["drafts"]
-                assert values == [
-                    {"instanceId": "acpRegistry_custom", "displayName": None, "source": "registry", "enabled": False},
-                    {"instanceId": "custom_local", "displayName": "Fixture local", "source": "local", "enabled": False},
-                ]
-                # Scope or input failures do not delete either record.
+                registry_row, initial_local_row = values
+                first_revision = checked_revision(initial_local_row)
+                assert checked_revision(registry_row) != first_revision
+                assert registry_row == {
+                    "instanceId": "acpRegistry_custom", "displayName": None, "source": "registry",
+                    "enabled": False, "revision": registry_row["revision"],
+                }
+                assert initial_local_row == {
+                    "instanceId": "custom_local", "displayName": "Fixture local", "source": "local",
+                    "enabled": False, "revision": first_revision,
+                }
+                rename_local = {**rename_unknown, "expectedRevision": first_revision}
+                # Scope or input failures do not rename or delete either record.
                 for reject_headers, status in [
                     ({**post, "Cookie": ""}, 401),
                     ({**post, "Cookie": "unknown=invalid"}, 401),
@@ -118,6 +146,7 @@ def smoke(binary):
                     ({**cookie, "Content-Type": "application/json"}, 403),
                 ]:
                     assert request("POST", REMOVE_PATH, remove_local, reject_headers)[0] == status
+                    assert request("POST", RENAME_PATH, rename_local, reject_headers)[0] == status
                 for malformed in (
                     {}, {"instanceId": 1}, {"instanceId": "../custom_local"},
                     {**remove_local, "enabled": False},
@@ -129,15 +158,61 @@ def smoke(binary):
                 assert (code, error) == (413, {"code": "invalid_draft"})
                 assert request("GET", headers=cookie)[2] == {"drafts": values}
 
+                rename_missing_name = {k: v for k, v in rename_local.items() if k != "displayName"}
+                for malformed in (
+                    {}, rename_missing_name, {**rename_local, "instanceId": "../custom_local"},
+                    {**rename_local, "expectedRevision": None},
+                    {**rename_local, "expectedRevision": first_revision.upper()},
+                    {**rename_local, "displayName": True},
+                    {**rename_local, "displayName": " x"},
+                    {**rename_local, "displayName": "x" * 257},
+                    {**rename_local, "displayName": "x\ny"},
+                    {**rename_local, "enabled": True},
+                    b'null',
+                    ('{"instanceId":"custom_local","expectedRevision":"'
+                     + first_revision + '","displayName":"one","displayName":null}').encode(),
+                ):
+                    code, _, error = request("POST", RENAME_PATH, malformed, post)
+                    assert (code, error) == (400, {"code": "invalid_draft"})
+                code, _, error = request("POST", RENAME_PATH, {**rename_local, "displayName": "x" * 1500}, post)
+                assert (code, error) == (413, {"code": "invalid_draft"})
+                assert request("POST", RENAME_PATH, rename_unknown, post)[0] == 409
+                assert request("GET", headers=cookie)[2] == {"drafts": values}
+
+                code, _, empty = request("POST", RENAME_PATH, rename_local, post)
+                assert (code, empty) == (204, None)
+                peer, renamed = request("GET", headers=cookie)[2]["drafts"]
+                renamed_revision = checked_revision(renamed)
+                assert peer == registry_row and renamed_revision != first_revision
+                assert renamed == {
+                    **initial_local_row, "displayName": "Renamed fixture", "revision": renamed_revision,
+                }
+                assert request("POST", RENAME_PATH, rename_local, post)[0] == 409
+                assert request("GET", headers=cookie)[2] == {"drafts": [peer, renamed]}
+                clear_name = {**rename_local, "expectedRevision": renamed_revision, "displayName": None}
+                code, _, empty = request("POST", RENAME_PATH, clear_name, post)
+                assert (code, empty) == (204, None)
+                peer, cleared = request("GET", headers=cookie)[2]["drafts"]
+                cleared_revision = checked_revision(cleared)
+                assert peer == registry_row and cleared_revision not in {first_revision, renamed_revision}
+                assert cleared == {**initial_local_row, "displayName": None, "revision": cleared_revision}
+
                 code, _, empty = request("POST", REMOVE_PATH, remove_local, post)
                 assert (code, empty) == (204, None)
                 code, _, empty = request("POST", REMOVE_PATH, remove_local, post)
                 assert (code, empty) == (404, None)
-                assert request("GET", headers=cookie)[2] == {"drafts": values[:1]}
-                # Recreating the removed ID proves it was released, without activating it.
+                assert request("GET", headers=cookie)[2] == {"drafts": [registry_row]}
+                stale_after_delete = {**rename_local, "expectedRevision": cleared_revision}
+                assert request("POST", RENAME_PATH, stale_after_delete, post)[0] == 404
+                # A stale revision must also fail after recreating the very same ID.
                 code, _, body = request("POST", body=local, headers=post)
                 assert (code, body) == (201, {"instanceId": "custom_local", "enabled": False})
-                assert request("GET", headers=cookie)[2] == {"drafts": values}
+                assert request("POST", RENAME_PATH, stale_after_delete, post)[0] == 409
+                peer, recreated = request("GET", headers=cookie)[2]["drafts"]
+                recreated_revision = checked_revision(recreated)
+                assert peer == registry_row
+                assert recreated_revision not in {first_revision, renamed_revision, cleared_revision}
+                assert recreated == {**initial_local_row, "revision": recreated_revision}
                 assert not (state / "native-acp-drafts.sqlite").exists()
             assert not list(root.glob("t3-acp-drafts-*"))
 
@@ -147,4 +222,4 @@ if __name__ == "__main__":
     parser.add_argument("server", type=Path)
     options = parser.parse_args()
     smoke(options.server)
-    print("Isolated ACP draft create/list/remove, scope, same-origin and cleanup checks passed.")
+    print("Isolated ACP draft create/list/rename/remove, revision, scope, same-origin and cleanup checks passed.")

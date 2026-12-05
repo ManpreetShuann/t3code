@@ -146,6 +146,13 @@ struct Preview {
     acp_remove_row_focus: HashMap<String, FocusHandle>,
     acp_remove_cancel_focus: FocusHandle,
     acp_remove_confirm_focus: FocusHandle,
+    acp_rename_target: Option<(String, String)>,
+    acp_rename_pending: bool,
+    acp_rename_error: Option<&'static str>,
+    acp_rename_row_focus: HashMap<String, FocusHandle>,
+    acp_rename_cancel_focus: FocusHandle,
+    acp_rename_save_focus: FocusHandle,
+    acp_rename_input: Entity<composer::Composer>,
     acp_origin_row: Option<usize>,
     acp_local_focus: FocusHandle,
     acp_add_argument_focus: FocusHandle,
@@ -833,18 +840,212 @@ impl Preview {
             .saved_acp_ids()
             .map(|id| (id.to_owned(), cx.focus_handle()))
             .collect();
+        self.acp_rename_row_focus = self
+            .saved_acp_ids()
+            .map(|id| (id.to_owned(), cx.focus_handle()))
+            .collect();
+    }
+
+    fn choose_acp_draft_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_save_acp_drafts()
+            || self.acp_remove_candidate.is_some()
+            || self.acp_rename_target.is_some()
+            || self.acp_draft.is_some()
+        {
+            return;
+        }
+        let Some(row) = self.acp_saved.as_ref().and_then(|saved| {
+            saved
+                .as_ref()
+                .ok()?
+                .iter()
+                .find(|row| row.instance_id == id && row.is_disabled())
+        }) else {
+            return;
+        };
+        self.acp_rename_target = Some((row.instance_id.clone(), row.revision.clone()));
+        self.acp_remove_error = None;
+        self.acp_rename_error = None;
+        self.acp_rename_input.update(cx, |input, cx| {
+            input.set_draft(row.display_name.as_deref().unwrap_or_default(), cx);
+        });
+        self.acp_rename_input.read(cx).focus(window);
+        cx.notify();
+    }
+
+    fn cancel_acp_draft_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.acp_rename_pending || self.acp_rename_input.read(cx).is_composing() {
+            return;
+        }
+        if let Some((id, _)) = self.acp_rename_target.take() {
+            self.acp_rename_error = None;
+            self.acp_rename_input
+                .update(cx, |input, cx| input.set_pending(false, true, cx));
+            self.acp_rename_row_focus
+                .get(&id)
+                .unwrap_or(&self.back_focus)
+                .focus(window);
+            cx.notify();
+        }
+    }
+
+    fn rename_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let TestThread::Ready(session, _) = &self.test_thread else {
+            return;
+        };
+        let Some((id, revision)) = self.acp_rename_target.clone() else {
+            return;
+        };
+        let field = self.acp_rename_input.read(cx);
+        if self.acp_rename_pending || !session.can_save_acp_drafts() || !field.can_send() {
+            return;
+        }
+        let name = thread::trim_acp_display_name(field.draft());
+        if name.len() > 256 || name.chars().any(char::is_control) {
+            self.acp_rename_error = Some("Use up to 256 bytes of plain text for the display name.");
+            cx.notify();
+            return;
+        }
+        let name = (!name.is_empty()).then(|| name.to_owned());
+        self.acp_rename_pending = true;
+        self.acp_rename_error = None;
+        self.acp_save_request = self.acp_save_request.wrapping_add(1);
+        let epoch = self.acp_save_request;
+        self.back_focus.focus(window);
+        self.acp_rename_input
+            .update(cx, |input, cx| input.set_pending(true, false, cx));
+        let session = session.clone();
+        let request = cx.background_executor().spawn(async move {
+            let renamed = session.rename_acp_draft(&id, &revision, name.as_deref());
+            // A request can succeed even if the response is lost. Reload
+            // authoritative state instead of retrying a write automatically.
+            (id, renamed, session.list_acp_drafts())
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let (id, renamed, saved) = request.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                if view.acp_save_request != epoch {
+                    return;
+                }
+                view.acp_rename_pending = false;
+                view.acp_rename_target = None;
+                view.acp_rename_error = renamed.err();
+                view.acp_rename_input
+                    .update(cx, |input, cx| input.set_pending(false, true, cx));
+                view.set_saved_acp_drafts(Some(saved), cx);
+                if view.back_focus.is_focused(window) {
+                    view.acp_rename_row_focus
+                        .get(&id)
+                        .unwrap_or(&view.back_focus)
+                        .focus(window);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_acp_draft_actions(
+        &self,
+        row: &thread::SavedAcpDraft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !row.is_disabled() || !self.can_save_acp_drafts() {
+            return None;
+        }
+        if let Some((id, _)) = &self.acp_rename_target {
+            if id != &row.instance_id {
+                return None;
+            }
+            if self.acp_rename_pending {
+                return Some(provider_ui::muted("Saving display name…").into_any_element());
+            }
+            let cancel = Self::registry_control(
+                "cancel-acp-draft-rename",
+                "Cancel",
+                &self.acp_rename_cancel_focus,
+                window,
+            )
+            .on_click(cx.listener(|view, _, window, cx| view.cancel_acp_draft_rename(window, cx)))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if activation_key(event) {
+                    view.cancel_acp_draft_rename(window, cx);
+                    cx.stop_propagation();
+                }
+            }));
+            let save = Self::registry_control(
+                "save-acp-draft-rename",
+                "Save",
+                &self.acp_rename_save_focus,
+                window,
+            )
+            .on_click(cx.listener(|view, _, window, cx| view.rename_acp_draft(window, cx)))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if activation_key(event) {
+                    view.rename_acp_draft(window, cx);
+                    cx.stop_propagation();
+                }
+            }));
+            return Some(
+                div()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child("Display name")
+                    .child(self.acp_rename_input.clone())
+                    .child(provider_ui::muted("Leave blank to use the instance ID."))
+                    .child(div().flex().gap_2().child(cancel).child(save))
+                    .into_any_element(),
+            );
+        }
+        let removal = self.render_acp_draft_removal(row, window, cx);
+        if self.acp_remove_candidate.is_some() {
+            return removal;
+        }
+        let row_focus = self.acp_rename_row_focus.get(&row.instance_id)?;
+        let id = row.instance_id.clone();
+        let click_id = id.clone();
+        let rename = Self::registry_control(
+            gpui::SharedString::from(format!("rename-acp-draft-{id}")),
+            "Edit name…",
+            row_focus,
+            window,
+        )
+        .on_click(cx.listener(move |view, _, window, cx| {
+            view.choose_acp_draft_rename(&click_id, window, cx);
+        }))
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+            if activation_key(event) {
+                view.choose_acp_draft_rename(&id, window, cx);
+                cx.stop_propagation();
+            }
+        }));
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(rename)
+                .children(removal)
+                .into_any_element(),
+        )
     }
 
     fn choose_acp_draft_removal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_save_acp_drafts()
             || self.acp_remove_candidate.is_some()
             || self.acp_remove_pending
+            || self.acp_rename_target.is_some()
             || !self.saved_acp_ids().any(|known| known == id)
         {
             return;
         }
         self.acp_remove_candidate = Some(id.to_owned());
         self.acp_remove_error = None;
+        self.acp_rename_error = None;
         self.acp_remove_cancel_focus.focus(window);
         cx.notify();
     }
@@ -996,6 +1197,11 @@ impl Preview {
     }
 
     fn close_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.acp_rename_target.is_some() {
+            self.cancel_acp_draft_rename(window, cx);
+            return;
+        }
+        self.acp_rename_error = None;
         if self.acp_remove_candidate.is_some() {
             self.cancel_acp_draft_removal(window, cx);
             return;
@@ -1034,7 +1240,7 @@ impl Preview {
     }
 
     fn open_registry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.acp_remove_candidate.is_some() {
+        if self.acp_remove_candidate.is_some() || self.acp_rename_target.is_some() {
             return;
         }
         self.registry_screen = RegistryScreen::Ready(Vec::new());
@@ -1144,7 +1350,7 @@ impl Preview {
     }
 
     fn open_local_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.acp_remove_candidate.is_some() {
+        if self.acp_remove_candidate.is_some() || self.acp_rename_target.is_some() {
             return;
         }
         let draft = acp_draft::Draft::from_local();
@@ -1869,8 +2075,9 @@ impl Preview {
                 .child(div().flex().flex_wrap().gap_2().child(registry).child(local))
                 .child(body)
                 .children(self.acp_remove_error.map(|error| div().text_color(rgb(0xfca5a5)).child(error)))
+                .children(self.acp_rename_error.map(|error| div().text_color(rgb(0xfca5a5)).child(error)))
                 .children(self.acp_saved.as_ref().map(|saved| {
-                    provider_ui::saved_acp_drafts(saved, |row| self.render_acp_draft_removal(row, window, cx))
+                    provider_ui::saved_acp_drafts(saved, |row| self.render_acp_draft_actions(row, window, cx))
                 })))
     }
 
@@ -2024,6 +2231,7 @@ impl Preview {
             || self.acp_draft.is_some()
             || self.acp_remove_candidate.is_some()
             || self.acp_remove_pending
+            || self.acp_rename_target.is_some()
             || !matches!(self.registry_screen, RegistryScreen::Closed)
             || self.composer.read(cx).is_composing()
         {
@@ -2784,6 +2992,42 @@ fn headless_acp_drafts(server: SocketAddr) -> Result<(), &'static str> {
     {
         return Err("The test server did not list the two saved drafts.");
     }
+    let local = rows
+        .iter()
+        .find(|draft| draft.instance_id == "acptest_local")
+        .ok_or("The test server did not return a local draft.")?;
+    let peer = rows
+        .iter()
+        .find(|draft| draft.instance_id == "acptest_registry")
+        .ok_or("The test server did not return a registry draft.")?;
+    session.rename_acp_draft(&local.instance_id, &local.revision, Some("Laptop ACP"))?;
+    let fresh = session.list_acp_drafts()?;
+    let renamed = fresh
+        .iter()
+        .find(|draft| draft.instance_id == local.instance_id)
+        .ok_or("Could not reload the renamed test draft.")?;
+    if renamed.revision == local.revision
+        || renamed.display_name.as_deref() != Some("Laptop ACP")
+        || !renamed.is_disabled()
+        || !fresh.iter().any(|draft| {
+            draft.instance_id == peer.instance_id
+                && draft.revision == peer.revision
+                && draft.display_name == peer.display_name
+        })
+        || session.rename_acp_draft(&local.instance_id, &local.revision, Some("Stale"))
+            != Err("This test ACP draft changed. Refresh before renaming it again.")
+    {
+        return Err("Renaming a test draft did not preserve the peer or reject a stale edit.");
+    }
+    session.rename_acp_draft(&renamed.instance_id, &renamed.revision, None)?;
+    if !session.list_acp_drafts()?.iter().any(|draft| {
+        draft.instance_id == local.instance_id
+            && draft.display_name.is_none()
+            && draft.revision != renamed.revision
+            && draft.is_disabled()
+    }) {
+        return Err("Clearing the test ACP display name did not restore the fallback.");
+    }
     if session.remove_acp_draft("missing_fixture")
         != Err("This test ACP draft is no longer available.")
         || session.remove_acp_draft("../outside") != Err("The ACP test draft ID is invalid.")
@@ -2994,6 +3238,17 @@ fn main() {
                         )
                         .detach();
                     }
+                    let acp_rename_input = cx.new(|cx| {
+                        composer::Composer::with_placeholder("Use the instance ID", true, cx)
+                    });
+                    cx.subscribe_in(
+                        &acp_rename_input,
+                        window,
+                        |view: &mut Preview, _, _: &composer::SendRequested, window, cx| {
+                            view.rename_acp_draft(window, cx);
+                        },
+                    )
+                    .detach();
                     let registry_query = cx
                         .new(|cx| composer::Composer::with_placeholder("Search agents…", true, cx));
                     cx.subscribe(
@@ -3122,6 +3377,13 @@ fn main() {
                         acp_remove_row_focus: HashMap::new(),
                         acp_remove_cancel_focus: cx.focus_handle(),
                         acp_remove_confirm_focus: cx.focus_handle(),
+                        acp_rename_target: None,
+                        acp_rename_pending: false,
+                        acp_rename_error: None,
+                        acp_rename_row_focus: HashMap::new(),
+                        acp_rename_cancel_focus: cx.focus_handle(),
+                        acp_rename_save_focus: cx.focus_handle(),
+                        acp_rename_input,
                         acp_origin_row: None,
                         acp_local_focus: cx.focus_handle(),
                         acp_add_argument_focus: cx.focus_handle(),
