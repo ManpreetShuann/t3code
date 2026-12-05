@@ -42,13 +42,13 @@ struct Args {
     #[arg(long, default_value = "127.0.0.1:43831", value_parser = loopback)]
     server: SocketAddr,
     /// Open the standalone native app-owned project and thread browser.
-    #[arg(long, conflicts_with_all = ["check_native_projects", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
+    #[arg(long, conflicts_with_all = ["check_native_projects", "check_appearance", "local_workspace", "check_local_workspace", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     native_projects: bool,
     /// Verify the native metadata client without opening a window or printing records.
-    #[arg(long, conflicts_with_all = ["check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
+    #[arg(long, conflicts_with_all = ["check_appearance", "local_workspace", "check_local_workspace", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_projects: bool,
-    /// Exercise streaming and Stop with generated data, only on a fresh project server.
-    #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
+    /// Exercise streaming, Stop, and fixture permissions on a fresh project server.
+    #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_appearance", "local_workspace", "check_local_workspace", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_project_run: bool,
     /// Check persisted synthetic history for an existing native thread without printing text.
     #[arg(long, value_name = "THREAD_ID", requires = "check_native_projects")]
@@ -65,10 +65,10 @@ struct Args {
     /// Verify local manifest and first approved file without opening a window or printing content.
     #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "test_acp_chat", "check_test_acp_chat", "send_test_message"])]
     check_local_workspace: bool,
-    /// Use a separate read-only approved Files server alongside the test chat.
+    /// Use a separate read-only approved Files server alongside native projects or test chat.
     #[arg(long, value_parser = workspace_origin, conflicts_with_all = ["local_workspace", "check_local_workspace", "check_appearance", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     approved_files_server: Option<SocketAddr>,
-    /// Verify both loopback services without printing paths, chat, or file content.
+    /// Verify approved Files alongside the fixture test chat without printing data.
     #[arg(
         long,
         requires = "approved_files_server",
@@ -3994,7 +3994,7 @@ fn approved_files_client(
     files_token: &str,
 ) -> Result<thread::LocalWorkspace, &'static str> {
     if chat_server == files_server {
-        return Err("Use separate listeners for the test chat and approved Files.");
+        return Err("Use separate listeners for the preview and approved Files.");
     }
     if chat_nonce == files_token {
         return Err("Use a separate credential for approved Files.");
@@ -4002,26 +4002,30 @@ fn approved_files_client(
     thread::LocalWorkspace::new(files_server, files_token)
 }
 
-fn headless_approved_files_chat(
-    server: SocketAddr,
-    client: thread::LocalWorkspace,
-) -> Result<(), &'static str> {
-    // Use the same separate client as the panel; nothing from Files is passed
-    // to the chat session. In particular, there is no synthetic-file fallback.
-    test_session(server)?.transcript()?;
-    let source = FilesSource::Approved(client);
-    let rows = source.entries()?;
+fn verify_approved_files(client: &thread::LocalWorkspace) -> Result<(), &'static str> {
+    // The same separate client as the UI, with no synthetic-file fallback.
+    // Neither paths nor contents are returned to the project or chat caller.
+    let rows = client.workspace_entries()?;
     let mut found = false;
     for row in rows
         .iter()
         .filter(|row| row.kind == thread::WorkspaceEntryKind::File)
     {
-        source.preview(&row.path)?;
+        client.workspace_preview(&row.path)?;
         found = true;
     }
     if !found {
         return Err("The approved workspace did not return any files.");
     }
+    Ok(())
+}
+
+fn headless_approved_files_chat(
+    server: SocketAddr,
+    client: thread::LocalWorkspace,
+) -> Result<(), &'static str> {
+    test_session(server)?.transcript()?;
+    verify_approved_files(&client)?;
     println!("Read approved local workspace files alongside the native test chat.");
     Ok(())
 }
@@ -4032,14 +4036,22 @@ fn main() {
         let project_session = || {
             let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
                 .map_err(|_| "Native projects require a fresh bootstrap credential.")?;
+            let approved_files = args
+                .approved_files_server
+                .map(|files_server| {
+                    let token = std::env::var("T3_NATIVE_WORKSPACE_TOKEN")
+                        .map_err(|_| "A local workspace token is required.")?;
+                    approved_files_client(args.server, files_server, &nonce, &token)
+                })
+                .transpose()?;
             let session = thread::Session::login(args.server, &nonce)
                 .map_err(|_| "Could not sign in to the native projects server.")?;
             if !session.can_edit_projects() {
                 return Err("The server did not enable native project metadata.");
             }
-            Ok(session)
+            Ok((session, approved_files))
         };
-        let result = project_session().and_then(|session| {
+        let result = project_session().and_then(|(session, approved_files)| {
             if args.check_native_project_run {
                 project_run_check::check(&session)?;
             } else if args.check_native_projects {
@@ -4057,7 +4069,12 @@ fn main() {
                     println!("Loaded native project and thread metadata.");
                 }
             } else {
-                project_app::run(session, args.appearance);
+                project_app::run(session, args.appearance, approved_files);
+                return Ok(());
+            }
+            if let Some(client) = approved_files.as_ref() {
+                verify_approved_files(client)?;
+                println!("Read launch-approved Files alongside native projects.");
             }
             Ok(())
         });
@@ -4070,7 +4087,9 @@ fn main() {
     let approved_files = args.approved_files_server.map(|files_server| {
         let connect = || {
             if !(args.test_thread || args.check_approved_files_chat) {
-                return Err("Use approved Files only with the disposable test chat.");
+                return Err(
+                    "Use approved Files only with native projects or the disposable test chat.",
+                );
             }
             let chat_nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
                 .map_err(|_| "Set a fresh test bootstrap credential before opening the preview.")?;
@@ -4563,6 +4582,32 @@ mod approved_files_tests {
         assert!(approved_files_client(chat, chat, &chat_nonce, &file_token).is_err());
         assert!(approved_files_client(chat, workspace, &chat_nonce, &chat_nonce).is_err());
         assert!(approved_files_client(chat, workspace, &chat_nonce, &file_token).is_ok());
+    }
+
+    #[test]
+    fn native_project_modes_accept_approved_files_without_fixture_chat_flags() {
+        for mode in [
+            "--native-projects",
+            "--check-native-projects",
+            "--check-native-project-run",
+        ] {
+            let args = [
+                "app",
+                "--approved-files-server",
+                "http://127.0.0.1:8131",
+                mode,
+            ];
+            assert!(Args::try_parse_from(args).is_ok());
+            for conflict in [
+                "--test-thread",
+                "--check-approved-files-chat",
+                "--local-workspace",
+                "--check-local-workspace",
+                "--check-appearance",
+            ] {
+                assert!(Args::try_parse_from(args.into_iter().chain([conflict])).is_err());
+            }
+        }
     }
 
     #[test]

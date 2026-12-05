@@ -605,3 +605,23 @@ real T3 user state are not changed by these passes.
 - The compact Files overlay and approval manifest are unchanged. Resizing
   never reads or forwards a file. Pure tests cover geometry, key rules and
   drag offset; graphical pointer and keyboard checks remain open.
+
+### Open approved Linux Files from the native project browser
+
+- A separate read-only Files screen is now reachable from the native
+  project catalog when explicitly enabled with a startup manifest.
+  It supports tree navigation, search, reload and numbered text, with
+  stale preview replies ignored after reload or close. It does not bind
+  the approved directory to arbitrary catalog projects.
+- Files live on a separate loopback listener behind their own bearer and
+  never enter a project record, chat or provider request. With no approved
+  manifest, no file listener or button is started. There is no sample
+  fallback. The launcher tests use generated files and verify failure
+  and cleanup without printing file names, bytes or credentials.
+- The Files tree also has a keyboard-accessible Expand all / Collapse all
+  control that operates on already-loaded folders and does not trigger a
+  read. Collapsing a folder removes a preview if the file becomes hidden.
+- Next: maintain separate approved workspace state across Reload, add
+  breadcrumb navigation, and integrate workspace assignment into actual
+  project workflows. Cross-platform file confinement, original route
+  compatibility and native visual/interaction acceptance remain open.

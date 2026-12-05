@@ -145,6 +145,7 @@ if [[ "$(uname -s)" == Linux ]]; then
     python3 tools/smoke_local_workspace.py "${workspace_smoke[@]}"
     if (( run_desktop )); then
         python3 tools/smoke_approved_files_chat.py "$server" "$desktop"
+        python3 tools/smoke_native_project_files.py "$server" "$desktop"
     fi
 fi
 

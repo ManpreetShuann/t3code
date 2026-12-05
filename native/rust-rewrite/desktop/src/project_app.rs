@@ -21,7 +21,7 @@ use crate::{
     },
     project_data::{self, Command, Snapshot},
     project_picker::{self, ResultRow, Target},
-    thread::Session,
+    thread::{LocalWorkspace, Session},
     thread_find,
     transcript_actions::CopyFeedback,
 };
@@ -47,6 +47,9 @@ fn picker_highlight(title: String, query: &str, color: u32) -> gpui::StyledText 
         }))
     }
 }
+
+#[path = "project_files.rs"]
+mod project_files;
 
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 enum Selection {
@@ -409,6 +412,9 @@ fn picker_chord(event: &KeyDownEvent) -> bool {
 
 struct ProjectView {
     session: Session,
+    approved_files: Option<Entity<project_files::View>>,
+    files_open: bool,
+    files_focus: FocusHandle,
     snapshot: Option<Snapshot>,
     min_sequence: u64,
     selection: Option<Selection>,
@@ -825,7 +831,8 @@ impl ProjectView {
     }
 
     fn send_chat_with_permission(&mut self, permission_demo: bool, cx: &mut Context<Self>) {
-        if self.busy
+        if self.files_open
+            || self.busy
             || self.stale
             || self.edit.is_some()
             || self.pending.is_some()
@@ -2383,6 +2390,42 @@ fn control(
 }
 
 impl ProjectView {
+    fn can_open_files(&self, cx: &App) -> bool {
+        self.approved_files.is_some()
+            && !self.files_open
+            && !self.picker.open
+            && !self.chat_find.open
+            && !self.busy
+            && self.edit.is_none()
+            && self.pending.is_none()
+            && !self.chat.writing
+            && self.chat.pending.is_none()
+            && !self.chat_input.read(cx).is_composing()
+    }
+
+    fn open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_open_files(cx) {
+            return;
+        }
+        if let Some(files) = &self.approved_files {
+            self.files_open = true;
+            files.update(cx, |files, cx| files.open(window, cx));
+            cx.notify();
+        }
+    }
+
+    fn close_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.files_open {
+            return;
+        }
+        self.files_open = false;
+        if let Some(files) = &self.approved_files {
+            files.update(cx, |files, cx| files.close(cx));
+        }
+        self.files_focus.focus(window);
+        cx.notify();
+    }
+
     fn render_catalog(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = appearance::current(cx);
         let can_edit = self.can_edit();
@@ -2418,6 +2461,17 @@ impl ProjectView {
                             view.open_picker(window, cx);
                         },
                     ))
+                    .children(self.can_open_files(cx).then(|| {
+                        control(
+                            palette,
+                            "native-catalog-approved-files",
+                            "Approved Files".into(),
+                            &self.files_focus,
+                            window,
+                            cx,
+                            |view, window, cx| view.open_files(window, cx),
+                        )
+                    }))
                     .children(
                         (!self.busy
                             && self.edit.is_none()
@@ -2499,6 +2553,8 @@ impl ProjectView {
             .child(div().text_sm().text_color(rgb(palette.muted))
                 .child(if self.session.can_chat_projects() {
                     "Native projects and synthetic chat preview."
+                } else if self.approved_files.is_some() {
+                    "Native metadata preview. Catalog records do not grant workspace access."
                 } else {
                     "Native metadata preview. No messages, workspace access, or providers."
                 }))
@@ -2597,7 +2653,11 @@ impl ProjectView {
 
 impl Render for ProjectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.picker.open {
+        let body = if self.files_open
+            && let Some(files) = &self.approved_files
+        {
+            files.clone().into_any_element()
+        } else if self.picker.open {
             self.render_picker(window, cx).into_any_element()
         } else {
             self.render_catalog(window, cx).into_any_element()
@@ -2605,6 +2665,9 @@ impl Render for ProjectView {
         div()
             .size_full()
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if view.files_open {
+                    return;
+                }
                 if view.find_keydown(event, window, cx) {
                     cx.stop_propagation();
                 } else {
@@ -2615,7 +2678,7 @@ impl Render for ProjectView {
     }
 }
 
-pub fn run(session: Session, appearance: Appearance) {
+pub fn run(session: Session, appearance: Appearance, approved_files: Option<LocalWorkspace>) {
     Application::new().run(move |cx: &mut App| {
         appearance::install(cx, appearance);
         composer::bind(cx);
@@ -2689,8 +2752,23 @@ pub fn run(session: Session, appearance: Appearance) {
                         }
                     })
                     .detach();
+                    let approved_files = approved_files.map(|client| {
+                        let files = cx.new(|cx| project_files::View::new(client, window, cx));
+                        cx.subscribe_in(
+                            &files,
+                            window,
+                            |view: &mut ProjectView, _, _: &project_files::Dismiss, window, cx| {
+                                view.close_files(window, cx);
+                            },
+                        )
+                        .detach();
+                        files
+                    });
                     let mut view = ProjectView {
                         session,
+                        approved_files,
+                        files_open: false,
+                        files_focus: cx.focus_handle(),
                         input,
                         chat_input,
                         find_input,

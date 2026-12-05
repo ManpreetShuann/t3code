@@ -83,6 +83,7 @@ pub struct Panel {
     mode: WorkspaceMode,
     focus: FocusHandle,
     search_focus: FocusHandle,
+    expand_all_focus: FocusHandle,
     search_input: Entity<Composer>,
     tree_scroll: ScrollHandle,
     state: LoadState,
@@ -392,6 +393,49 @@ impl Tree {
         false
     }
 
+    /// The action is hidden during search, which uses its own derived expansion.
+    /// Empty directories do not affect eligibility or whether all folders open.
+    fn expand_all_action(&self) -> Option<bool> {
+        if self.filtered.is_some() {
+            return None;
+        }
+        let mut eligible = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.kind == Kind::Directory && !node.children.is_empty())
+            .peekable();
+        eligible.peek()?;
+        Some(eligible.any(|(path, _)| !self.expanded.contains(path)))
+    }
+
+    fn toggle_all_expansion(&mut self) -> bool {
+        match self.expand_all_action() {
+            None => return false,
+            Some(true) => self.expanded.extend(
+                self.nodes
+                    .iter()
+                    .filter(|(_, node)| node.kind == Kind::Directory && !node.children.is_empty())
+                    .map(|(path, _)| path.clone()),
+            ),
+            Some(false) => {
+                self.expanded.clear();
+                if let Some((root, _)) =
+                    self.cursor.as_deref().and_then(|path| path.split_once('/'))
+                {
+                    self.cursor = Some(root.to_owned());
+                }
+                if self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|path| path.contains('/'))
+                {
+                    self.selected = None;
+                }
+            }
+        }
+        true
+    }
+
     fn move_cursor(&mut self, forward: bool) {
         let rows: Vec<_> = self
             .visible()
@@ -450,6 +494,7 @@ impl Panel {
             mode,
             focus: cx.focus_handle(),
             search_focus: cx.focus_handle(),
+            expand_all_focus: cx.focus_handle(),
             search_input,
             tree_scroll: ScrollHandle::new(),
             state: LoadState::Loading,
@@ -519,6 +564,23 @@ impl Panel {
             self.preview.select(None);
         }
         self.tree_scroll = ScrollHandle::new();
+        self.scroll_cursor();
+        cx.notify();
+    }
+
+    fn toggle_all_expansion(&mut self, cx: &mut Context<Self>) {
+        if self.search_input.read(cx).is_composing() {
+            return;
+        }
+        let LoadState::Ready(tree) = &mut self.state else {
+            return;
+        };
+        if !tree.toggle_all_expansion() {
+            return;
+        }
+        if tree.selected.is_none() {
+            self.preview.select(None);
+        }
         self.scroll_cursor();
         cx.notify();
     }
@@ -820,6 +882,48 @@ impl Render for Panel {
                 .items_center()
                 .gap_2()
                 .child(self.search_input.clone())
+                .children(
+                    match &self.state {
+                        LoadState::Ready(tree) => tree.expand_all_action(),
+                        _ => None,
+                    }
+                    .map(|expand| {
+                        div()
+                            .id("fixture-file-toggle-all-folders")
+                            .tab_stop(true)
+                            .track_focus(&self.expand_all_focus)
+                            .border_1()
+                            .border_color(if self.expand_all_focus.is_focused(window) {
+                                rgb(palette.action)
+                            } else {
+                                rgba(0)
+                            })
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(rgb(palette.foreground))
+                            .cursor_pointer()
+                            .child(if expand {
+                                "Expand all folders"
+                            } else {
+                                "Collapse all folders"
+                            })
+                            .on_click(cx.listener(|panel, _, window, cx| {
+                                panel.expand_all_focus.focus(window);
+                                panel.toggle_all_expansion(cx);
+                            }))
+                            .on_key_down(cx.listener(|panel, event: &KeyDownEvent, _, cx| {
+                                if !event.is_held
+                                    && event.keystroke.modifiers.number_of_modifiers() == 0
+                                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                {
+                                    panel.toggle_all_expansion(cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                    }),
+                )
                 .children(show_clear.then(|| {
                     div()
                         .id("fixture-file-search-clear")
@@ -1028,6 +1132,51 @@ mod tests {
         assert_eq!(tree.selected, None);
         tree.activate("../secret");
         assert_eq!(tree.selected, None);
+    }
+
+    #[test]
+    fn expand_all_uses_loaded_folders_and_collapse_clears_hidden_selection() {
+        let mut tree = Tree::new(vec![
+            entry("src", Kind::Directory),
+            entry("src/deep", Kind::Directory),
+            entry("src/deep/lib.rs", Kind::File),
+            entry("empty", Kind::Directory),
+            entry("README.md", Kind::File),
+        ])
+        .unwrap();
+        assert_eq!(tree.expand_all_action(), Some(true));
+        assert!(tree.toggle_all_expansion());
+        assert_eq!(tree.expand_all_action(), Some(false));
+        assert!(tree.expanded.contains("src") && tree.expanded.contains("src/deep"));
+        assert!(!tree.expanded.contains("empty"));
+        assert!(tree.selected.is_none());
+        assert!(tree.activate("src/deep/lib.rs"));
+        assert!(tree.toggle_all_expansion());
+        assert_eq!(tree.cursor.as_deref(), Some("src"));
+        assert!(tree.selected.is_none());
+        assert!(tree.expanded.is_empty());
+
+        assert!(tree.activate("README.md"));
+        assert!(tree.toggle_all_expansion());
+        assert!(tree.toggle_all_expansion());
+        assert_eq!(tree.selected.as_deref(), Some("README.md"));
+        assert_eq!(tree.cursor.as_deref(), Some("README.md"));
+    }
+
+    #[test]
+    fn folder_wide_action_does_not_touch_search_or_empty_directory_only_trees() {
+        let mut tree = tree();
+        assert!(tree.toggle_all_expansion());
+        let expanded = tree.expanded.clone();
+        assert!(tree.set_filter("lib.rs"));
+        assert_eq!(tree.expand_all_action(), None);
+        assert!(!tree.toggle_all_expansion());
+        assert!(tree.set_filter(""));
+        assert_eq!(tree.expanded, expanded);
+
+        let mut empty = Tree::new(vec![entry("empty", Kind::Directory)]).unwrap();
+        assert_eq!(empty.expand_all_action(), None);
+        assert!(!empty.toggle_all_expansion());
     }
 
     #[test]

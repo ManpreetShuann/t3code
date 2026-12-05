@@ -6,11 +6,14 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory]
+Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files /absolute/project relative/source [relative/source ...]]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
-No project directories or providers are opened. --synthetic-chat sends
-plain text to an in-memory test peer, with local transcript storage.
+Metadata never opens project directories or providers. --synthetic-chat
+sends plain text to an in-memory test peer, with local transcript storage.
+--approved-files, if used, must be last and requires Linux. It starts a
+separate read-only view of 1 to 32 individually specified files; these
+files are never attached to chat or sent to a provider. Avoid sensitive files.
 --headless --synthetic-chat exercises generated sends, permission choices
 and Stop in disposable state. With --state-dir, headless remains read-only.
 HELP
@@ -25,6 +28,10 @@ appearance_args=()
 cargo_extra=()
 server_args=()
 synthetic_chat=0
+# Remove any caller export flags on variables that will hold approved paths.
+unset project file
+project=
+manifest=()
 while (($#)); do
     case "$1" in
         --headless) mode=--check-native-projects ;;
@@ -37,6 +44,16 @@ while (($#)); do
             if (($# < 2)) || [[ "$2" != /* || -n "$state" ]]; then usage >&2; exit 2; fi
             state="$2"
             shift ;;
+        --approved-files)
+            shift
+            if (($# < 2 || $# > 33)) || [[ $1 != /* || $1 == / ]]; then usage >&2; exit 2; fi
+            project=$1
+            shift
+            for file in "$@"; do
+                if [[ -z $file || $file == /* || $file == --* ]]; then usage >&2; exit 2; fi
+                manifest+=("--workspace-file=$file")
+            done
+            break ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -49,11 +66,17 @@ case "$(uname -s)" in
             echo 'No Linux desktop session found. Open a desktop terminal or pass --headless.' >&2
             exit 2
         fi ;;
-    Darwin) ;;
+    Darwin)
+        if [[ -n $project ]]; then
+            echo 'Approved local files currently require Linux.' >&2
+            exit 2
+        fi ;;
     *) echo 'The native project preview launcher supports Linux and macOS only.' >&2; exit 2 ;;
 esac
 
-unset T3_NATIVE_DESKTOP_BOOTSTRAP T3_NATIVE_DESKTOP_READINESS_SECRET     T3_NATIVE_WORKSPACE_TOKEN T3_NATIVE_TEST_KEYBINDINGS     T3_NATIVE_TEST_ACP_CHAT T3_NATIVE_TEST_PROVIDER_CATALOG
+unset T3_NATIVE_DESKTOP_BOOTSTRAP T3_NATIVE_DESKTOP_READINESS_SECRET \
+    T3_NATIVE_WORKSPACE_TOKEN T3_NATIVE_TEST_KEYBINDINGS \
+    T3_NATIVE_TEST_ACP_CHAT T3_NATIVE_TEST_PROVIDER_CATALOG nonce workspace_bearer
 server_target="${CARGO_TARGET_DIR:-"$root/target"}"
 desktop_target="${T3_DESKTOP_TARGET_DIR:-"$root/desktop/target"}"
 if [[ "$server_target" != /* || "$desktop_target" != /* ]]; then
@@ -73,18 +96,25 @@ fi
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/t3-native-projects.XXXXXXXX")"
 server_pid=
+workspace_pid=
 desktop_pid=
 cleanup() {
-    local status=$? pid i
+    local status=$? pid i running
     trap - EXIT
     trap '' INT TERM HUP
-    for pid in "$desktop_pid" "$server_pid"; do
-        [[ -n "$pid" ]] || continue
-        kill -TERM "$pid" 2>/dev/null || true
-        for ((i=0; i<30; i++)); do
-            kill -0 "$pid" 2>/dev/null || break
-            sleep 0.1
+    for pid in "$desktop_pid" "$workspace_pid" "$server_pid"; do
+        [[ -z $pid ]] || kill -TERM "$pid" 2>/dev/null || true
+    done
+    for ((i=0; i<30; i++)); do
+        running=0
+        for pid in "$desktop_pid" "$workspace_pid" "$server_pid"; do
+            if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then running=1; fi
         done
+        ((running)) || break
+        sleep 0.1
+    done
+    for pid in "$desktop_pid" "$workspace_pid" "$server_pid"; do
+        [[ -n $pid ]] || continue
         kill -KILL "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
     done
@@ -103,29 +133,76 @@ if [[ -z "$state" ]]; then
         mode=--check-native-project-run
     fi
 fi
+# Scope any temporary files left by interrupted startup beneath this launcher.
+# Process logs are private and never used as user-facing error output.
 mkdir -- "$scratch/server-tmp" "$scratch/desktop-tmp"
+: >"$scratch/server.log"
 nonce="$(openssl rand -hex 32)"
 [[ "$nonce" =~ ^[0-9a-f]{64}$ ]]
+if [[ -n $project ]]; then
+    mkdir -- "$scratch/workspace-tmp"
+    : >"$scratch/workspace.log"
+    : >"$scratch/desktop.log"
+    workspace_bearer="$(openssl rand -hex 32)"
+    [[ $workspace_bearer =~ ^[0-9a-f]{64}$ && $workspace_bearer != "$nonce" ]]
+    TMPDIR="$scratch/workspace-tmp" T3_NATIVE_WORKSPACE_TOKEN="$workspace_bearer" \
+        "$server" --listen 127.0.0.1:0 "--workspace-root=$project" "${manifest[@]}" \
+        >"$scratch/workspace.log" 2>&1 &
+    workspace_pid=$!
+fi
 TMPDIR="$scratch/server-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
     "$server" --listen 127.0.0.1:0 --native-project-metadata --state-dir "$state" \
     ${server_args[@]+"${server_args[@]}"} >"$scratch/server.log" 2>&1 &
 server_pid=$!
 
 addr=
+workspace_addr=
 for ((i=0; i<100; i++)); do
     addr="$(sed -nE 's/^Listening on http:\/\/(127\.0\.0\.1:[1-9][0-9]{0,4}) \(Rust preview, loopback only\)$/\1/p' "$scratch/server.log")"
-    [[ -z "$addr" ]] || break
+    if [[ -n $workspace_pid ]]; then
+        workspace_addr="$(sed -nE 's/^Workspace listening on (127\.0\.0\.1:[1-9][0-9]{0,4})$/\1/p' "$scratch/workspace.log")"
+        kill -0 "$workspace_pid" 2>/dev/null || break
+    fi
     kill -0 "$server_pid" 2>/dev/null || break
+    if [[ -n $addr && ( -z $workspace_pid || -n $workspace_addr ) ]]; then break; fi
     sleep 0.1
 done
-if [[ ! "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]]; then
+if [[ -n $workspace_pid ]] && {
+    [[ ! $workspace_addr =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ || $workspace_addr == "$addr" ]] ||
+    ! kill -0 "$workspace_pid" 2>/dev/null;
+}; then
+    echo 'The approved local file server did not start. Check your Linux version and approved file list.' >&2
+    exit 1
+fi
+if [[ ! "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]] || ! kill -0 "$server_pid" 2>/dev/null; then
     echo 'The Rust project preview did not start. Use a dedicated private existing state directory.' >&2
     exit 1
 fi
-TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
-    "$desktop" --server "$addr" "$mode" ${appearance_args[@]+"${appearance_args[@]}"} &
+if [[ -n $workspace_pid ]]; then
+    echo 'Approved files are a separate, read-only preview.'
+    # Capturing the desktop log also keeps future diagnostic errors from
+    # accidentally printing workspace paths, contents or credentials.
+    TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
+    T3_NATIVE_WORKSPACE_TOKEN="$workspace_bearer" \
+        "$desktop" --server "$addr" --approved-files-server "http://$workspace_addr" \
+        "$mode" ${appearance_args[@]+"${appearance_args[@]}"} >"$scratch/desktop.log" 2>&1 &
+else
+    TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
+        "$desktop" --server "$addr" "$mode" ${appearance_args[@]+"${appearance_args[@]}"} &
+fi
 desktop_pid=$!
 status=0
-wait "$desktop_pid" || status=$?
+wait "$desktop_pid" 2>/dev/null || status=$?
 desktop_pid=
+if [[ -n $workspace_pid ]]; then
+    if ((status)); then
+        echo 'The native projects preview with approved Files did not finish successfully.' >&2
+    elif [[ $mode != --native-projects ]]; then
+        grep -aFx \
+            -e 'Loaded native project and thread metadata.' \
+            -e 'Native synthetic project streaming and Stop verified.' \
+            -e 'Read launch-approved Files alongside native projects.' \
+            -- "$scratch/desktop.log" || true
+    fi
+fi
 exit "$status"

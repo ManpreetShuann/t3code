@@ -1,8 +1,9 @@
 # Local workspace: opening boundary
 
-The Files panel inside chat still displays a fixed sample project. A separate
-Linux viewer opens approved files; the original integrated routes still to
-port are `projects.listEntries`, `projects.searchEntries`, and
+File previews normally show the fixed sample or no files. On Linux, the
+standalone viewer, fixed chat preview and native project browser can open
+a separate list of explicitly approved files. The original integrated
+routes still to port are `projects.listEntries`, `projects.searchEntries`, and
 `projects.readFile` in the pinned `manpreets-code` branch. This is a design
 checkpoint, not a claim that general real-workspace flows are available.
 
@@ -93,3 +94,26 @@ project. You can pass `--read-only` to disable test chat writes and
 `--headless` to verify both services without displaying paths or contents.
 Ordinary `run_preview.sh` and the separate workspace viewer remain
 available. Native graphical and visual-parity checks are still pending.
+
+## Open approved Files in the native project browser
+
+On Linux, launch with one directory and the exact relative files you want
+to preview. Put `--approved-files` last:
+
+```sh
+bash tools/run_native_projects.sh --approved-files /absolute/project README.md src/main.rs
+```
+
+The catalog shows **Approved Files** in its header. The separate Files
+screen offers search, folder expansion, numbered text and **Reload files**.
+Use **Back to projects** to return. The same manifest applies for this
+launch only. It is not bound to a project or thread and is never saved in
+the catalog, added to chat, or sent to a provider.
+
+The metadata server and the read-only Files server use separate numeric
+loopback listeners and distinct credentials. The app never substitutes
+sample contents if the local file cannot be read. By default there is no
+approved Files screen or service. Add `--headless` before
+`--approved-files` to verify the launch on disposable files without
+printing names or contents. Graphical interaction and visual parity
+remain to be checked.

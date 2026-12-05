@@ -102,6 +102,10 @@ project files, create folders, run tools, or launch providers in this mode.
 
 Use `--headless` to check the client/server connection without a display.
 
+On Linux, you can also open an independent read-only Files screen in the
+catalog via [a launch-approved manifest](LOCAL-WORKSPACE.md#open-approved-files-in-the-native-project-browser).
+It does not associate the directory with a catalog project or chat.
+
 Within a project, select a thread to archive it. Archived threads are
 shown separately under the same project. Select one to restore it.
 This metadata-only archive never deletes a thread or touches a workspace.
