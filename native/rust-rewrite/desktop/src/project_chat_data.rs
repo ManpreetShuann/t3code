@@ -163,6 +163,41 @@ pub enum RunPhase {
     Failed,
 }
 
+pub const PERMISSION_LABEL: &str = "Show a generated preview message";
+const INVALID_PERMISSION: &str = "The synthetic permission challenge is invalid.";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionPrompt {
+    pub challenge: String,
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionDecision {
+    AllowOnce,
+    Deny,
+}
+
+impl PermissionDecision {
+    pub(crate) fn encoded(self, challenge: &str) -> Result<Vec<u8>, &'static str> {
+        if !valid_id(challenge) {
+            return Err(INVALID_PERMISSION);
+        }
+        #[derive(Serialize)]
+        struct Decision<'a> {
+            challenge: &'a str,
+            decision: PermissionDecision,
+        }
+        serde_json::to_vec(&Decision {
+            challenge,
+            decision: self,
+        })
+        .map_err(|_| INVALID_PERMISSION)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RunSnapshot {
@@ -170,6 +205,8 @@ pub struct RunSnapshot {
     pub text: String,
     #[serde(deserialize_with = "required_nullable_turn")]
     pub turn: Option<ChatTurn>,
+    #[serde(default)]
+    pub permission: Option<PermissionPrompt>,
 }
 
 fn required_nullable_turn<'de, D: Deserializer<'de>>(
@@ -185,6 +222,13 @@ impl RunSnapshot {
         submitted: Option<&ChatRequest>,
     ) -> Result<Self, &'static str> {
         if !valid_id(command_id) || !valid_literal(&self.text, MAX_REPLY_BYTES) {
+            return Err(INVALID_RUN);
+        }
+        if self.permission.as_ref().is_some_and(|prompt| {
+            self.phase != RunPhase::Running
+                || !valid_id(&prompt.challenge)
+                || prompt.label != PERMISSION_LABEL
+        }) {
             return Err(INVALID_RUN);
         }
         match (&self.phase, &self.turn) {
@@ -400,6 +444,39 @@ mod tests {
                 .checked(None)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn fixture_permission_wire_is_exact_and_scoped_to_running() {
+        let prompt = json!({"challenge": COMMAND, "label": PERMISSION_LABEL});
+        for phase in ["running", "stopping", "committing", "stopped", "failed"] {
+            let wire = json!({"phase":phase,"text":"","turn":null,"permission":prompt});
+            let snapshot = serde_json::from_value::<RunSnapshot>(wire).unwrap();
+            assert_eq!(snapshot.checked(COMMAND, None).is_ok(), phase == "running");
+        }
+        for prompt in [
+            json!({"challenge": "malformed", "label": PERMISSION_LABEL}),
+            json!({"challenge": COMMAND, "label": "Open private files"}),
+        ] {
+            let wire = json!({"phase":"running","text":"","turn":null,"permission":prompt});
+            let snapshot = serde_json::from_value::<RunSnapshot>(wire).unwrap();
+            assert_eq!(snapshot.checked(COMMAND, None), Err(INVALID_RUN));
+        }
+        let extra = json!({"phase":"running","text":"","turn":null,"permission":{
+            "challenge": COMMAND, "label": PERMISSION_LABEL, "rawInput":"/file"
+        }});
+        assert!(serde_json::from_value::<RunSnapshot>(extra).is_err());
+        for (decision, value) in [
+            (PermissionDecision::AllowOnce, "allow_once"),
+            (PermissionDecision::Deny, "deny"),
+        ] {
+            let body = decision.encoded(COMMAND).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"challenge": COMMAND, "decision": value})
+            );
+            assert!(decision.encoded("../other").is_err());
+        }
     }
 
     #[test]

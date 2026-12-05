@@ -1,6 +1,7 @@
 mod acp_draft;
 mod appearance;
 mod composer;
+mod files_dock_width;
 mod files_panel;
 mod fixture_acp_ui;
 mod project_app;
@@ -19,6 +20,7 @@ mod transcript_markup;
 mod workspace_app;
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     io::{self, Write},
     net::SocketAddr,
@@ -190,6 +192,8 @@ struct Preview {
     files_open: bool,
     files_request: u64,
     files_toggle_focus: FocusHandle,
+    files_resize_focus: FocusHandle,
+    files_preferred_width: f32,
     files_panel: Entity<files_panel::Panel>,
     transcript_scroll: ScrollHandle,
     transcript_copy_focus: HashMap<String, FocusHandle>,
@@ -300,6 +304,31 @@ fn test_session(server: SocketAddr) -> Result<thread::Session, &'static str> {
     let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
         .map_err(|_| "Set a fresh test bootstrap credential before opening the preview.")?;
     thread::Session::login(server, &nonce)
+}
+
+struct FilesResizeDrag {
+    owner: gpui::EntityId,
+    request: u64,
+    start_offset: Cell<Option<f32>>,
+}
+
+struct FilesResizeVisual {
+    hint: bool,
+}
+
+impl Render for FilesResizeVisual {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().when(self.hint, |tip| {
+            let palette = appearance::current(cx);
+            tip.rounded_md()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .bg(rgb(palette.composer_surface))
+                .text_color(rgb(palette.foreground))
+                .child("Resize Files")
+        })
+    }
 }
 
 impl Preview {
@@ -935,6 +964,107 @@ impl Preview {
         self.files_request = self.files_request.wrapping_add(1);
         self.files_toggle_focus.focus(window);
         cx.notify();
+    }
+
+    fn sidebar_width(viewport: f32) -> f32 {
+        (viewport * 0.32).clamp(100., LAYOUT.sidebar_default)
+    }
+
+    fn files_dock_bounds(&self, viewport: f32) -> Option<files_dock_width::Bounds> {
+        let sidebar = if self.sidebar_visible {
+            Self::sidebar_width(viewport)
+        } else {
+            0.
+        };
+        files_dock_width::Bounds::for_viewport(viewport, sidebar)
+    }
+
+    fn render_files_resize_handle(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let palette = appearance::current(cx);
+        let focused = self.files_resize_focus.is_focused(window);
+        div()
+            .id("resize-fixture-files")
+            .track_focus(&self.files_resize_focus)
+            .tab_stop(true)
+            .w(px(7.))
+            .h_full()
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(rgba(palette.border_rgba))
+            .when(focused, |handle| handle.bg(rgba(palette.selection_rgba)))
+            .hover(|handle| handle.bg(rgba(palette.selection_rgba)))
+            .cursor_ew_resize()
+            .tooltip(|_, cx| cx.new(|_| FilesResizeVisual { hint: true }).into())
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if !view.files_open
+                    || !view.files_resize_focus.is_focused(window)
+                    || event.keystroke.modifiers.number_of_modifiers() != 0
+                {
+                    return;
+                }
+                if event.keystroke.key == "escape" {
+                    if !event.is_held {
+                        view.close_files_panel(window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                let viewport = f32::from(window.viewport_size().width);
+                let Some(bounds) = view.files_dock_bounds(viewport) else {
+                    return;
+                };
+                if let Some(width) =
+                    bounds.for_key(&event.keystroke.key, view.files_preferred_width)
+                {
+                    if width != bounds.clamp(view.files_preferred_width) {
+                        view.files_preferred_width = width;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .on_drag(
+                FilesResizeDrag {
+                    owner: cx.entity_id(),
+                    request: self.files_request,
+                    start_offset: Cell::new(None),
+                },
+                |drag, offset, _, cx| {
+                    drag.start_offset.set(Some(f32::from(offset.x)));
+                    cx.new(|_| FilesResizeVisual { hint: false })
+                },
+            )
+            .on_drag_move(cx.listener(
+                |view, event: &gpui::DragMoveEvent<FilesResizeDrag>, window, cx| {
+                    let drag = event.drag(cx);
+                    if !view.files_open
+                        || drag.owner != cx.entity_id()
+                        || drag.request != view.files_request
+                    {
+                        return;
+                    }
+                    let viewport = f32::from(window.viewport_size().width);
+                    let width = view.files_dock_bounds(viewport).and_then(|bounds| {
+                        let width = bounds.for_pointer(
+                            viewport,
+                            f32::from(event.event.position.x),
+                            drag.start_offset.get()?,
+                        )?;
+                        (width != bounds.clamp(view.files_preferred_width)).then_some(width)
+                    });
+                    if let Some(width) = width {
+                        view.files_preferred_width = width;
+                        cx.notify();
+                    }
+                    // This listener runs during capture; allow the platform's
+                    // own drag cleanup and release handlers to run afterward.
+                },
+            ))
+            .into_any_element()
     }
 
     fn render_files_toggle(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -2522,8 +2652,7 @@ impl Preview {
 
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let palette = appearance::current(cx);
-        let width =
-            (f32::from(window.viewport_size().width) * 0.32).clamp(100., LAYOUT.sidebar_default);
+        let width = Self::sidebar_width(f32::from(window.viewport_size().width));
         let root = div()
             .track_focus(&self.sidebar_focus)
             .w(px(width))
@@ -3355,8 +3484,8 @@ impl Render for Preview {
         let content = if let Some(title) = fixture_title {
             // A compact window uses the chat column for the side pane until
             // dismissed. The composer entity and live subscription stay intact.
-            let dock_files = window.viewport_size().width >= px(960.);
-            let show_chat = !self.files_open || dock_files;
+            let dock_files = self.files_dock_bounds(f32::from(window.viewport_size().width));
+            let show_chat = !self.files_open || dock_files.is_some();
             let transcript = div()
                 .min_w_0()
                 .min_h_0()
@@ -3377,19 +3506,25 @@ impl Render for Preview {
                 .child(thread_panel)
                 .children(composer_panel);
             let files = self.files_open.then(|| {
-                let pane = div()
-                    .min_w_0()
-                    .min_h_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .border_l_1()
-                    .border_color(rgba(palette.border_rgba))
-                    .child(self.files_panel.clone());
-                if dock_files {
-                    pane.w(px(340.)).flex_shrink_0()
+                let pane = div().min_w_0().min_h_0().h_full().flex();
+                if let Some(bounds) = dock_files {
+                    pane.w(px(bounds.clamp(self.files_preferred_width)))
+                        .flex_shrink_0()
+                        .child(self.render_files_resize_handle(window, cx))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .min_h_0()
+                                .h_full()
+                                .flex_1()
+                                .child(self.files_panel.clone()),
+                        )
                 } else {
                     pane.flex_1()
+                        .flex_col()
+                        .border_l_1()
+                        .border_color(rgba(palette.border_rgba))
+                        .child(self.files_panel.clone())
                 }
             });
             let chat = root
@@ -4285,6 +4420,8 @@ fn main() {
                         files_open: false,
                         files_request: 0,
                         files_toggle_focus: cx.focus_handle(),
+                        files_resize_focus: cx.focus_handle(),
+                        files_preferred_width: files_dock_width::DEFAULT,
                         files_panel,
                         transcript_scroll: ScrollHandle::new(),
                         transcript_copy_focus: HashMap::new(),

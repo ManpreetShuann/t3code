@@ -15,6 +15,7 @@ use axum::{
 };
 use serde::Serialize;
 use tokio::sync::{Semaphore, oneshot};
+use tokio::time::Instant;
 use uuid::{Uuid, Variant, Version};
 
 use super::{
@@ -23,11 +24,17 @@ use super::{
 };
 use crate::{
     acp_transport::PromptStopReason,
-    fixture_acp_peer::run_project_fixture_turn,
+    fixture_acp_peer::{
+        FixtureProfile, run_project_fixture_permission_turn, run_project_fixture_turn,
+    },
     native_project_store::{ChatPreparation, ChatRequest, ChatTurn, ProjectStore, StoreError},
 };
 
+#[path = "project_runs/permission.rs"]
+mod permission;
+
 const MAX_ACTIVE: usize = 4;
+const MAX_ANSWER_BODY: usize = 128;
 const MAX_RECORDS: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -56,6 +63,8 @@ struct Key {
 
 struct Entry {
     request: ChatRequest,
+    permission_mode: bool,
+    permission: Option<permission::Pending>,
     phase: Phase,
     text: String,
     turn: Option<ChatTurn>,
@@ -66,6 +75,8 @@ impl Entry {
     fn completed(request: ChatRequest, turn: ChatTurn) -> Self {
         Self {
             request,
+            permission_mode: false,
+            permission: None,
             phase: Phase::Completed,
             text: turn.reply.clone(),
             turn: Some(turn),
@@ -79,16 +90,26 @@ impl Entry {
             phase: Phase,
             text: &'a str,
             turn: Option<&'a ChatTurn>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            permission: Option<permission::Snapshot<'a>>,
         }
         no_store(Json(Snapshot {
             phase: self.phase,
             text: &self.text,
             turn: self.turn.as_ref(),
+            permission: self
+                .permission
+                .as_ref()
+                .and_then(|pending| pending.snapshot(Instant::now())),
         }))
     }
 
-    fn exact_replay(&self, request: &ChatRequest) -> Result<Response, Failure> {
-        if &self.request != request {
+    fn exact_replay(
+        &self,
+        request: &ChatRequest,
+        permission_mode: bool,
+    ) -> Result<Response, Failure> {
+        if &self.request != request || self.permission_mode != permission_mode {
             return Err(Failure::Store(StoreError::Conflict));
         }
         Ok(self.response())
@@ -97,6 +118,7 @@ impl Entry {
     fn stop(&mut self) {
         if self.phase == Phase::Running {
             self.phase = Phase::Stopping;
+            self.permission = None;
             if let Some(cancel) = self.cancel.take() {
                 let _ = cancel.send(());
             }
@@ -110,6 +132,7 @@ impl Entry {
     }
 
     fn begin_commit(&mut self, success: bool) -> bool {
+        self.permission = None;
         self.cancel = None;
         match self.phase {
             Phase::Stopping => self.terminal_without_turn(Phase::Stopped),
@@ -174,6 +197,10 @@ pub(super) fn routes() -> Router<BrowserAuth> {
             "/api/native-projects/threads/{thread_id}/runs/{command_id}/stop",
             post(stop),
         )
+        .route(
+            "/api/native-projects/threads/{thread_id}/runs/{command_id}/permission",
+            post(answer),
+        )
 }
 
 fn canonical_uuid(value: &str) -> bool {
@@ -219,7 +246,12 @@ async fn start_inner(
 ) -> Result<Response, Failure> {
     let (store, permit) = authorize_chat(&auth, request.headers(), true, runs.starts.clone())?;
     let owner = project_run_owner(&auth, request.headers())?;
-    if request.uri().query().is_some() || !canonical_uuid(&thread) {
+    let permission_mode = match request.uri().query() {
+        None => false,
+        Some("permission=fixture") => true,
+        Some(_) => return Err(Failure::Invalid),
+    };
+    if !canonical_uuid(&thread) {
         return Err(Failure::Invalid);
     }
     DefaultBodyLimit::max(MAX_CHAT_BODY).apply(&mut request);
@@ -236,9 +268,12 @@ async fn start_inner(
         Ok(Err(_)) => return Err(Failure::Invalid),
         Err(_) => return Err(Failure::Timeout),
     };
+    if permission_mode && input.profile != FixtureProfile::CurrentNew {
+        return Err(Failure::Invalid);
+    }
     let key = make_key(owner, thread, input.command_id.clone())?;
     if let Some(entry) = runs.entries()?.get(&key) {
-        return entry.exact_replay(&input);
+        return entry.exact_replay(&input, permission_mode);
     }
 
     let probe_store = store.clone();
@@ -254,9 +289,13 @@ async fn start_inner(
     // A concurrent identical start may have inserted while this request
     // prepared. Its original result and exact input take precedence.
     if let Some(entry) = entries.get(&key) {
-        return entry.exact_replay(&input);
+        return entry.exact_replay(&input, permission_mode);
     }
     let generation = match prepared.map_err(Failure::Store)? {
+        ChatPreparation::Replay(_) if permission_mode => {
+            // Approval and its one-shot identifier are never recovered from SQLite.
+            return Err(Failure::Store(StoreError::Conflict));
+        }
         ChatPreparation::Replay(turn) => {
             let completed = Entry::completed(input, turn);
             let response = completed.response();
@@ -284,6 +323,8 @@ async fn start_inner(
     let (cancel, signal) = oneshot::channel();
     let entry = Entry {
         request: input.clone(),
+        permission_mode,
+        permission: None,
         phase: Phase::Running,
         text: String::new(),
         turn: None,
@@ -312,23 +353,43 @@ async fn run(
     let cancel = async {
         let _ = signal.await;
     };
-    let outcome = tokio::time::timeout(
-        MAX_TURN_TIME,
-        run_project_fixture_turn(input.profile, input.model, &input.text, cancel, |chunk| {
-            if overflow || reply.len().saturating_add(chunk.len()) > MAX_TURN_REPLY {
-                overflow = true;
-                return;
-            }
-            reply.push_str(chunk);
-            if let Ok(mut entries) = runs.entries()
-                && let Some(entry) = entries.get_mut(&key)
-                && entry.phase == Phase::Running
-            {
-                entry.text.push_str(chunk);
-            }
-        }),
-    )
-    .await;
+    let permission_mode = match runs.entries() {
+        Ok(entries) => entries.get(&key).is_some_and(|entry| entry.permission_mode),
+        Err(_) => return,
+    };
+    let mut emit = |chunk: &str| {
+        if overflow || reply.len().saturating_add(chunk.len()) > MAX_TURN_REPLY {
+            overflow = true;
+            return;
+        }
+        reply.push_str(chunk);
+        if let Ok(mut entries) = runs.entries()
+            && let Some(entry) = entries.get_mut(&key)
+            && entry.phase == Phase::Running
+        {
+            entry.text.push_str(chunk);
+        }
+    };
+    let outcome = if permission_mode {
+        tokio::time::timeout(
+            permission::RUN_TIMEOUT,
+            run_project_fixture_permission_turn(
+                input.profile,
+                input.model,
+                &input.text,
+                cancel,
+                &mut emit,
+                permission::wait(&runs, &key),
+            ),
+        )
+        .await
+    } else {
+        tokio::time::timeout(
+            MAX_TURN_TIME,
+            run_project_fixture_turn(input.profile, input.model, &input.text, cancel, &mut emit),
+        )
+        .await
+    };
     let success = !overflow && matches!(outcome, Ok(Ok(PromptStopReason::EndTurn)));
     {
         let Ok(mut entries) = runs.entries() else {
@@ -406,6 +467,8 @@ async fn control(
         if let Some(entry) = entries.get_mut(&key) {
             if stop {
                 entry.stop();
+            } else if let Some(pending) = entry.permission.as_mut() {
+                pending.refresh(Instant::now());
             }
             return Ok(entry.response());
         }
@@ -431,6 +494,64 @@ async fn control(
     Ok(Entry::completed(input, turn).response())
 }
 
+async fn answer(
+    State(auth): State<BrowserAuth>,
+    Extension(runs): Extension<Arc<Runs>>,
+    Path((thread, command)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    respond(answer_inner(auth, runs, thread, command, request).await)
+}
+
+async fn answer_inner(
+    auth: BrowserAuth,
+    runs: Arc<Runs>,
+    thread: String,
+    command: String,
+    mut request: Request,
+) -> Result<Response, Failure> {
+    let (_, _permit) = authorize_chat(&auth, request.headers(), true, runs.controls.clone())?;
+    if request.uri().query().is_some() || !canonical_uuid(&thread) || !canonical_uuid(&command) {
+        return Err(Failure::Invalid);
+    }
+    let headers = request.headers().clone();
+    DefaultBodyLimit::max(MAX_ANSWER_BODY).apply(&mut request);
+    let answer = match tokio::time::timeout(
+        MAX_BODY_TIME,
+        Json::<permission::Answer>::from_request(request, &()),
+    )
+    .await
+    {
+        Ok(Ok(Json(answer))) => answer,
+        Ok(Err(error)) if error.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE => {
+            return Err(Failure::Oversize);
+        }
+        Ok(Err(_)) => return Err(Failure::Invalid),
+        Err(_) => return Err(Failure::Timeout),
+    };
+    // Recheck the cookie after consuming the bounded body. Even a request
+    // started with a valid cookie cannot use it after expiry.
+    let key = make_key(project_run_owner(&auth, &headers)?, thread, command)?;
+    let mut entries = runs.entries()?;
+    let entry = entries
+        .get_mut(&key)
+        .ok_or(Failure::Store(StoreError::NotFound))?;
+    if entry.phase != Phase::Running
+        || !entry
+            .permission
+            .as_ref()
+            .is_some_and(|pending| pending.accepts(&answer, Instant::now()))
+    {
+        return Err(Failure::Store(StoreError::Conflict));
+    }
+    entry
+        .permission
+        .take()
+        .ok_or(Failure::Store(StoreError::Conflict))?
+        .answer(answer)?;
+    Ok(entry.response())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,6 +562,8 @@ mod tests {
         (
             Entry {
                 request: request("Exact prompt"),
+                permission_mode: false,
+                permission: None,
                 phase: Phase::Running,
                 text: "Transient fixture text".into(),
                 turn: None,
@@ -471,7 +594,11 @@ mod tests {
         assert!(entry.text.is_empty());
         assert!(entry.turn.is_none());
         let original = entry.request.clone();
-        assert!(entry.exact_replay(&original).is_ok());
+        assert!(entry.exact_replay(&original, false).is_ok());
+        assert!(matches!(
+            entry.exact_replay(&original, true),
+            Err(Failure::Store(StoreError::Conflict))
+        ));
         for changed in [
             ChatRequest {
                 text: "Exact prompt ".into(),
@@ -487,7 +614,7 @@ mod tests {
             },
         ] {
             assert!(matches!(
-                entry.exact_replay(&changed),
+                entry.exact_replay(&changed, false),
                 Err(Failure::Store(StoreError::Conflict))
             ));
         }

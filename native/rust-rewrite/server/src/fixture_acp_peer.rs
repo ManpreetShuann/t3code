@@ -1,5 +1,6 @@
 //! In-memory ACP peer for the opt-in synthetic thread. No agent process,
-//! configured provider, filesystem access, external services or callbacks.
+//! configured provider, filesystem access or external services. An isolated
+//! callback preview can show only a generated, fixed message.
 
 use std::{future::Future, time::Duration};
 
@@ -17,9 +18,9 @@ use crate::{
         ProtocolGeneration, ReplayAuthor, RequestId, RestoreMode, SessionConfigValue, SessionSetup,
         TransportError, session_setup,
     },
+    fixture_acp_permission::{self, FixturePermissionDecision, PendingFixturePermission, SESSION},
 };
 
-const SESSION: &str = "deterministic-acp-fixture";
 const MESSAGE: &str = "fixture-text-response";
 const CHUNK_PAUSE: Duration = Duration::from_millis(160);
 const PROJECT_CHUNK_PAUSE: Duration = Duration::from_millis(650);
@@ -158,7 +159,39 @@ pub async fn run_project_fixture_turn(
     cancel: impl Future<Output = ()> + Send,
     on_chunk: impl FnMut(&str) + Send,
 ) -> Result<PromptStopReason, TransportError> {
-    run_fixture_model_with_pause(profile, model, PROJECT_CHUNK_PAUSE, text, cancel, on_chunk).await
+    run_fixture_model_with_pause(
+        profile,
+        model,
+        PROJECT_CHUNK_PAUSE,
+        text,
+        cancel,
+        on_chunk,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn run_project_fixture_permission_turn(
+    profile: FixtureProfile,
+    model: FixtureModel,
+    text: &str,
+    cancel: impl Future<Output = ()> + Send,
+    on_chunk: impl FnMut(&str) + Send,
+    decision: impl Future<Output = FixturePermissionDecision> + Send,
+) -> Result<PromptStopReason, TransportError> {
+    if profile != FixtureProfile::CurrentNew {
+        return Err(TransportError::InvalidPromptRequest);
+    }
+    run_fixture_model_with_pause(
+        profile,
+        model,
+        PROJECT_CHUNK_PAUSE,
+        text,
+        cancel,
+        on_chunk,
+        Some(std::pin::pin!(decision)),
+    )
+    .await
 }
 
 /// Exercise a fixed session setup against the actual ACP transport. Restored
@@ -180,7 +213,7 @@ pub async fn run_fixture_model(
     cancel: impl Future<Output = ()> + Send,
     on_chunk: impl FnMut(&str) + Send,
 ) -> Result<PromptStopReason, TransportError> {
-    run_fixture_model_with_pause(profile, model, CHUNK_PAUSE, text, cancel, on_chunk).await
+    run_fixture_model_with_pause(profile, model, CHUNK_PAUSE, text, cancel, on_chunk, None).await
 }
 
 async fn run_fixture_model_with_pause(
@@ -190,7 +223,9 @@ async fn run_fixture_model_with_pause(
     text: &str,
     cancel: impl Future<Output = ()> + Send,
     mut on_chunk: impl FnMut(&str) + Send,
+    permission: Option<PendingFixturePermission<'_>>,
 ) -> Result<PromptStopReason, TransportError> {
+    let asks_permission = permission.is_some();
     let (client, peer) = duplex(4096);
     let (read, write) = split(client);
     let mut client = AcpTransport::new(BufReader::new(read), write);
@@ -248,16 +283,37 @@ async fn run_fixture_model_with_pause(
             OptionValue::Select(model.value()),
         )
         .await?;
-        client
-            .prompt_text_cancellable(next_id(3), &updated.session_id, text, cancel, |chunk, _| {
-                on_chunk(chunk);
-            })
-            .await
+        let on_chunk = |chunk: &str, _: Option<&str>| on_chunk(chunk);
+        match permission {
+            Some(decision) => {
+                client
+                    .prompt_text_fixture_permission(
+                        next_id(3),
+                        &updated.session_id,
+                        text,
+                        cancel,
+                        on_chunk,
+                        decision,
+                    )
+                    .await
+            }
+            None => {
+                client
+                    .prompt_text_cancellable(
+                        next_id(3),
+                        &updated.session_id,
+                        text,
+                        cancel,
+                        on_chunk,
+                    )
+                    .await
+            }
+        }
     };
 
     let (stop, ()) = tokio::try_join!(
         client_turn,
-        fixture_peer(peer, profile, model, cwd, chunk_pause)
+        fixture_peer(peer, profile, model, cwd, chunk_pause, asks_permission)
     )?;
     Ok(stop)
 }
@@ -330,6 +386,7 @@ async fn fixture_peer(
     model: FixtureModel,
     cwd: &str,
     chunk_pause: Duration,
+    asks_permission: bool,
 ) -> Result<(), TransportError> {
     let (read, write) = split(duplex);
     // Separate peer reader and writer so one read can stay pending across
@@ -406,6 +463,25 @@ async fn fixture_peer(
         FixtureModel::Baseline => baseline.as_str(),
     };
     write_chunk(&mut writer, profile, prefix).await?;
+    let prompt = if asks_permission {
+        writer
+            .write_frame(&fixture_acp_permission::request())
+            .await?;
+        match fixture_acp_permission::parse_response(reader.read_frame().await?) {
+            Some(FixturePermissionDecision::AllowOnce) => "Generated preview message.",
+            Some(FixturePermissionDecision::Deny) => "Permission denied.",
+            Some(FixturePermissionDecision::Cancelled) => {
+                return write_update(
+                    &mut writer,
+                    json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled"}),
+                )
+                .await;
+            }
+            None => return Err(TransportError::UnexpectedPromptFrame),
+        }
+    } else {
+        prompt
+    };
 
     let wait_cancel = expect_cancel(&mut reader);
     tokio::pin!(wait_cancel);
@@ -579,6 +655,77 @@ mod tests {
             .unwrap();
         assert_eq!(chunks, ["ACP legacy load fixture: [Baseline] "]);
         assert_eq!(stop, PromptStopReason::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn fixture_permission_waits_for_explicit_selection_and_shows_only_fixed_output() {
+        for (decision, expected) in [
+            (
+                FixturePermissionDecision::AllowOnce,
+                "Generated preview message.",
+            ),
+            (FixturePermissionDecision::Deny, "Permission denied."),
+            (FixturePermissionDecision::Cancelled, ""),
+        ] {
+            let (asked_tx, asked_rx) = tokio::sync::oneshot::channel();
+            let (decide_tx, decide_rx) = tokio::sync::oneshot::channel();
+            let mut chunks = Vec::new();
+            let decide = async {
+                asked_tx.send(()).unwrap();
+                decide_rx.await.unwrap()
+            };
+            let act = async {
+                asked_rx.await.unwrap();
+                decide_tx.send(decision).unwrap();
+            };
+            let (outcome, ()) = timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    run_project_fixture_permission_turn(
+                        FixtureProfile::CurrentNew,
+                        FixtureModel::Alternate,
+                        "literal input is not a permission payload",
+                        pending(),
+                        |chunk| chunks.push(chunk.to_owned()),
+                        decide,
+                    ),
+                    act,
+                )
+            })
+            .await
+            .unwrap();
+            if decision == FixturePermissionDecision::Cancelled {
+                assert_eq!(outcome.unwrap(), PromptStopReason::Cancelled);
+                assert_eq!(chunks, ["ACP fixture: "]);
+            } else {
+                assert_eq!(outcome.unwrap(), PromptStopReason::EndTurn);
+                assert_eq!(chunks, ["ACP fixture: ", expected]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_a_waiting_fixture_cancels_the_callback_without_preview_output() {
+        let (asked, waiting) = tokio::sync::oneshot::channel();
+        let mut chunks = Vec::new();
+        let stop = timeout(
+            Duration::from_secs(2),
+            run_project_fixture_permission_turn(
+                FixtureProfile::CurrentNew,
+                FixtureModel::Baseline,
+                "not shown",
+                async { waiting.await.unwrap() },
+                |chunk| chunks.push(chunk.to_owned()),
+                async {
+                    asked.send(()).unwrap();
+                    pending().await
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(stop, PromptStopReason::Cancelled);
+        assert_eq!(chunks, ["ACP fixture: [Baseline] "]);
     }
 
     #[tokio::test]

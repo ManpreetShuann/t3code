@@ -16,8 +16,8 @@ use crate::{
     appearance::{self, Appearance, Palette},
     composer::{self, Composer, SendRequested},
     project_chat_data::{
-        self, ChatPage, ChatRequest, ChatTurn, ProjectAcpModel, ProjectAcpProfile, RunPhase,
-        RunSnapshot,
+        self, ChatPage, ChatRequest, ChatTurn, PermissionDecision, PermissionPrompt,
+        ProjectAcpModel, ProjectAcpProfile, RunPhase, RunSnapshot,
     },
     project_data::{self, Command, Snapshot},
     project_picker::{self, ResultRow, Target},
@@ -25,6 +25,28 @@ use crate::{
     thread_find,
     transcript_actions::CopyFeedback,
 };
+
+#[path = "project_catalog_groups.rs"]
+mod project_catalog_groups;
+
+fn picker_highlight(title: String, query: &str, color: u32) -> gpui::StyledText {
+    let matches = project_catalog_groups::match_ranges(&title, query);
+    let text = gpui::StyledText::new(title);
+    if matches.is_empty() {
+        text
+    } else {
+        text.with_highlights(matches.into_iter().map(|range| {
+            (
+                range,
+                gpui::HighlightStyle {
+                    color: Some(rgb(color).into()),
+                    font_weight: Some(gpui::FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            )
+        }))
+    }
+}
 
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 enum Selection {
@@ -114,7 +136,9 @@ struct Edit {
 const MAX_SHOWN_TURNS: usize = 128;
 const RUN_POLL_INTERVAL: Duration = Duration::from_millis(160);
 const RUN_POLL_LIMIT: Duration = Duration::from_secs(8);
+const PERMISSION_RUN_POLL_LIMIT: Duration = Duration::from_secs(20);
 
+#[derive(Clone)]
 struct RunKey {
     thread_id: String,
     command_id: String,
@@ -261,6 +285,50 @@ fn project_find_chord(event: &KeyDownEvent) -> bool {
         && event.keystroke.modifiers.number_of_modifiers() == 1
 }
 
+/// A fixture run may show a single challenge. Treat a submitted decision as
+/// consumed even if its HTTP response was lost; a stale poll cannot re-arm it.
+#[derive(Default)]
+struct PendingPermission {
+    observed: Option<String>,
+    active: Option<String>,
+    closed: bool,
+}
+
+impl PendingPermission {
+    fn observe(&mut self, prompt: Option<&PermissionPrompt>) {
+        if self.closed {
+            return;
+        }
+        match prompt {
+            Some(prompt)
+                if self
+                    .observed
+                    .as_ref()
+                    .is_none_or(|prior| prior == &prompt.challenge) =>
+            {
+                self.observed = Some(prompt.challenge.clone());
+                self.active = Some(prompt.challenge.clone());
+            }
+            Some(_) => self.close(),
+            None if self.observed.is_some() => self.close(),
+            None => {}
+        }
+    }
+
+    fn consume(&mut self, challenge: &str) -> bool {
+        if self.active.as_deref() != Some(challenge) || self.closed {
+            return false;
+        }
+        self.close();
+        true
+    }
+
+    fn close(&mut self) {
+        self.active = None;
+        self.closed = true;
+    }
+}
+
 #[derive(Default)]
 struct ProjectChat {
     thread_id: Option<String>,
@@ -272,6 +340,8 @@ struct ProjectChat {
     loading: bool,
     writing: bool,
     pending: Option<ChatRequest>,
+    permission_demo: bool,
+    permission: PendingPermission,
     run_attempt: u64,
     phase: Option<RunPhase>,
     partial: String,
@@ -365,6 +435,8 @@ struct ProjectView {
     chat_history_focus: FocusHandle,
     chat_reload_focus: FocusHandle,
     chat_stop_focus: FocusHandle,
+    chat_demo_focus: FocusHandle,
+    chat_permission_focus: [FocusHandle; 2],
     chat_profile_focus: [FocusHandle; 3],
     chat_model_focus: [FocusHandle; 2],
     chat_poll: Option<Task<()>>,
@@ -749,6 +821,10 @@ impl ProjectView {
     }
 
     fn send_chat(&mut self, cx: &mut Context<Self>) {
+        self.send_chat_with_permission(false, cx);
+    }
+
+    fn send_chat_with_permission(&mut self, permission_demo: bool, cx: &mut Context<Self>) {
         if self.busy
             || self.stale
             || self.edit.is_some()
@@ -759,6 +835,13 @@ impl ProjectView {
             || !self
                 .selected_thread()
                 .is_some_and(|thread| thread.archived_sequence.is_none())
+        {
+            return;
+        }
+        if permission_demo
+            && (self.chat.pending.is_some()
+                || !self.can_configure_chat(cx)
+                || self.chat.choice.profile != ProjectAcpProfile::CurrentNew)
         {
             return;
         }
@@ -774,6 +857,8 @@ impl ProjectView {
                 return;
             }
             self.chat.pending = Some(self.chat.choice.request(new_id(), text.to_owned()));
+            self.chat.permission_demo = permission_demo;
+            self.chat.permission = PendingPermission::default();
         }
         let (Some(thread_id), Some(request)) =
             (self.chat.thread_id.clone(), self.chat.pending.clone())
@@ -797,9 +882,14 @@ impl ProjectView {
             attempt: self.chat.run_attempt,
         };
         let session = self.session.clone();
-        let request = cx
-            .background_executor()
-            .spawn(async move { session.project_run_start(&thread_id, &request) });
+        let permission_demo = self.chat.permission_demo;
+        let request = cx.background_executor().spawn(async move {
+            if permission_demo {
+                session.project_permission_run_start(&thread_id, &request)
+            } else {
+                session.project_run_start(&thread_id, &request)
+            }
+        });
         cx.spawn(async move |view, cx| {
             let result = request.await;
             let _ = view.update(cx, |view, cx| {
@@ -837,15 +927,21 @@ impl ProjectView {
     fn watch_run(&mut self, key: RunKey, cx: &mut Context<Self>) {
         let session = self.session.clone();
         let executor = cx.background_executor().clone();
+        let limit = if self.chat.permission_demo {
+            PERMISSION_RUN_POLL_LIMIT
+        } else {
+            RUN_POLL_LIMIT
+        };
         self.chat_poll = Some(cx.spawn(async move |view, cx| {
             let started = Instant::now();
             loop {
                 executor.timer(RUN_POLL_INTERVAL).await;
-                if started.elapsed() >= RUN_POLL_LIMIT {
+                if started.elapsed() >= limit {
                     let _ = view.update(cx, |view, cx| {
                         if view.matches_run(&key) {
                             view.chat.writing = false;
                             view.chat.stop_pending = false;
+                            view.chat.permission.close();
                             view.chat.send_error =
                                 Some("Run status was not confirmed before the deadline.");
                             cx.notify();
@@ -889,6 +985,19 @@ impl ProjectView {
     ) -> bool {
         if !self.matches_run(key) {
             return false;
+        }
+        if self.chat.permission_demo
+            && self.chat.writing
+            && !self.chat.stop_pending
+            && snapshot.phase == RunPhase::Running
+            && self
+                .chat
+                .phase
+                .is_none_or(|prior| prior == RunPhase::Running)
+        {
+            self.chat.permission.observe(snapshot.permission.as_ref());
+        } else {
+            self.chat.permission.close();
         }
         match snapshot.phase {
             RunPhase::Completed => {
@@ -968,6 +1077,7 @@ impl ProjectView {
             return;
         };
         self.chat.stop_pending = true;
+        self.chat.permission.close();
         self.chat.send_error = None;
         let key = RunKey {
             thread_id,
@@ -1003,12 +1113,111 @@ impl ProjectView {
         cx.notify();
     }
 
+    fn decide_permission(
+        &mut self,
+        key: RunKey,
+        challenge: String,
+        decision: PermissionDecision,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.matches_run(&key)
+            || !self.chat.permission_demo
+            || !self.chat.writing
+            || self.chat.stop_pending
+            || self.chat.phase != Some(RunPhase::Running)
+            || !self.chat.permission.consume(&challenge)
+        {
+            return;
+        }
+        self.chat.send_error = None;
+        let session = self.session.clone();
+        let thread_id = key.thread_id.clone();
+        let command_id = key.command_id.clone();
+        let request = cx.background_executor().spawn(async move {
+            session.project_run_permission(&thread_id, &command_id, &challenge, decision)
+        });
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                if !view.matches_run(&key) || !view.chat.writing || view.chat.stop_pending {
+                    return;
+                }
+                match result {
+                    Ok(snapshot) => {
+                        view.apply_run_snapshot(&key, &snapshot, cx);
+                    }
+                    Err(error) => {
+                        view.chat.send_error = Some(error);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_permission_prompt(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let challenge = self.chat.permission.active.as_ref()?;
+        let request = self.chat.pending.as_ref()?;
+        let thread_id = self.chat.thread_id.as_ref()?;
+        let palette = appearance::current(cx);
+        let key = RunKey {
+            thread_id: thread_id.clone(),
+            command_id: request.command_id.clone(),
+            epoch: self.chat.epoch,
+            attempt: self.chat.run_attempt,
+        };
+        let choices = [
+            ("Allow once", PermissionDecision::AllowOnce),
+            ("Deny", PermissionDecision::Deny),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (label, decision))| {
+            let key = key.clone();
+            let challenge = challenge.clone();
+            control(
+                palette,
+                ("project-acp-permission", index),
+                label.into(),
+                &self.chat_permission_focus[index],
+                window,
+                cx,
+                move |view, _, cx| {
+                    view.decide_permission(key.clone(), challenge.clone(), decision, cx);
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(palette.action))
+                .p_2()
+                .child(div().text_sm().child("Synthetic ACP permission"))
+                .child(div().text_sm().child(project_chat_data::PERMISSION_LABEL))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.muted))
+                        .child("This is a preview only. No tool or command runs."),
+                )
+                .child(div().flex().flex_wrap().gap_2().children(choices)),
+        )
+    }
+
     fn reload_chat_without_retrying(&mut self, cx: &mut Context<Self>) {
         if self.chat.writing || self.chat.pending.is_none() {
             return;
         }
         self.chat_poll = None;
         self.chat.pending = None;
+        self.chat.permission.close();
         self.chat.send_error = None;
         self.chat.initialized = false;
         self.chat.phase = None;
@@ -1440,6 +1649,19 @@ impl ProjectView {
                 |view, _, cx| view.send_chat(cx),
             )
         });
+        let permission_demo =
+            (can_send && !pending && self.chat.choice.profile == ProjectAcpProfile::CurrentNew)
+                .then(|| {
+                    control(
+                        palette,
+                        "project-chat-permission-demo",
+                        "Send with permission demo".into(),
+                        &self.chat_demo_focus,
+                        window,
+                        cx,
+                        |view, _, cx| view.send_chat_with_permission(true, cx),
+                    )
+                });
         let retry = (can_send && pending).then(|| {
             control(
                 palette,
@@ -1637,6 +1859,11 @@ impl ProjectView {
                         .run_notice
                         .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice)),
                 )
+                .children(
+                    (!archived)
+                        .then(|| self.render_permission_prompt(window, cx))
+                        .flatten(),
+                )
                 .children(choices)
                 .children((!archived).then(|| div().child(self.chat_input.clone())))
                 .children(
@@ -1652,6 +1879,9 @@ impl ProjectView {
                                 "Stop requested. Waiting for confirmation…"
                             }
                             Some(RunPhase::Stopping) => "Stopping…",
+                            Some(RunPhase::Running) if self.chat.permission.active.is_some() => {
+                                "Waiting for your decision…"
+                            }
                             Some(RunPhase::Running) => "Generating synthetic reply…",
                             _ => "Starting synthetic run…",
                         }
@@ -1665,6 +1895,7 @@ impl ProjectView {
                         .flex_wrap()
                         .gap_2()
                         .children(send)
+                        .children(permission_demo)
                         .children(stop)
                         .children(retry)
                         .children(recover),
@@ -1795,6 +2026,7 @@ impl ProjectView {
 
     fn render_picker(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let palette = appearance::current(cx);
+        let query = self.picker_input.read(cx).draft().to_owned();
         let rows = self.picker_rows(cx);
         let empty = rows.is_empty();
         let selected = self.picker.position.min(rows.len().saturating_sub(1));
@@ -1830,17 +2062,23 @@ impl ProjectView {
                     } else {
                         palette.composer_surface
                     }))
-                    .child(div().truncate().child(row.title))
+                    .child(
+                        div()
+                            .truncate()
+                            .child(picker_highlight(row.title, &query, color)),
+                    )
                     .child(
                         div()
                             .flex()
                             .gap_2()
                             .text_xs()
                             .text_color(rgb(muted))
-                            .children(
-                                row.detail
-                                    .map(|title| div().min_w_0().truncate().child(title)),
-                            )
+                            .children(row.detail.map(|title| {
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(picker_highlight(title, &query, color))
+                            }))
                             .children(
                                 row.archived
                                     .then(|| div().flex_shrink_0().child("Archived")),
@@ -2472,6 +2710,8 @@ pub fn run(session: Session, appearance: Appearance) {
                         chat_history_focus: cx.focus_handle(),
                         chat_reload_focus: cx.focus_handle(),
                         chat_stop_focus: cx.focus_handle(),
+                        chat_demo_focus: cx.focus_handle(),
+                        chat_permission_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_profile_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_model_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_poll: None,
@@ -2622,6 +2862,37 @@ mod tests {
         assert!(phase_rank(RunPhase::Stopping) < phase_rank(RunPhase::Committing));
         assert!(phase_rank(RunPhase::Committing) < phase_rank(RunPhase::Completed));
         assert!(phase_rank(RunPhase::Committing) < phase_rank(RunPhase::Stopped));
+    }
+
+    #[test]
+    fn fixture_permission_ignores_stale_responses_and_only_consumes_exact_challenge() {
+        let prompt = PermissionPrompt {
+            challenge: "expected".into(),
+            label: project_chat_data::PERMISSION_LABEL.into(),
+        };
+        let mut permission = PendingPermission::default();
+        permission.observe(None);
+        permission.observe(Some(&prompt));
+        assert!(!permission.consume("different"));
+        assert_eq!(permission.active.as_deref(), Some("expected"));
+        assert!(permission.consume("expected"));
+        permission.observe(Some(&prompt));
+        assert!(permission.active.is_none());
+        assert!(!permission.consume("expected"));
+
+        let mut permission = PendingPermission::default();
+        permission.observe(Some(&prompt));
+        permission.observe(None);
+        permission.observe(Some(&prompt));
+        assert!(permission.active.is_none());
+
+        let mut permission = PendingPermission::default();
+        permission.observe(Some(&prompt));
+        permission.observe(Some(&PermissionPrompt {
+            challenge: "unexpected".into(),
+            ..prompt
+        }));
+        assert!(permission.active.is_none());
     }
 
     #[test]

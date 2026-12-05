@@ -11,6 +11,7 @@ from smoke_local_workspace import clean_env
 from smoke_native_project_chat import (
     CATALOG, DISPATCH, REPLY_PREFIX, command, expect, launch, login, path, send, turn,
 )
+from smoke_native_project_permission import smoke as smoke_permission
 
 PENDING = {"running", "stopping", "committing"}
 TERMINAL = {"completed", "stopped", "failed"}
@@ -220,5 +221,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     smoke(args.server.resolve(), args.desktop.resolve() if args.desktop else None)
     print("Synthetic project runs verified: incremental reply, Stop, and durable ACP options.")
+    smoke_permission(args.server.resolve())
+    print("Synthetic ACP permission verified: allow once, denial, Stop, lease and restart.")
     if args.desktop is not None:
         print("Headless native synthetic run check verified fresh-state use and refused existing data.")

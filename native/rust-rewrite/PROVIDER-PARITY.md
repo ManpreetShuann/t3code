@@ -45,3 +45,15 @@ an unattended verification run without separate authorization.
 
 See [the visual and feature gates](PARITY.md) and the
 [workstream map](WORKSTREAMS.md) for cross-cutting acceptance.
+
+### Permission smoke boundary
+
+The native project preview supports explicit **Allow once** and **Deny**
+for one generated ACP v2 callback, modeled on the pinned provider
+adapter's `session/request_permission` outcome shape. The fixed label
+and the two fixed options cannot authorize any real tool or file access.
+The authenticated loopback tests check missing auth, Host/Origin,
+wrong run/challenge, replay, Stop, expiry, and restart. The default
+transport still rejects unsolicited calls, including permission and
+filesystem requests. Real provider permissions and matched graphical
+states remain separate acceptance items.

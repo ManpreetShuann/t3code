@@ -11,6 +11,8 @@ Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 No project directories or providers are opened. --synthetic-chat sends
 plain text to an in-memory test peer, with local transcript storage.
+--headless --synthetic-chat exercises generated sends, permission choices
+and Stop in disposable state. With --state-dir, headless remains read-only.
 HELP
 }
 
@@ -22,10 +24,11 @@ mode=--native-projects
 appearance_args=()
 cargo_extra=()
 server_args=()
+synthetic_chat=0
 while (($#)); do
     case "$1" in
         --headless) mode=--check-native-projects ;;
-        --synthetic-chat) server_args=(--enable-synthetic-project-chat) ;;
+        --synthetic-chat) synthetic_chat=1; server_args=(--enable-synthetic-project-chat) ;;
         --no-build) build=0 ;;
         --offline) cargo_extra=(--offline) ;;
         --appearance=dark|--appearance=light|--appearance=system)
@@ -96,10 +99,16 @@ trap 'exit 129' HUP
 if [[ -z "$state" ]]; then
     state="$scratch/state"
     mkdir -- "$state"
+    if [[ $mode == --check-native-projects ]] && ((synthetic_chat)); then
+        mode=--check-native-project-run
+    fi
 fi
+mkdir -- "$scratch/server-tmp" "$scratch/desktop-tmp"
 nonce="$(openssl rand -hex 32)"
 [[ "$nonce" =~ ^[0-9a-f]{64}$ ]]
-T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" "$server"     --listen 127.0.0.1:0 --native-project-metadata --state-dir "$state"     >"$scratch/server.log" 2>&1 &
+TMPDIR="$scratch/server-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
+    "$server" --listen 127.0.0.1:0 --native-project-metadata --state-dir "$state" \
+    ${server_args[@]+"${server_args[@]}"} >"$scratch/server.log" 2>&1 &
 server_pid=$!
 
 addr=
@@ -113,7 +122,8 @@ if [[ ! "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]]; then
     echo 'The Rust project preview did not start. Use a dedicated private existing state directory.' >&2
     exit 1
 fi
-T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" "$desktop" --server "$addr" "$mode" ${appearance_args[@]+"${appearance_args[@]}"} &
+TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
+    "$desktop" --server "$addr" "$mode" ${appearance_args[@]+"${appearance_args[@]}"} &
 desktop_pid=$!
 status=0
 wait "$desktop_pid" || status=$?

@@ -1,6 +1,8 @@
 //! Bounded, data-only ACP over newline-delimited JSON-RPC 2.0.
 //! The caller supplies the streams. This module cannot start an agent, run a
-//! tool, answer a permission callback, or negotiate authentication.
+//! tool, or negotiate authentication. Permission callbacks are refused in
+//! the default and process paths; an internal fixture-only exchange cannot
+//! authorize any actual action.
 use std::{
     fmt,
     future::{Future, pending},
@@ -11,6 +13,22 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Number, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::fixture_acp_permission::{self, FixturePermissionDecision, PendingFixturePermission};
+
+struct PromptControl<'a> {
+    cancel_grace: Duration,
+    fixture_permission: Option<PendingFixturePermission<'a>>,
+}
+
+impl PromptControl<'_> {
+    const fn without_permission(cancel_grace: Duration) -> Self {
+        Self {
+            cancel_grace,
+            fixture_permission: None,
+        }
+    }
+}
 
 pub const MAX_FRAME_BYTES: usize = 256 * 1024;
 pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -573,8 +591,39 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         mut on_chunk: impl FnMut(&str, Option<&str>),
     ) -> TransportResult<PromptStopReason> {
         let cancel = std::pin::pin!(cancel);
-        self.exchange_prompt(id, session_id, text, cancel, &mut on_chunk, CANCEL_GRACE)
-            .await
+        self.exchange_prompt(
+            id,
+            session_id,
+            text,
+            cancel,
+            &mut on_chunk,
+            PromptControl::without_permission(CANCEL_GRACE),
+        )
+        .await
+    }
+
+    pub(crate) async fn prompt_text_fixture_permission(
+        &mut self,
+        id: RequestId,
+        session_id: &str,
+        text: &str,
+        cancel: impl Future<Output = ()>,
+        mut on_chunk: impl FnMut(&str, Option<&str>),
+        decision: PendingFixturePermission<'_>,
+    ) -> TransportResult<PromptStopReason> {
+        let cancel = std::pin::pin!(cancel);
+        self.exchange_prompt(
+            id,
+            session_id,
+            text,
+            cancel,
+            &mut on_chunk,
+            PromptControl {
+                cancel_grace: CANCEL_GRACE,
+                fixture_permission: Some(decision),
+            },
+        )
+        .await
     }
 
     async fn exchange_prompt(
@@ -584,7 +633,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         text: &str,
         mut cancel: std::pin::Pin<&mut impl Future<Output = ()>>,
         on_chunk: &mut impl FnMut(&str, Option<&str>),
-        cancel_grace: Duration,
+        mut control: PromptControl<'_>,
     ) -> TransportResult<PromptStopReason> {
         let generation = self
             .generation
@@ -596,6 +645,9 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
             || self.initialize_id.as_ref() == Some(&id)
             || text.is_empty()
             || text.len() > PROMPT_INPUT_BYTES
+            || (control.fixture_permission.is_some()
+                && (generation != ProtocolGeneration::V2
+                    || session_id != fixture_acp_permission::SESSION))
         {
             return Err(TransportError::InvalidPromptRequest);
         }
@@ -612,6 +664,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
             let mut idle = None;
             let mut budget = PROMPT_OUTPUT_BYTES;
             let mut cancel_deadline = None;
+            let mut permission_cancelled = false;
             let mut remaining_frames = PROMPT_FRAME_LIMIT;
             let mut buffer = Vec::new();
             while remaining_frames > 0 {
@@ -635,7 +688,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
                 let frame = match event {
                     Event::Cancel => {
                         self.usable = true;
-                        let deadline = tokio::time::Instant::now() + cancel_grace;
+                        let deadline = tokio::time::Instant::now() + control.cancel_grace;
                         tokio::time::timeout_at(deadline, self.write_frame(&Frame::Notification {
                             method: "session/cancel".into(),
                             params: Some(json!({"sessionId": session_id})),
@@ -718,11 +771,60 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
                         }
                     }
                     Some(Frame::Notification { .. }) => (),
-                    // Never respond to inbound requests, including permission
-                    // or filesystem/terminal callbacks, even for this session.
+                    Some(Frame::Request { id: callback_id, method, params })
+                        if control.fixture_permission.is_some()
+                            && ack
+                            && idle.is_none()
+                            && fixture_acp_permission::is_expected(
+                                session_id, &id, &callback_id, &method, params.as_ref(),
+                            ) =>
+                    {
+                        let decision = control.fixture_permission.take().expect("guarded fixture decision");
+                        if cancel_deadline.is_some() {
+                            // The fixture sees the already-sent session/cancel.
+                            // Never run the UI future or send a selection now.
+                            permission_cancelled = true;
+                            continue;
+                        }
+                        let duration = fixture_acp_permission::DECISION_TIMEOUT;
+                        let decision = tokio::select! {
+                            biased;
+                            () = cancel.as_mut() => FixturePermissionDecision::Cancelled,
+                            () = tokio::time::sleep(duration) => FixturePermissionDecision::Cancelled,
+                            // Our generated peer is waiting for this one response.
+                            // Refuse out-of-sequence input or disconnect before
+                            // polling an otherwise ready permission UI decision.
+                            _ = Self::read_buffered(&mut self.reader, &mut buffer) => {
+                                return Err(TransportError::UnexpectedPromptFrame);
+                            }
+                            choice = decision => choice,
+                        };
+                        if !buffer.is_empty() {
+                            return Err(TransportError::UnexpectedPromptFrame);
+                        }
+                        if decision == FixturePermissionDecision::Cancelled {
+                            // This correlated callback response is the cancellation.
+                            // Do not poll a completed signal or send a second reply.
+                            permission_cancelled = true;
+                            cancel_deadline = Some(tokio::time::Instant::now() + control.cancel_grace);
+                        }
+                        tokio::time::timeout(
+                            control.cancel_grace,
+                            self.write_frame(&fixture_acp_permission::response(callback_id, decision)),
+                        )
+                        .await
+                        .map_err(|_| TransportError::CancelTimedOut)??;
+                    }
+                    // Reject all other inbound requests, including any repeated
+                    // permission callback and filesystem/terminal callbacks.
                     _ => return Err(TransportError::UnexpectedPromptFrame),
                 }
                 if ack && let Some(stop) = idle {
+                    if (control.fixture_permission.is_some() || permission_cancelled)
+                        && stop != PromptStopReason::Cancelled
+                    {
+                        return Err(TransportError::UnexpectedPromptFrame);
+                    }
                     return Ok(stop);
                 }
             }
@@ -1592,6 +1694,83 @@ mod prompt_tests {
     }
 
     #[tokio::test]
+    async fn exact_fixture_permission_remains_rejected_by_default() {
+        let session = fixture_acp_permission::SESSION;
+        let mut input = String::from_utf8(setup_input(2))
+            .unwrap()
+            .replace("registry-replay-session-1", session)
+            .into_bytes();
+        for frame in [
+            Frame::Success {
+                id: id(3),
+                result: json!({}),
+            },
+            fixture_acp_permission::request(),
+        ] {
+            input.extend(encode_frame(&frame).unwrap());
+        }
+        let mut transport = AcpTransport::new(BufReader::new(input.as_slice()), Vec::new());
+        assert_eq!(setup(&mut transport).await, session);
+        assert_eq!(
+            transport
+                .prompt_text(id(3), session, "fixture", |_, _| {})
+                .await,
+            Err(TransportError::UnexpectedPromptFrame),
+        );
+        assert_eq!(
+            transport
+                .writer
+                .iter()
+                .filter(|byte| **byte == b'\n')
+                .count(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn fixture_permission_refuses_duplicate_arriving_before_manual_selection() {
+        let session = fixture_acp_permission::SESSION;
+        let mut input = String::from_utf8(setup_input(2))
+            .unwrap()
+            .replace("registry-replay-session-1", session)
+            .into_bytes();
+        for frame in [
+            Frame::Success {
+                id: id(3),
+                result: json!({}),
+            },
+            fixture_acp_permission::request(),
+            fixture_acp_permission::request(),
+        ] {
+            input.extend(encode_frame(&frame).unwrap());
+        }
+        let mut transport = AcpTransport::new(BufReader::new(input.as_slice()), Vec::new());
+        assert_eq!(setup(&mut transport).await, session);
+        let decision = std::pin::pin!(async { panic!("duplicate must not ask for a selection") });
+        assert_eq!(
+            transport
+                .prompt_text_fixture_permission(
+                    id(3),
+                    session,
+                    "fixture",
+                    pending(),
+                    |_, _| {},
+                    decision
+                )
+                .await,
+            Err(TransportError::UnexpectedPromptFrame),
+        );
+        assert_eq!(
+            transport
+                .writer
+                .iter()
+                .filter(|byte| **byte == b'\n')
+                .count(),
+            3
+        );
+    }
+
+    #[tokio::test]
     async fn cancellation_is_one_ordered_notification_and_consumes_terminal_evidence() {
         const SESSION: &str = "registry-replay-session-1";
         // Both v2 terminal orderings are legal. A v1 provider can also
@@ -1763,7 +1942,7 @@ mod prompt_tests {
                         "stop",
                         cancel,
                         &mut |_, _| {},
-                        Duration::from_millis(75),
+                        PromptControl::without_permission(Duration::from_millis(75)),
                     )
                     .await,
                 Err(TransportError::CancelTimedOut)

@@ -10,7 +10,9 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
-    project_chat_data::{ChatRequest, ProjectAcpModel, ProjectAcpProfile, RunPhase, RunSnapshot},
+    project_chat_data::{
+        ChatRequest, PermissionDecision, ProjectAcpModel, ProjectAcpProfile, RunPhase, RunSnapshot,
+    },
     project_data::Command,
     thread::Session,
 };
@@ -115,6 +117,71 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
     let history = session.project_chat_history(&thread_id, None)?;
     if history.before.is_some() || history.turns.as_slice() != std::slice::from_ref(turn) {
         return Err("The generated thread did not contain exactly the committed turn.");
+    }
+
+    for (decision, expected_reply, ordinal) in [
+        (
+            PermissionDecision::AllowOnce,
+            "ACP fixture: Generated preview message.",
+            2,
+        ),
+        (
+            PermissionDecision::Deny,
+            "ACP fixture: Permission denied.",
+            3,
+        ),
+    ] {
+        let request = ChatRequest {
+            command_id: Uuid::new_v4().to_string(),
+            text: "Generated turn for a fixture permission decision".into(),
+            profile: ProjectAcpProfile::CurrentNew,
+            model: ProjectAcpModel::Alternate,
+        };
+        let initial = session.project_permission_run_start(&thread_id, &request)?;
+        let awaiting = wait_for(
+            session,
+            &thread_id,
+            &request.command_id,
+            initial,
+            |status| status.permission.is_some(),
+        )?;
+        let offered = awaiting
+            .permission
+            .ok_or("The synthetic ACP peer did not present a permission challenge.")?;
+        if awaiting.phase != RunPhase::Running
+            || awaiting.turn.is_some()
+            || offered.label != "Show a generated preview message"
+        {
+            return Err("The permission challenge did not carry the expected safe fixture label.");
+        }
+        let accepted = session.project_run_permission(
+            &thread_id,
+            &request.command_id,
+            &offered.challenge,
+            decision,
+        )?;
+        if accepted.permission.is_some() {
+            return Err("The synthetic permission challenge remained accessible after decision.");
+        }
+        let finished = wait_for(
+            session,
+            &thread_id,
+            &request.command_id,
+            accepted,
+            |status| status.phase == RunPhase::Completed,
+        )?;
+        let saved = finished
+            .turn
+            .ok_or("The permission demo did not commit the expected generated result.")?;
+        if saved.reply != expected_reply
+            || saved.ordinal != ordinal
+            || !saved.matches_submission(&request)
+        {
+            return Err("The saved turn does not match the explicit synthetic decision.");
+        }
+    }
+    if session.project_chat_history(&thread_id, None)?.turns.len() != 3 {
+        return Err("The permission demo persisted an unexpected number of turns.");
     }
 
     println!("Native synthetic project streaming and Stop verified.");

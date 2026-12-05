@@ -74,6 +74,10 @@ select a match. Escape or Clear clears the query; Escape in an empty query
 returns focus to the tree. The preview does not scan your machine or open
 real files.
 
+In a wide window, drag the Files pane's left edge to resize it. With the
+resize handle focused, use Left/Right or Home/End. The compact overlay
+does not have a resize handle.
+
 Close the app (or press Ctrl-C in the launcher terminal) to stop the
 server and remove the temporary transcript, drafts, and private server log.
 Each run starts fresh. Do not expose the preview through a proxy, tunnel,
@@ -120,11 +124,23 @@ cancellation before the completed reply is stored. The draft remains
 available if Stop is confirmed; only completed replies are in history.
 
 Use Ctrl/Cmd+K to switch between existing projects or threads by title.
+The picker highlights matching text in the result and its project name.
 Archived threads are excluded unless you check **Include archived**.
 
 The synthetic thread composer can also select a session path (Current
 New, Legacy Load, or Current Resume) and a fixture model before sending.
 These exercise different ACP negotiations without connecting a provider.
+
+With **Current New** and a draft, **Send with permission demo** asks the
+in-memory peer for one generated message. Choose **Allow once** to show it
+or **Deny** to show a denial. Ordinary **Send** does not request permission.
+**Stop**, closing the window, or letting the prompt expire never approves
+the request. This does not run a tool or grant any actual permissions.
+
+To test those paths without a window, pass `--headless --synthetic-chat`
+without `--state-dir`. That writes only generated test rows into disposable
+state, which the launcher removes on exit. Headless with an explicit state
+directory remains read-only.
 
 Completed replies render supported Markdown. Use the message's **Copy**
 control to copy its original text, not the rendered formatting.

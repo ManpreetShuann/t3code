@@ -557,3 +557,51 @@ real T3 user state are not changed by these passes.
 - Acceptance uses generated data and rejects nonempty catalogs before
   mutating them. Interaction, graphics, and live providers remain separate
   gates; this test is not a substitute for either.
+
+### Explicit permission choices in native synthetic ACP chat
+
+- The native project composer can explicitly send a Current New fixture
+  turn that requests permission to display a generated message. A normal
+  send never opts in. Allow once and Deny exercise distinct correlated ACP
+  outcomes and never call a process, access a workspace, or run a real tool.
+- The Rust loopback server accepts only the fixed in-memory permission
+  request and a one-shot challenge bound to the signed-in session, thread,
+  and command. A 3-second polling lease cannot outlast the 14-second prompt
+  deadline. Expiry, Stop, stale clicks, and unrelated requests cannot grant
+  permission. The default ACP transport still refuses unsolicited callbacks.
+- Only a completed generated reply is stored in chat history, never the
+  challenge or approval. A restart can recover that completed reply without
+  recalling or re-running the approval. Expired or interrupted runs leave
+  no partial turn. Reopening an uncommitted command after restart generates
+  a fresh challenge, never a restored decision.
+- Loopback acceptance exercises authorization, Allow once, Deny, expiry,
+  Stop, and restart. The headless Rust desktop client also exercises both
+  decisions. GPUI interaction/rendering and real ACP provider permissions
+  remain unverified.
+
+### Highlight matching text in native Quick Switch
+
+- The picker styles the literal matching spans in thread and project
+  titles and in the parent project label, without changing result order,
+  selection, or archive visibility. Case-insensitive offsets map back
+  to the original UTF-8 title, including lowercase expansions.
+- Unit tests cover repeated and Unicode matches. Appearance still needs
+  real visual acceptance against the pinned app.
+
+### Exercise the public project launcher end to end
+
+- Fixed the documented `--synthetic-chat` switch so the launcher
+  forwards the explicit opt-in to the Rust server. A headless synthetic
+  launch without a state directory runs the native user's generated
+  streaming, Stop, and permission checks, then cleans up its scratch state.
+  A headless launch against an explicit state directory remains read-only.
+
+### Resize the docked GPUI Files pane
+
+- In the fixed-thread native preview, the wide-window Files pane has a
+  drag handle. Tab to the handle to use Left/Right in 16-point steps and
+  Home/End for its bounds. The width preserves room for the chat and
+  remembers the preference within the window.
+- The compact Files overlay and approval manifest are unchanged. Resizing
+  never reads or forwards a file. Pure tests cover geometry, key rules and
+  drag offset; graphical pointer and keyboard checks remain open.

@@ -920,17 +920,75 @@ impl Session {
         thread_id: &str,
         request: &ChatRequest,
     ) -> PreviewResult<RunSnapshot> {
+        self.project_run_start_inner(thread_id, request, false)
+    }
+
+    pub fn project_permission_run_start(
+        &self,
+        thread_id: &str,
+        request: &ChatRequest,
+    ) -> PreviewResult<RunSnapshot> {
+        if request.profile != project_chat_data::ProjectAcpProfile::CurrentNew {
+            return Err("The permission demo requires the Current New synthetic session.");
+        }
+        self.project_run_start_inner(thread_id, request, true)
+    }
+
+    fn project_run_start_inner(
+        &self,
+        thread_id: &str,
+        request: &ChatRequest,
+        permission_demo: bool,
+    ) -> PreviewResult<RunSnapshot> {
         let origin = self.project_chat_origin()?;
         let path = project_chat_data::thread_runs_path(thread_id)?;
+        let url = if permission_demo {
+            format!("{origin}{path}?permission=fixture")
+        } else {
+            format!("{origin}{path}")
+        };
         let body = request.encoded()?;
         let response = http_agent_with_timeout(PROJECT_CHAT_TIMEOUT)
-            .post(format!("{origin}{path}"))
+            .post(url)
             .header("Origin", &origin)
             .header("Cookie", &self.cookie)
             .header("Content-Type", "application/json")
             .send(&body[..])
             .map_err(project_chat_http_error)?;
-        decode_project_run(response, &request.command_id, Some(request))
+        let snapshot = decode_project_run(response, &request.command_id, Some(request))?;
+        if snapshot.permission.is_some() && !permission_demo {
+            return Err(project_chat_data::INVALID_RUN);
+        }
+        Ok(snapshot)
+    }
+
+    pub fn project_run_permission(
+        &self,
+        thread_id: &str,
+        command_id: &str,
+        challenge: &str,
+        decision: project_chat_data::PermissionDecision,
+    ) -> PreviewResult<RunSnapshot> {
+        let origin = self.project_chat_origin()?;
+        let path = project_chat_data::run_path(thread_id, command_id, false)?;
+        let body = decision.encoded(challenge)?;
+        let response = http_agent()
+            .post(format!("{origin}{path}/permission"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .header("Content-Type", "application/json")
+            .send(&body[..])
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(404 | 409) => {
+                    "The synthetic permission prompt expired or was already answered."
+                }
+                _ => project_chat_http_error(error),
+            })?;
+        let snapshot = decode_project_run(response, command_id, None)?;
+        if snapshot.permission.is_some() {
+            return Err(project_chat_data::INVALID_RUN);
+        }
+        Ok(snapshot)
     }
 
     pub fn project_run_status(
