@@ -12,6 +12,8 @@ hex = "0.4"
 hmac = "0.12"
 serde.workspace = true
 sha2 = "0.10"
+subtle = "2"
+time = { version = "0.3", features = ["formatting", "parsing"] }
 t3-native-protocol.workspace = true
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
 uuid = { version = "1", features = ["v4"] }

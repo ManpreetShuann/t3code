@@ -1,6 +1,6 @@
 # T3 Code Rust rewrite
 
-Experimental native desktop and headless server rooted at the fork's `manpreets-code` commit `02d727552763da9f5440b9c96271f8152dae2454`. The current slice is **environment discovery and desktop readiness**, not a replacement for the original app. The original desktop, server, web, and mobile sources are unchanged.
+Experimental native desktop and headless server rooted at the fork's `manpreets-code` commit `02d727552763da9f5440b9c96271f8152dae2454`. The current slice is **environment discovery, desktop readiness, and a local browser session**, not a replacement for the original app. The original desktop, server, web, and mobile sources are unchanged.
 
 ## Run
 
@@ -19,10 +19,25 @@ cargo run --locked --manifest-path desktop/Cargo.toml
 
 The GPUI window reads the actual server descriptor and shows the connection state, platform and version. Its independent Cargo lockfile keeps GUI dependencies out of the server build. On Linux GPUI requires system graphics/font development libraries and a graphical session. No Electron or Node is needed for these two Rust binaries. The server remains usable on a headless system.
 
+## Local auth slice
+
+Bootstrap is disabled by default. To exercise the one-time browser exchange, launch an
+experimental server with a **fresh** 32-byte lowercase hex bootstrap nonce in
+`T3_NATIVE_DESKTOP_BOOTSTRAP` (e.g. generated via `openssl rand -hex 32`). The
+nonce is valid for five minutes and is consumed on the first successful
+`POST /api/auth/browser-session` with JSON `{"credential":"..."}`. The response
+contains an HttpOnly, SameSite=Strict cookie restricted to the current host,
+which `GET /api/auth/session` uses to report the session. Only
+`orchestration:read` is granted; there are no orchestration operations yet.
+The session expires after one hour or at process exit, whichever comes first.
+The server requires the listening IP/port in the Host header and any Origin
+header to match that loopback address. Keep it local; do not forward it or
+reuse the nonce. The GPUI connection preview does not sign in yet.
+
 ## Compatibility checklist
 
-- **Implemented:** `/.well-known/t3/environment` wire shape, persistent environment identity, and optional HMAC desktop readiness proof matching `packages/shared/src/desktopReadinessProof.ts`. The descriptor intentionally does not advertise orchestration protocol support.
-- **Next:** port environment pairing, scoped auth and WebSocket tickets from `apps/server/src/auth` and `packages/contracts/src/environmentHttp.ts`. Use synthetic clients to compare responses, error semantics and capability flags before enabling remote binds.
+- **Implemented:** `/.well-known/t3/environment` wire shape, persistent environment identity, optional HMAC desktop readiness proof, and the local cookie-based slice of `/api/auth/browser-session` and `/api/auth/session`. The descriptor intentionally does not advertise orchestration protocol support.
+- **Next:** port scoped, short-lived WebSocket tickets and the first authenticated stream; legacy cookie import, bearer/DPoP, pairing, and remote auth remain unported. Follow the contracts from `apps/server/src/auth` and `packages/contracts/src/environmentHttp.ts`. Use synthetic clients to compare responses, error semantics and capability flags before enabling remote binds.
 - **One thread end to end:** port a provider adapter, persistence and reconnect/replay semantics before wiring native chat. Start with deterministic provider fixtures. Keep provider CLIs as subprocesses rather than rewriting their runtimes.
 - **Parity:** migrate provider settings and integrations, history and database migrations, Git/worktrees and source control, terminal/PTY, attachments/previews, jobs/MCP, remote/relay and native update, packaging and signing. Keep the existing web/mobile wire contracts and test them against the Rust server before switching.
 - **Cutover:** compare release builds on the same hardware and data: cold launch to first usable window, steady idle aggregate process RSS, long-thread scrolling/frame times, and p95 request-to-render latency with a deterministic provider. Measure real-provider latency separately. No performance gain is claimed from this preview.

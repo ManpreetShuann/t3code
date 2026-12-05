@@ -45,3 +45,47 @@ impl Platform {
         }
     }
 }
+
+pub const AUTH_SESSION_PATH: &str = "/api/auth/session";
+pub const AUTH_BROWSER_SESSION_PATH: &str = "/api/auth/browser-session";
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthDescriptor {
+    pub policy: &'static str,
+    pub bootstrap_methods: &'static [&'static str],
+    pub session_methods: &'static [&'static str],
+    pub session_cookie_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BrowserSessionRequest {
+    pub credential: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserSession {
+    pub authenticated: bool,
+    pub scopes: &'static [&'static str],
+    pub permissions: &'static [&'static str],
+    pub session_method: &'static str,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionState {
+    pub auth: AuthDescriptor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(flatten)]
+    pub session: SessionStatus,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum SessionStatus {
+    SignedOut { authenticated: bool },
+    SignedIn(BrowserSession),
+}

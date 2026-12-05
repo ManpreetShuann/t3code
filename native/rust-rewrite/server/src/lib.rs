@@ -1,3 +1,5 @@
+pub mod auth;
+
 use std::{fs, io, path::Path};
 
 use axum::{

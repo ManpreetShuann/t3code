@@ -7,7 +7,11 @@ use std::{
 
 use clap::Parser;
 use t3_native_protocol::{Capabilities, EnvironmentDescriptor, Platform};
-use t3_native_server::{AppState, load_or_create_identity, router};
+use t3_native_server::{
+    AppState,
+    auth::{BrowserAuth, routes as auth_routes},
+    load_or_create_identity, router,
+};
 
 #[derive(Parser)]
 #[command(version, about = "Experimental loopback-only T3 Rust server")]
@@ -51,11 +55,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .map(Into::into),
     };
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
+    let credential = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP");
+    let credential = match &credential {
+        Ok(value) => Some(value.as_str()),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.clone().into()),
+    };
+    let auth = BrowserAuth::new(listener.local_addr()?, id, credential)?;
     eprintln!(
         "Listening on http://{} (Rust preview, loopback only)",
         listener.local_addr()?
     );
-    axum::serve(listener, router(state))
+    axum::serve(listener, router(state).merge(auth_routes(auth)))
         .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())

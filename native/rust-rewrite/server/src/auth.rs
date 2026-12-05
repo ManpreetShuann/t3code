@@ -1,0 +1,327 @@
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use t3_native_protocol::{
+    AUTH_BROWSER_SESSION_PATH, AUTH_SESSION_PATH, AuthDescriptor, BrowserSession,
+    BrowserSessionRequest, SessionState, SessionStatus,
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
+
+const BOOTSTRAP_TTL: Duration = Duration::from_secs(300);
+const SESSION_TTL: Duration = Duration::from_secs(3600);
+const COOKIE_METHOD: &str = "browser-session-cookie";
+const SCOPES: &[&str] = &["orchestration:read"];
+
+#[derive(Clone)]
+pub struct BrowserAuth {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    authority: String,
+    origin: String,
+    cookie_name: String,
+    state: Mutex<AuthState>,
+}
+
+struct AuthState {
+    bootstrap: Option<Bootstrap>,
+    session: Option<Session>,
+}
+
+struct Bootstrap {
+    digest: [u8; 32],
+    deadline: Instant,
+}
+
+struct Session {
+    id: Uuid,
+    digest: [u8; 32],
+    deadline: Instant,
+    expires_at: String,
+}
+
+impl Session {
+    fn response(&self) -> BrowserSession {
+        BrowserSession {
+            authenticated: true,
+            scopes: SCOPES,
+            permissions: SCOPES,
+            session_method: COOKIE_METHOD,
+            expires_at: self.expires_at.clone(),
+        }
+    }
+}
+
+impl BrowserAuth {
+    pub fn new(
+        address: SocketAddr,
+        environment: Uuid,
+        credential: Option<&str>,
+    ) -> io::Result<Self> {
+        if !address.ip().is_loopback() || address.port() == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "auth requires a bound loopback address",
+            ));
+        }
+        let bootstrap = credential
+            .map(|value| {
+                if value.len() != 64
+                    || !value
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "bootstrap credential must be 32 random bytes encoded as lowercase hex",
+                    ));
+                }
+                Ok(Bootstrap {
+                    digest: Sha256::digest(value).into(),
+                    deadline: Instant::now() + BOOTSTRAP_TTL,
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            shared: Arc::new(Shared {
+                authority: address.to_string(),
+                origin: format!("http://{address}"),
+                cookie_name: format!("t3_native_{}_{}", environment.simple(), address.port()),
+                state: Mutex::new(AuthState {
+                    bootstrap,
+                    session: None,
+                }),
+            }),
+        })
+    }
+
+    fn local_request(&self, headers: &HeaderMap) -> bool {
+        if unique_header(headers, header::HOST) != Some(Some(self.shared.authority.as_str())) {
+            return false;
+        }
+
+        match unique_header(headers, header::ORIGIN) {
+            Some(None) => true,
+            Some(Some(origin)) => origin == self.shared.origin,
+            None => false,
+        }
+    }
+}
+
+fn unique_header(headers: &HeaderMap, name: header::HeaderName) -> Option<Option<&str>> {
+    let mut values = headers.get_all(name).iter();
+    match (values.next(), values.next()) {
+        (None, None) => Some(None),
+        (Some(value), None) => Some(Some(value.to_str().ok()?)),
+        _ => None,
+    }
+}
+
+pub fn routes(state: BrowserAuth) -> Router {
+    Router::new()
+        .route(AUTH_SESSION_PATH, get(get_session))
+        .route(AUTH_BROWSER_SESSION_PATH, post(create_session))
+        .layer(axum::extract::DefaultBodyLimit::max(1024))
+        .with_state(state)
+}
+
+fn no_store<T: IntoResponse>(body: T) -> Response {
+    ([(header::CACHE_CONTROL, "private, no-store")], body).into_response()
+}
+
+fn denied() -> Response {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Denial {
+        #[serde(rename = "_tag")]
+        tag: &'static str,
+        code: &'static str,
+        reason: &'static str,
+        trace_id: String,
+    }
+    no_store((
+        StatusCode::UNAUTHORIZED,
+        Json(Denial {
+            tag: "EnvironmentAuthInvalidError",
+            code: "auth_invalid",
+            reason: "invalid_credential",
+            trace_id: Uuid::new_v4().to_string(),
+        }),
+    ))
+}
+
+fn session_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut selected = None;
+    for header in headers.get_all(header::COOKIE) {
+        for cookie in header.to_str().ok()?.split(';') {
+            if let Some((key, val)) = cookie.trim().split_once('=')
+                && key == name
+                && selected.replace(val).is_some()
+            {
+                return None;
+            }
+        }
+    }
+    selected
+}
+
+async fn get_session(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
+    if !auth.local_request(&headers) {
+        return no_store(StatusCode::FORBIDDEN);
+    }
+    let Ok(state) = auth.shared.state.lock() else {
+        return no_store(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let now = Instant::now();
+    let descriptor = AuthDescriptor {
+        policy: "desktop-managed-local",
+        bootstrap_methods: if state
+            .bootstrap
+            .as_ref()
+            .is_some_and(|entry| entry.deadline > now)
+        {
+            &["desktop-bootstrap"]
+        } else {
+            &[]
+        },
+        session_methods: &[COOKIE_METHOD],
+        session_cookie_name: auth.shared.cookie_name.clone(),
+    };
+    let session = state.session.as_ref().filter(|entry| {
+        entry.deadline > now
+            && session_cookie(&headers, &auth.shared.cookie_name).is_some_and(|cookie| {
+                let presented: [u8; 32] = Sha256::digest(cookie).into();
+                bool::from(entry.digest.ct_eq(&presented))
+            })
+    });
+    no_store(Json(SessionState {
+        auth: descriptor,
+        session_id: session.map(|entry| entry.id.to_string()),
+        session: session
+            .map(|entry| SessionStatus::SignedIn(entry.response()))
+            .unwrap_or(SessionStatus::SignedOut {
+                authenticated: false,
+            }),
+    }))
+}
+
+async fn create_session(
+    State(auth): State<BrowserAuth>,
+    headers: HeaderMap,
+    Json(input): Json<BrowserSessionRequest>,
+) -> Response {
+    if !auth.local_request(&headers) {
+        return no_store(StatusCode::FORBIDDEN);
+    }
+    let Ok(mut state) = auth.shared.state.lock() else {
+        return no_store(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let now = Instant::now();
+    let submitted: [u8; 32] = Sha256::digest(input.credential.trim()).into();
+    if !state
+        .bootstrap
+        .as_ref()
+        .is_some_and(|entry| entry.deadline > now && bool::from(entry.digest.ct_eq(&submitted)))
+    {
+        return denied();
+    }
+    let Some(expires_at) = OffsetDateTime::now_utc()
+        .checked_add(time::Duration::seconds(SESSION_TTL.as_secs() as i64))
+        .and_then(|value| value.format(&Rfc3339).ok())
+    else {
+        return no_store(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let cookie = format!(
+        "{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
+        auth.shared.cookie_name,
+        SESSION_TTL.as_secs()
+    );
+    let Ok(cookie) = HeaderValue::from_str(&cookie) else {
+        return no_store(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let session = Session {
+        id: Uuid::new_v4(),
+        digest: Sha256::digest(token).into(),
+        deadline: now + SESSION_TTL,
+        expires_at,
+    };
+    let response = session.response();
+    // Check and consume under the same lock so two requests cannot use one nonce.
+    state.bootstrap = None;
+    state.session = Some(session);
+    let mut response = no_store(Json(response));
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn expired_bootstrap_nonce_cannot_create_a_session() {
+        let address: SocketAddr = "127.0.0.1:1234".parse().unwrap();
+        let nonce = "a".repeat(64);
+        let auth = BrowserAuth::new(address, Uuid::new_v4(), Some(&nonce)).unwrap();
+        auth.shared
+            .state
+            .lock()
+            .unwrap()
+            .bootstrap
+            .as_mut()
+            .unwrap()
+            .deadline = Instant::now() - Duration::from_secs(1);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:1234"));
+        let response = create_session(
+            State(auth),
+            headers,
+            Json(BrowserSessionRequest { credential: nonce }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn expired_session_is_signed_out_even_with_its_real_cookie() {
+        let auth =
+            BrowserAuth::new("127.0.0.1:1234".parse().unwrap(), Uuid::new_v4(), None).unwrap();
+        let token = "expired-token";
+        auth.shared.state.lock().unwrap().session = Some(Session {
+            id: Uuid::new_v4(),
+            digest: Sha256::digest(token).into(),
+            deadline: Instant::now() - Duration::from_secs(1),
+            expires_at: "1970-01-01T00:00:00Z".into(),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:1234"));
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!("{}={token}", auth.shared.cookie_name)).unwrap(),
+        );
+        let response = get_session(State(auth), headers).await;
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["authenticated"],
+            false
+        );
+    }
+}
