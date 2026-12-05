@@ -28,7 +28,7 @@ nonce is valid for five minutes and is consumed on the first successful
 `POST /api/auth/browser-session` with JSON `{"credential":"..."}`. The response
 contains an HttpOnly, SameSite=Strict cookie restricted to the current host,
 which `GET /api/auth/session` uses to report the session. Only
-`orchestration:read` is granted; there are no orchestration operations yet.
+`orchestration:read` is granted; there are no writable orchestration operations.
 The session expires after one hour or at process exit, whichever comes first.
 The server requires the listening IP/port in the Host header and any Origin
 header to match that loopback address. Keep it local; do not forward it or
@@ -54,11 +54,23 @@ original TypeScript schema. This verifies payload compatibility, not full
 client startup. `subscribeServerConfig` has an initial snapshot and
 cancellation, but no live change notifications yet.
 
+## Synthetic thread for local testing
+
+With `--test-thread-fixture`, the authenticated `orchestration.subscribeThread`
+stream recognizes `rust-fixture-thread`. It has a fixed assistant message,
+supports an initial snapshot or replay from a cursor, and accepts cancellation.
+An ahead-of-stream cursor gets a fresh snapshot; a cursor at the current
+sequence has nothing to replay. The fixture accepts the client's optional
+format preferences but sends ordinary, uncompressed records. The original
+decoder check in `tools/smoke_rpc.py --verify-original-schema` covers these
+payloads. This is test data only: there is no provider, persistence or new
+live event source. The option is disabled by default.
+
 ## Compatibility checklist
 
-- **Implemented:** `/.well-known/t3/environment` wire shape, persistent environment identity, optional HMAC desktop readiness proof, the local cookie-based slice of `/api/auth/browser-session` and `/api/auth/session`, and the ticketed `server.probe` and ping/pong. The descriptor intentionally does not advertise general orchestration protocol support.
-- **Next:** port the first authenticated, deterministic thread stream; legacy cookie import, bearer/DPoP, pairing, and remote auth remain unported. Follow the contracts from `apps/server/src/auth` and `packages/contracts/src/environmentHttp.ts`. Use synthetic clients to compare responses, error semantics and capability flags before enabling remote binds.
-- **One thread end to end:** port a provider adapter, persistence and reconnect/replay semantics before wiring native chat. Start with deterministic provider fixtures. Keep provider CLIs as subprocesses rather than rewriting their runtimes.
+- **Implemented:** `/.well-known/t3/environment` wire shape, persistent environment identity, optional HMAC desktop readiness proof, the local cookie-based slice of `/api/auth/browser-session` and `/api/auth/session`, and authenticated probe, initial configuration and test-thread streams. The descriptor intentionally does not advertise general orchestration protocol support.
+- **Next:** use the synthetic thread to wire up a native chat preview; legacy cookie import, bearer/DPoP, pairing, and remote auth remain unported. Follow the contracts from `apps/server/src/auth` and `packages/contracts/src/environmentHttp.ts`. Use synthetic clients to compare responses, error semantics and capability flags before enabling remote binds.
+- **One thread end to end:** port a provider adapter, persistence and reconnect/replay semantics before wiring native chat. Extend the read-only fixture with deterministic provider execution. Keep provider CLIs as subprocesses rather than rewriting their runtimes.
 - **Parity:** migrate provider settings and integrations, history and database migrations, Git/worktrees and source control, terminal/PTY, attachments/previews, jobs/MCP, remote/relay and native update, packaging and signing. Keep the existing web/mobile wire contracts and test them against the Rust server before switching.
 - **Cutover:** compare release builds on the same hardware and data: cold launch to first usable window, steady idle aggregate process RSS, long-thread scrolling/frame times, and p95 request-to-render latency with a deterministic provider. Measure real-provider latency separately. No performance gain is claimed from this preview.
 

@@ -1,4 +1,5 @@
 mod rpc;
+mod thread_fixture;
 
 use std::{
     io,
@@ -33,6 +34,7 @@ const SCOPES: &[&str] = &["orchestration:read"];
 pub struct BrowserAuth {
     shared: Arc<Shared>,
     config: Option<Arc<rpc::ConfigSource>>,
+    test_thread: bool,
 }
 
 struct Shared {
@@ -104,6 +106,7 @@ impl BrowserAuth {
             .transpose()?;
         Ok(Self {
             config: None,
+            test_thread: false,
             shared: Arc::new(Shared {
                 authority: address.to_string(),
                 origin: format!("http://{address}"),
@@ -128,6 +131,11 @@ impl BrowserAuth {
             cwd,
             state_dir,
         }));
+        self
+    }
+
+    pub fn with_test_thread_fixture(mut self) -> Self {
+        self.test_thread = true;
         self
     }
 

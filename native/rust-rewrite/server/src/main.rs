@@ -22,6 +22,9 @@ struct Args {
     state_dir: PathBuf,
     #[arg(long, env = "T3_NATIVE_DESKTOP_READINESS_SECRET", hide = true)]
     readiness_secret: Option<String>,
+    /// Enable a synthetic, read-only transcript in a disposable environment.
+    #[arg(long)]
+    test_thread_fixture: bool,
 }
 
 fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
@@ -66,6 +69,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         std::env::current_dir()?,
         args.state_dir.canonicalize()?,
     );
+    let auth = if args.test_thread_fixture {
+        auth.with_test_thread_fixture()
+    } else {
+        auth
+    };
     eprintln!(
         "Listening on http://{} (Rust preview, loopback only)",
         listener.local_addr()?

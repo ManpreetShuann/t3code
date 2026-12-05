@@ -16,11 +16,79 @@ from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.sync.client import connect
 
 
+
+def check_thread(socket, verify_original_schema):
+    payload = {
+        "threadId": "rust-fixture-thread",
+        "requestCompletionMarker": True,
+        "acceptBoundedSnapshot": True,
+        "acceptCompactTurnItems": True,
+    }
+
+    def send(frame, **fields):
+        socket.send(json.dumps({"_tag": frame, **fields}))
+
+    def recv():
+        return json.loads(socket.recv(timeout=4))
+
+    def subscribe(rpc_id, options):
+        send("Request", id=rpc_id, tag="orchestration.subscribeThread", payload=options)
+        reply = recv()
+        assert reply["requestId"] == rpc_id
+        return reply
+
+    def cancel(rpc_id):
+        send("Ack", requestId=rpc_id)
+        send("Interrupt", requestId=rpc_id, interruptors=[])
+        reply = recv()
+        assert reply["requestId"] == rpc_id
+        assert reply["exit"]["cause"][0]["_tag"] == "Interrupt"
+
+    missing = subscribe("missing", {**payload, "threadId": "no-such-thread"})
+    error = missing["exit"]["cause"][0]["error"]
+    assert error["_tag"] == "OrchestrationV2GetThreadProjectionError"
+
+    initial = subscribe("fixture", payload)
+    assert initial["_tag"] == "Chunk"
+    snapshot, marker = initial["values"]
+    assert snapshot["kind"] == "snapshot" and snapshot["snapshotSequence"] == 1
+    assert marker == {"kind": "synchronized"}
+    item = snapshot["projection"]["visibleTurnItems"][0]["item"]
+    assert item["text"] == "This is a deterministic Rust test transcript."
+    cancel("fixture")
+
+    replay = subscribe("reconnect", {**payload, "afterSequence": 0})
+    event, replay_marker = replay["values"]
+    assert event["kind"] == "event" and event["sequence"] == 1
+    assert event["event"]["payload"] == item
+    assert replay_marker == marker
+    cancel("reconnect")
+
+    idle = subscribe("idle", {**payload, "afterSequence": 1})
+    assert idle["values"] == [marker]
+    cancel("idle")
+
+    fallback = subscribe("ahead", {**payload, "afterSequence": 2})
+    assert fallback["values"] == [snapshot, marker]
+    cancel("ahead")
+
+    send("Request", id="idle-no-marker", tag="orchestration.subscribeThread",
+         payload={"threadId": payload["threadId"], "afterSequence": 1})
+    send("Ping")
+    assert recv() == {"_tag": "Pong"}
+    cancel("idle-no-marker")
+
+    if verify_original_schema:
+        checker = Path(__file__).with_name("verify-thread-schema.mjs")
+        subprocess.run(["node", str(checker)], input=json.dumps({
+            "input": payload, "values": [snapshot, event, marker], "error": error,
+        }), text=True, check=True, timeout=15)
+
 def run(binary, verify_original_schema=False):
     with tempfile.TemporaryDirectory() as state:
         nonce = secrets.token_hex(32)
         proc = subprocess.Popen(
-            [str(binary.resolve()), "--listen", "127.0.0.1:0", "--state-dir", state],
+            [str(binary.resolve()), "--listen", "127.0.0.1:0", "--state-dir", state, "--test-thread-fixture"],
             env={**os.environ, "T3_NATIVE_DESKTOP_BOOTSTRAP": nonce},
             stderr=subprocess.PIPE,
             text=True,
@@ -81,6 +149,7 @@ def run(binary, verify_original_schema=False):
                 if verify_original_schema:
                     checker = Path(__file__).with_name("verify-config-schema.mjs")
                     subprocess.run(["node", str(checker)], input=json.dumps(event), text=True, check=True, timeout=15)
+                check_thread(socket, verify_original_schema)
                 socket.send(json.dumps({"_tag":"Ack","requestId":"config"}))
                 socket.send(json.dumps({
                     "_tag": "Request", "id": "get-config", "tag": "server.getConfig", "payload": {},
@@ -114,7 +183,7 @@ def run(binary, verify_original_schema=False):
             for _ in range(32):
                 assert request("POST", endpoint, headers={"Cookie": cookie})[0] == 200
             assert request("POST", endpoint, headers={"Cookie": cookie})[0] == 429
-            print("Loopback ticket, config snapshot, probe, heartbeat, origin and replay checks passed.")
+            print("Loopback ticket, config and fixture thread (snapshot, replay, cancellation), probe, heartbeat, origin and replay checks passed.")
         finally:
             proc.terminate()
             proc.wait(timeout=5)

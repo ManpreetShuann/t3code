@@ -22,7 +22,12 @@ real T3 user state are not changed by these passes.
   The live snapshot decoded with the fork's actual TypeScript contract.
   There are no live provider/settings updates yet, and the existing full
   desktop/web/mobile clients have not been verified against Rust.
-- **Next:** Connect and test the first deterministic authenticated thread
-  stream. Also capture the original's launch/chat states with fixture data
-  before evaluating the native shell. Do not count a screenshot before
-  both sides run.
+- **Synthetic thread stream:** An opt-in, authenticated `orchestration.subscribeThread`
+  returns a fixed transcript snapshot, replays one synthetic assistant item,
+  returns an optional synchronization marker, and handles cancellation and an
+  unknown thread. The fork's original TypeScript schema decoded the payloads
+  from a live Rust WebSocket. No model runs, live transcript changes, or
+  persistence are implemented in this slice.
+- **Next:** Wire a native chat preview to the fixture stream and capture
+  original launch/chat states with the same fixture data. Do not count a visual
+  comparison before both sides run.

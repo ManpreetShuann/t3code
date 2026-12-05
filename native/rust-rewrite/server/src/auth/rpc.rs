@@ -20,7 +20,7 @@ use t3_native_protocol::{AuthDescriptor, EnvironmentDescriptor};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-use super::{BrowserAuth, authenticated_session, denied, descriptor, no_store};
+use super::{BrowserAuth, authenticated_session, denied, descriptor, no_store, thread_fixture};
 
 const TICKET_TTL: Duration = Duration::from_secs(30);
 const MAX_PENDING_TICKETS: usize = 32;
@@ -138,15 +138,18 @@ async fn upgrade(
             .map(|source| source.snapshot(descriptor(&state, &auth.shared.cookie_name, now)));
         (expiry, configuration)
     };
+    let test_thread = auth.test_thread;
     no_store(
         socket
             .max_frame_size(MAX_MESSAGE_BYTES)
             .max_message_size(MAX_MESSAGE_BYTES)
             .on_upgrade(move |mut socket| async move {
-                let close =
-                    tokio::time::timeout_at(expiry.into(), serve(&mut socket, configuration))
-                        .await
-                        .unwrap_or(Some("Session expired"));
+                let close = tokio::time::timeout_at(
+                    expiry.into(),
+                    serve(&mut socket, configuration, test_thread),
+                )
+                .await
+                .unwrap_or(Some("Session expired"));
                 if let Some(reason) = close {
                     let _ = tokio::time::timeout(
                         Duration::from_secs(1),
@@ -194,11 +197,18 @@ impl ConfigSource {
 struct Connection {
     configuration: Option<Value>,
     config_subscription: Option<Value>,
+    thread_subscription: Option<Value>,
+    test_thread: bool,
 }
 
-async fn serve(socket: &mut WebSocket, configuration: Option<Value>) -> Option<&'static str> {
+async fn serve(
+    socket: &mut WebSocket,
+    configuration: Option<Value>,
+    test_thread: bool,
+) -> Option<&'static str> {
     let mut connection = Connection {
         configuration,
+        test_thread,
         ..Default::default()
     };
     while let Some(Ok(frame)) = socket.recv().await {
@@ -222,14 +232,20 @@ impl Connection {
         let request: Value = serde_json::from_str(message).map_err(|_| ())?;
         match request.get("_tag").and_then(Value::as_str) {
             Some("Ping") => Ok(Some(json!({"_tag": "Pong"}))),
-            Some("Request") => self.handle_request(&request).map(Some),
+            Some("Request") => self.handle_request(&request),
             Some("Ack" | "Interrupt") => {
                 let id = rpc_id(&request, "requestId")?;
                 // A control frame may already be in flight when a request ends.
-                if self.config_subscription.as_ref() != Some(id) || request["_tag"] == "Ack" {
+                if request["_tag"] == "Ack" {
                     return Ok(None);
                 }
-                self.config_subscription = None;
+                if self.config_subscription.as_ref() == Some(id) {
+                    self.config_subscription = None;
+                } else if self.thread_subscription.as_ref() == Some(id) {
+                    self.thread_subscription = None;
+                } else {
+                    return Ok(None);
+                }
                 Ok(Some(json!({
                     "_tag": "Exit", "requestId": id,
                     "exit": {"_tag": "Failure", "cause": [{"_tag": "Interrupt", "fiberId": null}]},
@@ -239,9 +255,11 @@ impl Connection {
         }
     }
 
-    fn handle_request(&mut self, request: &Value) -> Result<Value, ()> {
+    fn handle_request(&mut self, request: &Value) -> Result<Option<Value>, ()> {
         let id = rpc_id(request, "id")?;
-        if self.config_subscription.as_ref() == Some(id) {
+        if self.config_subscription.as_ref() == Some(id)
+            || self.thread_subscription.as_ref() == Some(id)
+        {
             return Err(());
         }
         let payload = request
@@ -251,10 +269,10 @@ impl Connection {
         match request.get("tag").and_then(Value::as_str) {
             Some("server.probe") if payload.is_empty() => {
                 let time = OffsetDateTime::now_utc().format(&Rfc3339).map_err(|_| ())?;
-                Ok(success(id, json!({"serverTime": time})))
+                Ok(Some(success(id, json!({"serverTime": time}))))
             }
             Some("server.getConfig") if payload.is_empty() => {
-                Ok(success(id, self.configuration.clone().ok_or(())?))
+                Ok(Some(success(id, self.configuration.clone().ok_or(())?)))
             }
             Some("subscribeServerConfig")
                 if self.config_subscription.is_none()
@@ -262,10 +280,31 @@ impl Connection {
             {
                 let config = self.configuration.as_ref().ok_or(())?;
                 self.config_subscription = Some(id.clone());
-                Ok(json!({
+                Ok(Some(json!({
                     "_tag": "Chunk", "requestId": id,
                     "values": [{"version": 1, "type": "snapshot", "config": config}],
-                }))
+                })))
+            }
+            Some("orchestration.subscribeThread")
+                if self.test_thread && self.thread_subscription.is_none() =>
+            {
+                let input =
+                    serde_json::from_value::<thread_fixture::Subscribe>(request["payload"].clone())
+                        .map_err(|_| ())?;
+                match input.initial_items() {
+                    Ok(items) => {
+                        self.thread_subscription = Some(id.clone());
+                        Ok((!items.is_empty()).then(|| {
+                            json!({
+                                "_tag": "Chunk", "requestId": id, "values": items,
+                            })
+                        }))
+                    }
+                    Err(error) => Ok(Some(json!({
+                        "_tag": "Exit", "requestId": id,
+                        "exit": {"_tag": "Failure", "cause": [{"_tag": "Fail", "error": error}]},
+                    }))),
+                }
             }
             _ => Err(()),
         }
@@ -342,6 +381,38 @@ mod tests {
         assert_eq!(interrupted["exit"]["cause"][0]["_tag"], "Interrupt");
         assert!(connection.config_subscription.is_none());
         assert!(connection.handle_message(subscribe).is_ok());
+    }
+
+    #[test]
+    fn synthetic_thread_is_opt_in_and_rejects_invalid_cursors_and_flags() {
+        let frame = |payload: Value| {
+            json!({"_tag":"Request", "id":"fixture", "tag":"orchestration.subscribeThread", "payload":payload})
+                .to_string()
+        };
+        let valid = json!({"threadId":"rust-fixture-thread"});
+        assert!(
+            Connection::default()
+                .handle_message(&frame(valid.clone()))
+                .is_err()
+        );
+        let mut connection = Connection {
+            test_thread: true,
+            ..Default::default()
+        };
+        for key in [
+            "afterSequence",
+            "acceptCompactIds",
+            "requestCompletionMarker",
+        ] {
+            for invalid in [json!(null), json!(-1), json!("1")] {
+                let mut payload = valid.clone();
+                payload[key] = invalid;
+                assert!(connection.handle_message(&frame(payload)).is_err());
+            }
+        }
+        let result = connection.handle_message(&frame(valid)).unwrap().unwrap();
+        assert_eq!(result["values"].as_array().unwrap().len(), 1);
+        assert_eq!(result["values"][0]["kind"], "snapshot");
     }
 
     #[test]
