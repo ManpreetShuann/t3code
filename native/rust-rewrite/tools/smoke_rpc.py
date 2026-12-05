@@ -16,7 +16,7 @@ from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.sync.client import connect
 
 
-def run(binary):
+def run(binary, verify_original_schema=False):
     with tempfile.TemporaryDirectory() as state:
         nonce = secrets.token_hex(32)
         proc = subprocess.Popen(
@@ -66,6 +66,32 @@ def run(binary):
             url = f"{socket_url}?orchestrationProtocol=2&wsTicket={ticket['ticket']}"
             status(url, 403, origin="https://foreign.example")
             with connect(url, origin=origin, proxy=None, open_timeout=4, close_timeout=1) as socket:
+                socket.send(json.dumps({
+                    "_tag": "Request", "id": "config", "tag": "subscribeServerConfig",
+                    "payload": {"omitKeybindings": True, "workspaceSnapshotsOnDemand": True},
+                }))
+                snapshot = json.loads(socket.recv(timeout=4))
+                assert snapshot["_tag"] == "Chunk" and snapshot["requestId"] == "config"
+                event = snapshot["values"][0]
+                assert event["version"] == 1 and event["type"] == "snapshot"
+                config = event["config"]
+                assert config["providers"] == config["keybindings"] == []
+                assert config["auth"]["sessionCookieName"] == cookie.split("=")[0]
+                assert "orchestrationProtocolVersion" not in config["environment"]
+                if verify_original_schema:
+                    checker = Path(__file__).with_name("verify-config-schema.mjs")
+                    subprocess.run(["node", str(checker)], input=json.dumps(event), text=True, check=True, timeout=15)
+                socket.send(json.dumps({"_tag":"Ack","requestId":"config"}))
+                socket.send(json.dumps({
+                    "_tag": "Request", "id": "get-config", "tag": "server.getConfig", "payload": {},
+                }))
+                get_config = json.loads(socket.recv(timeout=4))
+                assert get_config["requestId"] == "get-config"
+                assert get_config["exit"]["value"] == config
+                socket.send(json.dumps({"_tag":"Interrupt","requestId":"config","interruptors":[]}))
+                interrupted = json.loads(socket.recv(timeout=4))
+                assert interrupted["requestId"] == "config"
+                assert interrupted["exit"]["cause"][0]["_tag"] == "Interrupt"
                 socket.send(json.dumps({"_tag": "Ping"}))
                 assert json.loads(socket.recv(timeout=4)) == {"_tag": "Pong"}
                 socket.send(json.dumps({
@@ -88,7 +114,7 @@ def run(binary):
             for _ in range(32):
                 assert request("POST", endpoint, headers={"Cookie": cookie})[0] == 200
             assert request("POST", endpoint, headers={"Cookie": cookie})[0] == 429
-            print("Loopback ticket mint, RPC probe, heartbeat, origin and replay checks passed.")
+            print("Loopback ticket, config snapshot, probe, heartbeat, origin and replay checks passed.")
         finally:
             proc.terminate()
             proc.wait(timeout=5)
@@ -97,4 +123,6 @@ def run(binary):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server_binary", type=Path)
-    run(parser.parse_args().server_binary)
+    parser.add_argument("--verify-original-schema", action="store_true")
+    args = parser.parse_args()
+    run(args.server_binary, args.verify_original_schema)

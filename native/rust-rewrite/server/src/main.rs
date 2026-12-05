@@ -61,7 +61,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.clone().into()),
     };
-    let auth = BrowserAuth::new(listener.local_addr()?, id, credential)?;
+    let auth = BrowserAuth::new(listener.local_addr()?, id, credential)?.with_server_config(
+        state.descriptor.clone(),
+        std::env::current_dir()?,
+        args.state_dir.canonicalize()?,
+    );
     eprintln!(
         "Listening on http://{} (Rust preview, loopback only)",
         listener.local_addr()?

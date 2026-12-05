@@ -1,6 +1,6 @@
 # T3 Code Rust rewrite
 
-Experimental native desktop and headless server rooted at the fork's `manpreets-code` commit `02d727552763da9f5440b9c96271f8152dae2454`. The current slice is **environment discovery, desktop readiness, a local browser session, and one authenticated RPC probe**, not a replacement for the original app. The original desktop, server, web, and mobile sources are unchanged.
+Experimental native desktop and headless server rooted at the fork's `manpreets-code` commit `02d727552763da9f5440b9c96271f8152dae2454`. The current slice is **environment discovery, desktop readiness, a local browser session, and authenticated RPC startup calls**, not a replacement for the original app. The original desktop, server, web, and mobile sources are unchanged.
 
 ## Run
 
@@ -37,9 +37,9 @@ reuse the nonce. The GPUI connection preview does not sign in yet.
 The browser session can mint a 30-second single-use RPC ticket with
 `POST /api/auth/websocket-ticket/rpc`. Connect over
 `/ws?orchestrationProtocol=2&wsTicket=...` to use `server.probe` and the
-RPC heartbeat. A ticket cannot grant more than the parent session and is only
+RPC heartbeat and read-only config calls. A ticket cannot grant more than the parent session and is only
 for this RPC route. Do not log or share ticket URLs. Bare/media tickets, direct
-cookie upgrades, general RPC methods, and original-client connection startup
+cookie upgrades, general RPC methods, and full original-client startup
 are not supported in this slice. The environment descriptor still doesn't
 advertise general protocol-2 compatibility.
 
@@ -47,12 +47,17 @@ To verify the signed-in probe over a real socket, run
 `cargo build --locked -p t3-native-server`, install `websockets==16.0` in a
 Python virtual environment, and run
 `python3 tools/smoke_rpc.py target/debug/t3-native-server`. The script uses
-an isolated state directory and a fresh synthetic credential.
+an isolated state directory and a fresh synthetic credential. With the
+fork's original contracts dependencies installed, add
+`--verify-original-schema` to decode the live config snapshot using the
+original TypeScript schema. This verifies payload compatibility, not full
+client startup. `subscribeServerConfig` has an initial snapshot and
+cancellation, but no live change notifications yet.
 
 ## Compatibility checklist
 
 - **Implemented:** `/.well-known/t3/environment` wire shape, persistent environment identity, optional HMAC desktop readiness proof, the local cookie-based slice of `/api/auth/browser-session` and `/api/auth/session`, and the ticketed `server.probe` and ping/pong. The descriptor intentionally does not advertise general orchestration protocol support.
-- **Next:** port the first authenticated, deterministic thread stream and configuration bootstrap; legacy cookie import, bearer/DPoP, pairing, and remote auth remain unported. Follow the contracts from `apps/server/src/auth` and `packages/contracts/src/environmentHttp.ts`. Use synthetic clients to compare responses, error semantics and capability flags before enabling remote binds.
+- **Next:** port the first authenticated, deterministic thread stream; legacy cookie import, bearer/DPoP, pairing, and remote auth remain unported. Follow the contracts from `apps/server/src/auth` and `packages/contracts/src/environmentHttp.ts`. Use synthetic clients to compare responses, error semantics and capability flags before enabling remote binds.
 - **One thread end to end:** port a provider adapter, persistence and reconnect/replay semantics before wiring native chat. Start with deterministic provider fixtures. Keep provider CLIs as subprocesses rather than rewriting their runtimes.
 - **Parity:** migrate provider settings and integrations, history and database migrations, Git/worktrees and source control, terminal/PTY, attachments/previews, jobs/MCP, remote/relay and native update, packaging and signing. Keep the existing web/mobile wire contracts and test them against the Rust server before switching.
 - **Cutover:** compare release builds on the same hardware and data: cold launch to first usable window, steady idle aggregate process RSS, long-thread scrolling/frame times, and p95 request-to-render latency with a deterministic provider. Measure real-provider latency separately. No performance gain is claimed from this preview.

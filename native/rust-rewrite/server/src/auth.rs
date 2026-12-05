@@ -3,6 +3,7 @@ mod rpc;
 use std::{
     io,
     net::SocketAddr,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -18,7 +19,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use t3_native_protocol::{
     AUTH_BROWSER_SESSION_PATH, AUTH_SESSION_PATH, AuthDescriptor, BrowserSession,
-    BrowserSessionRequest, SessionState, SessionStatus,
+    BrowserSessionRequest, EnvironmentDescriptor, SessionState, SessionStatus,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
@@ -31,6 +32,7 @@ const SCOPES: &[&str] = &["orchestration:read"];
 #[derive(Clone)]
 pub struct BrowserAuth {
     shared: Arc<Shared>,
+    config: Option<Arc<rpc::ConfigSource>>,
 }
 
 struct Shared {
@@ -101,6 +103,7 @@ impl BrowserAuth {
             })
             .transpose()?;
         Ok(Self {
+            config: None,
             shared: Arc::new(Shared {
                 authority: address.to_string(),
                 origin: format!("http://{address}"),
@@ -112,6 +115,20 @@ impl BrowserAuth {
                 }),
             }),
         })
+    }
+
+    pub fn with_server_config(
+        mut self,
+        environment: EnvironmentDescriptor,
+        cwd: PathBuf,
+        state_dir: PathBuf,
+    ) -> Self {
+        self.config = Some(Arc::new(rpc::ConfigSource {
+            environment,
+            cwd,
+            state_dir,
+        }));
+        self
     }
 
     fn local_request(&self, headers: &HeaderMap) -> bool {
@@ -200,15 +217,8 @@ fn authenticated_session<'a>(
     })
 }
 
-async fn get_session(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
-    if !auth.local_request(&headers) {
-        return no_store(StatusCode::FORBIDDEN);
-    }
-    let Ok(state) = auth.shared.state.lock() else {
-        return no_store(StatusCode::SERVICE_UNAVAILABLE);
-    };
-    let now = Instant::now();
-    let descriptor = AuthDescriptor {
+fn descriptor(state: &AuthState, cookie_name: &str, now: Instant) -> AuthDescriptor {
+    AuthDescriptor {
         policy: "desktop-managed-local",
         bootstrap_methods: if state
             .bootstrap
@@ -220,8 +230,19 @@ async fn get_session(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Res
             &[]
         },
         session_methods: &[COOKIE_METHOD],
-        session_cookie_name: auth.shared.cookie_name.clone(),
+        session_cookie_name: cookie_name.to_owned(),
+    }
+}
+
+async fn get_session(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
+    if !auth.local_request(&headers) {
+        return no_store(StatusCode::FORBIDDEN);
+    }
+    let Ok(state) = auth.shared.state.lock() else {
+        return no_store(StatusCode::SERVICE_UNAVAILABLE);
     };
+    let now = Instant::now();
+    let descriptor = descriptor(&state, &auth.shared.cookie_name, now);
     let session = authenticated_session(&state, &headers, &auth.shared.cookie_name, now);
     no_store(Json(SessionState {
         auth: descriptor,

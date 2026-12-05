@@ -14,9 +14,15 @@ real T3 user state are not changed by these passes.
   access, or launch agents. Verified with 11 Rust tests, Clippy, and a live HTTP smoke test.
 - **Authenticated RPC probe:** One-use local RPC tickets now gate a bounded
   WebSocket endpoint. The original `server.probe` response and JSON heartbeat
-  work over a real connection; other application RPC methods are not served.
+  work over a real connection.
   Verified with 13 Rust tests, Clippy, and the tracked live socket smoke test.
-- **Next:** Implement the first deterministic authenticated thread stream and
-  the original client's initial config exchange. In parallel across passes,
-  capture the original's launch/chat states with fixture data and use them to
-  guide the native shell. Do not count a screenshot before both sides run.
+- **Initial configuration:** The Rust server returns a truthful read-only
+  `server.getConfig` and begins the original `subscribeServerConfig` stream
+  with its snapshot, accepts acknowledgements, and handles cancellation.
+  The live snapshot decoded with the fork's actual TypeScript contract.
+  There are no live provider/settings updates yet, and the existing full
+  desktop/web/mobile clients have not been verified against Rust.
+- **Next:** Connect and test the first deterministic authenticated thread
+  stream. Also capture the original's launch/chat states with fixture data
+  before evaluating the native shell. Do not count a screenshot before
+  both sides run.

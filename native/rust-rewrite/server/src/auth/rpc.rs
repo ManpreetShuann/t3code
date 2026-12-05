@@ -11,12 +11,16 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use subtle::ConstantTimeEq;
+use t3_native_protocol::{AuthDescriptor, EnvironmentDescriptor};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-use super::{BrowserAuth, authenticated_session, denied, no_store};
+use super::{BrowserAuth, authenticated_session, denied, descriptor, no_store};
 
 const TICKET_TTL: Duration = Duration::from_secs(30);
 const MAX_PENDING_TICKETS: usize = 32;
@@ -106,7 +110,7 @@ async fn upgrade(
         return denied();
     }
     let digest: [u8; 32] = Sha256::digest(ticket).into();
-    let expiry = {
+    let (expiry, configuration) = {
         let Ok(mut state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
         };
@@ -128,16 +132,21 @@ async fn upgrade(
             return denied();
         };
         state.tickets.swap_remove(index);
-        expiry
+        let configuration = auth
+            .config
+            .as_ref()
+            .map(|source| source.snapshot(descriptor(&state, &auth.shared.cookie_name, now)));
+        (expiry, configuration)
     };
     no_store(
         socket
             .max_frame_size(MAX_MESSAGE_BYTES)
             .max_message_size(MAX_MESSAGE_BYTES)
             .on_upgrade(move |mut socket| async move {
-                let close = tokio::time::timeout_at(expiry.into(), serve(&mut socket))
-                    .await
-                    .unwrap_or(Some("Session expired"));
+                let close =
+                    tokio::time::timeout_at(expiry.into(), serve(&mut socket, configuration))
+                        .await
+                        .unwrap_or(Some("Session expired"));
                 if let Some(reason) = close {
                     let _ = tokio::time::timeout(
                         Duration::from_secs(1),
@@ -152,12 +161,52 @@ async fn upgrade(
     )
 }
 
-async fn serve(socket: &mut WebSocket) -> Option<&'static str> {
+pub(super) struct ConfigSource {
+    pub environment: EnvironmentDescriptor,
+    pub cwd: PathBuf,
+    pub state_dir: PathBuf,
+}
+
+impl ConfigSource {
+    fn snapshot(&self, auth: AuthDescriptor) -> Value {
+        json!({
+            "environment": self.environment,
+            "auth": auth,
+            "cwd": self.cwd.to_string_lossy(),
+            "keybindingsConfigPath": self.state_dir.join("keybindings.json").to_string_lossy(),
+            "keybindings": [],
+            "issues": [],
+            "providers": [],
+            "availableEditors": [],
+            "observability": {
+                "logsDirectoryPath": self.state_dir.join("logs").to_string_lossy(),
+                "localTracingEnabled": false,
+                "otlpTracesEnabled": false,
+                "otlpMetricsEnabled": false,
+                "otlpLogsEnabled": false,
+            },
+            "settings": {},
+        })
+    }
+}
+
+#[derive(Default)]
+struct Connection {
+    configuration: Option<Value>,
+    config_subscription: Option<Value>,
+}
+
+async fn serve(socket: &mut WebSocket, configuration: Option<Value>) -> Option<&'static str> {
+    let mut connection = Connection {
+        configuration,
+        ..Default::default()
+    };
     while let Some(Ok(frame)) = socket.recv().await {
         let message = match frame {
-            Message::Text(text) => match handle_message(text.as_str()) {
-                Some(reply) => Message::Text(reply.to_string().into()),
-                None => return Some("Unsupported or malformed RPC frame"),
+            Message::Text(text) => match connection.handle_message(text.as_str()) {
+                Ok(Some(reply)) => Message::Text(reply.to_string().into()),
+                Ok(None) => continue,
+                Err(()) => return Some("Unsupported or malformed RPC frame"),
             },
             Message::Binary(_) => return Some("Expected a JSON RPC text frame"),
             Message::Close(_) => return None,
@@ -168,27 +217,73 @@ async fn serve(socket: &mut WebSocket) -> Option<&'static str> {
     None
 }
 
-fn handle_message(message: &str) -> Option<Value> {
-    let request: Value = serde_json::from_str(message).ok()?;
-    match request.get("_tag")?.as_str()? {
-        "Ping" => Some(json!({"_tag": "Pong"})),
-        "Request" if request.get("tag")?.as_str()? == "server.probe" => {
-            let id = request.get("id")?;
-            if !id.is_string() && !id.is_i64() && !id.is_u64() {
-                return None;
+impl Connection {
+    fn handle_message(&mut self, message: &str) -> Result<Option<Value>, ()> {
+        let request: Value = serde_json::from_str(message).map_err(|_| ())?;
+        match request.get("_tag").and_then(Value::as_str) {
+            Some("Ping") => Ok(Some(json!({"_tag": "Pong"}))),
+            Some("Request") => self.handle_request(&request).map(Some),
+            Some("Ack" | "Interrupt") => {
+                let id = rpc_id(&request, "requestId")?;
+                // A control frame may already be in flight when a request ends.
+                if self.config_subscription.as_ref() != Some(id) || request["_tag"] == "Ack" {
+                    return Ok(None);
+                }
+                self.config_subscription = None;
+                Ok(Some(json!({
+                    "_tag": "Exit", "requestId": id,
+                    "exit": {"_tag": "Failure", "cause": [{"_tag": "Interrupt", "fiberId": null}]},
+                })))
             }
-            if !request.get("payload")?.as_object()?.is_empty() {
-                return None;
-            }
-            let time = OffsetDateTime::now_utc().format(&Rfc3339).ok()?;
-            Some(json!({
-                "_tag": "Exit",
-                "requestId": id,
-                "exit": {"_tag": "Success", "value": {"serverTime": time}},
-            }))
+            _ => Err(()),
         }
-        _ => None,
     }
+
+    fn handle_request(&mut self, request: &Value) -> Result<Value, ()> {
+        let id = rpc_id(request, "id")?;
+        if self.config_subscription.as_ref() == Some(id) {
+            return Err(());
+        }
+        let payload = request
+            .get("payload")
+            .and_then(Value::as_object)
+            .ok_or(())?;
+        match request.get("tag").and_then(Value::as_str) {
+            Some("server.probe") if payload.is_empty() => {
+                let time = OffsetDateTime::now_utc().format(&Rfc3339).map_err(|_| ())?;
+                Ok(success(id, json!({"serverTime": time})))
+            }
+            Some("server.getConfig") if payload.is_empty() => {
+                Ok(success(id, self.configuration.clone().ok_or(())?))
+            }
+            Some("subscribeServerConfig")
+                if self.config_subscription.is_none()
+                    && payload.values().all(Value::is_boolean) =>
+            {
+                let config = self.configuration.as_ref().ok_or(())?;
+                self.config_subscription = Some(id.clone());
+                Ok(json!({
+                    "_tag": "Chunk", "requestId": id,
+                    "values": [{"version": 1, "type": "snapshot", "config": config}],
+                }))
+            }
+            _ => Err(()),
+        }
+    }
+}
+
+fn rpc_id<'a>(frame: &'a Value, key: &str) -> Result<&'a Value, ()> {
+    frame
+        .get(key)
+        .filter(|id| id.is_string() || id.is_i64() || id.is_u64())
+        .ok_or(())
+}
+
+fn success(id: &Value, value: Value) -> Value {
+    json!({
+        "_tag": "Exit", "requestId": id,
+        "exit": {"_tag": "Success", "value": value},
+    })
 }
 
 #[cfg(test)]
@@ -199,7 +294,10 @@ mod tests {
     fn effect_rpc_probe_frame_keeps_the_request_id_and_reports_time() {
         for id in [json!("23"), json!(24)] {
             let frame = json!({"_tag":"Request","id":id,"tag":"server.probe","payload":{}});
-            let reply = handle_message(&frame.to_string()).unwrap();
+            let reply = Connection::default()
+                .handle_message(&frame.to_string())
+                .unwrap()
+                .unwrap();
             assert_eq!(reply["_tag"], "Exit");
             assert_eq!(reply["requestId"], id);
             assert_eq!(reply["exit"]["_tag"], "Success");
@@ -212,10 +310,45 @@ mod tests {
     }
 
     #[test]
+    fn config_subscription_tracks_ack_and_interrupt_without_closing_socket() {
+        let config = json!({"providers": []});
+        let mut connection = Connection {
+            configuration: Some(config.clone()),
+            ..Default::default()
+        };
+        let subscribe = r#"{"_tag":"Request","id":"config","tag":"subscribeServerConfig","payload":{"omitKeybindings":true}}"#;
+        let message = connection.handle_message(subscribe).unwrap().unwrap();
+        assert_eq!(
+            message,
+            json!({
+                "_tag":"Chunk", "requestId":"config",
+                "values":[{"version":1,"type":"snapshot","config":config}],
+            })
+        );
+        assert!(connection.handle_message(subscribe).is_err());
+        assert_eq!(
+            connection.handle_message(r#"{"_tag":"Ack","requestId":"config"}"#),
+            Ok(None)
+        );
+        assert_eq!(
+            connection.handle_message(r#"{"_tag":"Interrupt","requestId":"unrelated"}"#),
+            Ok(None)
+        );
+        assert_eq!(connection.config_subscription, Some(json!("config")));
+        let interrupted = connection
+            .handle_message(r#"{"_tag":"Interrupt","requestId":"config"}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(interrupted["exit"]["cause"][0]["_tag"], "Interrupt");
+        assert!(connection.config_subscription.is_none());
+        assert!(connection.handle_message(subscribe).is_ok());
+    }
+
+    #[test]
     fn ping_only_and_probe_do_not_enable_mutations_or_invalid_frames() {
         assert_eq!(
-            handle_message(r#"{"_tag":"Ping"}"#),
-            Some(json!({"_tag":"Pong"}))
+            Connection::default().handle_message(r#"{"_tag":"Ping"}"#),
+            Ok(Some(json!({"_tag":"Pong"})))
         );
         for frame in [
             r#"{"_tag":"Request","id":"1","tag":"projects.writeFile","payload":{}}"#,
@@ -223,7 +356,7 @@ mod tests {
             r#"{"_tag":"Request","id":[],"tag":"server.probe","payload":{}}"#,
             "nonsense",
         ] {
-            assert!(handle_message(frame).is_none());
+            assert!(Connection::default().handle_message(frame).is_err());
         }
     }
 }
