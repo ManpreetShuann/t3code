@@ -4,7 +4,7 @@ mod thread_fixture;
 use std::{
     io,
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -34,7 +34,7 @@ const SCOPES: &[&str] = &["orchestration:read"];
 pub struct BrowserAuth {
     shared: Arc<Shared>,
     config: Option<Arc<rpc::ConfigSource>>,
-    test_thread: bool,
+    test_thread: Option<Arc<thread_fixture::LaunchThread>>,
 }
 
 struct Shared {
@@ -106,7 +106,7 @@ impl BrowserAuth {
             .transpose()?;
         Ok(Self {
             config: None,
-            test_thread: false,
+            test_thread: None,
             shared: Arc::new(Shared {
                 authority: address.to_string(),
                 origin: format!("http://{address}"),
@@ -134,9 +134,12 @@ impl BrowserAuth {
         self
     }
 
-    pub fn with_test_thread_fixture(mut self) -> Self {
-        self.test_thread = true;
-        self
+    pub fn with_test_thread_fixture(
+        mut self,
+        state_dir: &Path,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        self.test_thread = Some(Arc::new(thread_fixture::LaunchThread::open(state_dir)?));
+        Ok(self)
     }
 
     fn local_request(&self, headers: &HeaderMap) -> bool {

@@ -64,13 +64,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.clone().into()),
     };
+    let state_dir = args.state_dir.canonicalize()?;
     let auth = BrowserAuth::new(listener.local_addr()?, id, credential)?.with_server_config(
         state.descriptor.clone(),
         std::env::current_dir()?,
-        args.state_dir.canonicalize()?,
+        state_dir.clone(),
     );
     let auth = if args.test_thread_fixture {
-        auth.with_test_thread_fixture()
+        auth.with_test_thread_fixture(&state_dir)?
     } else {
         auth
     };

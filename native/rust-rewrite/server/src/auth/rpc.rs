@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -198,13 +199,13 @@ struct Connection {
     configuration: Option<Value>,
     config_subscription: Option<Value>,
     thread_subscription: Option<Value>,
-    test_thread: bool,
+    test_thread: Option<Arc<thread_fixture::LaunchThread>>,
 }
 
 async fn serve(
     socket: &mut WebSocket,
     configuration: Option<Value>,
-    test_thread: bool,
+    test_thread: Option<Arc<thread_fixture::LaunchThread>>,
 ) -> Option<&'static str> {
     let mut connection = Connection {
         configuration,
@@ -286,12 +287,12 @@ impl Connection {
                 })))
             }
             Some("orchestration.subscribeThread")
-                if self.test_thread && self.thread_subscription.is_none() =>
+                if self.test_thread.is_some() && self.thread_subscription.is_none() =>
             {
                 let input =
                     serde_json::from_value::<thread_fixture::Subscribe>(request["payload"].clone())
                         .map_err(|_| ())?;
-                match input.initial_items() {
+                match input.initial_items(self.test_thread.as_deref().ok_or(())?) {
                     Ok(items) => {
                         self.thread_subscription = Some(id.clone());
                         Ok((!items.is_empty()).then(|| {
@@ -395,8 +396,11 @@ mod tests {
                 .handle_message(&frame(valid.clone()))
                 .is_err()
         );
+        let state = tempfile::tempdir().unwrap();
         let mut connection = Connection {
-            test_thread: true,
+            test_thread: Some(Arc::new(
+                thread_fixture::LaunchThread::open(state.path()).unwrap(),
+            )),
             ..Default::default()
         };
         for key in [

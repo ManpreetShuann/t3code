@@ -10,7 +10,7 @@ From this directory, in one terminal:
 cargo run --locked -p t3-native-server -- --state-dir ./.t3-native-state
 ```
 
-The server refuses non-loopback binds. This prototype has no remote authentication and must not be forwarded through a proxy, Cloudflare Tunnel, or a LAN-facing bind. Use a new state directory, never your real T3 state directory. It creates an independent environment identity and does not open SQLite databases or provider credentials.
+The server refuses non-loopback binds. This prototype has no remote authentication and must not be forwarded through a proxy, Cloudflare Tunnel, or a LAN-facing bind. Use a new state directory, never your real T3 state directory. It creates an independent environment identity and does not open the original T3 database or provider credentials.
 
 ```sh
 curl --fail http://127.0.0.1:43831/.well-known/t3/environment
@@ -64,8 +64,12 @@ An ahead-of-stream cursor gets a fresh snapshot; a cursor at the current
 sequence has nothing to replay. The fixture accepts the client's optional
 format preferences but sends ordinary, uncompressed records. The original
 decoder check in `tools/smoke_rpc.py --verify-original-schema` covers these
-payloads. This is test data only: there is no provider, persistence or new
-live event source. The option is disabled by default.
+payloads. When enabled, the Rust server creates `native-fixture.sqlite` in
+its disposable state directory and seeds the thread in a transaction. It
+reads those rows again on startup and refuses an unrelated or newer schema.
+This does not import or migrate the original T3 database. The option stays
+disabled by default, and there is no provider, client write, or live event
+source yet.
 
 ### Native preview
 
@@ -80,8 +84,8 @@ works without test sign-in.
 
 Build both binaries, then run
 `python3 tools/smoke_native_thread.py target/debug/t3-native-server desktop/target/debug/t3-native-desktop`.
-That test exercises the same transcript loader as the GPUI window, without
-requiring a display. The fixture has no composer, provider, or persistent data.
+That test exercises the same transcript loader as the GPUI window, including
+a server restart, without requiring a display. The fixture has no composer, provider, or persistent data.
 
 ## Compatibility checklist
 

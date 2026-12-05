@@ -35,9 +35,13 @@ real T3 user state are not changed by these passes.
 - **Shared screenshot seed:** The native client now uses the original desktop
   smoke test's “Release launch check” thread, with both user and assistant
   messages in the same order. The fixture export is reproducible and checked
-  against the original database. The Rust runtime embeds the export and does
-  not open SQLite for this preview. The virtual display could not start in
+  against the original database. The Rust runtime embeds the export as the seed and never opens the original SQLite database. The virtual display could not start in
   the current cloud environment, so there are still no paired captures.
-- **Next:** Capture both launch windows on a graphical Linux test machine with
-  the same fixture, theme, fonts, scale and viewport. In parallel, continue
-  toward provider execution and durable history. No visual score yet.
+- **Durable test transcript:** The opt-in server seeds a separate versioned
+  SQLite database, loads it at startup without overwriting stored rows, and
+  serves the existing authenticated snapshot/replay from that data. The native
+  client reloaded a committed synthetic record after a real server restart.
+  Neither writes from the client nor migration of user data are implemented.
+- **Next:** Add a deterministic test turn on the Rust backend and persist its
+  results with an authenticated, narrowly scoped test flow. Screenshot
+  captures still require a graphical test environment.

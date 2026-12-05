@@ -21,7 +21,7 @@ a temporary T3 home, disable auto-update, and open “Release launch check”.
 Use that same setup for capture. Wait until “The release opens and shows this
 thread.” is visible; a screenshot of the setup/error window is not evidence.
 
-The Rust test-thread mode serves an embedded JSON export of that fixture's
+The Rust test-thread mode seeds its isolated store with an export of that fixture's
 two turn items. Run `python3 tools/export_launch_fixture.py --check` to verify
 the JSON and source hash against the checked-in SQLite fixture. The export is
 synthetic, not a procedure for importing user databases. See the README for
