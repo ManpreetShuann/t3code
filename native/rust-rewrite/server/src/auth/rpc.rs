@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -23,6 +23,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use super::{BrowserAuth, authenticated_session, denied, descriptor, no_store, thread_fixture};
+use crate::acp_catalog::{CatalogAgent, CatalogHost, MAX_AGENTS, search_catalog};
 
 const TICKET_TTL: Duration = Duration::from_secs(30);
 const MAX_PENDING_TICKETS: usize = 32;
@@ -252,7 +253,7 @@ async fn upgrade(
     // preview row for the disposable thread workspace, not an installation claim.
     let fixture_catalog = auth.test_thread.is_some()
         && std::env::var_os("T3_NATIVE_TEST_PROVIDER_CATALOG").is_some_and(|value| value == "1");
-    let (expiry, configuration, fixture_operate) = {
+    let (expiry, configuration, fixture_operate, can_read) = {
         let Ok(mut state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
         };
@@ -267,6 +268,7 @@ async fn upgrade(
         let parent = session.id;
         let expiry = session.deadline;
         let fixture_operate = session.fixture_operate;
+        let can_read = session.response().scopes.contains(&"orchestration:read");
         let Some(index) = state.tickets.iter().position(|ticket| {
             ticket.parent == parent
                 && ticket.deadline > now
@@ -281,7 +283,7 @@ async fn upgrade(
                 fixture_catalog,
             )
         });
-        (expiry, configuration, fixture_operate)
+        (expiry, configuration, fixture_operate, can_read)
     };
     let test_thread = auth.test_thread;
     no_store(
@@ -291,7 +293,14 @@ async fn upgrade(
             .on_upgrade(move |mut socket| async move {
                 let close = tokio::time::timeout_at(
                     expiry.into(),
-                    serve(&mut socket, configuration, test_thread, fixture_operate),
+                    serve(
+                        &mut socket,
+                        configuration,
+                        test_thread,
+                        fixture_operate,
+                        can_read,
+                        fixture_catalog,
+                    ),
                 )
                 .await
                 .unwrap_or(Some("Session expired"));
@@ -377,6 +386,42 @@ fn public_provider_catalog(fixture_enabled: bool) -> Vec<Value> {
     .collect()
 }
 
+fn fixture_registry_agents() -> &'static [CatalogAgent] {
+    static AGENTS: OnceLock<[CatalogAgent; 2]> = OnceLock::new();
+    AGENTS.get_or_init(|| {
+        [
+            CatalogAgent {
+                id: "rust-fixture-atlas".into(),
+                name: "Atlas (test fixture)".into(),
+                version: "1.0.0".into(),
+                description: "Synthetic ACP search entry for documentation.".into(),
+                authors: vec!["T3 Rust fixture".into()],
+                license: None,
+                website: None,
+                repository: None,
+                icon: None,
+                binaries: Default::default(),
+                npx: true,
+                uvx: false,
+            },
+            CatalogAgent {
+                id: "rust-fixture-beacon".into(),
+                name: "Beacon (test fixture)".into(),
+                version: "1.0.0".into(),
+                description: "Synthetic ACP search entry for code.".into(),
+                authors: vec!["T3 Rust fixture".into()],
+                license: None,
+                website: None,
+                repository: None,
+                icon: None,
+                binaries: Default::default(),
+                npx: false,
+                uvx: true,
+            },
+        ]
+    })
+}
+
 #[derive(Default)]
 struct Connection {
     configuration: Option<Value>,
@@ -385,6 +430,8 @@ struct Connection {
     shell_subscription: Option<Subscription>,
     test_thread: Option<Arc<thread_fixture::FixtureStore>>,
     fixture_operate: bool,
+    can_read: bool,
+    fixture_catalog: bool,
 }
 
 struct Subscription {
@@ -399,6 +446,8 @@ async fn serve(
     configuration: Option<Value>,
     test_thread: Option<Arc<thread_fixture::FixtureStore>>,
     fixture_operate: bool,
+    can_read: bool,
+    fixture_catalog: bool,
 ) -> Option<&'static str> {
     // Register before any snapshot read so commits during initialization cannot be missed.
     let mut updates = test_thread.as_ref().map(|store| store.watch_updates());
@@ -407,6 +456,8 @@ async fn serve(
         configuration,
         test_thread,
         fixture_operate,
+        can_read,
+        fixture_catalog,
         ..Default::default()
     };
     loop {
@@ -588,6 +639,51 @@ impl Connection {
             Some("server.probe") if payload.is_empty() => {
                 let time = OffsetDateTime::now_utc().format(&Rfc3339).map_err(|_| ())?;
                 Ok(Some(success(id, json!({"serverTime": time}))))
+            }
+            Some("server.searchAcpRegistry") => {
+                let query = payload.get("query").and_then(Value::as_str).ok_or(())?;
+                let limit = payload
+                    .get("limit")
+                    .map(|value| {
+                        let number = value.as_f64().ok_or(())?;
+                        if number.fract() == 0.0 && (1.0..=MAX_AGENTS as f64).contains(&number) {
+                            Ok(number as usize)
+                        } else {
+                            Err(())
+                        }
+                    })
+                    .transpose()?;
+                let response = if !self.can_read {
+                    failure(
+                        id,
+                        json!({
+                            "_tag": "EnvironmentAuthorizationError",
+                            "requiredScope": "orchestration:read",
+                            "requiredPermission": "orchestration:read",
+                            "message": "The authenticated token is missing required scope: orchestration:read.",
+                        }),
+                    )
+                } else if !self.fixture_catalog {
+                    failure(
+                        id,
+                        json!({
+                            "_tag": "AcpRegistryOperationError",
+                            "reason": "registry_unavailable",
+                            "message": "Registry search is available only in the opt-in disposable fixture.",
+                        }),
+                    )
+                } else {
+                    // Synthetic host flags describe the offline index, not the executing host.
+                    let host = CatalogHost {
+                        target: None,
+                        npm: true,
+                        uv: true,
+                    };
+                    let result = search_catalog(fixture_registry_agents(), query, limit, host)
+                        .map_err(|_| ())?;
+                    success(id, serde_json::to_value(result).map_err(|_| ())?)
+                };
+                Ok(Some(response))
             }
             Some("server.getConfig") if payload.is_empty() => {
                 Ok(Some(success(id, self.configuration.clone().ok_or(())?)))
@@ -791,6 +887,27 @@ mod tests {
         let result = connection.handle_message(&frame(valid)).unwrap().unwrap();
         assert_eq!(result["values"].as_array().unwrap().len(), 1);
         assert_eq!(result["values"][0]["kind"], "snapshot");
+    }
+
+    #[test]
+    fn acp_catalog_checks_read_scope_and_fixture_gate_without_closing_socket() {
+        let frame = json!({"_tag":"Request","id":"catalog","tag":"server.searchAcpRegistry","payload":{"query":""}}).to_string();
+        let fail = |conn: &mut Connection| {
+            conn.handle_message(&frame).unwrap().unwrap()["exit"]["cause"][0]["error"].clone()
+        };
+        let error = fail(&mut Connection {
+            fixture_catalog: true,
+            ..Default::default()
+        });
+        assert_eq!(error["_tag"], "EnvironmentAuthorizationError");
+        assert_eq!(error["requiredScope"], "orchestration:read");
+        assert_eq!(error["requiredPermission"], "orchestration:read");
+        let error = fail(&mut Connection {
+            can_read: true,
+            ..Default::default()
+        });
+        assert_eq!(error["_tag"], "AcpRegistryOperationError");
+        assert_eq!(error["reason"], "registry_unavailable");
     }
 
     #[test]

@@ -372,6 +372,27 @@ impl Session {
         Ok(snapshot)
     }
 
+    pub fn search_registry(
+        &self,
+        query: &str,
+    ) -> PreviewResult<crate::provider_ui::RegistryResults> {
+        use crate::provider_ui::{REGISTRY_LIMIT, decode_registry, query as validate_query};
+        let query = validate_query(query)?;
+        const ID: &str = "native-registry";
+        let mut socket = self
+            .socket()
+            .map_err(|_| "Cannot reach the local test registry. No external network was used.")?;
+        socket
+            .send(message(json!({
+                "_tag":"Request", "id":ID, "tag":"server.searchAcpRegistry",
+                "payload":{"query":query, "limit":REGISTRY_LIMIT},
+            })))
+            .map_err(|_| "Could not send the local registry search.")?;
+        let result = read_frame(&mut socket)?;
+        let _ = socket.close(None);
+        decode_registry(&result, ID)
+    }
+
     pub fn providers(&self) -> PreviewResult<Vec<crate::provider_ui::Provider>> {
         const ID: &str = "native-providers";
         let mut socket = self.socket()?;

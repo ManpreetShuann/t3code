@@ -1,0 +1,17 @@
+{
+  "isRepo": true,
+  "hasPrimaryRemote": true,
+  "isDefaultRef": true,
+  "refName": "main",
+  "hasWorkingTreeChanges": true,
+  "workingTree": {
+    "rootPath": "/fixture/bare-as-data",
+    "files": [
+      { "path": "a.txt", "insertions": 0, "deletions": 0 },
+      { "path": "b.txt", "insertions": 5, "deletions": 1 },
+      { "path": "c.txt", "insertions": 0, "deletions": 0 }
+    ],
+    "insertions": 5,
+    "deletions": 1
+  }
+}

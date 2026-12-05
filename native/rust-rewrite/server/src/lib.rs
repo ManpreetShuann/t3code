@@ -3,6 +3,7 @@ pub mod acp_registry_settings;
 pub mod acp_transport;
 pub mod auth;
 pub mod git_status;
+pub mod keybinding_config;
 
 use std::{fs, io, path::Path};
 

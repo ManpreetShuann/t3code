@@ -43,6 +43,9 @@ struct Args {
     /// Print sanitized test provider metadata without opening GPUI.
     #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar"])]
     print_test_providers: bool,
+    /// Search the local fixture registry without opening GPUI. Use an empty query to browse.
+    #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers"])]
+    search_test_registry: Option<String>,
     /// Send synthetic plain text before printing the updated transcript.
     #[arg(long, requires = "print_test_thread")]
     send_test_message: Option<String>,
@@ -91,6 +94,12 @@ struct Preview {
     providers_focus: FocusHandle,
     back_focus: FocusHandle,
     provider_row_focus: Vec<FocusHandle>,
+    registry_screen: RegistryScreen,
+    registry_query: Entity<composer::Composer>,
+    registry_link_focus: FocusHandle,
+    registry_back_focus: FocusHandle,
+    registry_search_focus: FocusHandle,
+    registry_request: u64,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -113,6 +122,14 @@ enum ProviderScreen {
     Closed,
     Loading,
     Ready(Vec<provider_ui::Provider>),
+    Unavailable(&'static str),
+}
+
+enum RegistryScreen {
+    Closed,
+    Loading,
+    Disabled,
+    Ready(Vec<provider_ui::RegistryAgent>),
     Unavailable(&'static str),
 }
 
@@ -353,6 +370,156 @@ impl Preview {
             }))
     }
 
+    fn open_registry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.registry_screen = RegistryScreen::Ready(Vec::new());
+        self.registry_query.read(cx).focus(window);
+        self.search_registry(cx);
+    }
+
+    fn close_registry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.registry_screen = RegistryScreen::Closed;
+        self.registry_query
+            .update(cx, |input, cx| input.set_pending(false, false, cx));
+        self.registry_link_focus.focus(window);
+        cx.notify();
+    }
+
+    fn search_registry(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.registry_screen,
+            RegistryScreen::Closed | RegistryScreen::Loading
+        ) {
+            return;
+        }
+        let TestThread::Ready(session, _) = &self.test_thread else {
+            return;
+        };
+        let input = self.registry_query.read(cx);
+        if !input.can_send() {
+            return;
+        }
+        let query = input.draft().to_owned();
+        self.registry_request = self.registry_request.wrapping_add(1);
+        let epoch = self.registry_request;
+        self.registry_screen = RegistryScreen::Loading;
+        self.registry_query
+            .update(cx, |input, cx| input.set_pending(true, false, cx));
+        let session = session.clone();
+        let request = cx
+            .background_executor()
+            .spawn(async move { session.search_registry(&query) });
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.registry_request != epoch
+                    || !matches!(view.registry_screen, RegistryScreen::Loading)
+                {
+                    return;
+                }
+                view.registry_screen = match result {
+                    Ok(provider_ui::RegistryResults::Available(entries)) => {
+                        RegistryScreen::Ready(entries)
+                    }
+                    Ok(provider_ui::RegistryResults::Disabled) => RegistryScreen::Disabled,
+                    Err(error) => RegistryScreen::Unavailable(error),
+                };
+                view.registry_query
+                    .update(cx, |input, cx| input.set_pending(false, false, cx));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn registry_control(
+        id: &'static str,
+        label: &'static str,
+        focus: &FocusHandle,
+        window: &Window,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .track_focus(focus)
+            .tab_stop(true)
+            .px_2()
+            .py_1()
+            .text_sm()
+            .rounded_md()
+            .border_1()
+            .border_color(if focus.is_focused(window) {
+                rgb(DARK.action)
+            } else {
+                rgba(0)
+            })
+            .cursor_pointer()
+            .child(label)
+    }
+
+    fn render_registry(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let back = Self::registry_control(
+            "registry-back",
+            "‹ Back to Providers",
+            &self.registry_back_focus,
+            window,
+        )
+        .on_click(cx.listener(|view, _, window, cx| view.close_registry(window, cx)))
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            if activation_key(event) {
+                view.close_registry(window, cx);
+                cx.stop_propagation();
+            }
+        }));
+        let pending = matches!(self.registry_screen, RegistryScreen::Loading);
+        let search = Self::registry_control(
+            "registry-search",
+            if pending { "Searching…" } else { "Search" },
+            &self.registry_search_focus,
+            window,
+        )
+        .bg(rgb(DARK.composer_surface))
+        .on_click(cx.listener(|view, _, _, cx| view.search_registry(cx)))
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+            if activation_key(event) {
+                view.search_registry(cx);
+                cx.stop_propagation();
+            }
+        }));
+        let body = match &self.registry_screen {
+            RegistryScreen::Closed => div(),
+            RegistryScreen::Loading => provider_ui::group().p_5().child(provider_ui::muted("Searching the local test registry…")),
+            RegistryScreen::Disabled => provider_ui::group().p_5()
+                .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Registry fixture disabled"))
+                .child(provider_ui::muted("This server is not exposing a test catalog. No external registry was contacted.")),
+            RegistryScreen::Unavailable(error) => provider_ui::group().p_5().child(provider_ui::muted(*error)),
+            RegistryScreen::Ready(rows) if rows.is_empty() => provider_ui::group().p_5()
+                .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("No matching test agents"))
+                .child(provider_ui::muted("Try a broader search, or leave it blank to browse.")),
+            RegistryScreen::Ready(rows) => provider_ui::group().children(rows.iter().map(|row| {
+                div().px_4().py_3().border_b_1().border_color(rgba(DARK.border_rgba))
+                    .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child(row.name.clone()))
+                    .child(provider_ui::muted(format!("{} · {}", row.id, row.version)))
+                    .child(provider_ui::muted(row.description.clone()))
+            })),
+        };
+        div().size_full().bg(rgb(DARK.canvas)).text_color(rgb(DARK.foreground)).flex().flex_col()
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if !event.is_held && event.keystroke.key == "escape" {
+                    view.close_registry(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(div().flex().items_center().gap_3().px_3().h(px(LAYOUT.topbar_height))
+                .border_b_1().border_color(rgba(DARK.border_rgba)).child(back)
+                .child(provider_ui::muted("Settings / Providers / ACP Registry")))
+            .child(div().id("registry-scroll").overflow_y_scroll().flex_1().min_h_0()
+                .p(px(24.)).flex().flex_col().gap_4()
+                .child(div().text_xl().font_weight(gpui::FontWeight::SEMIBOLD).child("ACP Registry"))
+                .child(provider_ui::muted("Local test entries only. There are no install or account actions and no external network requests."))
+                .child(div().flex().items_center().gap_2().child(self.registry_query.clone()).child(search))
+                .child(body))
+    }
+
     fn render_providers(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         // Mirrors the original Providers section: permission banner above a
         // responsive list/detail group. Configuration controls are deliberately absent.
@@ -380,6 +547,19 @@ impl Preview {
                     cx.stop_propagation();
                 }
             }));
+        let registry = Self::registry_control(
+            "browse-test-registry",
+            "Browse ACP Registry",
+            &self.registry_link_focus,
+            window,
+        )
+        .on_click(cx.listener(|view, _, window, cx| view.open_registry(window, cx)))
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            if activation_key(event) {
+                view.open_registry(window, cx);
+                cx.stop_propagation();
+            }
+        }));
         let body = match &self.provider_screen {
             ProviderScreen::Loading => provider_ui::group()
                 .p_6()
@@ -464,6 +644,7 @@ impl Preview {
                 .child(provider_ui::group().p_4()
                     .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Limited permissions"))
                     .child(provider_ui::muted("This Rust preview can display local provider metadata but cannot change settings.")))
+                .child(registry)
                 .child(body))
     }
 
@@ -650,6 +831,9 @@ fn read_environment(server: SocketAddr) -> Result<EnvironmentDescriptor, ureq::E
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !matches!(self.registry_screen, RegistryScreen::Closed) {
+            return self.render_registry(window, cx);
+        }
         if !matches!(self.provider_screen, ProviderScreen::Closed) {
             return self.render_providers(window, cx);
         }
@@ -1067,6 +1251,25 @@ fn headless_history(server: SocketAddr) -> Result<(), &'static str> {
 
 fn main() {
     let args = Args::parse();
+    if let Some(query) = args.search_test_registry {
+        match test_session(args.server).and_then(|session| session.search_registry(&query)) {
+            Ok(provider_ui::RegistryResults::Disabled) => {
+                println!("{}", serde_json::json!({"available":false}))
+            }
+            Ok(provider_ui::RegistryResults::Available(rows)) => println!(
+                "{}",
+                serde_json::json!({
+                    "available":true,
+                    "agents":rows.iter().map(|row| serde_json::json!({"id":row.id,"name":row.name,"version":row.version})).collect::<Vec<_>>()
+                })
+            ),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.print_test_providers {
         match test_session(args.server).and_then(|session| session.providers()) {
             Ok(entries) => println!(
@@ -1152,6 +1355,15 @@ fn main() {
             |_, cx| {
                 cx.new(|cx| {
                     let composer = cx.new(composer::Composer::new);
+                    let registry_query = cx
+                        .new(|cx| composer::Composer::with_placeholder("Search agents…", true, cx));
+                    cx.subscribe(
+                        &registry_query,
+                        |view: &mut Preview, _, _: &composer::SendRequested, cx| {
+                            view.search_registry(cx);
+                        },
+                    )
+                    .detach();
                     cx.observe(&composer, |_, _, cx| cx.notify()).detach();
                     cx.subscribe(
                         &composer,
@@ -1184,6 +1396,12 @@ fn main() {
                         providers_focus: cx.focus_handle(),
                         back_focus: cx.focus_handle(),
                         provider_row_focus: Vec::new(),
+                        registry_screen: RegistryScreen::Closed,
+                        registry_query,
+                        registry_link_focus: cx.focus_handle(),
+                        registry_back_focus: cx.focus_handle(),
+                        registry_search_focus: cx.focus_handle(),
+                        registry_request: 0,
                     };
                     view.refresh(cx);
                     if args.test_thread {

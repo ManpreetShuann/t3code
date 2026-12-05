@@ -135,8 +135,11 @@ alongside `--test-thread-fixture` to expose disabled Codex and ACP Registry
 example rows. The native Providers screen reads authenticated
 `server.getConfig`; the default provider list remains empty. The screen
 does not install, authenticate, launch, save or switch a real provider.
-The ACP Registry search and ACP transport modules are internal Rust
-foundations, separate from the disabled preview rows.
+The same opt-in enables the Registry browse/search view through the original
+RPC. The catalog contains only synthetic entries, is searchable offline, and
+does not fetch an agent, icon or package. Rust ACP transport can negotiate
+and open a session on a supplied controlled stream; it is not yet connected
+to a real runtime or to the desktop's composer.
 
 ## Provider protocol diagnostics
 

@@ -1,19 +1,26 @@
 //! Inert transcript markup for the preview. Pinned ChatMarkdown.tsx delegates
 //! fenced code to MarkdownCodeBlock and renders heading/list nodes through the
-//! web renderer. This subset has no syntax highlighting, inline Markdown,
-//! embeds, or link activation, and it never interprets raw HTML.
+//! web renderer. This subset formats bounded blocks and simple inline spans.
+//! It has no syntax highlighting, embeds, or link activation, and it never
+//! interprets raw HTML.
 
-use gpui::{AnyElement, div, prelude::*, px, rgb, rgba};
+use gpui::{
+    AnyElement, App, FontStyle, FontWeight, IntoElement, StyledText, Window, div, prelude::*, px,
+    rgb, rgba,
+};
 
 use crate::appearance::DARK;
 
 const MAX_MARKUP_BYTES: usize = 64 * 1024;
 const MAX_MARKUP_LINES: usize = 256;
+const MAX_INLINE_BYTES: usize = 4096;
+const MAX_INLINE_DELIMITERS: usize = 128;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Block<'a> {
     Text(&'a str),
     Blank,
+    Quote(&'a str),
     Heading {
         level: usize,
         text: &'a str,
@@ -62,6 +69,11 @@ fn block_line(line: &str) -> Block<'_> {
     };
     if rest.trim().is_empty() {
         return Block::Blank;
+    }
+    if let Some(quote) = rest.strip_prefix('>')
+        && !quote.starts_with('>')
+    {
+        return Block::Quote(quote.strip_prefix(' ').unwrap_or(quote));
     }
     let heading = marker_run(rest, b'#');
     if (1..=6).contains(&heading)
@@ -139,6 +151,181 @@ fn parse(input: &str) -> Vec<Block<'_>> {
     blocks
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InlineStyle {
+    Plain,
+    Code,
+    Strong,
+    Emphasis,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Span<'a> {
+    text: &'a str,
+    style: InlineStyle,
+}
+
+fn literal_inline(text: &str) -> Vec<Span<'_>> {
+    vec![Span {
+        text,
+        style: InlineStyle::Plain,
+    }]
+}
+
+fn escaped(text: &str, offset: usize) -> bool {
+    text.as_bytes()[..offset]
+        .iter()
+        .rev()
+        .take_while(|byte| **byte == b'\\')
+        .count()
+        % 2
+        != 0
+}
+
+fn closing_delimiter(
+    text: &str,
+    from: usize,
+    byte: u8,
+    count: usize,
+    style: InlineStyle,
+) -> Option<usize> {
+    let mut position = from;
+    while let Some(next) = text.as_bytes()[position..]
+        .iter()
+        .position(|value| *value == byte)
+    {
+        let start = position + next;
+        let run = marker_run(&text[start..], byte);
+        position = start + run;
+        if run != count || start == from {
+            continue;
+        }
+        if style == InlineStyle::Code {
+            // Backslashes inside code spans are literal.
+            return Some(start);
+        }
+        let before = text[..start].chars().next_back()?;
+        let after = text[position..].chars().next();
+        if !escaped(text, start)
+            && !before.is_whitespace()
+            && !(byte == b'_' && after.is_some_and(char::is_alphanumeric))
+        {
+            return Some(start);
+        }
+    }
+    None
+}
+
+fn inline(text: &str) -> Vec<Span<'_>> {
+    // Preserve raw HTML and link/image expressions literally, including
+    // punctuation inside them. No URL parser or navigation is involved.
+    if text.len() > MAX_INLINE_BYTES || text.contains(['\n', '<', '[']) || text.contains("://") {
+        return literal_inline(text);
+    }
+    let mut spans = Vec::new();
+    let mut start = 0;
+    let mut cursor = 0;
+    let mut attempts = 0;
+    let bytes = text.as_bytes();
+    while cursor < bytes.len() {
+        let byte = bytes[cursor];
+        if byte == b'\\' && bytes.get(cursor + 1).is_some_and(u8::is_ascii_punctuation) {
+            if start < cursor {
+                spans.push(Span {
+                    text: &text[start..cursor],
+                    style: InlineStyle::Plain,
+                });
+            }
+            // Keep the escaped punctuation in the next plain segment.
+            start = cursor + 1;
+            cursor += 2;
+            continue;
+        }
+        if !matches!(byte, b'`' | b'*' | b'_') {
+            cursor += 1;
+            continue;
+        }
+        attempts += 1;
+        if attempts > MAX_INLINE_DELIMITERS {
+            return literal_inline(text);
+        }
+        let opener = cursor;
+        let count = marker_run(&text[opener..], byte);
+        cursor += count;
+        let style = match (byte, count) {
+            (b'`', 1..=8) => InlineStyle::Code,
+            (b'*' | b'_', 2) => InlineStyle::Strong,
+            (b'*' | b'_', 1) => InlineStyle::Emphasis,
+            _ => continue,
+        };
+        if style != InlineStyle::Code
+            && (text[cursor..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace)
+                || byte == b'_'
+                    && text[..opener]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_alphanumeric))
+        {
+            continue;
+        }
+        let Some(close) = closing_delimiter(text, cursor, byte, count, style) else {
+            continue;
+        };
+        if start < opener {
+            spans.push(Span {
+                text: &text[start..opener],
+                style: InlineStyle::Plain,
+            });
+        }
+        spans.push(Span {
+            text: &text[cursor..close],
+            style,
+        });
+        cursor = close + count;
+        start = cursor;
+    }
+    if start < text.len() || spans.is_empty() {
+        spans.push(Span {
+            text: &text[start..],
+            style: InlineStyle::Plain,
+        });
+    }
+    spans
+}
+
+#[derive(IntoElement)]
+struct InlineLine(String);
+
+impl RenderOnce for InlineLine {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let spans = inline(&self.0);
+        let default = window.text_style();
+        let mut text = String::with_capacity(self.0.len());
+        let runs = spans
+            .into_iter()
+            .filter(|span| !span.text.is_empty())
+            .map(|span| {
+                text.push_str(span.text);
+                let mut run = default.to_run(span.text.len());
+                match span.style {
+                    InlineStyle::Plain => {}
+                    InlineStyle::Code => {
+                        run.font.family = "monospace".into();
+                        run.background_color = Some(rgb(DARK.composer_surface).into());
+                    }
+                    InlineStyle::Strong => run.font.weight = FontWeight::BOLD,
+                    InlineStyle::Emphasis => run.font.style = FontStyle::Italic,
+                }
+                run
+            })
+            .collect();
+        StyledText::new(text).with_runs(runs)
+    }
+}
+
 /// Display a bounded subset of assistant transcript markup without side effects.
 pub(crate) fn render(input: &str) -> AnyElement {
     div()
@@ -148,7 +335,15 @@ pub(crate) fn render(input: &str) -> AnyElement {
         .flex_col()
         .children(parse(input).into_iter().map(|block| {
             match block {
-                Block::Text(text) => div().child(text.to_owned()).into_any_element(),
+                Block::Text(text) => div().child(InlineLine(text.to_owned())).into_any_element(),
+                Block::Quote(text) => div()
+                    .my_1()
+                    .pl_3()
+                    .border_l_2()
+                    .border_color(rgba(DARK.border_rgba))
+                    .text_color(rgb(DARK.muted))
+                    .child(InlineLine(text.to_owned()))
+                    .into_any_element(),
                 Block::Blank => div().h(px(6.)).into_any_element(),
                 Block::Heading { level, text } => div()
                     .text_size(px(match level {
@@ -158,7 +353,7 @@ pub(crate) fn render(input: &str) -> AnyElement {
                     }))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .mt_2()
-                    .child(text.to_owned())
+                    .child(InlineLine(text.to_owned()))
                     .into_any_element(),
                 Block::ListItem { marker, text } => div()
                     .flex()
@@ -169,7 +364,7 @@ pub(crate) fn render(input: &str) -> AnyElement {
                     } else {
                         marker.to_owned()
                     }))
-                    .child(div().min_w_0().child(text.to_owned()))
+                    .child(div().min_w_0().child(InlineLine(text.to_owned())))
                     .into_any_element(),
                 Block::Code { language, lines } => div()
                     .min_w_0()
@@ -202,6 +397,76 @@ pub(crate) fn render(input: &str) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn formatted(text: &str) -> Vec<(&str, InlineStyle)> {
+        inline(text)
+            .into_iter()
+            .map(|span| (span.text, span.style))
+            .collect()
+    }
+
+    #[test]
+    fn inline_styles_preserve_utf8_and_literal_code() {
+        assert_eq!(
+            formatted(r"é **bold** _例_ ``a`b`` `**literal**\`"),
+            [
+                ("é ", InlineStyle::Plain),
+                ("bold", InlineStyle::Strong),
+                (" ", InlineStyle::Plain),
+                ("例", InlineStyle::Emphasis),
+                (" ", InlineStyle::Plain),
+                ("a`b", InlineStyle::Code),
+                (" ", InlineStyle::Plain),
+                ("**literal**\\", InlineStyle::Code),
+            ],
+        );
+    }
+
+    #[test]
+    fn escaped_and_unclosed_delimiters_remain_text() {
+        let text = r"escaped \*bravo\* with snake_case and `unclosed";
+        let spans = inline(text);
+        assert!(spans.iter().all(|span| span.style == InlineStyle::Plain));
+        assert_eq!(
+            spans.iter().map(|span| span.text).collect::<String>(),
+            "escaped *bravo* with snake_case and `unclosed",
+        );
+        assert_eq!(
+            formatted("no **closer"),
+            [("no **closer", InlineStyle::Plain)]
+        );
+        assert_eq!(
+            formatted("*no closer"),
+            [("*no closer", InlineStyle::Plain)]
+        );
+    }
+
+    #[test]
+    fn literal_external_syntax_and_inline_budget() {
+        for text in [
+            "**decor** [*link*](https://example.invalid)",
+            "<div>**data**</div>",
+            "https://example.invalid/aa_bb_cc",
+        ] {
+            assert_eq!(inline(text), literal_inline(text));
+        }
+        let many = "* ".repeat(MAX_INLINE_DELIMITERS + 1);
+        assert_eq!(inline(&many), literal_inline(&many));
+    }
+
+    #[test]
+    fn recognizes_quote_but_does_not_parse_quotes_inside_fences() {
+        assert_eq!(
+            parse("> **quoted**\n```\n> code\n```"),
+            [
+                Block::Quote("**quoted**"),
+                Block::Code {
+                    language: None,
+                    lines: vec!["> code"]
+                }
+            ],
+        );
+    }
 
     #[test]
     fn recognizes_heading_and_list_without_parsing_inline_syntax() {

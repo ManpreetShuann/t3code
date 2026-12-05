@@ -54,6 +54,8 @@ pub struct SendRequested;
 
 pub struct Composer {
     focus: FocusHandle,
+    placeholder: SharedString,
+    allow_empty: bool,
     text: String,
     anchor: usize,
     caret: usize,
@@ -66,8 +68,18 @@ impl EventEmitter<SendRequested> for Composer {}
 
 impl Composer {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::with_placeholder("Type a test message…", false, cx)
+    }
+
+    pub fn with_placeholder(
+        label: &'static str,
+        allow_empty: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             focus: cx.focus_handle(),
+            placeholder: label.into(),
+            allow_empty,
             text: String::new(),
             anchor: 0,
             caret: 0,
@@ -77,12 +89,16 @@ impl Composer {
         }
     }
 
+    pub fn focus(&self, window: &mut Window) {
+        self.focus.focus(window);
+    }
+
     pub fn draft(&self) -> &str {
         &self.text
     }
 
     pub fn can_send(&self) -> bool {
-        !self.locked && self.marked.is_none() && !self.text.trim().is_empty()
+        !self.locked && self.marked.is_none() && (self.allow_empty || !self.text.trim().is_empty())
     }
 
     pub fn set_pending(&mut self, pending: bool, clear: bool, cx: &mut Context<Self>) {
@@ -379,7 +395,7 @@ impl Render for Composer {
                         let style = window.text_style();
                         let empty = input.text.is_empty();
                         let text: SharedString = if empty {
-                            "Type a test message…".into()
+                            input.placeholder.clone()
                         } else {
                             input.text.clone().into()
                         };

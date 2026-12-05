@@ -89,6 +89,82 @@ fn safe_label(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 180 && !value.chars().any(char::is_control)
 }
 
+pub const REGISTRY_LIMIT: usize = 16;
+
+#[derive(Deserialize)]
+pub struct RegistryAgent {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+}
+
+pub enum RegistryResults {
+    Disabled,
+    Available(Vec<RegistryAgent>),
+}
+
+pub fn query(input: &str) -> Result<&str, &'static str> {
+    let input = input.trim();
+    if input.encode_utf16().count() > 120 || input.chars().any(char::is_control) {
+        return Err("Registry search accepts up to 120 characters on one line.");
+    }
+    Ok(input)
+}
+
+pub fn decode_registry(frame: &Value, request_id: &str) -> Result<RegistryResults, &'static str> {
+    let malformed = "The local server returned invalid registry results.";
+    if frame["_tag"] != "Exit" || frame["requestId"] != request_id {
+        return Err(malformed);
+    }
+    match frame["exit"]["_tag"].as_str() {
+        Some("Success") => {
+            let rows = frame["exit"]["value"]["agents"]
+                .as_array()
+                .ok_or(malformed)?;
+            if rows.len() > REGISTRY_LIMIT {
+                return Err(malformed);
+            }
+            let mut agents: Vec<RegistryAgent> = Vec::with_capacity(rows.len());
+            for row in rows {
+                let agent = RegistryAgent::deserialize(row).map_err(|_| malformed)?;
+                let valid_id = !agent.id.is_empty()
+                    && agent.id.len() <= 128
+                    && agent.id.as_bytes()[0].is_ascii_alphanumeric()
+                    && agent.id.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b)
+                    });
+                if !valid_id
+                    || agents.iter().any(|prior| prior.id == agent.id)
+                    || !safe_label(&agent.name)
+                    || agent.name.len() > 160
+                    || !safe_label(&agent.version)
+                    || agent.version.len() > 128
+                    || agent.description.len() > 1024
+                    || agent.description.chars().any(char::is_control)
+                {
+                    return Err(malformed);
+                }
+                agents.push(agent);
+            }
+            Ok(RegistryResults::Available(agents))
+        }
+        Some("Failure") => {
+            let error = &frame["exit"]["cause"][0]["error"];
+            if error["_tag"] == "AcpRegistryOperationError"
+                && error["reason"] == "registry_unavailable"
+            {
+                Ok(RegistryResults::Disabled)
+            } else if error["_tag"] == "EnvironmentAuthorizationError" {
+                Err("The local session cannot read the test registry.")
+            } else {
+                Err("The local server could not search the test registry.")
+            }
+        }
+        _ => Err(malformed),
+    }
+}
+
 pub fn group() -> Div {
     div()
         .border_1()
@@ -159,6 +235,28 @@ mod tests {
         .unwrap();
         assert_eq!(providers[0].name(), "Codex (test fixture)");
         assert_eq!(providers[0].state_label(), "Unsupported runtime");
+    }
+
+    #[test]
+    fn registry_validates_success_and_typed_disabled_separately() {
+        let empty = json!({"_tag":"Exit","requestId":"registry","exit":{"_tag":"Success","value":{"agents":[]}}});
+        assert!(
+            matches!(decode_registry(&empty,"registry"), Ok(RegistryResults::Available(rows)) if rows.is_empty())
+        );
+        assert!(decode_registry(&empty, "other").is_err());
+        let disabled = json!({"_tag":"Exit","requestId":"registry","exit":{"_tag":"Failure","cause":[{
+             "error":{"_tag":"AcpRegistryOperationError","reason":"registry_unavailable"}
+        }]}});
+        assert!(matches!(
+            decode_registry(&disabled, "registry"),
+            Ok(RegistryResults::Disabled)
+        ));
+        let mut row = empty;
+        row["exit"]["value"]["agents"] =
+            json!([{"id":"../bad","name":"X","version":"v1","description":"Y"}]);
+        assert!(decode_registry(&row, "registry").is_err());
+        assert_eq!(query("  atlas  ").unwrap(), "atlas");
+        assert!(query(&"🦀".repeat(61)).is_err());
     }
 
     #[test]

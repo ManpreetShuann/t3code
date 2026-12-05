@@ -11,6 +11,7 @@ pub const MAX_FRAME_BYTES: usize = 256 * 1024;
 pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const FIRST_TYPED_REQUEST_ID: u64 = 1 << 30;
 const INITIALIZE_FRAME_LIMIT: usize = 16;
+const SESSION_NEW_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -59,6 +60,13 @@ pub enum TransportError {
     UnsupportedProtocol,
     InvalidInitializeResult,
     InitializeTimedOut,
+    SessionNotInitialized,
+    AlreadyInitialized,
+    InvalidSessionRequest,
+    InvalidSessionResult,
+    SessionCreationRejected,
+    UnexpectedSessionFrame,
+    SessionCreationTimedOut,
 }
 
 impl fmt::Display for TransportError {
@@ -226,6 +234,8 @@ pub struct AcpTransport<R, W> {
     reader: R,
     writer: W,
     usable: bool,
+    generation: Option<ProtocolGeneration>,
+    initialize_id: Option<RequestId>,
 }
 
 impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
@@ -234,6 +244,8 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
             reader,
             writer,
             usable: true,
+            generation: None,
+            initialize_id: None,
         }
     }
 
@@ -300,6 +312,9 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         id: RequestId,
         client: &ClientInfo,
     ) -> TransportResult<AgentMetadata> {
+        if self.generation.is_some() {
+            return Err(TransportError::AlreadyInitialized);
+        }
         let result = tokio::time::timeout(INITIALIZE_TIMEOUT, async {
             self.write_frame(&initialize_request(id.clone(), client))
                 .await?;
@@ -325,11 +340,210 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         })
         .await
         .unwrap_or(Err(TransportError::InitializeTimedOut));
+        if let Ok(metadata) = &result {
+            self.generation = Some(metadata.generation);
+            self.initialize_id = Some(id);
+        } else {
+            self.usable = false;
+        }
+        result
+    }
+
+    /// Create a session on a previously initialized stream. This slice
+    /// supplies no MCP servers and never answers inbound requests.
+    pub async fn new_session(&mut self, id: RequestId, cwd: &str) -> TransportResult<SessionSetup> {
+        let generation = self
+            .generation
+            .ok_or(TransportError::SessionNotInitialized)?;
+        if self.initialize_id.as_ref() == Some(&id)
+            || !std::path::Path::new(cwd).is_absolute()
+            || cwd.contains('\0')
+            || cwd.len() > 16 * 1024
+        {
+            return Err(TransportError::InvalidSessionRequest);
+        }
+        let result = tokio::time::timeout(SESSION_NEW_TIMEOUT, async {
+            self.write_frame(&Frame::Request {
+                id: id.clone(),
+                method: "session/new".into(),
+                // Pinned v1 requires an array. Pinned v2 allows omission, but
+                // the original client always maps and includes its array.
+                params: Some(json!({"cwd":cwd,"mcpServers":[]})),
+            })
+            .await?;
+            for _ in 0..INITIALIZE_FRAME_LIMIT {
+                match self.read_frame().await? {
+                    Some(Frame::Success {
+                        id: response_id,
+                        result,
+                    }) if response_id == id => return session_setup(result, generation),
+                    Some(Frame::Failure {
+                        id: Some(response_id),
+                        ..
+                    }) if response_id == id => return Err(TransportError::SessionCreationRejected),
+                    Some(Frame::Notification { .. }) => (),
+                    _ => return Err(TransportError::UnexpectedSessionFrame),
+                }
+            }
+            Err(TransportError::UnexpectedSessionFrame)
+        })
+        .await
+        .unwrap_or(Err(TransportError::SessionCreationTimedOut));
         if result.is_err() {
             self.usable = false;
         }
         result
     }
+}
+
+/// Display/configuration metadata only; there is no runtime option application.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionSetup {
+    pub session_id: String,
+    pub legacy_modes: Option<LegacyModes>,
+    pub config_options: Vec<SessionConfigOption>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyModes {
+    pub current_mode_id: String,
+    pub available_modes: Vec<LegacyMode>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct LegacyMode {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionConfigOption {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub category: Option<String>,
+    pub value: SessionConfigValue,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SessionConfigValue {
+    Boolean(bool),
+    Select {
+        current: String,
+        choices: Vec<SelectChoice>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SelectChoice {
+    Item(ChoiceItem),
+    Group {
+        id: String,
+        name: String,
+        options: Vec<ChoiceItem>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct ChoiceItem {
+    pub value: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+fn session_setup(result: Value, generation: ProtocolGeneration) -> TransportResult<SessionSetup> {
+    let failure = TransportError::InvalidSessionResult;
+    let session_id = result["sessionId"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or(failure)?
+        .to_owned();
+    let legacy_modes = if generation == ProtocolGeneration::V1 {
+        result
+            .get("modes")
+            .filter(|value| !value.is_null())
+            .map(|value| LegacyModes::deserialize(value).map_err(|_| failure))
+            .transpose()?
+    } else {
+        None
+    };
+    let mut config_options = Vec::new();
+    if let Some(options) = result.get("configOptions")
+        && !(options.is_null() && generation == ProtocolGeneration::V1)
+    {
+        for option in options.as_array().ok_or(failure)? {
+            let kind = option["type"].as_str().ok_or(failure)?;
+            // The pinned V2 decoder accepts and drops future option types.
+            if !matches!(kind, "boolean" | "select") && generation == ProtocolGeneration::V2 {
+                continue;
+            }
+            let id_key = if generation == ProtocolGeneration::V1 {
+                "id"
+            } else {
+                "configId"
+            };
+            let group_key = if generation == ProtocolGeneration::V1 {
+                "group"
+            } else {
+                "groupId"
+            };
+            let string = |value: &Value| value.as_str().map(str::to_owned).ok_or(failure);
+            let optional_string = |value: &Value| {
+                if value.is_null() {
+                    Ok(None)
+                } else {
+                    string(value).map(Some)
+                }
+            };
+            let value = match kind {
+                "boolean" => {
+                    SessionConfigValue::Boolean(option["currentValue"].as_bool().ok_or(failure)?)
+                }
+                "select" => {
+                    let choices = option["options"].as_array().ok_or(failure)?;
+                    let grouped = choices
+                        .first()
+                        .is_some_and(|choice| choice.get(group_key).is_some());
+                    let choices = choices
+                        .iter()
+                        .map(|choice| {
+                            if grouped {
+                                Ok(SelectChoice::Group {
+                                    id: string(&choice[group_key])?,
+                                    name: string(&choice["name"])?,
+                                    options: Vec::<ChoiceItem>::deserialize(&choice["options"])
+                                        .map_err(|_| failure)?,
+                                })
+                            } else {
+                                ChoiceItem::deserialize(choice)
+                                    .map(SelectChoice::Item)
+                                    .map_err(|_| failure)
+                            }
+                        })
+                        .collect::<TransportResult<_>>()?;
+                    SessionConfigValue::Select {
+                        current: string(&option["currentValue"])?,
+                        choices,
+                    }
+                }
+                _ => return Err(failure),
+            };
+            config_options.push(SessionConfigOption {
+                id: string(&option[id_key])?,
+                name: string(&option["name"])?,
+                description: optional_string(&option["description"])?,
+                category: optional_string(&option["category"])?,
+                value,
+            });
+        }
+    }
+    Ok(SessionSetup {
+        session_id,
+        legacy_modes,
+        config_options,
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -685,6 +899,168 @@ mod tests {
                 AcpTransport::new(BufReader::new(bytes.as_bytes()), tokio::io::sink());
             let error = transport
                 .initialize(RequestId::Number(1.into()), &client_info())
+                .await
+                .unwrap_err();
+            assert_eq!(error, expected);
+            assert!(!error.to_string().contains("PRIVATE_BODY"));
+        }
+    }
+
+    fn fixture_workspace() -> &'static str {
+        if cfg!(windows) {
+            r"C:\fixture-workspace"
+        } else {
+            "/fixture-workspace"
+        }
+    }
+
+    #[tokio::test]
+    async fn creates_pinned_replay_session_after_correlated_initialization() {
+        let records: Vec<Value> = include_str!("../fixtures/acp-session-new-replay.ndjson")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let init_id = RequestId::Number(FIRST_TYPED_REQUEST_ID.into());
+        let session_id = RequestId::String("test-new-session".into());
+        let (client, peer) = duplex(4096);
+        let (read, write) = split(client);
+        let mut transport = AcpTransport::new(BufReader::new(read), write);
+        let simulated_peer = async {
+            let (read, write) = split(peer);
+            let mut peer = AcpTransport::new(BufReader::new(read), write);
+            for (request, response, expected_id) in
+                [(1, 2, init_id.clone()), (3, 4, session_id.clone())]
+            {
+                let Some(Frame::Request {
+                    id,
+                    method,
+                    params: Some(params),
+                }) = peer.read_frame().await.unwrap()
+                else {
+                    panic!("expected request")
+                };
+                assert_eq!(id, expected_id);
+                assert_eq!(method, records[request]["frame"]["method"]);
+                if request == 3 {
+                    assert_eq!(records[request]["frame"]["params"]["cwd"], "<workspace>");
+                    assert_eq!(params, json!({"cwd":fixture_workspace(),"mcpServers":[]}));
+                }
+                peer.write_frame(&Frame::Success {
+                    id,
+                    result: records[response]["frame"]["result"].clone(),
+                })
+                .await
+                .unwrap();
+            }
+        };
+        let client = async {
+            assert_eq!(
+                transport
+                    .new_session(session_id.clone(), fixture_workspace())
+                    .await
+                    .unwrap_err(),
+                TransportError::SessionNotInitialized
+            );
+            let info = client_info();
+            transport.initialize(init_id.clone(), &info).await.unwrap();
+            assert_eq!(
+                transport
+                    .initialize(init_id.clone(), &info)
+                    .await
+                    .unwrap_err(),
+                TransportError::AlreadyInitialized
+            );
+            assert_eq!(
+                transport
+                    .new_session(session_id.clone(), "relative")
+                    .await
+                    .unwrap_err(),
+                TransportError::InvalidSessionRequest
+            );
+            transport
+                .new_session(session_id.clone(), fixture_workspace())
+                .await
+                .unwrap()
+        };
+        let (session, ()) = tokio::join!(client, simulated_peer);
+        assert_eq!(
+            session.session_id,
+            records[4]["frame"]["result"]["sessionId"]
+        );
+        assert!(session.legacy_modes.is_none() && session.config_options.is_empty());
+    }
+
+    #[test]
+    fn handles_session_generation_specific_capabilities() {
+        let v1 = session_setup(
+            json!({"sessionId":"one","configOptions":null,"modes":{
+                "currentModeId":"default","availableModes":[{"id":"default","name":"Default"}],
+            }}),
+            ProtocolGeneration::V1,
+        )
+        .unwrap();
+        assert_eq!(v1.legacy_modes.unwrap().current_mode_id, "default");
+        let v2 = session_setup(
+            json!({"sessionId":"two","configOptions":[{
+                "configId":"toggle","name":"Toggle","type":"boolean","currentValue":false,
+            },{
+                "configId":"model","name":"Model","type":"select","currentValue":"x",
+                "options":[{"groupId":"group","name":"Group","options":[{"value":"x","name":"X"}]}],
+            },{
+                "configId":"future","name":"Future","type":"future",
+            }]}),
+            ProtocolGeneration::V2,
+        )
+        .unwrap();
+        assert_eq!(v2.config_options.len(), 2);
+        assert_eq!(
+            v2.config_options[0].value,
+            SessionConfigValue::Boolean(false)
+        );
+        assert!(
+            matches!(&v2.config_options[1].value, SessionConfigValue::Select { choices, .. }
+            if matches!(&choices[..], [SelectChoice::Group {id, ..}] if id == "group"))
+        );
+        assert!(matches!(
+            session_setup(
+                json!({"sessionId":"x","configOptions":null}),
+                ProtocolGeneration::V2
+            ),
+            Err(TransportError::InvalidSessionResult)
+        ));
+        assert!(matches!(
+            session_setup(json!({"sessionId":42}), ProtocolGeneration::V1),
+            Err(TransportError::InvalidSessionResult)
+        ));
+    }
+
+    #[tokio::test]
+    async fn rejects_mismatched_denied_callback_and_truncated_session_responses() {
+        let init = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#;
+        for (wire, expected) in [
+            ("{", TransportError::IncompleteFrame),
+            (
+                "{\"jsonrpc\":\"2.0\",\"id\":\"2\",\"result\":{\"sessionId\":\"x\"}}\n",
+                TransportError::UnexpectedSessionFrame,
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/request_permission\"}\n",
+                TransportError::UnexpectedSessionFrame,
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-1,\"message\":\"PRIVATE_BODY\"}}\n",
+                TransportError::SessionCreationRejected,
+            ),
+        ] {
+            let bytes = format!("{init}\n{wire}");
+            let mut transport =
+                AcpTransport::new(BufReader::new(bytes.as_bytes()), tokio::io::sink());
+            transport
+                .initialize(RequestId::Number(1.into()), &client_info())
+                .await
+                .unwrap();
+            let error = transport
+                .new_session(RequestId::Number(2.into()), fixture_workspace())
                 .await
                 .unwrap_err();
             assert_eq!(error, expected);

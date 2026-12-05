@@ -112,6 +112,19 @@ real T3 user state are not changed by these passes.
   lists in assistant rows. Raw HTML, links and external content stay inert.
 - **Git status foundation:** The Rust parser decodes bounded porcelain v2
   status records. The app does not run Git or expose a Git status route yet.
-- **Next:** Connect the ACP catalog and transport to provider setup and
-  session flows, and connect parsed status to approved workspace operations.
-  Real provider turns, original web/mobile startup and paired captures remain open.
+- **Native ACP Registry browse:** The opt-in Providers preview now searches a
+  synthetic catalog on the authenticated original RPC. No network or install.
+- **ACP session setup:** The Rust transport sends the original session/new
+  request and validates the matching result on a controlled stream. No
+  process launch, provider authentication, prompts or real conversations.
+- **Git status projection:** Pinned wire output from explicit branch, remote
+  and diff-stat facts plus parsed porcelain data. No application route or
+  filesystem lookup exists for these operations yet.
+- **Inline chat markup:** Adds a bounded subset of the reference's inline
+  style and block quotes. No navigation, embedded media or HTML execution.
+- **Keybinding data:** Rust resolves pinned defaults, valid overrides and
+  diagnostics from bounded supplied configuration text. No shortcut actions or
+  settings writes are connected to this parser.
+- **Next:** Connect ACP session setup to an approved runtime and native
+  setup controls, and safely expose the workspace status projection. Real
+  provider turns, original web/mobile startup and paired captures remain open.
