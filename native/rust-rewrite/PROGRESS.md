@@ -659,3 +659,32 @@ real T3 user state are not changed by these passes.
   client's generated create, rename and removal path. Native graphical
   interaction, registry providers and actual ACP sign-in/runtime remain
   open acceptance gates.
+
+### First real Git status read and native ACP reference browser
+
+- The Rust server can run fixed Git commands against an app-created,
+  disposable Linux repository. It reads actual staged, unstaged and untracked
+  state with the existing Rust parser, bounds subprocess time/output, and
+  cleans up the generated repository. It does not open a user repository.
+  No worktree, live diff, forge, or source-control mutation is exposed.
+- Native Providers can browse/search an offline ACP reference index from
+  the pinned fork and inspect matching names, IDs and descriptions. The
+  index does not represent live versions, registry availability, install
+  packages or authenticated providers. It needs the existing draft scope and
+  leaves saved drafts unchanged. The native Rust headless check exercises it.
+- Native preview windows have explicit titles. The fixed sample user bubble
+  caps its width at 80% of the transcript lane, matching the original width
+  limit. Actual rendered appearance is not yet measured.
+
+### Persist real catalog timestamps and restrict Files to one project
+
+- Native project and thread creation, changes, archive and restore now
+  persist actual UTC times with their metadata transaction for future
+  shared orchestration. Migrated legacy records retain unknown dates where
+  no time was recorded. Retry uses its existing receipt without changing
+  timestamps. The existing native metadata response does not change.
+- A Linux operator can bind a launch-approved Files manifest to one
+  existing catalog UUID and its threads. Unknown project or thread IDs
+  cannot trigger file reads. Opening another project does not expose the
+  bound Files panel, including when two projects share a title. The
+  association lasts only for the launch and never supplies context to chat.

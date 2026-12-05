@@ -76,6 +76,9 @@ struct Args {
     /// Use a separate read-only approved Files server alongside native projects or test chat.
     #[arg(long, value_parser = workspace_origin, conflicts_with_all = ["local_workspace", "check_local_workspace", "check_appearance", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     approved_files_server: Option<SocketAddr>,
+    /// Restrict launch-approved Files to one existing catalog project and its threads.
+    #[arg(long, value_name = "PROJECT_UUID", value_parser = native_files_project_id, requires = "approved_files_server", conflicts_with_all = ["test_thread", "check_approved_files_chat", "check_native_project_run", "check_native_project_chat"])]
+    approved_files_project: Option<String>,
     /// Verify approved Files alongside the fixture test chat without printing data.
     #[arg(
         long,
@@ -3325,6 +3328,7 @@ impl Render for Preview {
                             if user {
                                 row.justify_end().child(
                                     message_body
+                                        .max_w(gpui::relative(0.8))
                                         .rounded_lg()
                                         .px_3()
                                         .py_2()
@@ -3995,6 +3999,19 @@ fn headless_files(server: SocketAddr) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn native_files_project_id(value: &str) -> Result<String, &'static str> {
+    let Ok(id) = uuid::Uuid::try_parse(value) else {
+        return Err("Use a canonical project UUIDv4.");
+    };
+    if id.get_variant() != uuid::Variant::RFC4122
+        || id.get_version() != Some(uuid::Version::Random)
+        || id.hyphenated().to_string() != value
+    {
+        return Err("Use a canonical project UUIDv4.");
+    }
+    Ok(id.hyphenated().to_string())
+}
+
 fn approved_files_client(
     chat_server: SocketAddr,
     files_server: SocketAddr,
@@ -4057,6 +4074,15 @@ fn main() {
             if !session.can_edit_projects() {
                 return Err("The server did not enable native project metadata.");
             }
+            if let Some(project) = &args.approved_files_project
+                && !session
+                    .project_snapshot()?
+                    .projects
+                    .iter()
+                    .any(|row| row.id == *project)
+            {
+                return Err("The Files binding does not name an existing project in this catalog.");
+            }
             Ok((session, approved_files))
         };
         let result = project_session().and_then(|(session, approved_files)| {
@@ -4079,7 +4105,12 @@ fn main() {
                     println!("Loaded native project and thread metadata.");
                 }
             } else {
-                project_app::run(session, args.appearance, approved_files);
+                project_app::run(
+                    session,
+                    args.appearance,
+                    approved_files,
+                    args.approved_files_project,
+                );
                 return Ok(());
             }
             if let Some(client) = approved_files.as_ref() {
@@ -4093,6 +4124,10 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    if args.approved_files_project.is_some() {
+        eprintln!("A project Files binding requires native projects mode.");
+        std::process::exit(1);
     }
     let approved_files = args.approved_files_server.map(|files_server| {
         let connect = || {
@@ -4294,6 +4329,10 @@ fn main() {
         let result = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("T3 Code".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             |window, cx| {

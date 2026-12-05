@@ -1,0 +1,22 @@
+# Critical path to the native port
+
+Compare against the pinned `manpreets-code` at
+`02d727552763da9f5440b9c96271f8152dae2454`. The [parity gates](PARITY.md)
+still define done. Neither line counts, commit counts, a weighted review
+estimate, nor passing fixture tests measure the completed port.
+
+Start several independent tracks, but make integration milestones about
+workflows running together, not the number of components added.
+
+| Track | Next acceptance gate | Parallel work that does not depend on it |
+| --- | --- | --- |
+| Real provider turn | Under an explicitly authorized disposable setup, connect the native composer to one real provider using the same Rust thread service as the original contract. Observe streamed output, an explicit permission request, Stop, and durable restart/replay. Keep unsupported actions disabled. | Exact wire codec and state tests, explicit provider controls, process isolation design. Do not treat the generated ACP peer or a handshake as the real turn. |
+| Shared orchestration | A project/thread created in the native UI appears in the unchanged client's original-contract projection using the same records; names, ordering, mode, timestamps and ownership are real, not invented. Then port edits, deltas, history, checkpoints and reversible migration with generated copies. | Capture exact original contracts and add real persisted metadata. Keep the preview routes distinct until the shared behavior is verified. |
+| Git and worktrees | Real read-only status and focused diffs from a separately approved disposable repository, then controlled worktree mutation with correct recovery. After that, verify normal source-control and fork-specific Bitbucket Data Center PR/merge-check workflows against a test service. | Grow the real Git command boundary with bounded output/lifecycle, reuse tested parsers, and keep RUST-GIT-02 reserved. A generated repository probe is not workspace integration. |
+| Native shell and screens | Connect GPUI controls to those actual workflows. Compare each matched view/state with the pinned app on a graphical host; every representative capture must reach 0.95 and pass an interaction review. | Native focus/navigation, missing screens and an early macOS build/launch on a supported host. Reuse the [provider](PROVIDER-PARITY.md) and [UI](UI-PARITY.md) ledgers before marking a row complete. |
+| Full deployment and cutover | Electron and the TypeScript server are no longer required for the native product, the unchanged web/mobile clients work against Rust, and platform installers/update paths and release benchmarks are verified. | Independent tracks for terminal/preview/attachments, settings, Jira/Linear, MCP/workflows, remote auth/pairing, distribution and the fork-specific trust/usage controls. Do not expose the preview beyond loopback. |
+
+The real provider and shared data model are the critical path. Front-load
+them over additional demo polish, while independent workspace, Git and
+platform work proceeds. [Progress](PROGRESS.md) records verified slices
+and their limitations, not completion scores.

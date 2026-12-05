@@ -436,6 +436,7 @@ fn project_sidebar_chord(event: &KeyDownEvent) -> bool {
 struct ProjectView {
     session: Session,
     approved_files: Option<Entity<project_files::View>>,
+    approved_files_project: Option<String>,
     files_open: bool,
     files_focus: FocusHandle,
     providers: Option<Entity<project_providers::View>>,
@@ -2494,6 +2495,11 @@ impl ProjectView {
 
     fn can_open_files(&self, cx: &App) -> bool {
         self.approved_files.is_some()
+            && files_scope_matches(
+                self.approved_files_project.as_deref(),
+                self.selected_project(),
+            )
+            && !self.stale
             && !self.files_open
             && !self.providers_open
             && !self.picker.open
@@ -2836,7 +2842,16 @@ impl Render for ProjectView {
     }
 }
 
-pub fn run(session: Session, appearance: Appearance, approved_files: Option<LocalWorkspace>) {
+fn files_scope_matches(bound: Option<&str>, selection: Option<&str>) -> bool {
+    bound.is_none_or(|id| selection == Some(id))
+}
+
+pub fn run(
+    session: Session,
+    appearance: Appearance,
+    approved_files: Option<LocalWorkspace>,
+    approved_files_project: Option<String>,
+) {
     Application::new().run(move |cx: &mut App| {
         appearance::install(cx, appearance);
         composer::bind(cx);
@@ -2844,6 +2859,10 @@ pub fn run(session: Session, appearance: Appearance, approved_files: Option<Loca
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("T3 Code — Projects".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             move |window, cx| {
@@ -2942,6 +2961,7 @@ pub fn run(session: Session, appearance: Appearance, approved_files: Option<Loca
                     let mut view = ProjectView {
                         session,
                         approved_files,
+                        approved_files_project: approved_files_project.clone(),
                         files_open: false,
                         files_focus: cx.focus_handle(),
                         providers,
@@ -2976,7 +2996,7 @@ pub fn run(session: Session, appearance: Appearance, approved_files: Option<Loca
                         chat_copy_task: None,
                         snapshot: None,
                         min_sequence: 0,
-                        selection: None,
+                        selection: approved_files_project.clone().map(Selection::Project),
                         row_focus: BTreeMap::new(),
                         sidebar_visible: true,
                         sidebar_focus: cx.focus_handle(),
@@ -3122,6 +3142,14 @@ mod tests {
         assert!(phase_rank(RunPhase::Stopping) < phase_rank(RunPhase::Committing));
         assert!(phase_rank(RunPhase::Committing) < phase_rank(RunPhase::Completed));
         assert!(phase_rank(RunPhase::Committing) < phase_rank(RunPhase::Stopped));
+    }
+
+    #[test]
+    fn files_binding_is_exact_and_never_falls_back_to_another_project() {
+        assert!(files_scope_matches(None, None));
+        assert!(files_scope_matches(Some("approved"), Some("approved")));
+        assert!(!files_scope_matches(Some("approved"), None));
+        assert!(!files_scope_matches(Some("approved"), Some("other")));
     }
 
     #[test]

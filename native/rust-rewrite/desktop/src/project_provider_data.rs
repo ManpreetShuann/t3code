@@ -1,4 +1,4 @@
-//! Inert local provider drafts for the native project session, not execution.
+//! Inert local provider drafts and bundled catalog metadata, not execution.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,10 +10,14 @@ use super::{
     validate_saved_acp_drafts,
 };
 
+use crate::provider_ui::{self, RegistryAgent, RegistryResults};
+
 pub(super) const SCOPE: &str = "native-projects:acp-drafts";
 const PATH: &str = "/api/native-projects/acp-drafts";
 const RENAME_PATH: &str = "/api/native-projects/acp-drafts/rename";
 const REMOVE_PATH: &str = "/api/native-projects/acp-drafts/remove";
+const REGISTRY_PATH: &str = "/api/native-projects/acp-drafts/registry";
+const INVALID_REGISTRY: &str = "The local server returned invalid bundled ACP catalog results.";
 const DISABLED: &str = "Native ACP draft storage is not enabled in this session.";
 const INVALID: &str = "Use a valid local ACP draft.";
 const INVALID_LIST: &str = "The server returned an invalid native ACP draft list.";
@@ -21,6 +25,47 @@ const INVALID_SAVE: &str =
     "The server did not confirm this native ACP draft save. Refresh the list.";
 const UNCERTAIN: &str =
     "Could not confirm the native ACP draft change. Refresh the list before retrying.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BundledRegistry {
+    agents: Vec<BundledAgent>,
+}
+
+// Deliberately stricter than the old wire-compatible registry envelope:
+// the project catalog has only display metadata, not URLs or actions.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BundledAgent {
+    id: String,
+    name: String,
+    version: String,
+    description: String,
+}
+
+impl BundledRegistry {
+    fn checked(self) -> PreviewResult<Vec<RegistryAgent>> {
+        provider_ui::checked_registry_agents(
+            self.agents
+                .into_iter()
+                .map(|agent| RegistryAgent {
+                    id: agent.id,
+                    name: agent.name,
+                    version: agent.version,
+                    description: agent.description,
+                })
+                .collect(),
+        )
+        .map_err(|_| INVALID_REGISTRY)
+    }
+}
+
+fn registry_query(query: &str) -> PreviewResult<&str> {
+    if query.chars().any(char::is_control) {
+        return Err("Registry search accepts up to 120 characters on one line.");
+    }
+    provider_ui::query(query)
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -125,6 +170,40 @@ impl Session {
             return Err(DISABLED);
         }
         self.project_origin()
+    }
+
+    /// Search or browse the bundled display-only ACP catalog over loopback.
+    /// This never connects to a live registry or starts an agent.
+    pub fn project_registry_search(&self, query: &str) -> PreviewResult<RegistryResults> {
+        let origin = self.project_draft_origin()?;
+        let query = registry_query(query)?;
+        let mut response = match http_agent()
+            .get(format!("{origin}{REGISTRY_PATH}"))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .query("q", query)
+            .call()
+        {
+            Ok(response) => response,
+            Err(ureq::Error::StatusCode(404)) => return Ok(RegistryResults::Disabled),
+            Err(ureq::Error::StatusCode(401 | 403)) => {
+                return Err("This session cannot read the bundled ACP catalog.");
+            }
+            Err(ureq::Error::StatusCode(400)) => {
+                return Err("The server rejected the bundled ACP catalog query.");
+            }
+            Err(_) => return Err("Could not read the bundled ACP catalog."),
+        };
+        if response.status().as_u16() != 200 {
+            return Err(INVALID_REGISTRY);
+        }
+        let catalog: BundledRegistry = response
+            .body_mut()
+            .with_config()
+            .limit(ACP_DRAFT_REPLY_LIMIT)
+            .read_json()
+            .map_err(|_| INVALID_REGISTRY)?;
+        catalog.checked().map(RegistryResults::Available)
     }
 
     pub fn project_drafts(&self) -> PreviewResult<Vec<SavedAcpDraft>> {
@@ -275,6 +354,59 @@ mod tests {
             remote.project_drafts(),
             Err("Use a loopback native metadata server.")
         );
+    }
+
+    #[test]
+    fn bundled_registry_uses_project_scope_and_matches_query_budget() {
+        for (metadata, drafts) in [(false, true), (true, false)] {
+            assert!(matches!(
+                session(metadata, drafts).project_registry_search(""),
+                Err(DISABLED)
+            ));
+        }
+        assert_eq!(registry_query(""), Ok(""));
+        assert_eq!(registry_query("  claude  "), Ok("claude"));
+        assert_eq!(registry_query(" literal +&%=é "), Ok("literal +&%=é"));
+        assert!(registry_query(&"🍏".repeat(60)).is_ok());
+        assert!(registry_query(&"🍏".repeat(61)).is_err());
+        assert!(registry_query("\nclaude").is_err());
+        assert!(registry_query("claude\0").is_err());
+    }
+
+    #[test]
+    fn bundled_registry_admits_only_bounded_display_metadata() {
+        let decode = |value: Value| {
+            serde_json::from_value::<BundledRegistry>(value)
+                .map_err(|_| INVALID_REGISTRY)
+                .and_then(BundledRegistry::checked)
+        };
+        let example = json!({
+            "id":"claude-code", "name":"Claude Code", "version":"Not checked",
+            "description":"Bundled descriptive metadata",
+        });
+        assert!(decode(json!({"agents":[]})).unwrap().is_empty());
+        let rows = decode(json!({"agents":[example.clone()]})).unwrap();
+        assert_eq!(rows[0].id, "claude-code");
+        assert_eq!(rows[0].version, "Not checked");
+        assert!(decode(json!({"agents":[example.clone(),example.clone()]})).is_err());
+        for (key, value) in [
+            ("id", json!("../unsafe")),
+            ("description", json!("x".repeat(1025))),
+            ("installCommand", json!("not display data")),
+            ("url", json!("https://example.invalid")),
+        ] {
+            let mut changed = example.clone();
+            changed[key] = value;
+            assert!(decode(json!({"agents":[changed]})).is_err());
+        }
+        assert!(decode(json!({"agents": [], "next": "unexpected"})).is_err());
+        let mut overflow = Vec::new();
+        for i in 0..=provider_ui::REGISTRY_LIMIT {
+            let mut row = example.clone();
+            row["id"] = json!(format!("row-{i}"));
+            overflow.push(row);
+        }
+        assert!(decode(json!({"agents":overflow})).is_err());
     }
 
     #[test]

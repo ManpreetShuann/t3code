@@ -157,6 +157,10 @@ pub fn run(client: LocalWorkspace, appearance: Appearance) {
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("T3 Code — Approved Files".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             move |window, cx| {

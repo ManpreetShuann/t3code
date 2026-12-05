@@ -14,6 +14,9 @@ use crate::{
     thread::{SavedAcpDraft, Session, trim_acp_display_name},
 };
 
+#[path = "project_registry.rs"]
+mod registry;
+
 pub(super) struct Dismiss;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +54,9 @@ enum Write {
 
 pub(super) struct View {
     session: Session,
+    registry: Entity<registry::View>,
+    registry_open: bool,
+    registry_focus: FocusHandle,
     rows: Option<Vec<SavedAcpDraft>>,
     row_focus: BTreeMap<String, [FocusHandle; 2]>,
     label: Entity<Composer>,
@@ -78,8 +84,18 @@ impl EventEmitter<Dismiss> for View {}
 
 impl View {
     pub(super) fn new(session: Session, cx: &mut Context<Self>) -> Self {
+        let registry = cx.new(|cx| registry::View::new(session.clone(), cx));
+        cx.subscribe(
+            &registry,
+            |view: &mut Self, _, _: &registry::Dismiss, cx| view.close_registry(cx),
+        )
+        .detach();
         Self {
             session,
+            registry,
+            registry_open: false,
+            registry_focus: cx.focus_handle(),
+
             rows: None,
             row_focus: BTreeMap::new(),
             label: cx.new(|cx| Composer::with_placeholder("Optional name", true, cx)),
@@ -114,6 +130,7 @@ impl View {
     }
 
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
+        self.close_registry(cx);
         self.generation = self.generation.wrapping_add(1);
         self.open = false;
         self.reading = false;
@@ -122,6 +139,31 @@ impl View {
         self.error = None;
         self.notice = None;
         self.clear_edit(cx);
+        cx.notify();
+    }
+
+    fn open_registry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open
+            || self.registry_open
+            || self.writing
+            || self.edit.is_some()
+            || self.is_composing(cx)
+        {
+            return;
+        }
+        self.registry_open = true;
+        let return_focus = self.registry_focus.clone();
+        self.registry
+            .update(cx, |registry, cx| registry.open(return_focus, window, cx));
+        cx.notify();
+    }
+
+    fn close_registry(&mut self, cx: &mut Context<Self>) {
+        if !self.registry_open {
+            return;
+        }
+        self.registry_open = false;
+        self.registry.update(cx, |registry, cx| registry.close(cx));
         cx.notify();
     }
 
@@ -182,7 +224,7 @@ impl View {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if !self.open || self.reading || self.writing || self.edit.is_some() {
+        if !self.open || self.registry_open || self.reading || self.writing || self.edit.is_some() {
             return;
         }
         self.reading = true;
@@ -209,7 +251,7 @@ impl View {
     }
 
     fn begin(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.open || self.reading || self.writing || self.edit.is_some() {
+        if !self.open || self.registry_open || self.reading || self.writing || self.edit.is_some() {
             return;
         }
         let Some(rows) = &self.rows else { return };
@@ -326,6 +368,7 @@ impl View {
     ) {
         if self.generation != generation
             || !self.open
+            || self.registry_open
             || self.reading
             || self.writing
             || self.is_composing(cx)
@@ -553,6 +596,9 @@ fn control(
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.registry_open {
+            return self.registry.clone().into_any_element();
+        }
         let palette = appearance::current(cx);
         let controls_enabled = !self.reading && !self.writing && self.edit.is_none();
         let rows = self
@@ -638,6 +684,17 @@ impl Render for View {
                 },
             ))
             .child("ACP provider drafts")
+            .children((self.edit.is_none() && !self.writing).then(|| {
+                control(
+                    palette,
+                    "project-draft-browse-registry",
+                    "Browse ACP Registry",
+                    &self.registry_focus,
+                    window,
+                    cx,
+                    |view, window, cx| view.open_registry(window, cx),
+                )
+            }))
             .children(controls_enabled.then(|| {
                 control(
                     palette,
@@ -679,6 +736,7 @@ impl Render for View {
                     .children((self.rows.as_ref().is_some_and(Vec::is_empty) && self.edit.is_none()).then(|| div().child("No saved drafts.")))
                     .children(rows),
             )
+            .into_any_element()
     }
 }
 

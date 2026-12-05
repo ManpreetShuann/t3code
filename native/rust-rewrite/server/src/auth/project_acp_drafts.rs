@@ -1,5 +1,9 @@
 //! Dedicated loopback API for local custom ACP drafts. Drafts are disabled
 //! permanently here: no credentials, registry selection or runtime execution.
+//! The separate reference index is read-only and does not contact a registry.
+
+#[path = "project_acp_drafts/registry.rs"]
+mod registry;
 
 use std::{
     sync::Arc,
@@ -34,6 +38,7 @@ use crate::{
 const PATH: &str = "/api/native-projects/acp-drafts";
 const RENAME_PATH: &str = "/api/native-projects/acp-drafts/rename";
 const REMOVE_PATH: &str = "/api/native-projects/acp-drafts/remove";
+const REGISTRY_PATH: &str = "/api/native-projects/acp-drafts/registry";
 const BODY_LIMIT: usize = 8192;
 const BODY_TIME: Duration = Duration::from_secs(3);
 const MAX_REQUESTS: usize = 4;
@@ -43,6 +48,7 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .route(PATH, get(list).post(create))
         .route(RENAME_PATH, post(rename))
         .route(REMOVE_PATH, post(remove))
+        .route(REGISTRY_PATH, get(registry::get))
         .layer(Extension(Arc::new(Semaphore::new(MAX_REQUESTS))))
         .layer(middleware::from_fn(no_cache))
 }

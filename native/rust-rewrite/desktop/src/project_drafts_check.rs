@@ -3,7 +3,10 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::thread::{AcpDraftSource, Session};
+use crate::{
+    provider_ui::RegistryResults,
+    thread::{AcpDraftSource, Session},
+};
 
 pub fn check(session: &Session) -> Result<(), &'static str> {
     if !session.can_manage_project_drafts() {
@@ -17,6 +20,8 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
     {
         return Err("Use an empty disposable catalog and provider draft store.");
     }
+
+    check_registry(session)?;
 
     let id = format!("generated-acp-{}", Uuid::new_v4().simple());
     let created = session.project_draft_create(json!({
@@ -66,5 +71,29 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
     }
 
     println!("Saved, renamed and removed a disabled local ACP draft.");
+    Ok(())
+}
+
+fn check_registry(session: &Session) -> Result<(), &'static str> {
+    let RegistryResults::Available(browse) = session.project_registry_search("")? else {
+        return Err("The bundled ACP reference list was not available.");
+    };
+    if browse.is_empty() || browse.iter().any(|entry| entry.version != "Not checked") {
+        return Err("The bundled reference list implied unverified provider versions.");
+    }
+    let RegistryResults::Available(search) = session.project_registry_search("OpenCode")? else {
+        return Err("The bundled ACP reference search was not available.");
+    };
+    if search.first().map(|entry| entry.id.as_str()) != Some("opencode")
+        || !search.iter().any(|entry| entry.id == "opencode-v2")
+    {
+        return Err("The bundled ACP reference search did not rank the exact name first.");
+    }
+    if !matches!(
+        session.project_registry_search("unmatched-generated-registry-term")?,
+        RegistryResults::Available(entries) if entries.is_empty()
+    ) {
+        return Err("An unmatched ACP reference search did not return an empty list.");
+    }
     Ok(())
 }

@@ -6,7 +6,7 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files /absolute/project relative/source [relative/source ...]]
+Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files /absolute/project relative/source [relative/source ...]]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 Metadata never opens project directories or providers. --synthetic-chat
@@ -16,6 +16,8 @@ It never runs a command or connects to a provider. Do not enter secrets.
 --approved-files, if used, must be last and requires Linux. It starts a
 separate read-only view of 1 to 32 individually specified files; these
 files are never attached to chat or sent to a provider. Avoid sensitive files.
+With an explicit --state-dir, --approved-files-project limits this view
+to an existing catalog project UUID and its threads for this launch only.
 --headless --synthetic-chat exercises generated sends, permission choices
 and Stop in disposable state. With --state-dir, headless remains read-only.
 HELP
@@ -32,9 +34,11 @@ server_args=()
 synthetic_chat=0
 acp_drafts=0
 # Remove any caller export flags on variables that will hold approved paths.
-unset project file
+unset project file workspace_binding
 project=
+workspace_binding=
 manifest=()
+workspace_binding_args=()
 while (($#)); do
     case "$1" in
         --headless) mode=--check-native-projects ;;
@@ -47,6 +51,15 @@ while (($#)); do
         --state-dir)
             if (($# < 2)) || [[ "$2" != /* || -n "$state" ]]; then usage >&2; exit 2; fi
             state="$2"
+            shift ;;
+        --approved-files-project)
+            if (($# < 2)) || [[ -n $workspace_binding ||
+                  ! $2 =~ ^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$ ]]; then
+                echo 'Use a canonical project UUIDv4 for the Files binding.' >&2
+                exit 2
+            fi
+            workspace_binding=$2
+            workspace_binding_args=(--approved-files-project "$workspace_binding")
             shift ;;
         --approved-files)
             shift
@@ -63,6 +76,11 @@ while (($#)); do
     esac
     shift
 done
+
+if [[ -n $workspace_binding && ( -z $project || -z $state ) ]]; then
+    echo 'Project-scoped Files requires a manifest and an explicit private state directory.' >&2
+    exit 2
+fi
 
 if ((synthetic_chat)); then server_args+=(--enable-synthetic-project-chat); fi
 if ((acp_drafts)); then server_args+=(--enable-project-acp-drafts); fi
@@ -192,7 +210,8 @@ if [[ -n $workspace_pid ]]; then
     TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
     T3_NATIVE_WORKSPACE_TOKEN="$workspace_bearer" \
         "$desktop" --server "$addr" --approved-files-server "http://$workspace_addr" \
-        "$mode" ${appearance_args[@]+"${appearance_args[@]}"} >"$scratch/desktop.log" 2>&1 &
+        "$mode" ${workspace_binding_args[@]+"${workspace_binding_args[@]}"} \
+        ${appearance_args[@]+"${appearance_args[@]}"} >"$scratch/desktop.log" 2>&1 &
 else
     TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
         "$desktop" --server "$addr" "$mode" ${appearance_args[@]+"${appearance_args[@]}"} &

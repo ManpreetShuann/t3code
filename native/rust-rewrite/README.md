@@ -3,7 +3,8 @@
 Experimental native desktop and headless server rooted at the fork's `manpreets-code` commit `02d727552763da9f5440b9c96271f8152dae2454`. The current slice is **environment discovery, desktop readiness, a local browser session, and a synthetic chat flow with authenticated RPC**, not a replacement for the original app. The original desktop, server, web, and mobile sources are unchanged.
 
 For a parallel contribution, start from [the task ledger](TASKS.md) and
-use the assigned file boundary and handoff rules.
+use the assigned file boundary and handoff rules. The
+[native port roadmap](PORT-ROADMAP.md) defines the critical integration gates.
 
 ## Run
 

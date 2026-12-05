@@ -87,6 +87,7 @@ if (( ! run_desktop )); then
     python3 tools/smoke_native_project_acp_drafts.py "$server"
 fi
 python3 tools/smoke_acp_chat.py "$server"
+python3 tools/smoke_native_project_registry.py "$server"
 if (( ! run_desktop )); then
     python3 tools/smoke_native_project_runs.py "$server"
 fi
@@ -137,6 +138,10 @@ if (( run_desktop )); then
         bash tools/run_preview.sh --headless --appearance=system --no-build
     CARGO_TARGET_DIR="$server_target" T3_DESKTOP_TARGET_DIR="$desktop_target" \
         bash tools/run_preview.sh --headless --read-only --appearance=light --no-build
+fi
+
+if [[ "$(uname -s)" == Linux ]] && [[ -x /usr/bin/git ]]; then
+    python3 tools/smoke_generated_git_status.py "$server"
 fi
 
 if [[ "$(uname -s)" == Linux ]]; then

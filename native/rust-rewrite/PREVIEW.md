@@ -168,3 +168,7 @@ is installed, enabled, signed in or launched.
 By default, closing the launcher deletes its disposable state. Use a
 dedicated private `--state-dir` to keep drafts across restarts. The
 original T3 database and settings are not imported or modified.
+
+**Browse ACP Registry** in Providers opens a bundled reference list from
+the pinned fork. Search by agent name or ID. It is not a live catalog or
+an installer, and versions are not checked.

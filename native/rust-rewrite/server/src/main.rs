@@ -63,6 +63,9 @@ struct Args {
     /// Initialize a trusted local ACP agent and create a disposable session, then exit.
     #[arg(long, value_name = "ABSOLUTE_EXECUTABLE", conflicts_with_all = ["probe_codex_app_server", "probe_mock_codex_turn", "probe_mock_codex_interrupt", "test_thread_fixture", "test_turn_submit"])]
     probe_acp_agent: Option<PathBuf>,
+    /// Read Git status from an app-generated disposable repository and exit.
+    #[arg(long, conflicts_with_all = ["state_dir", "readiness_secret", "native_project_metadata", "test_thread_fixture", "test_turn_submit", "test_acp_drafts", "test_web_startup", "probe_codex_app_server", "probe_mock_codex_turn", "probe_mock_codex_interrupt", "probe_acp_agent", "workspace_root"])]
+    probe_generated_git_status: bool,
     /// Start isolated Linux workspace mode with an explicit approved root.
     #[arg(
         long,
@@ -102,6 +105,13 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
+    if args.probe_generated_git_status {
+        let snapshot = t3_native_server::git_local_probe::generated_status()
+            .await
+            .map_err(|_| "The generated Git status check could not finish.")?;
+        println!("{}", serde_json::to_string(&snapshot)?);
+        return Ok(());
+    }
     if args.native_project_metadata {
         return serve_project_metadata(
             args.listen,

@@ -8,6 +8,7 @@ pub mod auth;
 pub mod fixture_acp_peer;
 mod fixture_acp_permission;
 pub mod git_diff_summary;
+pub mod git_local_probe;
 pub mod git_patch_preview;
 pub mod git_refs;
 pub mod git_review;

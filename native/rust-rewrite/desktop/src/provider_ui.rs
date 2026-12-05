@@ -129,29 +129,11 @@ pub fn decode_registry(frame: &Value, request_id: &str) -> Result<RegistryResult
             if rows.len() > REGISTRY_LIMIT {
                 return Err(malformed);
             }
-            let mut agents: Vec<RegistryAgent> = Vec::with_capacity(rows.len());
-            for row in rows {
-                let agent = RegistryAgent::deserialize(row).map_err(|_| malformed)?;
-                let valid_id = !agent.id.is_empty()
-                    && agent.id.len() <= 128
-                    && agent.id.as_bytes()[0].is_ascii_alphanumeric()
-                    && agent.id.bytes().all(|b| {
-                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b)
-                    });
-                if !valid_id
-                    || agents.iter().any(|prior| prior.id == agent.id)
-                    || !safe_label(&agent.name)
-                    || agent.name.len() > 160
-                    || !safe_label(&agent.version)
-                    || agent.version.len() > 128
-                    || agent.description.len() > 1024
-                    || agent.description.chars().any(char::is_control)
-                {
-                    return Err(malformed);
-                }
-                agents.push(agent);
-            }
-            Ok(RegistryResults::Available(agents))
+            let agents = rows
+                .iter()
+                .map(|row| RegistryAgent::deserialize(row).map_err(|_| malformed))
+                .collect::<Result<Vec<_>, _>>()?;
+            checked_registry_agents(agents).map(RegistryResults::Available)
         }
         Some("Failure") => {
             let error = &frame["exit"]["cause"][0]["error"];
@@ -167,6 +149,34 @@ pub fn decode_registry(frame: &Value, request_id: &str) -> Result<RegistryResult
         }
         _ => Err(malformed),
     }
+}
+
+pub(crate) fn checked_registry_agents(
+    agents: Vec<RegistryAgent>,
+) -> Result<Vec<RegistryAgent>, &'static str> {
+    let malformed = "The local server returned invalid registry results.";
+    let mut seen = std::collections::HashSet::new();
+    if agents.len() > REGISTRY_LIMIT
+        || agents.iter().any(|agent| {
+            let valid_id = !agent.id.is_empty()
+                && agent.id.len() <= 128
+                && agent.id.as_bytes()[0].is_ascii_alphanumeric()
+                && agent.id.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_.".contains(&byte)
+                });
+            !valid_id
+                || !seen.insert(agent.id.as_str())
+                || !safe_label(&agent.name)
+                || agent.name.len() > 160
+                || !safe_label(&agent.version)
+                || agent.version.len() > 128
+                || agent.description.len() > 1024
+                || agent.description.chars().any(char::is_control)
+        })
+    {
+        return Err(malformed);
+    }
+    Ok(agents)
 }
 
 pub fn group(palette: Palette) -> Div {

@@ -121,3 +121,18 @@ approved Files screen or service. Add `--headless` before
 `--approved-files` to verify the launch on disposable files without
 printing names or contents. Graphical interaction and visual parity
 remain to be checked.
+
+To restrict the view to an existing native catalog project and its threads
+for this launch, provide its canonical project UUID. Keep the Files
+manifest last:
+
+```sh
+bash tools/run_native_projects.sh --state-dir /absolute/private/catalog \
+  --approved-files-project PROJECT_UUID \
+  --approved-files /absolute/project README.md src/main.rs
+```
+
+This selects the bound project at launch. The Files control is unavailable
+in other projects, even when their titles are identical. The path and
+binding are never saved in the catalog. Reapplying the option is necessary
+on a later launch, and access is still only to the explicitly listed files.

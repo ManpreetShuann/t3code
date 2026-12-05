@@ -12,6 +12,7 @@ use std::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::{Uuid, Variant, Version};
 
 pub const STORE_FILE: &str = "native-projects.sqlite";
@@ -19,7 +20,8 @@ const APPLICATION_ID: u32 = 0x5433_504d; // T3PM
 const INITIAL_VERSION: u32 = 1;
 const ARCHIVE_VERSION: u32 = 2;
 const CHAT_VERSION: u32 = 3;
-const VERSION: u32 = 4;
+const FIXTURE_CHOICE_VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const MAX_PROJECTS: u64 = 32;
 const MAX_THREADS: u64 = 256;
 const MAX_COMMANDS: u64 = 4096;
@@ -27,7 +29,10 @@ const MAX_TITLE_BYTES: usize = 160;
 
 #[path = "native_project_chat.rs"]
 mod chat;
+#[path = "native_project_store/dates.rs"]
+mod dates;
 pub use chat::{ChatPage, ChatPreparation, ChatRequest, ChatTurn};
+pub use dates::{MetadataDates, SnapshotWithDates, ThreadMetadataDates};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoreError {
@@ -280,6 +285,7 @@ impl ProjectStore {
             add_archive_column(&tx)?;
             chat::create_schema(&tx)?;
             chat::add_fixture_choices(&tx)?;
+            dates::migrate(&tx)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else {
             match identity(&tx)? {
@@ -288,15 +294,22 @@ impl ProjectStore {
                     add_archive_column(&tx)?;
                     chat::create_schema(&tx)?;
                     chat::add_fixture_choices(&tx)?;
+                    dates::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, ARCHIVE_VERSION) => {
                     chat::create_schema(&tx)?;
                     chat::add_fixture_choices(&tx)?;
+                    dates::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, CHAT_VERSION) => {
                     chat::add_fixture_choices(&tx)?;
+                    dates::migrate(&tx)?;
+                    tx.pragma_update(None, "user_version", VERSION)?;
+                }
+                (APPLICATION_ID, FIXTURE_CHOICE_VERSION) => {
+                    dates::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 _ => return Err(StoreError::Storage),
@@ -336,7 +349,13 @@ impl ProjectStore {
         // A single transaction reads the sequence and both collections from
         // the same version even during concurrent writes.
         let tx = conn.transaction()?;
-        let sequence = previous_sequence(&tx)?;
+        let result = Self::snapshot_rows(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn snapshot_rows(tx: &Connection) -> Result<Snapshot, StoreError> {
+        let sequence = previous_sequence(tx)?;
         let projects = {
             let mut stmt = tx.prepare(
                 "SELECT id, title FROM projects ORDER BY title COLLATE NOCASE, id LIMIT ?1",
@@ -374,7 +393,6 @@ impl ProjectStore {
         }) {
             return Err(StoreError::Storage);
         }
-        tx.commit()?;
         Ok(Snapshot {
             sequence,
             projects,
@@ -382,7 +400,15 @@ impl ProjectStore {
         })
     }
 
-    pub fn dispatch(&self, mut command: Command) -> Result<Receipt, StoreError> {
+    pub fn dispatch(&self, command: Command) -> Result<Receipt, StoreError> {
+        self.dispatch_with_clock(command, OffsetDateTime::now_utc)
+    }
+
+    fn dispatch_with_clock(
+        &self,
+        mut command: Command,
+        read_clock: impl FnOnce() -> OffsetDateTime,
+    ) -> Result<Receipt, StoreError> {
         command.normalize()?;
         let normalized = serde_json::to_vec(&command).map_err(|_| StoreError::Invalid)?;
         let fingerprint: [u8; 32] = Sha256::digest(normalized).into();
@@ -410,6 +436,8 @@ impl ProjectStore {
             "INSERT INTO receipts (id, fingerprint, sequence) VALUES (?1, ?2, ?3)",
             params![command.id(), &fingerprint[..], sequence],
         )?;
+        // Sample only for a new receipt. Retries never refresh timestamps.
+        let observed = dates::observed_millis(read_clock())?;
         match &command {
             Command::ProjectCreate {
                 project_id, title, ..
@@ -420,8 +448,9 @@ impl ProjectStore {
                     return Err(StoreError::Limit);
                 }
                 if tx.execute(
-                    "INSERT INTO projects (id, title) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING",
-                    params![project_id, title],
+                    "INSERT INTO projects (id, title, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?3) ON CONFLICT (id) DO NOTHING",
+                    params![project_id, title, observed],
                 )? != 1
                 {
                     return Err(StoreError::Conflict);
@@ -431,8 +460,8 @@ impl ProjectStore {
                 project_id, title, ..
             } => {
                 if tx.execute(
-                    "UPDATE projects SET title = ?2 WHERE id = ?1",
-                    params![project_id, title],
+                    "UPDATE projects SET title = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                    params![project_id, title, observed],
                 )? != 1
                 {
                     return Err(StoreError::NotFound);
@@ -458,9 +487,9 @@ impl ProjectStore {
                     return Err(StoreError::Limit);
                 }
                 if tx.execute(
-                    "INSERT INTO threads (id, project_id, title) VALUES (?1, ?2, ?3)
-                     ON CONFLICT (id) DO NOTHING",
-                    params![thread_id, project_id, title],
+                    "INSERT INTO threads (id, project_id, title, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT (id) DO NOTHING",
+                    params![thread_id, project_id, title, observed],
                 )? != 1
                 {
                     return Err(StoreError::Conflict);
@@ -482,8 +511,15 @@ impl ProjectStore {
                 }
                 let after = archive.then_some(sequence);
                 if tx.execute(
-                    "UPDATE threads SET archived_sequence = ?2, chat_generation = ?3 WHERE id = ?1",
-                    params![thread_id, after, sequence],
+                    "UPDATE threads SET archived_sequence = ?2, chat_generation = ?3,
+                         archived_at_ms = ?4, updated_at_ms = ?5 WHERE id = ?1",
+                    params![
+                        thread_id,
+                        after,
+                        sequence,
+                        archive.then_some(observed),
+                        observed
+                    ],
                 )? != 1
                 {
                     return Err(StoreError::Storage);
@@ -493,8 +529,8 @@ impl ProjectStore {
                 thread_id, title, ..
             } => {
                 if tx.execute(
-                    "UPDATE threads SET title = ?2 WHERE id = ?1",
-                    params![thread_id, title],
+                    "UPDATE threads SET title = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                    params![thread_id, title, observed],
                 )? != 1
                 {
                     return Err(StoreError::NotFound);
@@ -538,6 +574,7 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
         || (header[60..64] != VERSION.to_be_bytes()
+            && header[60..64] != FIXTURE_CHOICE_VERSION.to_be_bytes()
             && header[60..64] != CHAT_VERSION.to_be_bytes()
             && header[60..64] != ARCHIVE_VERSION.to_be_bytes()
             && header[60..64] != INITIAL_VERSION.to_be_bytes())
@@ -1001,6 +1038,168 @@ mod tests {
                 .threads[0]
                 .archived_sequence,
             Some(3)
+        );
+    }
+
+    #[test]
+    fn metadata_utc_observations_keep_original_wire_replays_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProjectStore::open(dir.path()).unwrap();
+        let project_id = uuid();
+        let thread_id = uuid();
+        let project_create_id = uuid();
+        let archive_id = uuid();
+        let rename = || Command::ThreadUpdate {
+            command_id: "542c0a1c-aaba-4a45-8739-2d5a344ff567".into(),
+            thread_id: thread_id.clone(),
+            title: "Renamed".into(),
+        };
+        let ts = |step: i64| OffsetDateTime::from_unix_timestamp(1_800_000_000 + step).unwrap();
+        store
+            .dispatch_with_clock(project(&project_create_id, &project_id, "Project"), || {
+                ts(0)
+            })
+            .unwrap();
+        store
+            .dispatch_with_clock(thread(&uuid(), &thread_id, &project_id, "Thread"), || ts(1))
+            .unwrap();
+        let project_created = store.snapshot_with_dates().unwrap();
+        let main = &project_created.projects_by_id[&project_id];
+        assert_eq!(main.created_at, Some(ts(0)));
+        assert_eq!(main.updated_at, Some(ts(0)));
+        let thread_created = &project_created.threads_by_id[&thread_id];
+        assert_eq!(thread_created.metadata.created_at, Some(ts(1)));
+        assert_eq!(thread_created.metadata.updated_at, Some(ts(1)));
+        assert_eq!(thread_created.archived_at, None);
+
+        let rename_receipt = store.dispatch_with_clock(rename(), || ts(2)).unwrap();
+        let archive_receipt = store
+            .dispatch_with_clock(archive_command(&archive_id, &thread_id, true), || ts(3))
+            .unwrap();
+        let original = store.snapshot_with_dates().unwrap();
+        assert_eq!(original.threads_by_id[&thread_id].archived_at, Some(ts(3)));
+        assert_eq!(
+            original.threads_by_id[&thread_id].metadata.updated_at,
+            Some(ts(3))
+        );
+        assert_eq!(
+            original.metadata.threads[0].archived_sequence,
+            Some(archive_receipt.sequence)
+        );
+        let wire = serde_json::to_value(&original.metadata).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "sequence": 4,
+                "projects": [{"id": project_id, "title":"Project"}],
+                "threads": [{"id": thread_id, "projectId": project_id, "title":"Renamed", "archivedSequence":4}],
+            })
+        );
+        drop(store);
+
+        let store = ProjectStore::open(dir.path()).unwrap();
+        assert_eq!(
+            store.dispatch_with_clock(rename(), || panic!("clock read on replay")),
+            Ok(rename_receipt)
+        );
+        assert_eq!(
+            store.dispatch_with_clock(archive_command(&archive_id, &thread_id, true), || panic!(
+                "clock read on archive replay"
+            )),
+            Ok(archive_receipt)
+        );
+        assert_eq!(store.snapshot_with_dates().unwrap(), original);
+        store
+            .dispatch_with_clock(archive_command(&uuid(), &thread_id, false), || ts(4))
+            .unwrap();
+        store
+            .dispatch_with_clock(
+                Command::ProjectUpdate {
+                    command_id: uuid(),
+                    project_id: project_id.clone(),
+                    title: "Project renamed".into(),
+                },
+                || ts(5),
+            )
+            .unwrap();
+        let restored = store.snapshot_with_dates().unwrap();
+        assert_eq!(
+            &restored.threads_by_id[&thread_id],
+            &ThreadMetadataDates {
+                metadata: MetadataDates {
+                    created_at: Some(ts(1)),
+                    updated_at: Some(ts(4))
+                },
+                archived_at: None,
+            }
+        );
+        assert_eq!(
+            &restored.projects_by_id[&project_id],
+            &MetadataDates {
+                created_at: Some(ts(0)),
+                updated_at: Some(ts(5)),
+            }
+        );
+    }
+
+    #[test]
+    fn v4_migration_keeps_unknown_dates_unknown_and_records_later_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProjectStore::open(dir.path()).unwrap();
+        let project_id = uuid();
+        let thread_id = uuid();
+        store
+            .dispatch(project(&uuid(), &project_id, "Legacy project"))
+            .unwrap();
+        store
+            .dispatch(thread(&uuid(), &thread_id, &project_id, "Legacy thread"))
+            .unwrap();
+        store
+            .dispatch(archive_command(&uuid(), &thread_id, true))
+            .unwrap();
+        let expected = store.snapshot().unwrap();
+
+        let conn = store.connect(true).unwrap();
+        dates::remove_columns_for_migration_test(&conn).unwrap();
+        conn.pragma_update(None, "user_version", FIXTURE_CHOICE_VERSION)
+            .unwrap();
+        drop(conn);
+        drop(store);
+        let store = ProjectStore::open(dir.path()).unwrap();
+        let legacy = store.snapshot_with_dates().unwrap();
+        assert_eq!(legacy.metadata, expected);
+        assert_eq!(
+            &legacy.projects_by_id[&project_id],
+            &MetadataDates {
+                created_at: None,
+                updated_at: None,
+            }
+        );
+        assert_eq!(
+            &legacy.threads_by_id[&thread_id],
+            &ThreadMetadataDates {
+                metadata: MetadataDates {
+                    created_at: None,
+                    updated_at: None
+                },
+                archived_at: None,
+            }
+        );
+        assert!(legacy.metadata.threads[0].archived_sequence.is_some());
+
+        let observed = OffsetDateTime::from_unix_timestamp(1_800_000_001).unwrap();
+        store
+            .dispatch_with_clock(archive_command(&uuid(), &thread_id, false), || observed)
+            .unwrap();
+        assert_eq!(
+            &store.snapshot_with_dates().unwrap().threads_by_id[&thread_id],
+            &ThreadMetadataDates {
+                metadata: MetadataDates {
+                    created_at: None,
+                    updated_at: Some(observed)
+                },
+                archived_at: None,
+            }
         );
     }
 

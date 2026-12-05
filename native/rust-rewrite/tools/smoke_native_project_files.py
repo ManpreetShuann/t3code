@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import shlex
+import socket
 import sys
 import tempfile
 from urllib.parse import quote
@@ -16,6 +17,8 @@ from smoke_local_workspace import PREVIEW, TOKEN_ENV, TREE, clean_env, request
 from smoke_native_project_chat import CATALOG, DISPATCH, command, expect, launch, login, path, send
 
 MARKER = "Read launch-approved Files alongside native projects."
+BINDING = "--approved-files-project"
+BAD_BINDING = "The Files binding does not name an existing project in this catalog."
 BANNER = "Approved files are a separate, read-only preview."
 CATALOG_OK = "Loaded native project and thread metadata."
 SYNTHETIC_OK = "Native synthetic project streaming and Stop verified."
@@ -28,7 +31,7 @@ CONFIG = "T3_SMOKE_FILES_CONFIG"
 IGNORED_ENV = (
     "T3_NATIVE_DESKTOP_READINESS_SECRET", "T3_NATIVE_TEST_ACP_CHAT",
     "T3_NATIVE_TEST_PROVIDER_CATALOG", "T3_NATIVE_TEST_KEYBINDINGS",
-    "project", "file", "nonce", "workspace_bearer",
+    "project", "file", "nonce", "workspace_bearer", "workspace_binding",
 )
 
 
@@ -41,6 +44,10 @@ def probe_desktop(argv):
     metadata = argv[argv.index("--server") + 1]
     assert metadata.startswith("127.0.0.1:")
     assert config["mode"] in argv
+    binding = config["binding"]
+    assert argv.count(BINDING) == (1 if binding else 0)
+    if binding:
+        assert argv[argv.index(BINDING) + 1] == binding
     for legacy in ("--test-thread", "--print-test-thread", "--check-approved-files-chat"):
         assert legacy not in argv
     if config["files"]:
@@ -112,6 +119,34 @@ def check_config_rejections(desktop, env, check_output, nonce):
         assert rc != 0 and not out and message in err, "Invalid native Files args were accepted."
 
 
+def check_bound_preflight(server, desktop, state, invalid_ids, check_output):
+    # A listening, uncontacted sentinel proves the Rust client rejects unknown
+    # project or thread IDs before even attempting the approved workspace GET.
+    for invalid_id in invalid_ids:
+        with launch(server, state, True) as (_, nonce, address):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as workspace:
+                workspace.bind(("127.0.0.1", 0))
+                workspace.listen(1)
+                origin = f"http://127.0.0.1:{workspace.getsockname()[1]}"
+                env = {
+                    **clean_env(), NONCE_ENV: nonce, TOKEN_ENV: secrets.token_hex(32),
+                }
+                rc, out, err = run([
+                    desktop, "--server", address, "--check-native-projects",
+                    "--approved-files-server", origin, BINDING, invalid_id,
+                ], env)
+                check_output(out + err)
+                assert rc != 0 and not out and err.splitlines() == [BAD_BINDING]
+                workspace.setblocking(False)
+                try:
+                    connection, _ = workspace.accept()
+                except BlockingIOError:
+                    pass
+                else:
+                    connection.close()
+                    raise AssertionError("An invalid project requested approved workspace data.")
+
+
 def check(server, desktop):
     server, desktop = server.resolve(), desktop.resolve()
     assert (server.parent.name, server.name) == ("debug", "t3-native-server")
@@ -161,9 +196,15 @@ def check(server, desktop):
             CONFIG: str(cfg), REAL_DESKTOP: str(desktop),
         }
 
+        project_id, second_project, thread_id, second_thread, missing_project = (
+            str(uuid4()) for _ in range(5)
+        )
+        private_ids = (project_id, second_project, thread_id, second_thread, missing_project)
+
         def check_output(output):
             confidential = [
-                str(area), *approved, *unlisted, *[s.strip() for s in approved.values()],
+                str(area), *private_ids, *(value.upper() for value in private_ids),
+                *approved, *unlisted, *[s.strip() for s in approved.values()],
                 *[s.strip() for s in unlisted.values()], "generated-outside-file-must-not-be-read",
                 "src/hard.md", "src/link.md", "src/invalid-utf8.rs",
             ]
@@ -173,13 +214,14 @@ def check(server, desktop):
 
         base = ["bash", launcher, "--headless", "--appearance=system", "--no-build"]
 
-        def positive(extra_options, mode, expected, files):
+        def positive(extra_options, mode, expected, files, binding=None):
             cfg.write_text(json.dumps({
-                "files": files, "root": str(root), "mode": mode,
+                "files": files, "root": str(root), "mode": mode, "binding": binding,
                 "inherited_nonce": inherited_nonce, "inherited_bearer": inherited_bearer,
             }), encoding="utf-8")
             approved_args = ["--approved-files", root, *files] if files else []
-            rc, out, err = run([*base, *extra_options, *approved_args], executable_env)
+            bound_args = [BINDING, binding] if binding else []
+            rc, out, err = run([*base, *extra_options, *bound_args, *approved_args], executable_env)
             check_output(out + err)
             assert rc == 0 and not err, "The generated Rust project launcher check failed."
             expected_lines = [BANNER, expected, MARKER] if files else [expected]
@@ -193,26 +235,63 @@ def check(server, desktop):
 
         # An explicit state directory remains a metadata-only headless check,
         # even when synthetic chat and the separately scoped Files pane are on.
-        project_id, thread_id = str(uuid4()), str(uuid4())
         with launch(server, persistent_state, True) as (send_request, nonce, _):
             cookie = login(send_request, nonce, True)
-            expect(send_request("POST", DISPATCH, command(
-                "project.create", projectId=project_id, title="Persistent generated project",
-            ), cookie), 200)
-            expect(send_request("POST", DISPATCH, command(
-                "thread.create", projectId=project_id, threadId=thread_id,
-                title="Persistent generated thread",
-            ), cookie), 200)
-            expect(send_request("POST", path(thread_id), send("Keep this generated turn"), cookie),
-                   200)
+            # Duplicate titles on purpose: a binding is an exact stable
+            # project ID, not the first name match or a thread ID.
+            for project, thread in ((project_id, thread_id), (second_project, second_thread)):
+                expect(send_request("POST", DISPATCH, command(
+                    "project.create", projectId=project, title="Persistent generated project",
+                ), cookie), 200)
+                expect(send_request("POST", DISPATCH, command(
+                    "thread.create", projectId=project, threadId=thread,
+                    title="Persistent generated thread",
+                ), cookie), 200)
+                expect(send_request(
+                    "POST", path(thread), send("Keep this generated turn"), cookie,
+                ), 200)
             catalog = expect(send_request("GET", CATALOG, headers=cookie), 200)
-            turns = expect(send_request("GET", path(thread_id), headers=cookie), 200)
-        positive(["--synthetic-chat", "--state-dir", persistent_state],
-                 "--check-native-projects", CATALOG_OK, approved)
+            turns = {
+                thread: expect(send_request("GET", path(thread), headers=cookie), 200)
+                for thread in (thread_id, second_thread)
+            }
+        persistent = ["--synthetic-chat", "--state-dir", persistent_state]
+        positive(persistent, "--check-native-projects", CATALOG_OK, approved)
+        for binding in (project_id, second_project):
+            positive(persistent, "--check-native-projects", CATALOG_OK, approved, binding)
+        approved_args = ["--approved-files", root, *approved]
+        for binding in (missing_project, thread_id):
+            rc, out, err = run([*base, *persistent, BINDING, binding, *approved_args], env)
+            check_output(out + err)
+            assert rc != 0 and MARKER not in out and CATALOG_OK not in out
+            assert "preview with approved Files did not finish successfully" in err
+            assert not list(scratch.iterdir()), "Rejected bound preview left disposable state."
+        check_bound_preflight(
+            server, desktop, persistent_state, (missing_project, thread_id), check_output,
+        )
+
+        invalid_version = "abcdef00-bbbb-7ccc-addd-eeeeeeeeeeee"
+        upper_case = "ABCDEF00-BBBB-4CCC-ADDD-EEEEEEEEEEEE"
+        for arguments in (
+            [BINDING, project_id, *approved_args],
+            [*persistent, BINDING, project_id],
+            [*persistent, BINDING],
+            [*persistent, BINDING, "not-a-project-uuid", *approved_args],
+            [*persistent, BINDING, invalid_version, *approved_args],
+            [*persistent, BINDING, upper_case, *approved_args],
+            [*persistent, BINDING, project_id, BINDING, second_project, *approved_args],
+            [*persistent, *approved_args, BINDING, project_id],
+        ):
+            rc, out, err = run([*base, *arguments], env)
+            check_output(out + err)
+            assert rc != 0 and not out and err, "Invalid Files binding arguments were accepted."
+            assert not list(scratch.iterdir()), "Invalid binding created launcher state."
+
         with launch(server, persistent_state, True) as (send_request, nonce, _):
             cookie = login(send_request, nonce, True)
             assert expect(send_request("GET", CATALOG, headers=cookie), 200) == catalog
-            assert expect(send_request("GET", path(thread_id), headers=cookie), 200) == turns
+            for thread, before in turns.items():
+                assert expect(send_request("GET", path(thread), headers=cookie), 200) == before
 
         for files in (
             [root], ["relative-project", APPROVED], [root, APPROVED, APPROVED],
@@ -244,4 +323,4 @@ if __name__ == "__main__":
     parser.add_argument("desktop", type=Path)
     args = parser.parse_args()
     check(args.server, args.desktop)
-    print("Native project launcher validated approved Files, separate origins, and no sample fallback.")
+    print("Native project launcher verified separate origins, read-only Files, and explicit project binding.")
