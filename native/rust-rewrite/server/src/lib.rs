@@ -1,3 +1,4 @@
+pub mod acp_registry_settings;
 pub mod auth;
 
 use std::{fs, io, path::Path};

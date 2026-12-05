@@ -10,7 +10,8 @@ Usage: bash tools/check_port.sh [--server-only] [--offline] [--skip-original-sch
 
 Requires Cargo (including rustfmt and Clippy), Python with websockets==16.0,
 and the pinned tools/visual-requirements.txt. The original schema checks also
-require Node and the fork's original contracts dependencies, including effect.
+require Node and the original workspace packages, including contracts,
+provider-acp-registry, and their effect dependency.
 A native run requires the system libraries used to link GPUI, but no display.
 
 Use absolute CARGO_TARGET_DIR and T3_DESKTOP_TARGET_DIR to reuse server/desktop
@@ -54,6 +55,9 @@ server="$server_target/debug/t3-native-server"
         exit 1
     fi
 )
+if (( ${#schema[@]} )); then
+    node tools/verify-acp-registry-settings.mjs
+fi
 python3 tools/export_launch_fixture.py --check
 python3 tools/inventory.py --check
 python3 -m unittest discover -s tools -p 'test_*.py'

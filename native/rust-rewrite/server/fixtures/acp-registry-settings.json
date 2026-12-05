@@ -1,0 +1,150 @@
+[
+  {
+    "input": {},
+    "expected": {
+      "source": "registry",
+      "enabled": true,
+      "agentId": "",
+      "commandPath": "",
+      "commandArgs": [],
+      "authMethodId": "",
+      "distribution": "auto",
+      "customModels": []
+    }
+  },
+  {
+    "input": {
+      "source": "local",
+      "commandPath": " /fixture/acp-agent ",
+      "commandArgs": [
+        "  preserve spaces ",
+        ""
+      ],
+      "authMethodId": " browser ",
+      "customModels": [
+        " test-model "
+      ],
+      "unknownIgnoredField": "fixture"
+    },
+    "expected": {
+      "source": "local",
+      "enabled": true,
+      "agentId": "",
+      "commandPath": "/fixture/acp-agent",
+      "commandArgs": [
+        "  preserve spaces ",
+        ""
+      ],
+      "authMethodId": "browser",
+      "distribution": "auto",
+      "customModels": [
+        " test-model "
+      ]
+    }
+  },
+  {
+    "input": {
+      "source": "registry",
+      "agentId": " devin ",
+      "distribution": "uvx",
+      "enabled": false
+    },
+    "expected": {
+      "source": "registry",
+      "enabled": false,
+      "agentId": "devin",
+      "commandPath": "",
+      "commandArgs": [],
+      "authMethodId": "",
+      "distribution": "uvx",
+      "customModels": []
+    }
+  },
+  {
+    "input": {
+      "source": "registry",
+      "agentId": "fixture-npx",
+      "distribution": "npx",
+      "customModels": [
+        {
+          "slug": " fixture-model ",
+          "name": " Example Model ",
+          "capabilities": {
+            "optionDescriptors": [
+              {
+                "id": " thought_level ",
+                "label": " Reasoning ",
+                "type": "select",
+                "options": [
+                  {
+                    "id": "high",
+                    "label": " High ",
+                    "isDefault": true
+                  }
+                ],
+                "currentValue": " high ",
+                "role": "reasoning"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "expected": {
+      "source": "registry",
+      "enabled": true,
+      "agentId": "fixture-npx",
+      "commandPath": "",
+      "commandArgs": [],
+      "authMethodId": "",
+      "distribution": "npx",
+      "customModels": [
+        {
+          "slug": "fixture-model",
+          "name": "Example Model",
+          "capabilities": {
+            "optionDescriptors": [
+              {
+                "id": "thought_level",
+                "label": "Reasoning",
+                "type": "select",
+                "options": [
+                  {
+                    "id": "high",
+                    "label": "High",
+                    "isDefault": true
+                  }
+                ],
+                "currentValue": "high",
+                "role": "reasoning"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "input": {
+      "agentId": "fixture-binary",
+      "distribution": "binary",
+      "commandArgs": [
+        "literal --flag",
+        ";$never-executed"
+      ]
+    },
+    "expected": {
+      "source": "registry",
+      "enabled": true,
+      "agentId": "fixture-binary",
+      "commandPath": "",
+      "commandArgs": [
+        "literal --flag",
+        ";$never-executed"
+      ],
+      "authMethodId": "",
+      "distribution": "binary",
+      "customModels": []
+    }
+  }
+]

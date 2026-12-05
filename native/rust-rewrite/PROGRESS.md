@@ -95,6 +95,13 @@ real T3 user state are not changed by these passes.
 - **Mock cancellation:** The in-memory Codex diagnostic also verifies an
   explicit interruption and terminal notification for the matching turn.
   No live provider or tool execution.
-- **Next:** Expand original-client compatibility and workspace navigation, and
-  compare paired app screenshots on a graphical host. Real provider turns and
-  original web/mobile startup remain open.
+- **First-class provider/UI acceptance:** The provider and UI ledgers reference
+  pinned controls, states, drivers and ACP flows. The 95% representative visual
+  check is separate from functional verification. No visual score yet.
+- **ACP Registry settings foundation:** Rust recognizes the pinned registry and
+  local-command settings with distribution and custom model metadata. Five
+  shared cases compare Rust with the original TypeScript decoder. This is
+  data-only: not discovery, installation, provider selection or live ACP.
+- **Next:** Wire settings data to the real provider instance registry and native
+  setup UI, then exercise transport and session compatibility. Real provider
+  turns, original web/mobile startup and paired visual captures remain open.

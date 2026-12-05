@@ -1,0 +1,47 @@
+# Provider parity gate
+
+Reference: `manpreets-code` at `02d727552763da9f5440b9c96271f8152dae2454`.
+Match the product behavior, UI, and protocol of that revision. The desktop,
+backend, and integrations owned by the app are Rust. Existing provider
+runtimes and binaries remain independently implemented protocol peers;
+they are not an Electron or TypeScript fallback for the app.
+
+## Built-in and ACP sources
+
+The baseline list is `apps/server/src/provider/builtInDrivers.ts`.
+Preserve each registered driver and its instances: **Codex, Claude, Cursor,
+Fx, OpenCode, Antigravity, Kiro, Pi, Muse, and ACP Registry**. Use each
+driver's own capability mapping and tests. Do not substitute a generic chat
+endpoint for a native provider protocol, or assume the same runtime protocol
+for every driver. For example, Fx and Kiro explicitly use the shared ACP
+adapter; the Codex App Server is a separate JSON-RPC transport.
+
+ACP Registry and local ACP commands share the original registry provider
+settings shape (`packages/provider-acp-registry/src/settings.ts`). Keep both
+entry paths. Registry distribution options include binary, npx and uvx; the
+settings also support automatic selection. Coverage must include the flavor
+implementations under `packages/provider-acp-registry/src/server/` (for
+example Claude, Copilot, Devin, Droid, Kimi, OMP and OpenCode) and a compatible
+custom/local ACP agent. Check supported operations per flavor; registry
+contents are not a fixed list of built-ins.
+
+## What must match
+
+| Surface | Pinned source | Required evidence |
+| --- | --- | --- |
+| Instance and model selection | `apps/server/src/provider/ProviderInstanceRegistry*.ts`, `packages/provider-*/src/settings.ts`, renderer provider forms | Same instance isolation, enabled state, discovery, ordering, default and custom models, and missing or disabled selections. Verify saved settings across restart and preserve distinct instances. |
+| ACP setup and management | `packages/contracts/src/acpRegistry.ts`, `packages/provider-acp-registry/src/server/{AcpRegistrySupport,probe,auth,authenticationState}.ts` | Same search/prepare/probe, distribution/install integrity and opt-in, configuration, auth-method selection, URL auth handoff, failure/cancel/retry, logout and uninstall where supported. Compare setup forms and success/error states. |
+| Session and provider settings | `packages/effect-acp/src/schema.ts`, `packages/provider-acp/src/server/{AcpSessionRuntime,sessionConfig,runtimeModel}.ts`, `apps/server/src/provider/AcpRegistrySessions.ts` | Negotiate version/capabilities; create, list, load, import, resume and delete when offered. Preserve model, mode and changing config options plus restart/reconnection behavior. Unavailable capabilities must not be advertised. |
+| Runs and permissions | `packages/provider-acp/src/server/{adapter,clientPolicy,clientTerminals,elicitationForm,mcpOverAcpBridge}.ts`, per-driver adapter, original replay fixtures | Verify text/plan/tool updates, requests for permission and input, allowed/denied decisions, cancellation, final status, provider errors, and disconnects. Preserve scope and approvals; do not execute an unapproved action to satisfy a callback. Test only disposable, authorized scenarios. |
+| Provider-specific behavior | Built-in/registry driver tests and `apps/server/src/orchestration-v2/testkit/` replay suites | For each provider, record capabilities, auth flows, usage and limits, model options and session UX actually offered in the pinned fork. Compare original and Rust request/event sequences; run a real disposable integration before marking that provider verified. |
+
+Track wire compatibility, behavior, and UI evidence separately. Code that
+recognizes settings is not an operational provider. Mocks and replay fixtures
+can prove parser and event behavior but do not prove installation, account
+setup, a real streamed turn, or resumed sessions. No provider on the Rust
+branch has real integration parity verified. Leave production state and user
+credentials untouched. No installs, authentication, or tool actions during
+an unattended verification run without separate authorization.
+
+See [the visual and feature gates](PARITY.md) and the
+[workstream map](WORKSTREAMS.md) for cross-cutting acceptance.

@@ -163,7 +163,11 @@ required end-to-end evidence.
 With the development prerequisites installed, `bash tools/check_port.sh`
 checks both Rust builds, the synthetic conversation flow, and the original
 schema. Pass `--server-only` to omit GPUI build and client checks. This suite
-does not create or score any real application screenshots. Use the separate
+does not create or score any real application screenshots. The original-schema
+checks also need the workspace dependencies for `packages/contracts` and
+`packages/provider-acp-registry`; install them in the original workspace
+before running this check. In a sparse checkout include the registry
+package's `src/settings.ts`. Use the separate
 [graphical capture kit](CAPTURE.md) to collect evidence from both apps.
 
 ```sh

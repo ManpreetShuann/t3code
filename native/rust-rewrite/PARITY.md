@@ -2,6 +2,21 @@
 
 The reference is the fork's `manpreets-code` at `02d727552763da9f5440b9c96271f8152dae2454`, not upstream main. A screen is not complete when it renders; its actions, states, keyboard behavior, and server-side permissions must match. The connection preview is a diagnostic and is not a ported screen.
 
+## Definition of done
+
+- Port the product-owned native desktop and server to Rust. Electron and the
+  original TypeScript implementation are reference code, not a hidden runtime.
+  Keep documented web/mobile wire compatibility and the existing external
+  provider protocols. The Rust application must not need the reference app.
+- Reproduce each original supported behavior and UI control, including
+  empty, busy, error, disabled, keyboard and assistive states. Track skipped
+  or blocked features explicitly; a placeholder is not completion.
+- ACP-style providers are first-class. Preserve both registry and custom
+  local ACP setup and every original provider flavor's supported features.
+  Use the [provider acceptance matrix](PROVIDER-PARITY.md) for protocol,
+  behavior and real integration checks. Use the [UI acceptance matrix](UI-PARITY.md)
+  for surfaces and input/state evidence.
+
 ## Baseline and acceptance
 
 - [baseline-inventory.json](baseline-inventory.json) indexes WebSocket method names, literal HTTP contract paths, renderer routes and provider packages. It is a starting index, not exhaustive: review dynamic routes, auth middleware, streams and cancellations, app IPC, CLI, native OS integrations and behavior not visible in the contracts separately.
