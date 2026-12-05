@@ -547,3 +547,13 @@ real T3 user state are not changed by these passes.
   is searched; this does not implement original server-wide search.
 - Tests exercise matched roles and preservation after prepending a page.
   Key, scroll, and focus behavior still require graphical verification.
+
+### Verify synthetic streaming through the headless Rust desktop client
+
+- A diagnostic starts runs using the same native client methods as GPUI,
+  observes intermediate output and confirms Stop without saving a partial
+  exchange. A distinct Legacy Load/Baseline request completes and saves
+  exactly once. The diagnostic prints no conversation data.
+- Acceptance uses generated data and rejects nonempty catalogs before
+  mutating them. Interaction, graphics, and live providers remain separate
+  gates; this test is not a substitute for either.

@@ -7,6 +7,7 @@ mod project_app;
 mod project_chat_data;
 mod project_data;
 mod project_picker;
+mod project_run_check;
 mod provider_ui;
 mod quick_switch;
 mod sidebar;
@@ -44,6 +45,9 @@ struct Args {
     /// Verify the native metadata client without opening a window or printing records.
     #[arg(long, conflicts_with_all = ["check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_projects: bool,
+    /// Exercise streaming and Stop with generated data, only on a fresh project server.
+    #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
+    check_native_project_run: bool,
     /// Check persisted synthetic history for an existing native thread without printing text.
     #[arg(long, value_name = "THREAD_ID", requires = "check_native_projects")]
     check_native_project_chat: Option<String>,
@@ -3889,7 +3893,7 @@ fn headless_approved_files_chat(
 
 fn main() {
     let args = Args::parse();
-    if args.native_projects || args.check_native_projects {
+    if args.native_projects || args.check_native_projects || args.check_native_project_run {
         let project_session = || {
             let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
                 .map_err(|_| "Native projects require a fresh bootstrap credential.")?;
@@ -3901,7 +3905,9 @@ fn main() {
             Ok(session)
         };
         let result = project_session().and_then(|session| {
-            if args.check_native_projects {
+            if args.check_native_project_run {
+                project_run_check::check(&session)?;
+            } else if args.check_native_projects {
                 if let Some(thread_id) = args.check_native_project_chat.as_deref() {
                     if session
                         .project_chat_history(thread_id, None)?

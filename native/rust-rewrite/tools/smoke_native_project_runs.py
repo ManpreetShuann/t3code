@@ -2,10 +2,12 @@
 
 import argparse
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 from uuid import uuid4
 
+from smoke_local_workspace import clean_env
 from smoke_native_project_chat import (
     CATALOG, DISPATCH, REPLY_PREFIX, command, expect, launch, login, path, send, turn,
 )
@@ -13,6 +15,7 @@ from smoke_native_project_chat import (
 PENDING = {"running", "stopping", "committing"}
 TERMINAL = {"completed", "stopped", "failed"}
 EMPTY = {"turns": [], "before": None}
+DESKTOP_OK = "Native synthetic project streaming and Stop verified."
 
 
 def routes(thread_id, command_id):
@@ -42,7 +45,15 @@ def wait(read, condition):
     raise AssertionError("Timed out polling the synthetic ACP run.")
 
 
-def smoke(binary):
+def check_desktop(desktop, address, nonce):
+    return subprocess.run(
+        [str(desktop), "--server", address, "--check-native-project-run"],
+        env={**clean_env(), "T3_NATIVE_DESKTOP_BOOTSTRAP": nonce},
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+
+
+def smoke(binary, desktop=None):
     project, first, second, missing = [str(uuid4()) for _ in range(4)]
     interrupted = send("Disposable synthetic run to stop")
     committed = send("Disposable synthetic run to finish café")
@@ -174,10 +185,40 @@ def smoke(binary):
                 expect(request("POST", path(second), {**payload, "model": other_model}, cookie),
                        409)
             assert expect(request("GET", path(second), headers=cookie), 200) == history
+            catalog_before = expect(request("GET", CATALOG, headers=cookie), 200)
+
+        if desktop is not None:
+            fresh = state.parent / "native-check"
+            fresh.mkdir(mode=0o700)
+            with launch(binary, fresh, True) as (_, nonce, address):
+                result = check_desktop(desktop, address, nonce)
+                assert result.returncode == 0, "Native synthetic streaming and Stop check failed."
+                assert result.stdout.splitlines() == [DESKTOP_OK] and not result.stderr
+
+            # Do not let a diagnostic mutate an existing project catalog.
+            # The process may consume the nonce while checking emptiness,
+            # so inspect the catalog with a fresh server lease afterward.
+            with launch(binary, state, True) as (_, nonce, address):
+                result = check_desktop(desktop, address, nonce)
+                assert result.returncode != 0 and not result.stdout, (
+                    "Native check unexpectedly accepted a populated generated catalog."
+                )
+                assert result.stderr and all(value not in result.stderr for value in (
+                    nonce, str(state), project, first, second, committed["text"],
+                )), "Native refusal exposed generated catalog details."
+            with launch(binary, state, True) as (request, nonce, _):
+                cookie = login(request, nonce, True)
+                assert expect(request("GET", CATALOG, headers=cookie), 200) == catalog_before
+                assert expect(request("GET", path(first), headers=cookie), 200) == EMPTY
+                assert expect(request("GET", path(second), headers=cookie), 200) == history
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
-    smoke(parser.parse_args().server.resolve())
+    parser.add_argument("--desktop", type=Path)
+    args = parser.parse_args()
+    smoke(args.server.resolve(), args.desktop.resolve() if args.desktop else None)
     print("Synthetic project runs verified: incremental reply, Stop, and durable ACP options.")
+    if args.desktop is not None:
+        print("Headless native synthetic run check verified fresh-state use and refused existing data.")

@@ -1,0 +1,148 @@
+//! Explicit headless acceptance for the native synthetic run transport.
+//! This writes only generated records; the caller must launch fresh scratch
+//! state and must not use this check with a real user database.
+
+use std::{
+    thread as os_thread,
+    time::{Duration, Instant},
+};
+
+use uuid::Uuid;
+
+use crate::{
+    project_chat_data::{ChatRequest, ProjectAcpModel, ProjectAcpProfile, RunPhase, RunSnapshot},
+    project_data::Command,
+    thread::Session,
+};
+
+const PREFIX: &str = "ACP fixture: ";
+const LEGACY_BASELINE_PREFIX: &str = "ACP legacy load fixture: [Baseline] ";
+const DEADLINE: Duration = Duration::from_secs(6);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+pub fn check(session: &Session) -> Result<(), &'static str> {
+    if !session.can_edit_projects() || !session.can_chat_projects() {
+        return Err("Native metadata and synthetic chat are required for this check.");
+    }
+    let fresh = session.project_snapshot()?;
+    if fresh.sequence != 0 || !fresh.projects.is_empty() || !fresh.threads.is_empty() {
+        return Err("Use fresh empty disposable state for the native synthetic run check.");
+    }
+
+    let project_id = Uuid::new_v4().to_string();
+    let thread_id = Uuid::new_v4().to_string();
+    let project = session.project_dispatch(&Command::ProjectCreate {
+        command_id: Uuid::new_v4().to_string(),
+        project_id: project_id.clone(),
+        title: "Disposable synthetic run check".into(),
+    })?;
+    if project.sequence != 1 {
+        return Err("The disposable project did not start from an empty snapshot.");
+    }
+    let thread = session.project_dispatch(&Command::ThreadCreate {
+        command_id: Uuid::new_v4().to_string(),
+        project_id,
+        thread_id: thread_id.clone(),
+        title: "Generated test thread".into(),
+    })?;
+    if thread.sequence != 2 {
+        return Err("The generated thread was not the second isolated metadata change.");
+    }
+
+    let interrupted = ChatRequest {
+        command_id: Uuid::new_v4().to_string(),
+        text: "Generated turn for Stop".into(),
+        profile: ProjectAcpProfile::CurrentNew,
+        model: ProjectAcpModel::Alternate,
+    };
+    session.project_run_start(&thread_id, &interrupted)?;
+    let initial = session.project_run_status(&thread_id, &interrupted.command_id)?;
+    wait_for(
+        session,
+        &thread_id,
+        &interrupted.command_id,
+        initial,
+        |status| status.phase == RunPhase::Running && status.text == PREFIX,
+    )?;
+    let stopping = session.project_run_stop(&thread_id, &interrupted.command_id)?;
+    if !matches!(stopping.phase, RunPhase::Stopping | RunPhase::Stopped) {
+        return Err("The synthetic run did not accept the Stop request.");
+    }
+    let stopped = wait_for(
+        session,
+        &thread_id,
+        &interrupted.command_id,
+        stopping,
+        |status| status.phase == RunPhase::Stopped,
+    )?;
+    if stopped.turn.is_some()
+        || session.project_run_status(&thread_id, &interrupted.command_id)? != stopped
+    {
+        return Err("The stopped run did not retain a stable, uncommitted result.");
+    }
+    let after_stop = session.project_chat_history(&thread_id, None)?;
+    if !after_stop.turns.is_empty() || after_stop.before.is_some() {
+        return Err("The stopped run wrote to the generated thread history.");
+    }
+
+    let completed = ChatRequest {
+        command_id: Uuid::new_v4().to_string(),
+        text: "Generated turn that commits café".into(),
+        profile: ProjectAcpProfile::LegacyLoad,
+        model: ProjectAcpModel::Baseline,
+    };
+    let initial = session.project_run_start(&thread_id, &completed)?;
+    let finished = wait_for(
+        session,
+        &thread_id,
+        &completed.command_id,
+        initial,
+        |status| status.phase == RunPhase::Completed,
+    )?;
+    let turn = finished
+        .turn
+        .as_ref()
+        .ok_or("The completed run had no committed turn.")?;
+    if turn.ordinal != 1
+        || !turn.matches_submission(&completed)
+        || turn.reply != format!("{LEGACY_BASELINE_PREFIX}{}", completed.text)
+    {
+        return Err("The completed run did not preserve its generated chat and ACP choices.");
+    }
+    if session.project_run_start(&thread_id, &completed)? != finished {
+        return Err("Replaying the completed command did not return the same confirmation.");
+    }
+    let history = session.project_chat_history(&thread_id, None)?;
+    if history.before.is_some() || history.turns.as_slice() != std::slice::from_ref(turn) {
+        return Err("The generated thread did not contain exactly the committed turn.");
+    }
+
+    println!("Native synthetic project streaming and Stop verified.");
+    Ok(())
+}
+
+fn wait_for(
+    session: &Session,
+    thread_id: &str,
+    command_id: &str,
+    mut status: RunSnapshot,
+    accepts: impl Fn(&RunSnapshot) -> bool,
+) -> Result<RunSnapshot, &'static str> {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        if accepts(&status) {
+            return Ok(status);
+        }
+        if matches!(
+            status.phase,
+            RunPhase::Completed | RunPhase::Stopped | RunPhase::Failed
+        ) {
+            return Err("The synthetic run ended before its expected state.");
+        }
+        if Instant::now() >= deadline {
+            return Err("Timed out waiting for the native synthetic run.");
+        }
+        os_thread::sleep(POLL_INTERVAL);
+        status = session.project_run_status(thread_id, command_id)?;
+    }
+}

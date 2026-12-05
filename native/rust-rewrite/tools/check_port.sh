@@ -86,7 +86,9 @@ if (( ! run_desktop )); then
     python3 tools/smoke_native_project_chat.py "$server"
 fi
 python3 tools/smoke_acp_chat.py "$server"
-python3 tools/smoke_native_project_runs.py "$server"
+if (( ! run_desktop )); then
+    python3 tools/smoke_native_project_runs.py "$server"
+fi
 python3 tools/smoke_keybinding_config.py "$server" "${schema[@]}"
 
 if (( run_desktop )); then
@@ -111,6 +113,7 @@ if (( run_desktop )); then
     fi
     python3 tools/smoke_native_projects.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_project_chat.py "$server" --desktop "$desktop"
+    python3 tools/smoke_native_project_runs.py "$server" --desktop "$desktop"
     CARGO_TARGET_DIR="$server_target" T3_DESKTOP_TARGET_DIR="$desktop_target" \
         bash tools/run_native_projects.sh --headless --appearance=system --no-build
     python3 tools/smoke_native_thread.py "$server" "$desktop"
