@@ -424,3 +424,14 @@ real T3 user state are not changed by these passes.
   clients with generated files, validates rejected configuration and reads,
   and checks cleanup. This does not prove graphical interaction or replace
   project management, version control, or real ACP integration.
+
+### Native ACP draft accent color
+
+- Registry and custom ACP draft identity now accept an optional six-digit
+  hex accent color, with a live swatch and a keyboard-accessible clear
+  control. Review shows the validated value; empty input omits the field.
+- Tests cover both draft types, casing, clearing and invalid input. A
+  disposable server smoke verifies the stored color stays intact when the
+  draft label is edited or cleared, without exposing config in the list API.
+- The draft stays disabled. The original full color picker, saved provider
+  picker accents and live ACP execution are not implemented by this slice.

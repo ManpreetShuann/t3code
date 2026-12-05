@@ -39,6 +39,7 @@ pub struct LocalCommand {
 pub struct Identity {
     pub label: String,
     pub id: String,
+    pub accent_color: Option<String>,
 }
 
 impl Draft {
@@ -96,10 +97,11 @@ impl Draft {
         label: &str,
         id: &str,
         existing: impl Iterator<Item = &'a str>,
+        accent_color: &str,
         local_fields: Option<(&str, Vec<&str>)>,
     ) -> bool {
         let result = (|| {
-            let identity = validate_identity(label, id, existing, self.local)?;
+            let identity = validate_identity(label, id, existing, accent_color, self.local)?;
             let command = if self.local {
                 let (executable, arguments) = local_fields.ok_or("Executable is required.")?;
                 Some(validate_command(executable, arguments)?)
@@ -139,11 +141,15 @@ impl Draft {
         } else {
             json!({"source": "registry", "agentId": self.agent_id})
         };
-        Ok(json!({
+        let mut payload = json!({
             "selection": selection,
             "label": identity.label,
             "instanceIdOverride": identity.id,
-        }))
+        });
+        if let Some(color) = &identity.accent_color {
+            payload["accentColor"] = json!(color);
+        }
+        Ok(payload)
     }
 
     pub fn back(&mut self) {
@@ -176,6 +182,7 @@ fn validate_identity<'a>(
     label: &str,
     id: &str,
     mut existing: impl Iterator<Item = &'a str>,
+    accent_color: &str,
     allow_empty_label: bool,
 ) -> Result<Identity, &'static str> {
     let label = label.trim();
@@ -206,7 +213,36 @@ fn validate_identity<'a>(
     Ok(Identity {
         label: label.to_owned(),
         id: id.to_owned(),
+        accent_color: normalize_accent_color(accent_color)?.map(str::to_owned),
     })
+}
+
+pub fn normalize_accent_color(value: &str) -> Result<Option<&str>, &'static str> {
+    // ECMAScript trim, matching the pinned provider identity picker and the
+    // Rust server's draft normalizer (which both preserve hex letter case).
+    let value = value.trim_matches(|c| {
+        matches!(
+            c,
+            '\u{0009}'..='\u{000D}'
+                | '\u{0020}'
+                | '\u{00A0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+        )
+    });
+    match value.as_bytes() {
+        [] => Ok(None),
+        [b'#', digits @ ..] if digits.len() == 6 && digits.iter().all(u8::is_ascii_hexdigit) => {
+            Ok(Some(value))
+        }
+        _ => Err("Use a six-digit hex color such as #2563eb, or leave it blank."),
+    }
 }
 
 #[cfg(test)]
@@ -214,21 +250,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn validates_pinned_optional_hex_shape_and_whitespace() {
+        assert_eq!(normalize_accent_color(""), Ok(None));
+        assert_eq!(normalize_accent_color(" \u{feff} "), Ok(None));
+        assert_eq!(
+            normalize_accent_color("\u{feff}#Abc123\u{3000}"),
+            Ok(Some("#Abc123"))
+        );
+        for invalid in [
+            "#123",
+            "#1234",
+            "#12345678",
+            "123456",
+            "#12g456",
+            "#12 456",
+            "#12\u{0000}456",
+            "#ｆ12345",
+            "\u{0085}#abcdef",
+        ] {
+            assert!(normalize_accent_color(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
     fn validates_original_instance_id_shape_and_rejects_collisions() {
-        let check = |id| validate_identity(" Test ", id, ["acp-used"].into_iter(), false);
+        let check = |id| validate_identity(" Test ", id, ["acp-used"].into_iter(), "", false);
         assert_eq!(
             check("A_1").unwrap(),
             Identity {
                 label: "Test".into(),
-                id: "A_1".into()
+                id: "A_1".into(),
+                accent_color: None
             }
         );
         for invalid in ["", "3test", "work.dir", "a/b", "work ", "acp-used"] {
             assert!(check(invalid).is_err(), "{invalid}");
         }
         assert!(check(&"a".repeat(65)).is_err());
-        assert!(validate_identity("  ", "a", std::iter::empty(), false).is_err());
-        assert!(validate_identity("a\nb", "a", std::iter::empty(), false).is_err());
+        assert!(validate_identity("  ", "a", std::iter::empty(), "", false).is_err());
+        assert!(validate_identity("a\nb", "a", std::iter::empty(), "", false).is_err());
     }
 
     #[test]
@@ -236,13 +296,14 @@ mod tests {
         let mut draft = Draft::from_local();
         let id = Draft::local_default_id(["acpRegistry_local_acp".into()]);
         assert_eq!(id, "acpRegistry_local_acp_2");
-        assert!(!draft.review("", &id, std::iter::empty(), Some(("  ", vec![]))));
-        assert!(!draft.review("", &id, std::iter::empty(), Some(("one\0two", vec![]))));
+        assert!(!draft.review("", &id, std::iter::empty(), "", Some(("  ", vec![]))));
+        assert!(!draft.review("", &id, std::iter::empty(), "", Some(("one\0two", vec![]))));
         let args = vec!["--profile", " literal $(value) ; ", ""];
         assert!(draft.review(
             "",
             &id,
             std::iter::empty(),
+            " #aBc123 ",
             Some((" my binary ", args.clone()))
         ));
         assert_eq!(draft.command.as_ref().unwrap().executable, "my binary");
@@ -258,6 +319,7 @@ mod tests {
                 },
                 "instanceIdOverride": id,
                 "label": "",
+                "accentColor": "#aBc123",
             })
         );
         draft.back();
@@ -275,14 +337,18 @@ mod tests {
             description: String::new(),
         });
         assert_eq!(draft.default_id(), "acp-atlas-test");
-        assert!(!draft.review("", "valid", std::iter::empty(), None));
+        assert!(!draft.review("", "valid", std::iter::empty(), "", None));
         assert!(draft.error.is_some());
-        assert!(draft.review(" Atlas ", "valid", std::iter::empty(), None));
+        assert!(!draft.review("Atlas", "valid", std::iter::empty(), "#123", None));
+        assert!(draft.step == Step::Identity);
+        assert!(draft.save_payload().is_err());
+        assert!(draft.review(" Atlas ", "valid", std::iter::empty(), "#FEde08", None));
         assert!(draft.step == Step::Review);
+        assert_eq!(draft.save_payload().unwrap()["accentColor"], "#FEde08");
         draft.back();
         assert!(draft.step == Step::Identity);
         assert!(draft.identity.is_none());
-        assert!(draft.review("Edited", "edited-again", std::iter::empty(), None));
+        assert!(draft.review("Edited", "edited-again", std::iter::empty(), "", None));
         assert_eq!(
             draft.save_payload().unwrap(),
             json!({

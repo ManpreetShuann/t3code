@@ -1,11 +1,12 @@
 """Check isolated ACP draft create/list/rename/remove with no provider configured or launched."""
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import http.client
 import json
 import os
 from pathlib import Path
 import secrets
+import sqlite3
 import subprocess
 import tempfile
 from uuid import UUID
@@ -46,6 +47,25 @@ def server(binary, state, enabled, root, web_startup=False):
         child.stderr.close()
 
 
+def assert_stored_accent(root, instance_id, expected):
+    # Inspect only the generated fixture store, while its owning server is
+    # alive. The public read endpoint must not expose the saved preview.
+    stores = list(root.glob("t3-acp-drafts-*/native-acp-drafts.sqlite"))
+    assert len(stores) == 1
+    with closing(sqlite3.connect(stores[0].as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("PRAGMA application_id").fetchone() == (0x54334144,)
+        row = db.execute(
+            "SELECT preview FROM acp_drafts WHERE instance_id = ?", (instance_id,),
+        ).fetchone()
+    assert row is not None, "Could not find the generated draft."
+    instance = json.loads(row[0])["instance"]
+    assert instance["enabled"] is False
+    if expected is None:
+        assert "accentColor" not in instance, "Invalid accent stored as a configuration value."
+    else:
+        assert instance.get("accentColor") == expected, "Draft did not retain its validated accent."
+
+
 def smoke(binary):
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -53,11 +73,15 @@ def smoke(binary):
         sentinel = str(root / "not-a-real-acp-command")
         local = {
             "label": "Fixture local",
+            "accentColor": " #aF990B ",
             "instanceIdOverride": "custom_local",
             "selection": {"source": "local", "commandPath": sentinel,
                           "commandArgs": ["example with spaces", "--literal"]},
         }
-        registry = {"selection": {"source": "registry", "agentId": "example-acp"}}
+        registry = {
+            "accentColor": "\t#5588Cc ",
+            "selection": {"source": "registry", "agentId": "example-acp"},
+        }
         remove_local = {"instanceId": "custom_local"}
         rename_unknown = {
             **remove_local,
@@ -119,10 +143,18 @@ def smoke(binary):
                 assert request("POST", body=local, headers=cookie)[0] == 403
                 assert request("POST", body={**local, "environment": {}}, headers=post)[0] == 400
                 assert request("POST", body={**local, "label": "x" * 1500}, headers=post)[0] == 413
+                invalid_color_id = "invalid_color"
+                assert request("POST", body={
+                    **local, "instanceIdOverride": invalid_color_id, "accentColor": "#xyz",
+                }, headers=post)[0] == 201
+                assert_stored_accent(root, invalid_color_id, None)
+                assert request("POST", REMOVE_PATH, {"instanceId": invalid_color_id}, post)[0] == 204
                 code, _, body = request("POST", body=local, headers=post)
                 assert code == 201 and body == {"instanceId": "custom_local", "enabled": False}
                 assert request("POST", body=local, headers=post)[0] == 409
                 assert request("POST", body=registry, headers=post)[0] == 201
+                assert_stored_accent(root, "custom_local", "#aF990B")
+                assert_stored_accent(root, "acpRegistry_custom", "#5588Cc")
                 values = request("GET", headers=cookie)[2]["drafts"]
                 registry_row, initial_local_row = values
                 first_revision = checked_revision(initial_local_row)
@@ -189,6 +221,8 @@ def smoke(binary):
                 }
                 assert request("POST", RENAME_PATH, rename_local, post)[0] == 409
                 assert request("GET", headers=cookie)[2] == {"drafts": [peer, renamed]}
+                assert_stored_accent(root, "custom_local", "#aF990B")
+                assert_stored_accent(root, "acpRegistry_custom", "#5588Cc")
                 clear_name = {**rename_local, "expectedRevision": renamed_revision, "displayName": None}
                 code, _, empty = request("POST", RENAME_PATH, clear_name, post)
                 assert (code, empty) == (204, None)
@@ -196,6 +230,7 @@ def smoke(binary):
                 cleared_revision = checked_revision(cleared)
                 assert peer == registry_row and cleared_revision not in {first_revision, renamed_revision}
                 assert cleared == {**initial_local_row, "displayName": None, "revision": cleared_revision}
+                assert_stored_accent(root, "custom_local", "#aF990B")
 
                 code, _, empty = request("POST", REMOVE_PATH, remove_local, post)
                 assert (code, empty) == (204, None)
@@ -222,4 +257,4 @@ if __name__ == "__main__":
     parser.add_argument("server", type=Path)
     options = parser.parse_args()
     smoke(options.server)
-    print("Isolated ACP draft create/list/rename/remove, revision, scope, same-origin and cleanup checks passed.")
+    print("Isolated ACP draft create/list/rename/remove, revision, accent storage, scope, same-origin and cleanup checks passed.")

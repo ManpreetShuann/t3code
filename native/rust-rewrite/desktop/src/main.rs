@@ -238,6 +238,8 @@ struct Preview {
     acp_next_argument: usize,
     acp_label: Entity<composer::Composer>,
     acp_id: Entity<composer::Composer>,
+    acp_accent: Entity<composer::Composer>,
+    acp_clear_accent_focus: FocusHandle,
     acp_back_focus: FocusHandle,
     acp_cancel_focus: FocusHandle,
     acp_next_focus: FocusHandle,
@@ -1536,6 +1538,8 @@ impl Preview {
         self.acp_label
             .update(cx, |input, cx| input.set_draft(&draft.agent_name, cx));
         self.acp_id.update(cx, |input, cx| input.set_draft(&id, cx));
+        self.acp_accent
+            .update(cx, |input, cx| input.set_draft("", cx));
         self.acp_origin_row = Some(row);
         self.acp_draft = Some(draft);
         self.acp_label.read(cx).focus(window);
@@ -1561,6 +1565,8 @@ impl Preview {
         self.acp_label
             .update(cx, |input, cx| input.set_draft(&draft.agent_name, cx));
         self.acp_id.update(cx, |input, cx| input.set_draft(&id, cx));
+        self.acp_accent
+            .update(cx, |input, cx| input.set_draft("", cx));
         self.acp_origin_row = None;
         self.acp_draft = Some(draft);
         self.acp_executable.read(cx).focus(window);
@@ -1604,6 +1610,8 @@ impl Preview {
             .update(cx, |input, cx| input.set_pending(false, true, cx));
         self.acp_id
             .update(cx, |input, cx| input.set_pending(false, true, cx));
+        self.acp_accent
+            .update(cx, |input, cx| input.set_pending(false, true, cx));
         match self.acp_origin_row {
             Some(row) => {
                 if let Some(focus) = self.registry_row_focus.get(row) {
@@ -1644,6 +1652,7 @@ impl Preview {
         if draft.step != acp_draft::Step::Identity
             || !self.acp_label.read(cx).can_send()
             || !self.acp_id.read(cx).can_send()
+            || !self.acp_accent.read(cx).can_send()
             || (draft.local
                 && (!self.acp_executable.read(cx).can_send()
                     || self
@@ -1670,6 +1679,7 @@ impl Preview {
                     .flatten()
                     .map(|row| row.instance_id.as_str()),
             ),
+            self.acp_accent.read(cx).draft(),
             draft.local.then(|| {
                 (
                     self.acp_executable.read(cx).draft(),
@@ -1839,6 +1849,81 @@ impl Preview {
             .children(add)
     }
 
+    fn clear_acp_accent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .acp_draft
+            .as_ref()
+            .is_some_and(|draft| draft.step == acp_draft::Step::Identity)
+            || !self.acp_accent.read(cx).can_send()
+        {
+            return;
+        }
+        self.acp_accent
+            .update(cx, |input, cx| input.set_draft("", cx));
+        self.acp_accent.read(cx).focus(window);
+        cx.notify();
+    }
+
+    fn acp_accent_swatch(palette: Palette, value: &str) -> Option<gpui::Div> {
+        let value = acp_draft::normalize_accent_color(value).ok().flatten()?;
+        let color = u32::from_str_radix(value.strip_prefix('#')?, 16).ok()?;
+        Some(
+            div()
+                .size(px(14.))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .border_color(rgba(palette.border_rgba))
+                .bg(rgb(color)),
+        )
+    }
+
+    fn render_acp_accent(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = appearance::current(cx);
+        let value = self.acp_accent.read(cx).draft();
+        let swatch = Self::acp_accent_swatch(palette, value);
+        let clear = (!value.is_empty()).then(|| {
+            Self::registry_control(
+                palette,
+                "acp-draft-clear-accent",
+                "Clear color",
+                &self.acp_clear_accent_focus,
+                window,
+            )
+            .flex_shrink_0()
+            .on_click(cx.listener(|view, _, window, cx| view.clear_acp_accent(window, cx)))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if activation_key(event) {
+                    view.clear_acp_accent(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Accent color"),
+            )
+            .child(provider_ui::muted(
+                palette,
+                "Optional. Enter a six-digit hex color for this draft.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .children(swatch)
+                    .child(self.acp_accent.clone())
+                    .children(clear),
+            )
+    }
+
     fn render_acp_draft(
         &self,
         draft: &acp_draft::Draft,
@@ -1957,6 +2042,22 @@ impl Preview {
                         .map(|command| provider_ui::review_local_command(palette, command)),
                 )
                 .child(provider_ui::muted(palette, format!("Instance ID: {}", identity.id)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .children(
+                            identity
+                                .accent_color
+                                .as_deref()
+                                .and_then(|value| Self::acp_accent_swatch(palette, value)),
+                        )
+                        .child(provider_ui::muted(
+                            palette,
+                            format!("Accent color: {}", identity.accent_color.as_deref().unwrap_or("None")),
+                        )),
+                )
                 .child(provider_ui::muted(palette, if saved {
                     "Draft saved. It is disabled and will be cleared when the test server exits."
                 } else if can_save {
@@ -1990,6 +2091,7 @@ impl Preview {
                 )
                 .child(provider_ui::muted(palette, "Letters, digits, '-', or '_'."))
                 .child(div().flex().child(self.acp_id.clone()))
+                .child(self.render_acp_accent(window, cx))
                 .children(
                     draft
                         .local
@@ -3439,18 +3541,29 @@ fn headless_acp_drafts(server: SocketAddr) -> Result<(), &'static str> {
         "Local test",
         "acptest_local",
         std::iter::empty(),
+        " #8b5Cf6 ",
         Some(("a fixture executable", vec!["literal value", ""])),
     ) || !registry.review(
         "Registry test",
         "acptest_registry",
         std::iter::empty(),
+        "",
         None,
     ) {
         return Err("Could not construct the synthetic ACP drafts.");
     }
     let local_wire = local.save_payload()?;
+    let registry_wire = registry.save_payload()?;
+    if local_wire
+        .get("accentColor")
+        .and_then(serde_json::Value::as_str)
+        != Some("#8b5Cf6")
+        || registry_wire.get("accentColor").is_some()
+    {
+        return Err("The native draft did not preserve or omit the expected accent color.");
+    }
     if session.save_acp_draft(local_wire.clone())? != "acptest_local"
-        || session.save_acp_draft(registry.save_payload()?)? != "acptest_registry"
+        || session.save_acp_draft(registry_wire)? != "acptest_registry"
         || session.save_acp_draft(local_wire).is_ok()
     {
         return Err("The test server did not preserve the draft identities.");
@@ -3890,7 +4003,10 @@ fn main() {
                     let acp_executable = cx.new(|cx| {
                         composer::Composer::with_placeholder("Executable path", true, cx)
                     });
-                    for field in [&acp_label, &acp_id, &acp_executable] {
+                    let acp_accent =
+                        cx.new(|cx| composer::Composer::with_placeholder("#8B5CF6", true, cx));
+                    cx.observe(&acp_accent, |_, _, cx| cx.notify()).detach();
+                    for field in [&acp_label, &acp_id, &acp_executable, &acp_accent] {
                         cx.subscribe_in(
                             field,
                             window,
@@ -4094,6 +4210,8 @@ fn main() {
                         acp_next_argument: 0,
                         acp_label,
                         acp_id,
+                        acp_accent,
+                        acp_clear_accent_focus: cx.focus_handle(),
                         acp_back_focus: cx.focus_handle(),
                         acp_cancel_focus: cx.focus_handle(),
                         acp_next_focus: cx.focus_handle(),
