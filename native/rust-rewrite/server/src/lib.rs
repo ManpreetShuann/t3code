@@ -16,6 +16,7 @@ pub mod lifecycle_fixture;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub mod local_workspace;
+pub mod native_project_store;
 pub mod settings_client_patch;
 pub mod settings_read_fixture;
 pub mod workspace_tree;

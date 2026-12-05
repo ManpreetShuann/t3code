@@ -444,3 +444,19 @@ real T3 user state are not changed by these passes.
 - Keyboard tests cover the exact shortcut, modifiers, and key repeat.
   The toggle is per-window for this preview; restoring visibility across
   launches and graphical accessibility and focus checks remain open.
+
+### Create and rename native projects and threads
+
+- A standalone GPUI project browser can create and rename projects and
+  nested threads in an app-owned Rust metadata store. Stable IDs keep
+  duplicate titles separate. There are no synthetic records on launch.
+- The Rust service runs in an explicit, separate private directory and
+  requires a fresh authenticated loopback session. Mutations and retry
+  receipts are transactional, with separate SQLite identity and schema.
+- Use `bash tools/run_native_projects.sh` for temporary state. To keep it,
+  provide `--state-dir /absolute/dedicated/private/directory` (an existing
+  empty or native-projects directory accessible only to you).
+- Server API create/rename/replay and restart are checked with disposable
+  data. This slice has no chat, real workspace path, provider execution,
+  archive/delete or original app data migration. Original project/thread
+  RPC compatibility and matched native screenshots remain unverified.

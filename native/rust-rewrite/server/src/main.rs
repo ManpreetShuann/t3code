@@ -5,9 +5,9 @@ mod workspace_api;
 
 use std::{
     error::Error,
-    io,
+    fs, io,
     net::{IpAddr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use clap::Parser;
@@ -15,7 +15,9 @@ use t3_native_protocol::{Capabilities, EnvironmentDescriptor, Platform};
 use t3_native_server::{
     AppState,
     auth::{BrowserAuth, routes as auth_routes},
-    load_or_create_identity, router,
+    load_or_create_identity,
+    native_project_store::{ProjectStore, STORE_FILE},
+    router,
 };
 
 #[derive(Parser)]
@@ -23,8 +25,11 @@ use t3_native_server::{
 struct Args {
     #[arg(long, default_value = "127.0.0.1:43831", value_parser = parse_loopback)]
     listen: SocketAddr,
-    #[arg(long, default_value = ".t3-native-state")]
-    state_dir: PathBuf,
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+    /// Enable only native project/thread metadata in a dedicated private state directory.
+    #[arg(long, requires = "state_dir", conflicts_with_all = ["readiness_secret", "test_thread_fixture", "test_turn_submit", "test_acp_drafts", "test_web_startup", "probe_codex_app_server", "probe_mock_codex_turn", "probe_mock_codex_interrupt", "probe_acp_agent", "workspace_root"])]
+    native_project_metadata: bool,
     #[arg(long, env = "T3_NATIVE_DESKTOP_READINESS_SECRET", hide = true)]
     readiness_secret: Option<String>,
     /// Enable a synthetic, read-only transcript in a disposable environment.
@@ -90,6 +95,15 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
+    if args.native_project_metadata {
+        return serve_project_metadata(
+            args.listen,
+            args.state_dir
+                .as_deref()
+                .expect("clap requires a state directory"),
+        )
+        .await;
+    }
     if let Some(root) = &args.workspace_root {
         if std::env::var_os("T3_NATIVE_DESKTOP_BOOTSTRAP").is_some() {
             return Err("Workspace mode cannot be combined with browser bootstrap.".into());
@@ -137,7 +151,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if args.test_web_startup && std::env::var_os("T3_NATIVE_DESKTOP_BOOTSTRAP").is_none() {
         return Err("Web startup requires an explicit fixture bootstrap credential.".into());
     }
-    let id = load_or_create_identity(&args.state_dir)?;
+    let state_dir = args
+        .state_dir
+        .unwrap_or_else(|| PathBuf::from(".t3-native-state"));
+    let id = load_or_create_identity(&state_dir)?;
     let state = AppState {
         descriptor: EnvironmentDescriptor {
             environment_id: id.to_string(),
@@ -164,7 +181,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "Test turn submission requires an explicit desktop bootstrap credential.".into(),
         );
     }
-    let state_dir = args.state_dir.canonicalize()?;
+    let state_dir = state_dir.canonicalize()?;
     let auth = BrowserAuth::new(listener.local_addr()?, id, credential)?.with_server_config(
         state.descriptor.clone(),
         if args.test_web_startup {
@@ -206,6 +223,111 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Metadata mode has no project roots, real T3 data, fixture DBs, or provider
+/// configuration. Do not even initialize an identity in a different app's directory.
+fn project_state_dir(path: &Path) -> io::Result<PathBuf> {
+    fn invalid() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Use a dedicated private absolute directory for native project metadata.",
+        )
+    }
+    fn private(metadata: &fs::Metadata) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            metadata.permissions().mode() & 0o077 == 0
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = metadata;
+            true
+        }
+    }
+
+    if !path.is_absolute() {
+        return Err(invalid());
+    }
+    // Rejoin the final component so a trailing slash cannot make the
+    // operating system dereference a directory symlink before the check.
+    let name = path.file_name().ok_or_else(invalid)?;
+    let directory = path.parent().ok_or_else(invalid)?.join(name);
+    let meta = fs::symlink_metadata(&directory).map_err(|_| invalid())?;
+    if !meta.is_dir() || !private(&meta) {
+        return Err(invalid());
+    }
+    let root = directory.canonicalize().map_err(|_| invalid())?;
+    if root.parent().is_none() {
+        return Err(invalid());
+    }
+    let journal = format!("{STORE_FILE}-journal");
+    for entry in fs::read_dir(&root).map_err(|_| invalid())? {
+        let entry = entry.map_err(|_| invalid())?;
+        let name = entry.file_name();
+        let metadata = fs::symlink_metadata(entry.path()).map_err(|_| invalid())?;
+        if !metadata.is_file()
+            || (name != STORE_FILE && name != "environment-id" && name != journal.as_str())
+        {
+            return Err(invalid());
+        }
+        if name == "environment-id" && metadata.len() != 37 {
+            return Err(invalid());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if metadata.nlink() != 1 || metadata.uid() != meta.uid() {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(root)
+}
+
+async fn serve_project_metadata(
+    listen: SocketAddr,
+    state_path: &Path,
+) -> Result<(), Box<dyn Error>> {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return Err("Native project metadata is supported on Linux and macOS.".into());
+    }
+    let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
+        .map_err(|_| "Native project metadata needs a fresh bootstrap credential.")?;
+    if nonce.len() != 64
+        || !nonce
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || nonce.bytes().all(|b| b == b'0')
+    {
+        return Err("Native project metadata requires a valid bootstrap credential.".into());
+    }
+    let state_dir = project_state_dir(state_path)?;
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let store = ProjectStore::open(&state_dir)?;
+    let id = load_or_create_identity(&state_dir)?;
+    let state = AppState {
+        descriptor: EnvironmentDescriptor {
+            environment_id: id.to_string(),
+            label: "T3 native project metadata".into(),
+            platform: Platform::current(),
+            server_version: format!("{}-rust-preview", env!("CARGO_PKG_VERSION")),
+            capabilities: Capabilities::default(),
+            orchestration_protocol_version: None,
+        },
+        readiness_secret: None,
+    };
+    let auth =
+        BrowserAuth::new(listener.local_addr()?, id, Some(&nonce))?.with_project_metadata(store)?;
+    eprintln!(
+        "Listening on http://{} (Rust preview, loopback only)",
+        listener.local_addr()?
+    );
+    axum::serve(listener, router(state).merge(auth_routes(auth)))
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    Ok(())
+}
+
 async fn shutdown() {
     async fn interrupt() -> io::Result<()> {
         tokio::signal::ctrl_c().await
@@ -219,4 +341,62 @@ async fn shutdown() {
         }
     }
     let _ = interrupt().await;
+}
+
+#[cfg(test)]
+mod project_mode_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_mode_requires_an_explicit_state_directory_and_excludes_fixtures() {
+        assert!(Args::try_parse_from(["app", "--native-project-metadata"]).is_err());
+        assert!(
+            Args::try_parse_from([
+                "app",
+                "--native-project-metadata",
+                "--state-dir",
+                "/not-used",
+                "--test-thread-fixture"
+            ])
+            .is_err()
+        );
+        assert!(
+            Args::try_parse_from([
+                "app",
+                "--native-project-metadata",
+                "--state-dir",
+                "/not-used",
+                "--workspace-root",
+                "/project",
+                "--workspace-file",
+                "foo.rs"
+            ])
+            .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlinks_foreign_state_and_nonprivate_directories() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("project-state");
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            project_state_dir(&path).unwrap(),
+            path.canonicalize().unwrap()
+        );
+        let linked = temp.path().join("linked");
+        symlink(&path, &linked).unwrap();
+        assert!(project_state_dir(&linked).is_err());
+        assert!(project_state_dir(&linked.join("")).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(project_state_dir(&path).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(path.join("generated-unrelated-data"), "fixture").unwrap();
+        assert!(project_state_dir(&path).is_err());
+        assert!(!path.join("environment-id").exists());
+        assert!(!path.join(STORE_FILE).exists());
+    }
 }

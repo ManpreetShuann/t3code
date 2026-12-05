@@ -3,6 +3,8 @@ mod appearance;
 mod composer;
 mod files_panel;
 mod fixture_acp_ui;
+mod project_app;
+mod project_data;
 mod provider_ui;
 mod quick_switch;
 mod sidebar;
@@ -34,6 +36,12 @@ use t3_native_protocol::{ENVIRONMENT_PATH, EnvironmentDescriptor};
 struct Args {
     #[arg(long, default_value = "127.0.0.1:43831", value_parser = loopback)]
     server: SocketAddr,
+    /// Open the standalone native app-owned project and thread browser.
+    #[arg(long, conflicts_with_all = ["check_native_projects", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
+    native_projects: bool,
+    /// Verify the native metadata client without opening a window or printing records.
+    #[arg(long, conflicts_with_all = ["check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
+    check_native_projects: bool,
     /// Choose a native theme for this launch.
     #[arg(long, value_enum, default_value = "dark")]
     appearance: Appearance,
@@ -3876,6 +3884,32 @@ fn headless_approved_files_chat(
 
 fn main() {
     let args = Args::parse();
+    if args.native_projects || args.check_native_projects {
+        let project_session = || {
+            let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
+                .map_err(|_| "Native projects require a fresh bootstrap credential.")?;
+            let session = thread::Session::login(args.server, &nonce)
+                .map_err(|_| "Could not sign in to the native projects server.")?;
+            if !session.can_edit_projects() {
+                return Err("The server did not enable native project metadata.");
+            }
+            Ok(session)
+        };
+        let result = project_session().and_then(|session| {
+            if args.check_native_projects {
+                session.project_snapshot()?;
+                println!("Loaded native project and thread metadata.");
+            } else {
+                project_app::run(session, args.appearance);
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let approved_files = args.approved_files_server.map(|files_server| {
         let connect = || {
             if !(args.test_thread || args.check_approved_files_chat) {

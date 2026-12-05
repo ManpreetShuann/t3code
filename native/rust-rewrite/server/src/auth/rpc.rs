@@ -929,6 +929,7 @@ mod tests {
                 expires_at: String::new(),
                 fixture_operate: false,
                 fixture_acp_write: false,
+                project_metadata_write: false,
             }),
             bootstrap: None,
             tickets: vec![],

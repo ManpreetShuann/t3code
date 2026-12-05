@@ -111,6 +111,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
+# Fixture libraries may create temporary stores during startup. Keep those
+# beneath the owned directory, even if a rejected manifest kills chat before
+# Rust destructors can run. Precreate private logs before polling either child.
+mkdir -- "$scratch/chat-tmp" "$scratch/workspace-tmp" "$scratch/desktop-tmp"
+: >"$scratch/chat.log"
+: >"$scratch/workspace.log"
+
 # Never export these as shared launcher state. The workspace bearer and chat
 # bootstrap nonce are passed directly to the processes that need them, never
 # on a command line, in a URL, or back through launcher output.
@@ -130,13 +137,13 @@ fi
 
 # Both independent processes bind port zero. Match only their own log
 # lines, using private files and never echoing raw startup errors.
-T3_NATIVE_DESKTOP_BOOTSTRAP="$chat_nonce" \
+TMPDIR="$scratch/chat-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$chat_nonce" \
 T3_NATIVE_TEST_PROVIDER_CATALOG=1 \
 T3_NATIVE_TEST_ACP_CHAT="$((!read_only))" \
     "$server" --listen 127.0.0.1:0 --state-dir "$scratch/chat-state" "${chat_args[@]}" \
     >"$scratch/chat.log" 2>&1 &
 chat_pid=$!
-T3_NATIVE_WORKSPACE_TOKEN="$workspace_bearer" \
+TMPDIR="$scratch/workspace-tmp" T3_NATIVE_WORKSPACE_TOKEN="$workspace_bearer" \
     "$server" --listen 127.0.0.1:0 "--workspace-root=$project" "${manifest[@]}" \
     >"$scratch/workspace.log" 2>&1 &
 workspace_pid=$!
@@ -160,6 +167,7 @@ if [[ ! $workspace_addr =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ || $workspace_addr == 
 fi
 
 printf '%s\n' 'T3 native preview: disposable chat and a separate read-only approved file view.'
+TMPDIR="$scratch/desktop-tmp" \
 T3_NATIVE_DESKTOP_BOOTSTRAP="$chat_nonce" T3_NATIVE_WORKSPACE_TOKEN="$workspace_bearer" \
     "$desktop" --server "$chat_addr" --approved-files-server "http://$workspace_addr" \
     "${desktop_args[@]}" ${appearance_args[@]+"${appearance_args[@]}"} &

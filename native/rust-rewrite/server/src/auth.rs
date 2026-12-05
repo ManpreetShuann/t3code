@@ -1,5 +1,6 @@
 mod acp_chat;
 mod acp_fixture;
+mod project_metadata;
 mod rpc;
 mod thread_fixture;
 mod workspace_fixture;
@@ -33,6 +34,8 @@ const SESSION_TTL: Duration = Duration::from_secs(3600);
 const COOKIE_METHOD: &str = "browser-session-cookie";
 const SCOPES: &[&str] = &["orchestration:read"];
 const FIXTURE_OPERATE_SCOPES: &[&str] = &["orchestration:read", "orchestration:operate"];
+const PROJECT_METADATA_WRITE_SCOPE: &str = "native-projects:write";
+const PROJECT_METADATA_SCOPES: &[&str] = &["orchestration:read", PROJECT_METADATA_WRITE_SCOPE];
 const FIXTURE_ACP_WRITE_SCOPE: &str = "native-test:acp-drafts:write";
 const FIXTURE_ACP_SCOPES: &[&str] = &["orchestration:read", FIXTURE_ACP_WRITE_SCOPE];
 const FIXTURE_BOTH_SCOPES: &[&str] = &[
@@ -48,6 +51,7 @@ pub struct BrowserAuth {
     test_thread: Option<Arc<thread_fixture::FixtureStore>>,
     test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
     test_web_startup: bool,
+    project_metadata: Option<Arc<crate::native_project_store::ProjectStore>>,
     test_acp_chat: Option<Arc<acp_chat::Turns>>,
 }
 
@@ -76,15 +80,20 @@ struct Session {
     expires_at: String,
     fixture_operate: bool,
     fixture_acp_write: bool,
+    project_metadata_write: bool,
 }
 
 impl Session {
     fn response(&self) -> BrowserSession {
-        let scopes = match (self.fixture_operate, self.fixture_acp_write) {
-            (true, true) => FIXTURE_BOTH_SCOPES,
-            (true, false) => FIXTURE_OPERATE_SCOPES,
-            (false, true) => FIXTURE_ACP_SCOPES,
-            (false, false) => SCOPES,
+        let scopes = if self.project_metadata_write {
+            PROJECT_METADATA_SCOPES
+        } else {
+            match (self.fixture_operate, self.fixture_acp_write) {
+                (true, true) => FIXTURE_BOTH_SCOPES,
+                (true, false) => FIXTURE_OPERATE_SCOPES,
+                (false, true) => FIXTURE_ACP_SCOPES,
+                (false, false) => SCOPES,
+            }
         };
         BrowserSession {
             authenticated: true,
@@ -131,6 +140,7 @@ impl BrowserAuth {
             test_thread: None,
             test_acp_drafts: None,
             test_web_startup: false,
+            project_metadata: None,
             test_acp_chat: None,
             shared: Arc::new(Shared {
                 authority: address.to_string(),
@@ -159,11 +169,39 @@ impl BrowserAuth {
         self
     }
 
+    pub fn with_project_metadata(
+        mut self,
+        store: crate::native_project_store::ProjectStore,
+    ) -> io::Result<Self> {
+        let has_bootstrap = self
+            .shared
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("Could not check project authentication."))?
+            .bootstrap
+            .is_some();
+        if !has_bootstrap || self.test_thread.is_some() || self.config.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Project metadata needs its own signed-in native server.",
+            ));
+        }
+        self.project_metadata = Some(Arc::new(store));
+        Ok(self)
+    }
+
     pub fn with_test_thread_fixture(
         mut self,
         state_dir: &Path,
         writable: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        if self.project_metadata.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Project metadata cannot be combined with a test thread.",
+            )
+            .into());
+        }
         self.test_thread = Some(Arc::new(thread_fixture::FixtureStore::open(
             state_dir, writable,
         )?));
@@ -242,6 +280,7 @@ pub fn routes(state: BrowserAuth) -> Router {
         .merge(acp_fixture::routes())
         .merge(acp_chat::routes())
         .merge(workspace_fixture::routes())
+        .merge(project_metadata::routes())
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .with_state(state)
 }
@@ -384,6 +423,7 @@ async fn create_session(
             .as_ref()
             .is_some_and(|store| store.writable),
         fixture_acp_write: auth.test_acp_drafts.is_some(),
+        project_metadata_write: auth.project_metadata.is_some(),
     };
     let response = session.response();
     // Check and consume under the same lock so two requests cannot use one nonce.
@@ -435,6 +475,7 @@ mod tests {
             expires_at: "1970-01-01T00:00:00Z".into(),
             fixture_operate: false,
             fixture_acp_write: false,
+            project_metadata_write: false,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:1234"));

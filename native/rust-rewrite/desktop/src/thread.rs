@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::project_data::{self, Command, Receipt, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tungstenite::{
@@ -111,6 +112,7 @@ pub struct Session {
     cookie: String,
     writable: bool,
     acp_drafts_writable: bool,
+    project_metadata_write: bool,
 }
 
 /// Separate local read-only capability. The bearer never becomes a test
@@ -359,6 +361,19 @@ fn encode_acp_draft(value: &Value) -> PreviewResult<Vec<u8>> {
         .ok()
         .filter(|body| body.len() <= ACP_DRAFT_REQUEST_LIMIT && value.is_object())
         .ok_or("Use a valid test ACP draft no larger than 1 KiB.")
+}
+
+fn project_http_error(error: ureq::Error) -> &'static str {
+    match error {
+        ureq::Error::StatusCode(400) => "The server rejected this native metadata request.",
+        ureq::Error::StatusCode(401 | 403) => "This session cannot access native project metadata.",
+        ureq::Error::StatusCode(404) => "The native project or thread is not available.",
+        ureq::Error::StatusCode(409) => {
+            "Native metadata conflicts with existing data or reached its limit."
+        }
+        ureq::Error::StatusCode(413) => "The native metadata command is too large.",
+        _ => "Could not reach native project metadata. Try again.",
+    }
 }
 
 fn acp_draft_http_error(error: ureq::Error) -> &'static str {
@@ -797,6 +812,7 @@ impl Session {
             cookie,
             writable: has("orchestration:operate"),
             acp_drafts_writable: has(ACP_DRAFT_SCOPE),
+            project_metadata_write: has(project_data::SCOPE),
         })
     }
 
@@ -806,6 +822,62 @@ impl Session {
 
     pub fn can_save_acp_drafts(&self) -> bool {
         self.acp_drafts_writable
+    }
+
+    pub fn can_edit_projects(&self) -> bool {
+        self.project_metadata_write
+    }
+
+    fn project_origin(&self) -> PreviewResult<String> {
+        if !self.server.ip().is_loopback() || self.server.port() == 0 {
+            return Err("Use a loopback native metadata server.");
+        }
+        if !self.can_edit_projects() {
+            return Err("Native project metadata is not enabled in this session.");
+        }
+        Ok(format!("http://{}", self.server))
+    }
+
+    pub fn project_snapshot(&self) -> PreviewResult<Snapshot> {
+        let origin = self.project_origin()?;
+        let mut response = http_agent()
+            .get(format!("{origin}{}", project_data::API_PATH))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .call()
+            .map_err(project_http_error)?;
+        if response.status().as_u16() != 200 {
+            return Err(project_data::INVALID_SNAPSHOT);
+        }
+        let value: Snapshot = response
+            .body_mut()
+            .with_config()
+            .limit(project_data::MAX_SNAPSHOT_BYTES)
+            .read_json()
+            .map_err(|_| project_data::INVALID_SNAPSHOT)?;
+        value.checked()
+    }
+
+    pub fn project_dispatch(&self, command: &Command) -> PreviewResult<Receipt> {
+        let origin = self.project_origin()?;
+        let body = command.encoded()?;
+        let mut response = http_agent()
+            .post(format!("{origin}{}", project_data::DISPATCH_PATH))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .header("Content-Type", "application/json")
+            .send(&body[..])
+            .map_err(project_http_error)?;
+        if response.status().as_u16() != 200 {
+            return Err(project_data::INVALID_RECEIPT);
+        }
+        let value: Receipt = response
+            .body_mut()
+            .with_config()
+            .limit(project_data::MAX_RECEIPT_BYTES)
+            .read_json()
+            .map_err(|_| project_data::INVALID_RECEIPT)?;
+        value.checked()
     }
 
     // Keeping the address and cookie inside Session ensures fixture calls
@@ -2224,6 +2296,7 @@ mod tests {
             cookie: format!("t3_native_fixture={}", "a".repeat(64)),
             writable: false,
             acp_drafts_writable: true,
+            project_metadata_write: false,
         };
         let draft = Draft::new("sample".into()).unwrap();
         let denied = "This test session cannot send ACP turns.";
@@ -2240,6 +2313,7 @@ mod tests {
             cookie: format!("t3_native_fixture={}", "a".repeat(64)),
             writable: true,
             acp_drafts_writable: false,
+            project_metadata_write: false,
         };
         assert!(session.can_send());
         assert!(!session.can_save_acp_drafts());
@@ -2325,6 +2399,7 @@ mod tests {
             cookie: format!("t3_native_fixture={}", "a".repeat(64)),
             writable: false,
             acp_drafts_writable: true,
+            project_metadata_write: false,
         };
         for name in ["", " name", "x\n", "a\t b", too_long.as_str()] {
             assert_eq!(
@@ -2588,6 +2663,7 @@ mod tests {
             cookie: "test-cookie".into(),
             writable: false,
             acp_drafts_writable: false,
+            project_metadata_write: false,
         };
         for path in [
             "src/lib.rs",

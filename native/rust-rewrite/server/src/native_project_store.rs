@@ -1,0 +1,736 @@
+//! Durable app-owned metadata for the native project and thread browser.
+//! This separate store contains no workspace paths, messages or provider state.
+
+use std::{
+    fmt,
+    fs::{self, OpenOptions},
+    io::{self, Read},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::{Uuid, Variant, Version};
+
+pub const STORE_FILE: &str = "native-projects.sqlite";
+const APPLICATION_ID: u32 = 0x5433_504d; // T3PM
+const VERSION: u32 = 1;
+const MAX_PROJECTS: u64 = 32;
+const MAX_THREADS: u64 = 256;
+const MAX_COMMANDS: u64 = 4096;
+const MAX_TITLE_BYTES: usize = 160;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoreError {
+    Invalid,
+    NotFound,
+    Conflict,
+    Limit,
+    Storage,
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => "Invalid native metadata command.",
+            Self::NotFound => "The native project or thread was not found.",
+            Self::Conflict => "The native metadata command conflicts with an existing record.",
+            Self::Limit => "The native metadata store reached its preview limit.",
+            Self::Storage => "The native metadata store is unavailable.",
+        })
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::Storage
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum Command {
+    #[serde(rename = "project.create")]
+    ProjectCreate {
+        command_id: String,
+        project_id: String,
+        title: String,
+    },
+    #[serde(rename = "project.update")]
+    ProjectUpdate {
+        command_id: String,
+        project_id: String,
+        title: String,
+    },
+    #[serde(rename = "thread.create")]
+    ThreadCreate {
+        command_id: String,
+        thread_id: String,
+        project_id: String,
+        title: String,
+    },
+    #[serde(rename = "thread.metadata.update")]
+    ThreadUpdate {
+        command_id: String,
+        thread_id: String,
+        title: String,
+    },
+}
+
+impl Command {
+    fn normalize(&mut self) -> Result<(), StoreError> {
+        let (id, target, parent, title) = match self {
+            Self::ProjectCreate {
+                command_id,
+                project_id,
+                title,
+            }
+            | Self::ProjectUpdate {
+                command_id,
+                project_id,
+                title,
+            } => (command_id, project_id, None, title),
+            Self::ThreadCreate {
+                command_id,
+                thread_id,
+                project_id,
+                title,
+            } => (command_id, thread_id, Some(project_id), title),
+            Self::ThreadUpdate {
+                command_id,
+                thread_id,
+                title,
+            } => (command_id, thread_id, None, title),
+        };
+        if !valid_id(id) || !valid_id(target) || parent.is_some_and(|value| !valid_id(value)) {
+            return Err(StoreError::Invalid);
+        }
+        // Reject control and formatting overrides even at edges before trimming.
+        if !safe_title_characters(title) {
+            return Err(StoreError::Invalid);
+        }
+        let normalized = title.trim();
+        if normalized.is_empty() || normalized.len() > MAX_TITLE_BYTES {
+            return Err(StoreError::Invalid);
+        }
+        *title = normalized.to_owned();
+        Ok(())
+    }
+
+    fn id(&self) -> &str {
+        match self {
+            Self::ProjectCreate { command_id, .. }
+            | Self::ProjectUpdate { command_id, .. }
+            | Self::ThreadCreate { command_id, .. }
+            | Self::ThreadUpdate { command_id, .. } => command_id,
+        }
+    }
+}
+
+fn valid_id(value: &str) -> bool {
+    value.len() == 36
+        && Uuid::try_parse(value).is_ok_and(|id| {
+            id.get_variant() == Variant::RFC4122
+                && id.get_version() == Some(Version::Random)
+                && id.hyphenated().to_string() == value
+        })
+}
+
+fn safe_title_characters(value: &str) -> bool {
+    !value.chars().any(|ch| {
+        ch.is_control()
+            || matches!(
+                ch,
+                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+    })
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Thread {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct Snapshot {
+    pub sequence: u64,
+    pub projects: Vec<Project>,
+    pub threads: Vec<Thread>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct Receipt {
+    pub sequence: u64,
+}
+
+pub struct ProjectStore {
+    file: PathBuf,
+}
+
+impl ProjectStore {
+    /// The caller must ensure a dedicated, private app-owned state directory.
+    /// Never point this at a real state directory or a workspace.
+    pub fn open(state_dir: &Path) -> Result<Self, StoreError> {
+        let meta = fs::symlink_metadata(state_dir).map_err(|_| StoreError::Storage)?;
+        if !meta.is_dir() {
+            return Err(StoreError::Storage);
+        }
+        let store = Self {
+            file: state_dir.join(STORE_FILE),
+        };
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let created = match options.open(&store.file) {
+            Ok(file) => {
+                drop(file);
+                true
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+            Err(_) => return Err(StoreError::Storage),
+        };
+        if !created {
+            check_header(&store.file)?;
+        }
+        let mut conn = store.connect(false)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if created {
+            let untouched: bool = tx.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !untouched || identity(&tx)? != (0, 0) {
+                return Err(StoreError::Storage);
+            }
+            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+            tx.pragma_update(None, "user_version", VERSION)?;
+            tx.execute_batch(
+                "CREATE TABLE projects (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    title TEXT NOT NULL
+                ) STRICT;
+                CREATE TABLE threads (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    project_id TEXT NOT NULL REFERENCES projects(id),
+                    title TEXT NOT NULL
+                ) STRICT;
+                CREATE TABLE receipts (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    fingerprint BLOB NOT NULL,
+                    sequence INTEGER NOT NULL UNIQUE
+                ) STRICT;",
+            )?;
+        } else if identity(&tx)? != (APPLICATION_ID, VERSION) {
+            return Err(StoreError::Storage);
+        }
+        tx.commit()?;
+        Ok(store)
+    }
+
+    fn connect(&self, verify: bool) -> Result<Connection, StoreError> {
+        let meta = fs::symlink_metadata(&self.file).map_err(|_| StoreError::Storage)?;
+        if !meta.is_file() {
+            return Err(StoreError::Storage);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 {
+                return Err(StoreError::Storage);
+            }
+        }
+        let conn = Connection::open_with_flags(
+            &self.file,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        conn.pragma_update(None, "trusted_schema", false)?;
+        if verify && identity(&conn)? != (APPLICATION_ID, VERSION) {
+            return Err(StoreError::Storage);
+        }
+        Ok(conn)
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot, StoreError> {
+        let mut conn = self.connect(true)?;
+        // A single transaction reads the sequence and both collections from
+        // the same version even during concurrent writes.
+        let tx = conn.transaction()?;
+        let sequence = previous_sequence(&tx)?;
+        let projects = {
+            let mut stmt = tx.prepare(
+                "SELECT id, title FROM projects ORDER BY title COLLATE NOCASE, id LIMIT ?1",
+            )?;
+            stmt.query_map([MAX_PROJECTS + 1], |row| {
+                Ok(Project {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        let threads = {
+            let mut stmt = tx.prepare(
+                "SELECT id, project_id, title FROM threads
+                 ORDER BY project_id, title COLLATE NOCASE, id LIMIT ?1",
+            )?;
+            stmt.query_map([MAX_THREADS + 1], |row| {
+                Ok(Thread {
+                    id: row.get(0)?,
+                    project_id: row.get(1)?,
+                    title: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        if projects.len() as u64 > MAX_PROJECTS || threads.len() as u64 > MAX_THREADS {
+            return Err(StoreError::Limit);
+        }
+        tx.commit()?;
+        Ok(Snapshot {
+            sequence,
+            projects,
+            threads,
+        })
+    }
+
+    pub fn dispatch(&self, mut command: Command) -> Result<Receipt, StoreError> {
+        command.normalize()?;
+        let normalized = serde_json::to_vec(&command).map_err(|_| StoreError::Invalid)?;
+        let fingerprint: [u8; 32] = Sha256::digest(normalized).into();
+        let mut conn = self.connect(true)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = tx
+            .query_row(
+                "SELECT fingerprint, sequence FROM receipts WHERE id = ?1",
+                [command.id()],
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, u64>(1)?)),
+            )
+            .optional()?;
+        if let Some((previous, sequence)) = existing {
+            return if previous == fingerprint {
+                Ok(Receipt { sequence })
+            } else {
+                Err(StoreError::Conflict)
+            };
+        }
+        let sequence = previous_sequence(&tx)? + 1;
+        if sequence > MAX_COMMANDS {
+            return Err(StoreError::Limit);
+        }
+        match &command {
+            Command::ProjectCreate {
+                project_id, title, ..
+            } => {
+                let count: u64 =
+                    tx.query_row("SELECT count(*) FROM projects", [], |row| row.get(0))?;
+                if count >= MAX_PROJECTS {
+                    return Err(StoreError::Limit);
+                }
+                if tx.execute(
+                    "INSERT INTO projects (id, title) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING",
+                    params![project_id, title],
+                )? != 1
+                {
+                    return Err(StoreError::Conflict);
+                }
+            }
+            Command::ProjectUpdate {
+                project_id, title, ..
+            } => {
+                if tx.execute(
+                    "UPDATE projects SET title = ?2 WHERE id = ?1",
+                    params![project_id, title],
+                )? != 1
+                {
+                    return Err(StoreError::NotFound);
+                }
+            }
+            Command::ThreadCreate {
+                project_id,
+                thread_id,
+                title,
+                ..
+            } => {
+                let parent_exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+                    [project_id],
+                    |row| row.get(0),
+                )?;
+                if !parent_exists {
+                    return Err(StoreError::NotFound);
+                }
+                let count: u64 =
+                    tx.query_row("SELECT count(*) FROM threads", [], |row| row.get(0))?;
+                if count >= MAX_THREADS {
+                    return Err(StoreError::Limit);
+                }
+                if tx.execute(
+                    "INSERT INTO threads (id, project_id, title) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (id) DO NOTHING",
+                    params![thread_id, project_id, title],
+                )? != 1
+                {
+                    return Err(StoreError::Conflict);
+                }
+            }
+            Command::ThreadUpdate {
+                thread_id, title, ..
+            } => {
+                if tx.execute(
+                    "UPDATE threads SET title = ?2 WHERE id = ?1",
+                    params![thread_id, title],
+                )? != 1
+                {
+                    return Err(StoreError::NotFound);
+                }
+            }
+        }
+        tx.execute(
+            "INSERT INTO receipts (id, fingerprint, sequence) VALUES (?1, ?2, ?3)",
+            params![command.id(), &fingerprint[..], sequence],
+        )?;
+        tx.commit()?;
+        Ok(Receipt { sequence })
+    }
+}
+
+// Compare only the fixed SQLite identification header before opening an
+// existing file as a database. In particular, do not let SQLite open a
+// foreign WAL database or create sidecars for it. This runs only at initial
+// startup before this process has any SQLite connections for this store;
+// separately opening and closing a file descriptor can release POSIX locks.
+fn check_header(path: &Path) -> Result<(), StoreError> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        options.custom_flags(flags.bits() as i32);
+    }
+    let mut file = options.open(path).map_err(|_| StoreError::Storage)?;
+    let metadata = file.metadata().map_err(|_| StoreError::Storage)?;
+    if !metadata.is_file() {
+        return Err(StoreError::Storage);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return Err(StoreError::Storage);
+        }
+    }
+    let mut header = [0_u8; 100];
+    file.read_exact(&mut header)
+        .map_err(|_| StoreError::Storage)?;
+    if &header[..16] != b"SQLite format 3\0"
+        || header[18..20] != [1, 1]
+        || header[60..64] != VERSION.to_be_bytes()
+        || header[68..72] != APPLICATION_ID.to_be_bytes()
+    {
+        return Err(StoreError::Storage);
+    }
+    Ok(())
+}
+
+fn identity(conn: &Connection) -> Result<(u32, u32), StoreError> {
+    let id = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let version = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok((id, version))
+}
+
+fn previous_sequence(conn: &Connection) -> Result<u64, StoreError> {
+    let sequence: u64 = conn.query_row(
+        "SELECT coalesce(max(sequence), 0) FROM receipts",
+        [],
+        |row| row.get(0),
+    )?;
+    if sequence > MAX_COMMANDS {
+        return Err(StoreError::Storage);
+    }
+    Ok(sequence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn uuid() -> String {
+        Uuid::new_v4().to_string()
+    }
+
+    fn project(command: &str, id: &str, title: &str) -> Command {
+        Command::ProjectCreate {
+            command_id: command.into(),
+            project_id: id.into(),
+            title: title.into(),
+        }
+    }
+
+    fn thread(command: &str, id: &str, parent: &str, title: &str) -> Command {
+        Command::ThreadCreate {
+            command_id: command.into(),
+            project_id: parent.into(),
+            thread_id: id.into(),
+            title: title.into(),
+        }
+    }
+
+    #[test]
+    fn creates_renames_and_reopens_distinct_project_threads() {
+        let state = tempfile::tempdir().unwrap();
+        let store = ProjectStore::open(state.path()).unwrap();
+        assert_eq!(
+            store.snapshot().unwrap(),
+            Snapshot {
+                sequence: 0,
+                projects: vec![],
+                threads: vec![]
+            }
+        );
+        let a = uuid();
+        let b = uuid();
+        let one = uuid();
+        let two = uuid();
+        let create_a = uuid();
+        assert_eq!(
+            store.dispatch(project(&create_a, &a, "  Same project ")),
+            Ok(Receipt { sequence: 1 })
+        );
+        assert_eq!(
+            store.dispatch(project(&uuid(), &b, "Same project")),
+            Ok(Receipt { sequence: 2 })
+        );
+        assert_eq!(
+            store.dispatch(thread(&uuid(), &one, &a, "Same thread")),
+            Ok(Receipt { sequence: 3 })
+        );
+        assert_eq!(
+            store.dispatch(thread(&uuid(), &two, &b, "Same thread")),
+            Ok(Receipt { sequence: 4 })
+        );
+        assert_eq!(
+            store.dispatch(Command::ProjectUpdate {
+                command_id: uuid(),
+                project_id: a.clone(),
+                title: "First".into()
+            }),
+            Ok(Receipt { sequence: 5 })
+        );
+        assert_eq!(
+            store.dispatch(Command::ThreadUpdate {
+                command_id: uuid(),
+                thread_id: two.clone(),
+                title: "Second".into()
+            }),
+            Ok(Receipt { sequence: 6 })
+        );
+        drop(store);
+        let store = ProjectStore::open(state.path()).unwrap();
+        let snapshot = store.snapshot().unwrap();
+        assert_eq!(snapshot.sequence, 6);
+        assert_eq!(
+            snapshot.projects,
+            [
+                Project {
+                    id: a.clone(),
+                    title: "First".into()
+                },
+                Project {
+                    id: b.clone(),
+                    title: "Same project".into()
+                }
+            ]
+        );
+        assert!(snapshot.threads.contains(&Thread {
+            id: one,
+            project_id: a.clone(),
+            title: "Same thread".into()
+        }));
+        assert!(snapshot.threads.contains(&Thread {
+            id: two,
+            project_id: b,
+            title: "Second".into()
+        }));
+        assert_eq!(
+            store.dispatch(project(&create_a, &a, "Same project")),
+            Ok(Receipt { sequence: 1 })
+        );
+        assert_eq!(store.snapshot().unwrap(), snapshot);
+    }
+
+    #[test]
+    fn wrong_parent_bad_ids_and_conflicting_replay_do_not_advance_sequence() {
+        let state = tempfile::tempdir().unwrap();
+        let store = ProjectStore::open(state.path()).unwrap();
+        let a = uuid();
+        let command = uuid();
+        let one = uuid();
+        let thread_command = uuid();
+        assert_eq!(
+            store.dispatch(thread(&thread_command, &one, &a, "No parent yet")),
+            Err(StoreError::NotFound)
+        );
+        assert_eq!(
+            store.dispatch(project(&command, &a, "#")),
+            Ok(Receipt { sequence: 1 })
+        );
+        let before = store.snapshot().unwrap();
+        assert_eq!(
+            store.dispatch(project(&command, &a, "Different")),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(
+            store.dispatch(project(&uuid(), &a, "#")),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(
+            store.dispatch(project(&uuid(), &a.to_uppercase(), "#")),
+            Err(StoreError::Invalid)
+        );
+        assert_eq!(
+            store.dispatch(project(&uuid(), &uuid(), "\ninvalid")),
+            Err(StoreError::Invalid)
+        );
+        assert_eq!(
+            store.dispatch(Command::ThreadUpdate {
+                command_id: uuid(),
+                thread_id: one.clone(),
+                title: "Missing".into()
+            }),
+            Err(StoreError::NotFound)
+        );
+        assert_eq!(store.snapshot().unwrap(), before);
+        assert_eq!(
+            store.dispatch(thread(&thread_command, &one, &a, "Parent now exists")),
+            Ok(Receipt { sequence: 2 })
+        );
+        assert_eq!(
+            store.dispatch(thread(&uuid(), &one, &a, "Duplicate")),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(store.snapshot().unwrap().sequence, 2);
+    }
+
+    #[test]
+    fn refuses_foreign_empty_or_versioned_files_without_modifying_them() {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join(STORE_FILE);
+        fs::write(&path, []).unwrap();
+        assert!(matches!(
+            ProjectStore::open(state.path()),
+            Err(StoreError::Storage)
+        ));
+        assert!(fs::read(&path).unwrap().is_empty());
+        fs::remove_file(&path).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("CREATE TABLE foreign_DATA (label TEXT)", [])
+            .unwrap();
+        drop(conn);
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(
+            ProjectStore::open(state.path()),
+            Err(StoreError::Storage)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::remove_file(&path).unwrap();
+        let store = ProjectStore::open(state.path()).unwrap();
+        let conn = store.connect(true).unwrap();
+        conn.pragma_update(None, "user_version", VERSION + 1)
+            .unwrap();
+        drop(conn);
+        assert!(matches!(store.snapshot(), Err(StoreError::Storage)));
+        assert!(matches!(
+            ProjectStore::open(state.path()),
+            Err(StoreError::Storage)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_symlink_or_hardlink_to_a_valid_store() {
+        let target = tempfile::tempdir().unwrap();
+        ProjectStore::open(target.path()).unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let absolute_target = target.path().join(STORE_FILE);
+        let link = state.path().join(STORE_FILE);
+        std::os::unix::fs::symlink(&absolute_target, &link).unwrap();
+        assert!(matches!(
+            ProjectStore::open(state.path()),
+            Err(StoreError::Storage)
+        ));
+        fs::remove_file(&link).unwrap();
+        fs::hard_link(&absolute_target, &link).unwrap();
+        assert!(matches!(
+            ProjectStore::open(state.path()),
+            Err(StoreError::Storage)
+        ));
+    }
+
+    #[test]
+    fn rejects_wire_aliases_unknown_fields_and_missing_ids() {
+        let command = uuid();
+        let id = uuid();
+        let good = serde_json::json!({"type":"project.create","commandId":command,"projectId":id,"title":"Known"});
+        assert_eq!(
+            serde_json::to_value(serde_json::from_value::<Command>(good.clone()).unwrap()).unwrap(),
+            good
+        );
+        let mut bad = good;
+        bad["workspaceRoot"] = "/tmp/example".into();
+        assert!(serde_json::from_value::<Command>(bad.clone()).is_err());
+        bad.as_object_mut().unwrap().remove("workspaceRoot");
+        bad["type"] = "project.rename".into();
+        assert!(serde_json::from_value::<Command>(bad.clone()).is_err());
+        bad["type"] = "project.update".into();
+        bad.as_object_mut().unwrap().remove("projectId");
+        assert!(serde_json::from_value::<Command>(bad).is_err());
+    }
+
+    #[test]
+    fn create_limit_never_evicts_existing_command_receipts() {
+        let state = tempfile::tempdir().unwrap();
+        let store = ProjectStore::open(state.path()).unwrap();
+        let first_id = uuid();
+        let first_command = uuid();
+        store
+            .dispatch(project(&first_command, &first_id, "First"))
+            .unwrap();
+        for _ in 1..MAX_PROJECTS {
+            store
+                .dispatch(project(&uuid(), &uuid(), "Another"))
+                .unwrap();
+        }
+        assert_eq!(
+            store.dispatch(project(&uuid(), &uuid(), "Over limit")),
+            Err(StoreError::Limit)
+        );
+        assert_eq!(
+            store.dispatch(project(&first_command, &first_id, "First")),
+            Ok(Receipt { sequence: 1 })
+        );
+        assert_eq!(store.snapshot().unwrap().sequence, MAX_PROJECTS);
+    }
+}

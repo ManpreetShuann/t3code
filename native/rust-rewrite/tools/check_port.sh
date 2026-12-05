@@ -81,6 +81,9 @@ python3 tools/smoke_shell_stream.py "$server" "${schema[@]}"
 python3 tools/smoke_provider_catalog.py "$server" "${schema[@]}"
 python3 tools/smoke_acp_search.py "$server" "${schema[@]}"
 python3 tools/smoke_acp_drafts.py "$server"
+if (( ! run_desktop )); then
+    python3 tools/smoke_native_projects.py "$server"
+fi
 python3 tools/smoke_acp_chat.py "$server"
 python3 tools/smoke_keybinding_config.py "$server" "${schema[@]}"
 
@@ -104,6 +107,9 @@ if (( run_desktop )); then
         echo 'Native appearance check accepted an invalid value.' >&2
         exit 1
     fi
+    python3 tools/smoke_native_projects.py "$server" --desktop "$desktop"
+    CARGO_TARGET_DIR="$server_target" T3_DESKTOP_TARGET_DIR="$desktop_target" \
+        bash tools/run_native_projects.sh --headless --appearance=system --no-build
     python3 tools/smoke_native_thread.py "$server" "$desktop"
     python3 tools/smoke_thread_find.py "$server" "$desktop"
     if [[ -f tools/smoke_desktop_composer.py ]]; then

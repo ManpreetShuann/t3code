@@ -82,3 +82,18 @@ web/mobile replacement, and the 95% visual parity target are not verified.
 
 For the separate Linux viewer that opens only explicitly named local files,
 see [the approved local workspace preview](LOCAL-WORKSPACE.md#try-the-separate-linux-preview).
+
+## Standalone project and thread browser
+
+```sh
+bash tools/run_native_projects.sh
+```
+
+This is a separate native window for creating, selecting and renaming
+project and thread metadata, not a new chat backend. It starts empty
+and discards state when you close it. To keep records, create a dedicated
+private directory and use `--state-dir /absolute/path`. Do not use an
+existing T3 database or a workspace directory. The server does not open
+project files, create folders, run tools, or launch providers in this mode.
+
+Use `--headless` to check the client/server connection without a display.
