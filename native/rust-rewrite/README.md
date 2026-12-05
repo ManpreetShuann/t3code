@@ -184,7 +184,8 @@ separately on controlled streams, not against the process or desktop composer.
 ## Compatibility checklist
 
 See [the workstream map](WORKSTREAMS.md) for the original surfaces and
-required end-to-end evidence.
+required end-to-end evidence. The [client startup audit](CLIENT-STARTUP-PARITY.md)
+maps the pinned web and mobile boot prerequisites that are still missing.
 
 - **Implemented:** `/.well-known/t3/environment` wire shape, persistent environment identity, optional HMAC desktop readiness proof, the local cookie-based slice of `/api/auth/browser-session` and `/api/auth/session`, and authenticated probe, initial configuration and test-thread streams. The descriptor intentionally does not advertise general orchestration protocol support.
 - **Next:** capture and review the original and native chat windows; legacy cookie import, bearer/DPoP, pairing, and remote auth remain unported. Follow the contracts from `apps/server/src/auth` and `packages/contracts/src/environmentHttp.ts`. Use synthetic clients to compare responses, error semantics and capability flags before enabling remote binds.
@@ -238,8 +239,14 @@ state directory, `--test-thread-fixture --test-turn-submit`, and
 is unavailable. The composer can send a short prompt, display partial text, and
 request Stop. Cancellation is reported only after the peer confirms it.
 
-The Rust transport exchanges ACP v2 frames with a deterministic in-memory
-peer. On success, the user message and final reply are saved together in the
+Choose **Current New**, **Legacy Load**, or **Current Resume** to test new
+ACP v2 sessions, ACP v1 load with a fixed replay, or ACP v2 resume of a fixed
+session. These are deterministic test choices, not installed providers.
+Load and Resume do not recover a prior user session or an interrupted turn.
+A disposable turn ID is bound to its selected profile, including on retry.
+
+The Rust transport exchanges ACP v1 or v2 frames with a deterministic
+in-memory peer. On success, the user message and final reply are saved together in the
 isolated fixture transcript and available through the existing thread snapshot
 and cursor replay. Retrying a saved turn ID does not duplicate it, including
 after a restart with the same disposable state directory. In-flight runs and

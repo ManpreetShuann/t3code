@@ -187,6 +187,18 @@ real T3 user state are not changed by these passes.
   late replay and real provider validation remain open.
 - **Composer editing:** The native input supports word movement, extension and
   deletion with platform modifiers and keeps IME composition intact.
-- **Next:** Exercise loaded sessions and provider selection end to end with
-  disposable fixtures, and expand original settings and client startup
-  compatibility. Real provider turns and paired visual captures remain open.
+- **Selectable ACP test profiles:** Native test chat can choose fresh v2,
+  legacy v1 Load with fixed replay, or v2 Resume of a seeded session. Each
+  uses the actual Rust protocol transport. Turn IDs are profile-bound so a
+  retry cannot silently change providers or session setup. These profiles
+  do not recover previous user sessions or launch provider executables.
+- **Sidebar visibility:** Archived, subagent, side-chat and workflow-step
+  entries are filtered from the native fixture sidebar. Ordinary forks stay.
+- **Original client boot audit:** The pinned web resolver needs protocol-2
+  discovery and a cookie-based upgrade. Mobile also needs its native OAuth
+  authorization path. The [source audit](CLIENT-STARTUP-PARITY.md) identifies
+  a read-only web startup test as the next acceptance gate; neither original
+  client has been run successfully against Rust.
+- **Next:** Wire provider setup and selection to the original settings and
+  configuration lifecycle, and verify more pinned client startup paths.
+  Real provider sessions and paired visual captures remain open.

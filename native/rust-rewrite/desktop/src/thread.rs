@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tungstenite::{
     Message, WebSocket,
@@ -151,21 +151,50 @@ impl AcpTurnSnapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AcpFixtureProfile {
+    #[default]
+    CurrentNew,
+    LegacyLoad,
+    CurrentResume,
+}
+
+impl AcpFixtureProfile {
+    fn id_prefix(self) -> &'static str {
+        match self {
+            Self::CurrentNew => "",
+            Self::LegacyLoad => "legacy-load--",
+            Self::CurrentResume => "current-resume--",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Draft {
     id: String,
     pub text: String,
+    acp_profile: AcpFixtureProfile,
 }
 
 impl Draft {
     pub fn new(text: String) -> PreviewResult<Self> {
+        Self::for_acp_profile(text, AcpFixtureProfile::default())
+    }
+
+    pub fn for_acp_profile(text: String, acp_profile: AcpFixtureProfile) -> PreviewResult<Self> {
         if text.trim().is_empty() || text.len() > MAX_DRAFT_BYTES {
             return Err("Use a nonblank message no longer than 512 bytes.");
         }
         Ok(Self {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: format!("{}{}", acp_profile.id_prefix(), uuid::Uuid::new_v4()),
             text,
+            acp_profile,
         })
+    }
+
+    pub fn acp_profile(&self) -> AcpFixtureProfile {
+        self.acp_profile
     }
 }
 
@@ -211,6 +240,19 @@ fn valid_acp_instance_id(id: &str) -> bool {
 }
 
 fn valid_acp_turn_id(id: &str) -> bool {
+    [
+        AcpFixtureProfile::CurrentNew,
+        AcpFixtureProfile::LegacyLoad,
+        AcpFixtureProfile::CurrentResume,
+    ]
+    .into_iter()
+    .any(|profile| valid_acp_turn_id_for_profile(id, profile))
+}
+
+fn valid_acp_turn_id_for_profile(id: &str, profile: AcpFixtureProfile) -> bool {
+    let Some(id) = id.strip_prefix(profile.id_prefix()) else {
+        return false;
+    };
     if id.len() != 36 {
         return false;
     }
@@ -232,13 +274,18 @@ fn acp_turn_http_error(error: ureq::Error) -> &'static str {
 }
 
 fn acp_turn_payload(draft: &Draft) -> PreviewResult<Vec<u8>> {
-    if !valid_acp_turn_id(&draft.id)
+    let profile = draft.acp_profile();
+    if !valid_acp_turn_id_for_profile(&draft.id, profile)
         || draft.text.trim().is_empty()
         || draft.text.len() > MAX_DRAFT_BYTES
     {
         return Err("Use a valid ACP test draft no longer than 512 bytes.");
     }
-    serde_json::to_vec(&json!({"id": &draft.id, "text": &draft.text}))
+    let mut value = json!({"id": &draft.id, "text": &draft.text});
+    if profile != AcpFixtureProfile::CurrentNew {
+        value["profile"] = json!(profile);
+    }
+    serde_json::to_vec(&value)
         .ok()
         .filter(|body| body.len() <= ACP_TURN_REQUEST_LIMIT)
         .ok_or("The ACP test message is too large.")
@@ -429,7 +476,7 @@ impl Session {
 
     fn fixture_acp_snapshot(&self, draft: &Draft, cancel: bool) -> PreviewResult<AcpTurnSnapshot> {
         let origin = self.acp_turn_origin()?;
-        if !valid_acp_turn_id(&draft.id) {
+        if !valid_acp_turn_id_for_profile(&draft.id, draft.acp_profile()) {
             return Err("The ACP test turn ID is invalid.");
         }
         let url = format!("{origin}{ACP_TURN_ENDPOINT}/{}", draft.id);
@@ -1201,6 +1248,62 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn fixture_profiles_bind_wire_names_to_stable_durable_ids() {
+        let text = "unchanged";
+        for (profile, expected, prefix) in [
+            (AcpFixtureProfile::CurrentNew, None, ""),
+            (
+                AcpFixtureProfile::LegacyLoad,
+                Some("legacy-load"),
+                "legacy-load--",
+            ),
+            (
+                AcpFixtureProfile::CurrentResume,
+                Some("current-resume"),
+                "current-resume--",
+            ),
+        ] {
+            let draft = Draft::for_acp_profile(text.into(), profile).unwrap();
+            assert_eq!(draft.acp_profile(), profile);
+            assert!(valid_acp_turn_id(&draft.id));
+            let uuid = draft.id.strip_prefix(prefix).unwrap();
+            assert_eq!(uuid.len(), 36);
+            assert!(valid_acp_turn_id_for_profile(
+                uuid,
+                AcpFixtureProfile::CurrentNew
+            ));
+            let encoded: Value =
+                serde_json::from_slice(&acp_turn_payload(&draft).unwrap()).unwrap();
+            assert_eq!(encoded.get("profile").and_then(Value::as_str), expected);
+            assert_eq!(encoded["id"], draft.id);
+            assert_eq!(encoded["text"], text);
+
+            let mismatch = Draft {
+                acp_profile: if profile == AcpFixtureProfile::LegacyLoad {
+                    AcpFixtureProfile::CurrentResume
+                } else {
+                    AcpFixtureProfile::LegacyLoad
+                },
+                ..draft.clone()
+            };
+            assert!(acp_turn_payload(&mismatch).is_err());
+            let transcript = Transcript {
+                sequence: 1,
+                history_cursor: None,
+                title: String::new(),
+                messages: vec![TranscriptMessage {
+                    id: format!("fixture-item:fixture-reply:acp-fixture:{}", draft.id),
+                    ordinal: 1,
+                    author: "Assistant",
+                    text: "saved".into(),
+                }],
+            };
+            assert_eq!(transcript.acp_reply_text(&draft.id), Some("saved"));
+            assert!(!valid_acp_turn_id(&format!("other--{uuid}")));
+        }
     }
 
     #[test]

@@ -11,9 +11,9 @@ and [provider](PROVIDER-PARITY.md) ledgers for what counts as parity.
 | ID | Task | Owner / state | File boundary and evidence |
 | --- | --- | --- | --- |
 | RUST-GIT-02 | Parse local Git numstat for the status pipeline | Held for optional external contribution; no dependency on this handoff | New `server/src/git_numstat.rs`, `server/tests/git_numstat.rs`, optional new `server/fixtures/git-numstat-*`, and `tasks/RUST-GIT-02.md` only. See the brief below. |
-| RUST-ACP-01 | Connect ACP setup and sessions to the native provider flow | Dot; in progress | Rust ACP runtime, server provider RPC, and native Providers screens. Native draft create/list, fixture composer streaming/Stop and completed-turn restart/replay work; original settings, live sessions and in-progress recovery remain open. |
+| RUST-ACP-01 | Connect ACP setup and sessions to the native provider flow | Dot; in progress | Rust ACP runtime, server provider RPC, and native Providers screens. Native draft create/list, fixture streaming/Stop, restart/replay and selectable seeded load/resume work; original settings, live sessions and in-progress recovery remain open. |
 | RUST-UI-01 | Collect comparable launch-thread screenshots and review controls | Dot; blocked on a working graphical host | Follow [CAPTURE.md](CAPTURE.md). Preserve matching fixture, dimensions, scale, theme, fonts and interaction state. Headless tests are not visual evidence. |
-| RUST-COMPAT-01 | Verify pinned web/mobile client startup on Rust | Unassigned; not ready to claim without coordination | Identify and test missing startup contracts with disposable state. Coordinate server-auth and client-fixture files first. |
+| RUST-COMPAT-01 | Verify pinned web/mobile client startup on Rust | Dot; source audit complete, startup not verified | [Boot sequence and acceptance gate](CLIENT-STARTUP-PARITY.md). Start with read-only local cookie transport in a disposable fixture; coordinate server auth before claiming implementation. |
 
 An **unassigned** row is not permission to start overlapping work. Ask Manu
 or the integrator to assign an ID and fill its file boundary first.

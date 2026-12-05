@@ -23,7 +23,10 @@ use super::{
     BrowserAuth, authenticated_session, denied, no_store, thread_fixture::FixtureStore,
     unique_header,
 };
-use crate::{acp_transport::PromptStopReason, fixture_acp_peer::run_fixture_turn};
+use crate::{
+    acp_transport::PromptStopReason,
+    fixture_acp_peer::{FixtureProfile, run_fixture_profile},
+};
 
 const MAX_TURNS: usize = 32;
 const MAX_OUTPUT: usize = 16 * 1024;
@@ -63,11 +66,16 @@ type Access = (Uuid, Arc<Turns>, Arc<FixtureStore>);
 struct Input {
     id: String,
     text: String,
+    #[serde(default)]
+    profile: FixtureProfile,
 }
 
 impl Input {
     fn valid(&self) -> bool {
-        valid_id(&self.id) && self.text.len() <= MAX_PROMPT && !self.text.trim().is_empty()
+        valid_id(&self.id)
+            && profile_matches_id(self.profile, &self.id)
+            && self.text.len() <= MAX_PROMPT
+            && !self.text.trim().is_empty()
     }
 }
 
@@ -77,6 +85,24 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+// Make the test profile part of the stable turn ID. This prevents a retry
+// from switching protocol paths when the persisted receipt survives a restart,
+// without modifying the pinned transcript or the old default ID format.
+fn profile_matches_id(profile: FixtureProfile, id: &str) -> bool {
+    match profile {
+        FixtureProfile::CurrentNew => {
+            !id.starts_with("legacy-load--") && !id.starts_with("current-resume--")
+        }
+        FixtureProfile::LegacyLoad | FixtureProfile::CurrentResume => {
+            id.strip_prefix(profile.id_prefix()).is_some_and(|suffix| {
+                Uuid::parse_str(suffix).is_ok_and(|uuid| {
+                    uuid.get_version_num() == 4 && uuid.hyphenated().to_string() == suffix
+                })
+            })
+        }
+    }
 }
 
 impl BrowserAuth {
@@ -240,7 +266,8 @@ async fn drive(
     let mut overflow = false;
     let result = tokio::time::timeout(
         DEADLINE,
-        run_fixture_turn(
+        run_fixture_profile(
+            input.profile,
             &input.text,
             async {
                 if signal.await.is_err() {
@@ -392,6 +419,7 @@ mod tests {
         Input {
             id: id.into(),
             text: text.into(),
+            profile: FixtureProfile::CurrentNew,
         }
     }
 
@@ -420,6 +448,30 @@ mod tests {
         assert!(lookup(&store, owner, "same", true).is_ok());
         assert_eq!(signal.try_recv(), Ok(()));
         assert!(lookup(&store, owner, "same", true).is_ok());
+    }
+
+    #[test]
+    fn rejects_mismatched_fixture_profiles_without_changing_default_ids() {
+        let id = "legacy-load--b1e7398b-5c6f-4662-ac13-2beb4d8858d2";
+        assert!(profile_matches_id(FixtureProfile::LegacyLoad, id));
+        assert!(!profile_matches_id(FixtureProfile::CurrentNew, id));
+        assert!(!profile_matches_id(FixtureProfile::CurrentResume, id));
+        assert!(!profile_matches_id(
+            FixtureProfile::LegacyLoad,
+            "legacy-load--invalid"
+        ));
+        assert!(profile_matches_id(
+            FixtureProfile::CurrentNew,
+            "fixture-stream"
+        ));
+        let input: Input = serde_json::from_str(r#"{"id":"legacy","text":"hello"}"#).unwrap();
+        assert!(input.valid());
+        assert!(
+            serde_json::from_str::<Input>(
+                r#"{"id":"legacy","text":"hello","profile":"external-agent"}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

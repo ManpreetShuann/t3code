@@ -3,6 +3,7 @@
 
 use std::{future::Future, time::Duration};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader, duplex, empty, sink, split},
@@ -10,17 +11,90 @@ use tokio::{
 };
 
 use crate::acp_transport::{
-    AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, Frame, PromptStopReason, RequestId,
-    TransportError,
+    AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, Frame, PromptStopReason, ProtocolGeneration,
+    ReplayAuthor, RequestId, RestoreMode, TransportError,
 };
 
 const SESSION: &str = "deterministic-acp-fixture";
 const MESSAGE: &str = "fixture-text-response";
 const CHUNK_PAUSE: Duration = Duration::from_millis(160);
+const SEEDED_HISTORY: &str = "Previously completed fixture introduction.";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FixtureProfile {
+    #[default]
+    CurrentNew,
+    LegacyLoad,
+    CurrentResume,
+}
+
+impl FixtureProfile {
+    pub const fn id_prefix(self) -> &'static str {
+        match self {
+            Self::CurrentNew => "",
+            Self::LegacyLoad => "legacy-load--",
+            Self::CurrentResume => "current-resume--",
+        }
+    }
+
+    fn reply_prefix(self) -> &'static str {
+        match self {
+            Self::CurrentNew => "ACP fixture: ",
+            Self::LegacyLoad => "ACP legacy load fixture: ",
+            Self::CurrentResume => "ACP current resume fixture: ",
+        }
+    }
+
+    fn generation(self) -> ProtocolGeneration {
+        match self {
+            Self::LegacyLoad => ProtocolGeneration::V1,
+            Self::CurrentNew | Self::CurrentResume => ProtocolGeneration::V2,
+        }
+    }
+
+    fn setup_method(self) -> &'static str {
+        match self {
+            Self::CurrentNew => "session/new",
+            Self::LegacyLoad => "session/load",
+            Self::CurrentResume => "session/resume",
+        }
+    }
+
+    fn initialize(self) -> Value {
+        match self {
+            Self::CurrentNew => json!({
+                "protocolVersion": 2,
+                "info": {"name": "t3-local-fixture", "version": "1"}
+            }),
+            Self::LegacyLoad => json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": true},
+            }),
+            Self::CurrentResume => json!({
+                "protocolVersion": 2,
+                "info": {"name": "t3-local-fixture", "version": "1"},
+                "capabilities": {"session": {}},
+            }),
+        }
+    }
+}
 
 /// Exercise the same bounded ACP v2 client and cancellation exchange used by
 /// the transport tests. The only output is a fixed prefix and literal text.
 pub async fn run_fixture_turn(
+    text: &str,
+    cancel: impl Future<Output = ()> + Send,
+    on_chunk: impl FnMut(&str) + Send,
+) -> Result<PromptStopReason, TransportError> {
+    run_fixture_profile(FixtureProfile::CurrentNew, text, cancel, on_chunk).await
+}
+
+/// Exercise a fixed session setup against the actual ACP transport. Restored
+/// history only exists inside this synthetic peer; no saved app thread, provider
+/// configuration, process, or arbitrary session identity is used.
+pub async fn run_fixture_profile(
+    profile: FixtureProfile,
     text: &str,
     cancel: impl Future<Output = ()> + Send,
     mut on_chunk: impl FnMut(&str) + Send,
@@ -35,7 +109,7 @@ pub async fn run_fixture_turn(
         "/t3-acp-fixture"
     };
     let client_turn = async {
-        client
+        let metadata = client
             .initialize(
                 next_id(0),
                 &ClientInfo {
@@ -45,7 +119,34 @@ pub async fn run_fixture_turn(
                 },
             )
             .await?;
-        let session = client.new_session(next_id(1), cwd).await?;
+        if metadata.generation != profile.generation() {
+            return Err(TransportError::UnsupportedProtocol);
+        }
+        let session = match profile {
+            FixtureProfile::CurrentNew => client.new_session(next_id(1), cwd).await?,
+            FixtureProfile::LegacyLoad | FixtureProfile::CurrentResume => {
+                let mode = if profile == FixtureProfile::LegacyLoad {
+                    RestoreMode::Load
+                } else {
+                    RestoreMode::Resume
+                };
+                let restored = client
+                    .restore_session(next_id(1), SESSION, cwd, mode)
+                    .await?;
+                if profile == FixtureProfile::LegacyLoad
+                    && !matches!(restored.text_chunks.as_slice(), [chunk]
+                        if chunk.author == ReplayAuthor::Assistant
+                            && chunk.message_id.is_none()
+                            && chunk.text == SEEDED_HISTORY)
+                {
+                    return Err(TransportError::UnexpectedSessionFrame);
+                }
+                if profile == FixtureProfile::CurrentResume && !restored.text_chunks.is_empty() {
+                    return Err(TransportError::UnexpectedSessionFrame);
+                }
+                restored.setup
+            }
+        };
         client
             .prompt_text_cancellable(next_id(2), &session.session_id, text, cancel, |chunk, _| {
                 on_chunk(chunk);
@@ -53,11 +154,15 @@ pub async fn run_fixture_turn(
             .await
     };
 
-    let (stop, ()) = tokio::try_join!(client_turn, fixture_peer(peer))?;
+    let (stop, ()) = tokio::try_join!(client_turn, fixture_peer(peer, profile, cwd))?;
     Ok(stop)
 }
 
-async fn fixture_peer(duplex: impl AsyncRead + AsyncWrite + Unpin) -> Result<(), TransportError> {
+async fn fixture_peer(
+    duplex: impl AsyncRead + AsyncWrite + Unpin,
+    profile: FixtureProfile,
+    cwd: &str,
+) -> Result<(), TransportError> {
     let (read, write) = split(duplex);
     // Separate peer reader and writer so one read can stay pending across
     // chunk deadlines. Dropping a partially polled transport read poisons it.
@@ -70,22 +175,34 @@ async fn fixture_peer(duplex: impl AsyncRead + AsyncWrite + Unpin) -> Result<(),
     writer
         .write_frame(&Frame::Success {
             id,
-            result: json!({
-                "protocolVersion": 2,
-                "info": {"name": "t3-local-fixture", "version": "1"}
-            }),
+            result: profile.initialize(),
         })
         .await?;
-    let (id, params) = expect_request(&mut reader, "session/new").await?;
-    if params.get("mcpServers") != Some(&json!([])) {
+    let (id, params) = expect_request(&mut reader, profile.setup_method()).await?;
+    let expected_params = if profile == FixtureProfile::CurrentNew {
+        json!({"cwd": cwd, "mcpServers": []})
+    } else {
+        json!({"cwd": cwd, "mcpServers": [], "sessionId": SESSION})
+    };
+    if params != expected_params {
         return Err(TransportError::InvalidSessionRequest);
     }
-    writer
-        .write_frame(&Frame::Success {
-            id,
-            result: json!({"sessionId": SESSION}),
-        })
+    if profile == FixtureProfile::LegacyLoad {
+        write_update(
+            &mut writer,
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type":"text", "text":SEEDED_HISTORY}
+            }),
+        )
         .await?;
+    }
+    let result = if profile == FixtureProfile::CurrentNew {
+        json!({"sessionId": SESSION})
+    } else {
+        json!({})
+    };
+    writer.write_frame(&Frame::Success { id, result }).await?;
     let (id, params) = expect_request(&mut reader, "session/prompt").await?;
     let prompt = params["prompt"]
         .as_array()
@@ -93,13 +210,15 @@ async fn fixture_peer(duplex: impl AsyncRead + AsyncWrite + Unpin) -> Result<(),
         .and_then(|values| values[0]["text"].as_str())
         .filter(|_| params["sessionId"] == SESSION)
         .ok_or(TransportError::InvalidPromptRequest)?;
-    writer
-        .write_frame(&Frame::Success {
-            id,
-            result: json!({}),
-        })
-        .await?;
-    write_chunk(&mut writer, "ACP fixture: ").await?;
+    if profile.generation() == ProtocolGeneration::V2 {
+        writer
+            .write_frame(&Frame::Success {
+                id: id.clone(),
+                result: json!({}),
+            })
+            .await?;
+    }
+    write_chunk(&mut writer, profile, profile.reply_prefix()).await?;
 
     let wait_cancel = expect_cancel(&mut reader);
     tokio::pin!(wait_cancel);
@@ -107,7 +226,7 @@ async fn fixture_peer(duplex: impl AsyncRead + AsyncWrite + Unpin) -> Result<(),
         biased;
         cancelled = wait_cancel.as_mut() => { cancelled?; "cancelled" }
         () = sleep(CHUNK_PAUSE) => {
-            write_chunk(&mut writer, prompt).await?;
+            write_chunk(&mut writer, profile, prompt).await?;
             tokio::select! {
                 biased;
                 cancelled = wait_cancel.as_mut() => { cancelled?; "cancelled" }
@@ -115,11 +234,20 @@ async fn fixture_peer(duplex: impl AsyncRead + AsyncWrite + Unpin) -> Result<(),
             }
         }
     };
-    write_update(
-        &mut writer,
-        json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": stop_reason}),
-    )
-    .await
+    if profile.generation() == ProtocolGeneration::V1 {
+        writer
+            .write_frame(&Frame::Success {
+                id,
+                result: json!({"stopReason": stop_reason}),
+            })
+            .await
+    } else {
+        write_update(
+            &mut writer,
+            json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": stop_reason}),
+        )
+        .await
+    }
 }
 
 async fn expect_request<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
@@ -161,17 +289,17 @@ async fn write_update<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
 
 async fn write_chunk<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     peer: &mut AcpTransport<R, W>,
+    profile: FixtureProfile,
     text: &str,
 ) -> Result<(), TransportError> {
-    write_update(
-        peer,
-        json!({
-            "sessionUpdate": "agent_message_chunk",
-            "messageId": MESSAGE,
-            "content": {"type": "text", "text": text}
-        }),
-    )
-    .await
+    let mut update = json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": text}
+    });
+    if profile.generation() == ProtocolGeneration::V2 {
+        update["messageId"] = json!(MESSAGE);
+    }
+    write_update(peer, update).await
 }
 
 #[cfg(test)]
@@ -192,24 +320,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancellation_after_first_chunk_receives_terminal_confirmation() {
-        let (send, canceled) = tokio::sync::oneshot::channel();
-        let mut send = Some(send);
-        let mut chunks = Vec::new();
-        let stop = run_fixture_turn(
-            "must not be emitted",
-            async { canceled.await.unwrap() },
-            |chunk| {
+    async fn fixed_restore_profiles_load_or_resume_before_prompting() {
+        for (profile, prefix) in [
+            (FixtureProfile::LegacyLoad, "ACP legacy load fixture: "),
+            (
+                FixtureProfile::CurrentResume,
+                "ACP current resume fixture: ",
+            ),
+        ] {
+            let mut chunks = Vec::new();
+            let stop = run_fixture_profile(profile, "hi ✓", pending(), |chunk| {
                 chunks.push(chunk.to_owned());
-                if let Some(send) = send.take() {
-                    send.send(()).unwrap();
-                }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(chunks, ["ACP fixture: "]);
-        assert_eq!(stop, PromptStopReason::Cancelled);
+            })
+            .await
+            .unwrap();
+            assert_eq!(stop, PromptStopReason::EndTurn);
+            // Restored history was validated by the client but not emitted as
+            // part of the new answer.
+            assert_eq!(chunks, [prefix, "hi ✓"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_first_chunk_receives_terminal_confirmation() {
+        for profile in [
+            FixtureProfile::CurrentNew,
+            FixtureProfile::LegacyLoad,
+            FixtureProfile::CurrentResume,
+        ] {
+            let (send, canceled) = tokio::sync::oneshot::channel();
+            let mut send = Some(send);
+            let mut chunks = Vec::new();
+            let stop = run_fixture_profile(
+                profile,
+                "must not be emitted",
+                async { canceled.await.unwrap() },
+                |chunk| {
+                    chunks.push(chunk.to_owned());
+                    if let Some(send) = send.take() {
+                        send.send(()).unwrap();
+                    }
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(chunks, [profile.reply_prefix()]);
+            assert_eq!(stop, PromptStopReason::Cancelled);
+        }
     }
 
     #[tokio::test]

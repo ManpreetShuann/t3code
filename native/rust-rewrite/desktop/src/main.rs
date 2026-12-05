@@ -94,6 +94,8 @@ struct Preview {
     send_error: Option<&'static str>,
     acp_chat: bool,
     acp_chat_enabled: bool,
+    acp_profile: thread::AcpFixtureProfile,
+    acp_profile_focus: [FocusHandle; 3],
     acp_turn: Option<thread::AcpTurnSnapshot>,
     acp_stop: fixture_acp_ui::Stop,
     acp_stop_focus: FocusHandle,
@@ -298,8 +300,17 @@ impl Preview {
         }
         let text = self.composer.read(cx).draft();
         let draft = match self.pending.take() {
-            Some(draft) if draft.text == text => draft,
-            _ => match thread::Draft::new(text.to_owned()) {
+            Some(draft)
+                if draft.text == text
+                    && (!self.acp_chat || draft.acp_profile() == self.acp_profile) =>
+            {
+                draft
+            }
+            _ => match if self.acp_chat {
+                thread::Draft::for_acp_profile(text.to_owned(), self.acp_profile)
+            } else {
+                thread::Draft::new(text.to_owned())
+            } {
                 Ok(draft) => draft,
                 Err(error) => {
                     self.send_error = Some(error);
@@ -467,6 +478,80 @@ impl Preview {
             }
         })
         .detach();
+    }
+
+    fn choose_acp_profile(&mut self, profile: thread::AcpFixtureProfile, cx: &mut Context<Self>) {
+        if self.acp_chat_enabled && !self.sending && self.acp_profile != profile {
+            self.acp_profile = profile;
+            // A changed choice deliberately starts a fresh operation, even
+            // when the user edits nothing in the prompt.
+            self.pending = None;
+            self.send_error = None;
+            cx.notify();
+        }
+    }
+
+    fn render_acp_profiles(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(DARK.muted))
+                    .child("Fixed test profiles only. Load and Resume use a seeded session."),
+            )
+            .child(div().flex().flex_wrap().gap_2().children(
+                fixture_acp_ui::PROFILES.into_iter().enumerate().map(
+                    |(index, (profile, name, _))| {
+                        let active = self.acp_profile == profile;
+                        if self.sending {
+                            return div()
+                                .px_2()
+                                .py_1()
+                                .text_sm()
+                                .text_color(rgb(DARK.muted))
+                                .child(if active {
+                                    format!("{name} (selected)")
+                                } else {
+                                    name.into()
+                                })
+                                .into_any_element();
+                        }
+                        Self::registry_control(
+                            ("acp-fixture-profile", index),
+                            name,
+                            &self.acp_profile_focus[index],
+                            window,
+                        )
+                        .bg(rgb(if active {
+                            DARK.action
+                        } else {
+                            DARK.composer_surface
+                        }))
+                        .text_color(rgb(if active {
+                            DARK.action_foreground
+                        } else {
+                            DARK.muted
+                        }))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .children(active.then(|| div().child("(selected)")))
+                        .on_click(
+                            cx.listener(move |view, _, _, cx| view.choose_acp_profile(profile, cx)),
+                        )
+                        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                            if activation_key(event) {
+                                view.choose_acp_profile(profile, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .into_any_element()
+                    },
+                ),
+            ))
     }
 
     fn request_acp_stop(&mut self, cx: &mut Context<Self>) {
@@ -1780,6 +1865,7 @@ impl Render for Preview {
                             .flex()
                             .flex_col()
                             .gap_2()
+                            .children(self.acp_chat.then(|| self.render_acp_profiles(window, cx)))
                             .child(
                                 div()
                                     .flex()
@@ -2254,6 +2340,8 @@ fn main() {
                         send_error: None,
                         acp_chat: args.test_acp_chat,
                         acp_chat_enabled: false,
+                        acp_profile: thread::AcpFixtureProfile::default(),
+                        acp_profile_focus: std::array::from_fn(|_| cx.focus_handle()),
                         acp_turn: None,
                         acp_stop: fixture_acp_ui::Stop::None,
                         acp_stop_focus: cx.focus_handle(),

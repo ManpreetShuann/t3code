@@ -6,7 +6,7 @@ use std::{
 
 use crate::{
     appearance::DARK,
-    thread::{AcpTurnSnapshot, AcpTurnStatus, Draft, Session, Transcript},
+    thread::{AcpFixtureProfile, AcpTurnSnapshot, AcpTurnStatus, Draft, Session, Transcript},
     transcript_markup,
 };
 use gpui::{Div, div, prelude::*, rgb, rgba};
@@ -93,33 +93,66 @@ pub fn turn(
     )
 }
 
+pub const PROFILES: [(AcpFixtureProfile, &str, &str); 3] = [
+    (
+        AcpFixtureProfile::CurrentNew,
+        "Current New",
+        "ACP fixture: ",
+    ),
+    (
+        AcpFixtureProfile::LegacyLoad,
+        "Legacy Load",
+        "ACP legacy load fixture: ",
+    ),
+    (
+        AcpFixtureProfile::CurrentResume,
+        "Current Resume",
+        "ACP current resume fixture: ",
+    ),
+];
+
 pub fn headless_check(session: &Session) -> Result<(), &'static str> {
     if !session.fixture_acp_enabled() {
         return Err("The server did not enable synthetic ACP chat.");
     }
-    let first = Draft::new("Read this fixed test prompt.".into())?;
-    let starting = Operation::Start.execute(session, &first)?;
-    let completed = poll(session, &first, starting)?;
-    if completed.status != AcpTurnStatus::Completed || completed.text.trim().is_empty() {
-        return Err("The ACP test turn did not complete with a reply.");
+    let mut completed_replies = Vec::with_capacity(PROFILES.len());
+    for (profile, _, prefix) in PROFILES {
+        let prompt = "Read this fixed test prompt.";
+        let draft = Draft::for_acp_profile(prompt.into(), profile)?;
+        let starting = Operation::Start.execute(session, &draft)?;
+        let completed = poll(session, &draft, starting)?;
+        if completed.status != AcpTurnStatus::Completed
+            || completed.text.strip_prefix(prefix) != Some(prompt)
+        {
+            return Err("The ACP test profile did not return its expected reply.");
+        }
+        completed_replies.push(completed);
     }
     let saved = session.transcript()?;
-    if saved.acp_reply_text(completed.id()) != Some(completed.text.as_str()) {
-        return Err("The completed ACP reply was not visible in the saved test thread.");
+    let saved_matches = |transcript: &Transcript| {
+        completed_replies
+            .iter()
+            .all(|reply| transcript.acp_reply_text(reply.id()) == Some(reply.text.as_str()))
+    };
+    if !saved_matches(&saved) {
+        return Err("An ACP profile reply was missing from the saved test thread.");
     }
-    let second = Draft::new("Stop this fixed synthetic turn.".into())?;
-    if Operation::Start.execute(session, &second)?.status != AcpTurnStatus::Running {
-        return Err("The ACP test turn could not start before the stop check.");
+    let stop_draft = Draft::for_acp_profile(
+        "Stop this fixed synthetic turn.".into(),
+        AcpFixtureProfile::CurrentResume,
+    )?;
+    if Operation::Start.execute(session, &stop_draft)?.status != AcpTurnStatus::Running {
+        return Err("The restored ACP test turn could not start before the stop check.");
     }
-    let stopping = Operation::Stop.execute(session, &second)?;
-    let stopped = poll(session, &second, stopping)?;
+    let stopping = Operation::Stop.execute(session, &stop_draft)?;
+    let stopped = poll(session, &stop_draft, stopping)?;
     if stopped.status != AcpTurnStatus::Cancelled {
-        return Err("The server did not confirm that the ACP test turn stopped.");
+        return Err("The server did not confirm that the restored ACP test turn stopped.");
     }
     let final_thread = session.transcript()?;
     if final_thread.has_acp_reply(stopped.id())
         || final_thread.sequence != saved.sequence
-        || final_thread.acp_reply_text(completed.id()) != Some(completed.text.as_str())
+        || !saved_matches(&final_thread)
     {
         return Err("Stopping an ACP test turn unexpectedly changed the saved thread.");
     }
