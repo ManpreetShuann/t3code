@@ -1,3 +1,5 @@
+mod rpc;
+
 use std::{
     io,
     net::SocketAddr,
@@ -41,6 +43,7 @@ struct Shared {
 struct AuthState {
     bootstrap: Option<Bootstrap>,
     session: Option<Session>,
+    tickets: Vec<rpc::Ticket>,
 }
 
 struct Bootstrap {
@@ -105,6 +108,7 @@ impl BrowserAuth {
                 state: Mutex::new(AuthState {
                     bootstrap,
                     session: None,
+                    tickets: Vec::new(),
                 }),
             }),
         })
@@ -136,6 +140,7 @@ pub fn routes(state: BrowserAuth) -> Router {
     Router::new()
         .route(AUTH_SESSION_PATH, get(get_session))
         .route(AUTH_BROWSER_SESSION_PATH, post(create_session))
+        .merge(rpc::routes())
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .with_state(state)
 }
@@ -180,6 +185,21 @@ fn session_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     selected
 }
 
+fn authenticated_session<'a>(
+    state: &'a AuthState,
+    headers: &HeaderMap,
+    cookie_name: &str,
+    now: Instant,
+) -> Option<&'a Session> {
+    state.session.as_ref().filter(|entry| {
+        entry.deadline > now
+            && session_cookie(headers, cookie_name).is_some_and(|cookie| {
+                let presented: [u8; 32] = Sha256::digest(cookie).into();
+                bool::from(entry.digest.ct_eq(&presented))
+            })
+    })
+}
+
 async fn get_session(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
     if !auth.local_request(&headers) {
         return no_store(StatusCode::FORBIDDEN);
@@ -202,13 +222,7 @@ async fn get_session(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Res
         session_methods: &[COOKIE_METHOD],
         session_cookie_name: auth.shared.cookie_name.clone(),
     };
-    let session = state.session.as_ref().filter(|entry| {
-        entry.deadline > now
-            && session_cookie(&headers, &auth.shared.cookie_name).is_some_and(|cookie| {
-                let presented: [u8; 32] = Sha256::digest(cookie).into();
-                bool::from(entry.digest.ct_eq(&presented))
-            })
-    });
+    let session = authenticated_session(&state, &headers, &auth.shared.cookie_name, now);
     no_store(Json(SessionState {
         auth: descriptor,
         session_id: session.map(|entry| entry.id.to_string()),
@@ -265,6 +279,7 @@ async fn create_session(
     // Check and consume under the same lock so two requests cannot use one nonce.
     state.bootstrap = None;
     state.session = Some(session);
+    state.tickets.clear();
     let mut response = no_store(Json(response));
     response.headers_mut().insert(header::SET_COOKIE, cookie);
     response
