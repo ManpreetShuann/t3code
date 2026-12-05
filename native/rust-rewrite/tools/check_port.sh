@@ -129,6 +129,9 @@ if [[ "$(uname -s)" == Linux ]]; then
         workspace_smoke+=("$desktop")
     fi
     python3 tools/smoke_local_workspace.py "${workspace_smoke[@]}"
+    if (( run_desktop )); then
+        python3 tools/smoke_approved_files_chat.py "$server" "$desktop"
+    fi
 fi
 
 echo 'Rust port checks passed. This does not measure visual parity.'

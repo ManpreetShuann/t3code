@@ -46,6 +46,16 @@ struct Args {
     /// Verify local manifest and first approved file without opening a window or printing content.
     #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "test_acp_chat", "check_test_acp_chat", "send_test_message"])]
     check_local_workspace: bool,
+    /// Use a separate read-only approved Files server alongside the test chat.
+    #[arg(long, value_parser = workspace_origin, conflicts_with_all = ["local_workspace", "check_local_workspace", "check_appearance", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
+    approved_files_server: Option<SocketAddr>,
+    /// Verify both loopback services without printing paths, chat, or file content.
+    #[arg(
+        long,
+        requires = "approved_files_server",
+        conflicts_with = "test_thread"
+    )]
+    check_approved_files_chat: bool,
     /// Load the synthetic test transcript in the native window.
     #[arg(long, conflicts_with_all = ["print_test_thread", "watch_test_message", "check_test_history"])]
     test_thread: bool,
@@ -101,6 +111,37 @@ fn loopback(raw: &str) -> Result<SocketAddr, String> {
     }
 }
 
+fn workspace_origin(raw: &str) -> Result<SocketAddr, &'static str> {
+    const INVALID: &str = "Use an exact numeric http:// loopback origin with a nonzero port.";
+    let addr = loopback(raw.strip_prefix("http://").ok_or(INVALID)?).map_err(|_| INVALID)?;
+    if raw != format!("http://{addr}") {
+        return Err(INVALID);
+    }
+    Ok(addr)
+}
+
+#[derive(Clone)]
+enum FilesSource {
+    Sample(Box<thread::Session>),
+    Approved(thread::LocalWorkspace),
+}
+
+impl FilesSource {
+    fn entries(&self) -> Result<Vec<thread::WorkspaceEntry>, &'static str> {
+        match self {
+            Self::Sample(session) => session.workspace_entries(),
+            Self::Approved(client) => client.workspace_entries(),
+        }
+    }
+
+    fn preview(&self, path: &str) -> Result<thread::WorkspacePreview, &'static str> {
+        match self {
+            Self::Sample(session) => session.workspace_preview(path),
+            Self::Approved(client) => client.workspace_preview(path),
+        }
+    }
+}
+
 #[derive(Default)]
 enum Connection {
     #[default]
@@ -128,6 +169,7 @@ struct Preview {
     thread_find_history_expanded: bool,
     thread_find_open_focus: FocusHandle,
     thread_find_return_focus: Option<FocusHandle>,
+    approved_files: Option<thread::LocalWorkspace>,
     files_open: bool,
     files_request: u64,
     files_toggle_focus: FocusHandle,
@@ -785,12 +827,22 @@ impl Preview {
         }
     }
 
+    fn files_source(&self) -> Option<FilesSource> {
+        let TestThread::Ready(session, _) = &self.test_thread else {
+            return None;
+        };
+        Some(match &self.approved_files {
+            Some(client) => FilesSource::Approved(client.clone()),
+            None => FilesSource::Sample(Box::new(session.clone())),
+        })
+    }
+
     fn toggle_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.files_open {
             self.close_files_panel(window, cx);
             return;
         }
-        let TestThread::Ready(session, _) = &self.test_thread else {
+        let Some(source) = self.files_source() else {
             return;
         };
         if self.quick_switch_open
@@ -801,7 +853,6 @@ impl Preview {
         {
             return;
         }
-        let session = session.clone();
         self.files_open = true;
         self.files_request = self.files_request.wrapping_add(1);
         let generation = self.files_request;
@@ -810,7 +861,7 @@ impl Preview {
         self.files_panel.read(cx).focus(window);
         let task = cx
             .background_executor()
-            .spawn(async move { session.workspace_entries() });
+            .spawn(async move { source.entries() });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |view, cx| {
@@ -829,19 +880,18 @@ impl Preview {
         event: &files_panel::PreviewRequested,
         cx: &mut Context<Self>,
     ) {
-        let TestThread::Ready(session, _) = &self.test_thread else {
+        let Some(source) = self.files_source() else {
             return;
         };
         if !self.files_open {
             return;
         }
-        let session = session.clone();
         let path = event.path.clone();
         let request_id = event.request_id;
         let generation = self.files_request;
         let task = cx
             .background_executor()
-            .spawn(async move { session.workspace_preview(&path) });
+            .spawn(async move { source.preview(&path) });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |view, cx| {
@@ -3588,8 +3638,73 @@ fn headless_files(server: SocketAddr) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn approved_files_client(
+    chat_server: SocketAddr,
+    files_server: SocketAddr,
+    chat_nonce: &str,
+    files_token: &str,
+) -> Result<thread::LocalWorkspace, &'static str> {
+    if chat_server == files_server {
+        return Err("Use separate listeners for the test chat and approved Files.");
+    }
+    if chat_nonce == files_token {
+        return Err("Use a separate credential for approved Files.");
+    }
+    thread::LocalWorkspace::new(files_server, files_token)
+}
+
+fn headless_approved_files_chat(
+    server: SocketAddr,
+    client: thread::LocalWorkspace,
+) -> Result<(), &'static str> {
+    // Use the same separate client as the panel; nothing from Files is passed
+    // to the chat session. In particular, there is no synthetic-file fallback.
+    test_session(server)?.transcript()?;
+    let source = FilesSource::Approved(client);
+    let rows = source.entries()?;
+    let mut found = false;
+    for row in rows
+        .iter()
+        .filter(|row| row.kind == thread::WorkspaceEntryKind::File)
+    {
+        source.preview(&row.path)?;
+        found = true;
+    }
+    if !found {
+        return Err("The approved workspace did not return any files.");
+    }
+    println!("Read approved local workspace files alongside the native test chat.");
+    Ok(())
+}
+
 fn main() {
     let args = Args::parse();
+    let approved_files = args.approved_files_server.map(|files_server| {
+        let connect = || {
+            if !(args.test_thread || args.check_approved_files_chat) {
+                return Err("Use approved Files only with the disposable test chat.");
+            }
+            let chat_nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
+                .map_err(|_| "Set a fresh test bootstrap credential before opening the preview.")?;
+            let files_token = std::env::var("T3_NATIVE_WORKSPACE_TOKEN")
+                .map_err(|_| "A local workspace token is required.")?;
+            approved_files_client(args.server, files_server, &chat_nonce, &files_token)
+        };
+        connect().unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(1);
+        })
+    });
+    if args.check_approved_files_chat {
+        if let Err(error) = headless_approved_files_chat(
+            args.server,
+            approved_files.expect("clap requires an approved Files server"),
+        ) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.check_appearance {
         let name = match args.appearance {
             Appearance::Dark => "dark",
@@ -3749,7 +3864,14 @@ fn main() {
         composer::bind(cx);
         let bounds = Bounds::centered(
             None,
-            size(px(580.), px(if args.test_thread { 520. } else { 330. })),
+            size(
+                px(if approved_files.is_some() {
+                    1100.
+                } else {
+                    580.
+                }),
+                px(if args.test_thread { 520. } else { 330. }),
+            ),
             cx,
         );
         let result = cx.open_window(
@@ -3863,7 +3985,11 @@ fn main() {
                                 cx.stop_propagation();
                             }
                         });
-                    let files_panel = cx.new(files_panel::Panel::new);
+                    let files_panel = cx.new(if approved_files.is_some() {
+                        files_panel::Panel::new_local
+                    } else {
+                        files_panel::Panel::new
+                    });
                     cx.subscribe_in(
                         &files_panel,
                         window,
@@ -3899,6 +4025,7 @@ fn main() {
                         thread_find_history_expanded: false,
                         thread_find_open_focus: cx.focus_handle(),
                         thread_find_return_focus: None,
+                        approved_files: approved_files.clone(),
                         files_open: false,
                         files_request: 0,
                         files_toggle_focus: cx.focus_handle(),
@@ -4002,5 +4129,73 @@ mod quick_switch_chord_tests {
         for other in ["k", "secondary-shift-k", "secondary-alt-k", "secondary-j"] {
             assert!(!quick_switch_chord(&Keystroke::parse(other).unwrap()));
         }
+    }
+}
+
+#[cfg(test)]
+mod approved_files_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_requires_an_exact_http_loopback_origin() {
+        for ok in ["http://127.0.0.1:9131", "http://[::1]:9131"] {
+            assert!(workspace_origin(ok).is_ok());
+        }
+        for invalid in [
+            "127.0.0.1:9131",
+            "https://127.0.0.1:9131",
+            "http://localhost:9131",
+            "http://192.168.0.1:9131",
+            "http://127.0.0.1:09131",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:9131/",
+            "http://127.0.0.1:9131?query=1",
+            "http://name@127.0.0.1:9131",
+        ] {
+            assert!(workspace_origin(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn approved_files_require_separate_address_and_credential() {
+        let chat = "127.0.0.1:8123".parse().unwrap();
+        let workspace = "127.0.0.1:8124".parse().unwrap();
+        let chat_nonce = "a".repeat(64);
+        let file_token = "b".repeat(64);
+        assert!(approved_files_client(chat, chat, &chat_nonce, &file_token).is_err());
+        assert!(approved_files_client(chat, workspace, &chat_nonce, &chat_nonce).is_err());
+        assert!(approved_files_client(chat, workspace, &chat_nonce, &file_token).is_ok());
+    }
+
+    #[test]
+    fn check_is_explicit_and_incompatible_with_other_modes() {
+        assert!(Args::try_parse_from(["app", "--check-approved-files-chat"]).is_err());
+        for other in [
+            "--local-workspace",
+            "--check-test-files",
+            "--test-thread",
+            "--check-appearance",
+        ] {
+            assert!(
+                Args::try_parse_from([
+                    "app",
+                    "--approved-files-server",
+                    "http://127.0.0.1:8131",
+                    "--check-approved-files-chat",
+                    other
+                ])
+                .is_err()
+            );
+        }
+        assert!(
+            Args::try_parse_from([
+                "app",
+                "--approved-files-server",
+                "http://127.0.0.1:8131",
+                "--test-thread",
+                "--test-acp-chat"
+            ])
+            .is_ok()
+        );
     }
 }

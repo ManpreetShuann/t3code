@@ -411,3 +411,16 @@ real T3 user state are not changed by these passes.
   not change system settings or save a preference across launches.
   Platform notifications, visible effects, and screenshot comparison
   require a graphical host and have not been verified here.
+
+### Open approved Linux Files inside the native chat
+
+- A Linux launcher opens two distinct loopback services: disposable chat
+  and read-only approved Files. The GPUI chat chooses the approved-file
+  client only on explicit opt-in; it never falls back to sample files in
+  that mode. No file content or path goes into chat turns, or logs.
+- The bounded manifest and separate bearer scope stay intact. In approved
+  mode the pane has no synthetic Diff tab or repository discovery.
+- Integrated headless verification exercises the two listeners and native
+  clients with generated files, validates rejected configuration and reads,
+  and checks cleanup. This does not prove graphical interaction or replace
+  project management, version control, or real ACP integration.

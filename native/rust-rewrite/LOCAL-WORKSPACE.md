@@ -70,3 +70,26 @@ To exercise the same Rust transport without a display, add `--headless`
 before the absolute directory. This checks the first approved file and
 does not print its name or contents. When testing the port, use a
 disposable directory and generated source text.
+
+## Open approved Files beside the disposable chat
+
+On Linux, using the same requirements and explicit manifest as the separate
+viewer:
+
+```sh
+bash tools/run_approved_files_chat.sh /absolute/path/to/project src/main.rs Cargo.toml
+```
+
+Open **Files** from the chat header. At wider window sizes the panel is
+docked; in a compact window it takes the chat column until closed. It is
+labeled as a read-only approved project. This mode does not offer the
+sample project's Diff tab or substitute sample files if a read fails.
+
+The chat still uses its own generated test data. The launcher starts two
+independent loopback listeners and passes different credentials to the chat
+and Files clients. Opening, searching or reading a file does not attach it
+to the chat, make it available to simulated providers, or update the
+project. You can pass `--read-only` to disable test chat writes and
+`--headless` to verify both services without displaying paths or contents.
+Ordinary `run_preview.sh` and the separate workspace viewer remain
+available. Native graphical and visual-parity checks are still pending.
