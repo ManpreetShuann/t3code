@@ -70,6 +70,7 @@ python3 tools/smoke_fixture_shell.py "$server" "${schema[@]}"
 python3 tools/smoke_shell_stream.py "$server" "${schema[@]}"
 python3 tools/smoke_provider_catalog.py "$server" "${schema[@]}"
 python3 tools/smoke_acp_search.py "$server" "${schema[@]}"
+python3 tools/smoke_keybinding_config.py "$server" "${schema[@]}"
 
 if (( run_desktop )); then
     export CARGO_TARGET_DIR="$desktop_target"

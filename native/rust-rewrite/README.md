@@ -131,6 +131,11 @@ project mutations. The fixture also serves `orchestration.subscribeShell`
 for a snapshot and newer thread summaries over WebSocket. It has no
 historical shell replay; older cursors need a fresh snapshot.
 
+For the disposable fixture only, `T3_NATIVE_TEST_KEYBINDINGS=1` alongside
+`--test-thread-fixture` exposes the 93 original default shortcuts in the
+authenticated config response. It reads no shortcut config file and does not
+execute any shortcut.
+
 ## Provider preview
 
 In an isolated fixture server only, add `T3_NATIVE_TEST_PROVIDER_CATALOG=1`
@@ -140,9 +145,9 @@ example rows. The native Providers screen reads authenticated
 does not install, authenticate, launch, save or switch a real provider.
 The same opt-in enables the Registry browse/search view through the original
 RPC. The catalog contains only synthetic entries, is searchable offline, and
-does not fetch an agent, icon or package. Rust ACP transport can negotiate
-and open a session on a supplied controlled stream; it is not yet connected
-to a real runtime or to the desktop's composer.
+does not fetch an agent, icon or package. The native setup draft demonstrates
+selection and validation but does not save or change provider settings.
+ACP transport is not connected to the desktop's composer.
 
 ## Provider protocol diagnostics
 
@@ -162,6 +167,15 @@ or a state directory and is not wired into the composer.
 cancellation path by interrupting an in-progress turn and matching its
 terminal notification to that turn. This is a protocol test, not live
 provider cancellation.
+
+For ACP, `t3-native-server --probe-acp-agent /absolute/path/to/trusted/agent`
+launches only an explicitly supplied trusted executable and checks
+`initialize` and `session/new` over its pipes. The diagnostic uses disposable
+settings and workspace paths and clears inherited environment variables.
+It is not a sandbox for the child; do not use unknown executables. It never
+takes a prompt, responds to callbacks, starts the Rust server, or intentionally
+uses real account data. Automated checks use a deterministic test peer, not
+an installed external account or live model.
 
 ## Compatibility checklist
 

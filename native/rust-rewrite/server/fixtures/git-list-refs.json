@@ -1,0 +1,24 @@
+{
+  "isAtRepositoryRoot": false,
+  "refs": [
+    {
+      "name": "feature/current",
+      "isRemote": false,
+      "upstreamRef": "refs/remotes/team/upstream/feature/current",
+      "current": true,
+      "isDefault": false,
+      "worktreePath": "/fixture/current"
+    },
+    {
+      "name": "main",
+      "isRemote": false,
+      "current": false,
+      "isDefault": true,
+      "worktreePath": null
+    }
+  ],
+  "isRepo": true,
+  "hasPrimaryRemote": true,
+  "nextCursor": 2,
+  "totalCount": 5
+}

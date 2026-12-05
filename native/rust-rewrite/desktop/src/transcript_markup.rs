@@ -4,6 +4,8 @@
 //! It has no syntax highlighting, embeds, or link activation, and it never
 //! interprets raw HTML.
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
     AnyElement, App, FontStyle, FontWeight, IntoElement, StyledText, Window, div, prelude::*, px,
     rgb, rgba,
@@ -326,6 +328,75 @@ impl RenderOnce for InlineLine {
     }
 }
 
+fn code_payload(lines: &[&str]) -> String {
+    // The reference copies rendered code minus one terminal newline, not the
+    // fence/label. Joining already normalized parser rows has that behavior,
+    // keeping an explicit blank final row and every interior space/tab.
+    lines.join("\n")
+}
+
+fn code_block(language: Option<&str>, lines: &[&str]) -> AnyElement {
+    let payload = code_payload(lines);
+    let label = language.unwrap_or("Code");
+    let pressed = Rc::new(Cell::new(false));
+    let copy = (!payload.is_empty()).then(|| {
+        let click_payload = payload.clone();
+        let pointer = pressed.clone();
+        let down = pressed.clone();
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .text_xs()
+            .text_color(rgb(DARK.foreground))
+            .cursor_pointer()
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                down.set(true);
+                cx.stop_propagation();
+            })
+            .on_mouse_up_out(gpui::MouseButton::Left, move |_, _, _| pressed.set(false))
+            .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
+                if pointer.replace(false) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(click_payload.clone()));
+                    cx.stop_propagation();
+                }
+            })
+            .child("Copy code")
+    });
+
+    div()
+        .min_w_0()
+        .max_w_full()
+        .my_2()
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(rgba(DARK.border_rgba))
+        .bg(rgb(DARK.composer_surface))
+        .text_sm()
+        .child(
+            div()
+                .mb_2()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(DARK.muted))
+                        .child(label.to_owned()),
+                )
+                .children(copy),
+        )
+        .child(div().font_family("monospace").child(if payload.is_empty() {
+            " ".to_owned()
+        } else {
+            payload
+        }))
+        .into_any_element()
+}
+
 /// Display a bounded subset of assistant transcript markup without side effects.
 pub(crate) fn render(input: &str) -> AnyElement {
     div()
@@ -366,29 +437,7 @@ pub(crate) fn render(input: &str) -> AnyElement {
                     }))
                     .child(div().min_w_0().child(InlineLine(text.to_owned())))
                     .into_any_element(),
-                Block::Code { language, lines } => div()
-                    .min_w_0()
-                    .max_w_full()
-                    .my_2()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgba(DARK.border_rgba))
-                    .bg(rgb(DARK.composer_surface))
-                    .text_sm()
-                    .children(language.map(|label| {
-                        div()
-                            .text_xs()
-                            .mb_2()
-                            .text_color(rgb(DARK.muted))
-                            .child(label.to_owned())
-                    }))
-                    .child(div().font_family("monospace").child(if lines.is_empty() {
-                        " ".to_owned()
-                    } else {
-                        lines.join("\n")
-                    }))
-                    .into_any_element(),
+                Block::Code { language, lines } => code_block(language, &lines),
             }
         }))
         .into_any_element()
@@ -403,6 +452,21 @@ mod tests {
             .into_iter()
             .map(|span| (span.text, span.style))
             .collect()
+    }
+
+    #[test]
+    fn copied_payload_keeps_tabs_blanks_and_literal_code_only() {
+        let blocks =
+            parse("  ```rust label\r\n  \tprintln!(\"例\");  \r\n  // **literal**\r\n\r\n  ```");
+        let [Block::Code { language, lines }] = blocks.as_slice() else {
+            panic!("expected a fenced code block");
+        };
+        assert_eq!(*language, Some("rust"));
+        assert_eq!(
+            code_payload(lines),
+            "\tprintln!(\"例\");  \n// **literal**\n"
+        );
+        assert_eq!(code_payload(&[]), "");
     }
 
     #[test]

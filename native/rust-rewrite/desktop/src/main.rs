@@ -1,3 +1,4 @@
+mod acp_draft;
 mod appearance;
 mod composer;
 mod provider_ui;
@@ -100,6 +101,14 @@ struct Preview {
     registry_back_focus: FocusHandle,
     registry_search_focus: FocusHandle,
     registry_request: u64,
+    registry_row_focus: Vec<FocusHandle>,
+    acp_draft: Option<acp_draft::Draft>,
+    acp_origin_row: usize,
+    acp_label: Entity<composer::Composer>,
+    acp_id: Entity<composer::Composer>,
+    acp_back_focus: FocusHandle,
+    acp_cancel_focus: FocusHandle,
+    acp_next_focus: FocusHandle,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -378,6 +387,7 @@ impl Preview {
 
     fn close_registry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.registry_screen = RegistryScreen::Closed;
+        self.registry_row_focus.clear();
         self.registry_query
             .update(cx, |input, cx| input.set_pending(false, false, cx));
         self.registry_link_focus.focus(window);
@@ -418,6 +428,8 @@ impl Preview {
                 }
                 view.registry_screen = match result {
                     Ok(provider_ui::RegistryResults::Available(entries)) => {
+                        view.registry_row_focus =
+                            (0..entries.len()).map(|_| cx.focus_handle()).collect();
                         RegistryScreen::Ready(entries)
                     }
                     Ok(provider_ui::RegistryResults::Disabled) => RegistryScreen::Disabled,
@@ -433,7 +445,7 @@ impl Preview {
     }
 
     fn registry_control(
-        id: &'static str,
+        id: impl Into<gpui::ElementId>,
         label: &'static str,
         focus: &FocusHandle,
         window: &Window,
@@ -454,6 +466,232 @@ impl Preview {
             })
             .cursor_pointer()
             .child(label)
+    }
+
+    fn open_acp_draft(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let RegistryScreen::Ready(entries) = &self.registry_screen else {
+            return;
+        };
+        let Some(agent) = entries.get(row) else {
+            return;
+        };
+        let draft = acp_draft::Draft::from_registry(agent);
+        let id = draft.default_id();
+        self.acp_label
+            .update(cx, |input, cx| input.set_draft(&draft.agent_name, cx));
+        self.acp_id.update(cx, |input, cx| input.set_draft(&id, cx));
+        self.acp_origin_row = row;
+        self.acp_draft = Some(draft);
+        self.acp_label.read(cx).focus(window);
+        cx.notify();
+    }
+
+    fn cancel_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.acp_draft = None;
+        self.acp_label
+            .update(cx, |input, cx| input.set_pending(false, true, cx));
+        self.acp_id
+            .update(cx, |input, cx| input.set_pending(false, true, cx));
+        if let Some(focus) = self.registry_row_focus.get(self.acp_origin_row) {
+            focus.focus(window);
+        } else {
+            self.registry_query.read(cx).focus(window);
+        }
+        cx.notify();
+    }
+
+    fn back_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = self.acp_draft.as_mut()
+            && draft.step == acp_draft::Step::Review
+        {
+            draft.back();
+            self.acp_label.read(cx).focus(window);
+            cx.notify();
+        } else {
+            self.cancel_acp_draft(window, cx);
+        }
+    }
+
+    fn review_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.acp_draft.as_mut() else {
+            return;
+        };
+        if draft.step != acp_draft::Step::Identity
+            || !self.acp_label.read(cx).can_send()
+            || !self.acp_id.read(cx).can_send()
+        {
+            return;
+        }
+        // Only compare against known public metadata already read by the
+        // Providers screen. No writes or claims of server-side reservation.
+        let known = match &self.provider_screen {
+            ProviderScreen::Ready(entries) => entries.as_slice(),
+            _ => &[],
+        };
+        if draft.review(
+            self.acp_label.read(cx).draft(),
+            self.acp_id.read(cx).draft(),
+            known.iter().map(provider_ui::Provider::id),
+        ) {
+            self.acp_back_focus.focus(window);
+        }
+        cx.notify();
+    }
+
+    fn render_acp_draft(
+        &self,
+        draft: &acp_draft::Draft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let review = draft.step == acp_draft::Step::Review;
+        let back = Self::registry_control(
+            "acp-draft-back",
+            if review {
+                "‹ Back"
+            } else {
+                "‹ Back to ACP Registry"
+            },
+            &self.acp_back_focus,
+            window,
+        )
+        .on_click(cx.listener(|view, _, window, cx| view.back_acp_draft(window, cx)))
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            if activation_key(event) {
+                view.back_acp_draft(window, cx);
+                cx.stop_propagation();
+            }
+        }));
+        let cancel =
+            Self::registry_control("acp-draft-cancel", "Cancel", &self.acp_cancel_focus, window)
+                .on_click(cx.listener(|view, _, window, cx| view.cancel_acp_draft(window, cx)))
+                .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                    if activation_key(event) {
+                        view.cancel_acp_draft(window, cx);
+                        cx.stop_propagation();
+                    }
+                }));
+        let next = (!review).then(|| {
+            Self::registry_control("acp-draft-review", "Next", &self.acp_next_focus, window)
+                .bg(rgb(DARK.composer_surface))
+                .on_click(cx.listener(|view, _, window, cx| view.review_acp_draft(window, cx)))
+                .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                    if activation_key(event) {
+                        view.review_acp_draft(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+        });
+        let fields = match &draft.identity {
+            Some(identity) => provider_ui::group()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Review draft"),
+                )
+                .child(provider_ui::muted(format!("Label: {}", identity.label)))
+                .child(provider_ui::muted(format!("Instance ID: {}", identity.id)))
+                .child(provider_ui::muted(
+                    "Nothing will be added. Back edits this draft and Cancel discards it.",
+                )),
+            None => provider_ui::group()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Label"),
+                )
+                .child(provider_ui::muted("Shown in the provider list."))
+                .child(div().flex().child(self.acp_label.clone()))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Instance ID"),
+                )
+                .child(provider_ui::muted("Letters, digits, '-', or '_'."))
+                .child(div().flex().child(self.acp_id.clone()))
+                .children(
+                    draft
+                        .error
+                        .map(|error| div().text_sm().text_color(rgb(0xfca5a5)).child(error)),
+                ),
+        };
+        div()
+            .size_full()
+            .bg(rgb(DARK.canvas))
+            .text_color(rgb(DARK.foreground))
+            .flex()
+            .flex_col()
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if !event.is_held && event.keystroke.key == "escape" {
+                    view.back_acp_draft(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .h(px(LAYOUT.topbar_height))
+                    .border_b_1()
+                    .border_color(rgba(DARK.border_rgba))
+                    .child(back)
+                    .child(provider_ui::muted("Settings / Providers / ACP Registry")),
+            )
+            .child(
+                div()
+                    .id("acp-draft-scroll")
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(24.))
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Add provider"),
+                    )
+                    .child(provider_ui::muted(
+                        "Draft only. This preview does not install, save, or sign in.",
+                    ))
+                    .child(
+                        provider_ui::group()
+                            .p_4()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(draft.agent_name.clone()),
+                            )
+                            .child(provider_ui::muted(format!(
+                                "Registry agent · {} · {}",
+                                draft.agent_id, draft.version
+                            ))),
+                    )
+                    .child(fields)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(cancel)
+                            .children(next),
+                    ),
+            )
     }
 
     fn render_registry(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -495,11 +733,20 @@ impl Preview {
             RegistryScreen::Ready(rows) if rows.is_empty() => provider_ui::group().p_5()
                 .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("No matching test agents"))
                 .child(provider_ui::muted("Try a broader search, or leave it blank to browse.")),
-            RegistryScreen::Ready(rows) => provider_ui::group().children(rows.iter().map(|row| {
+            RegistryScreen::Ready(rows) => provider_ui::group().children(rows.iter().zip(&self.registry_row_focus).enumerate().map(|(i, (row, focus))| {
+                let open = Self::registry_control(("configure-acp-draft", i), "Configure draft", focus, window)
+                    .on_click(cx.listener(move |view, _, window, cx| view.open_acp_draft(i, window, cx)))
+                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                        if activation_key(event) {
+                            view.open_acp_draft(i, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }));
                 div().px_4().py_3().border_b_1().border_color(rgba(DARK.border_rgba))
                     .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child(row.name.clone()))
                     .child(provider_ui::muted(format!("{} · {}", row.id, row.version)))
                     .child(provider_ui::muted(row.description.clone()))
+                    .child(div().flex().justify_end().child(open))
             })),
         };
         div().size_full().bg(rgb(DARK.canvas)).text_color(rgb(DARK.foreground)).flex().flex_col()
@@ -831,6 +1078,9 @@ fn read_environment(server: SocketAddr) -> Result<EnvironmentDescriptor, ureq::E
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(draft) = &self.acp_draft {
+            return self.render_acp_draft(draft, window, cx);
+        }
         if !matches!(self.registry_screen, RegistryScreen::Closed) {
             return self.render_registry(window, cx);
         }
@@ -1352,9 +1602,23 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| {
+            |window, cx| {
                 cx.new(|cx| {
                     let composer = cx.new(composer::Composer::new);
+                    let acp_label =
+                        cx.new(|cx| composer::Composer::with_placeholder("e.g. Work", true, cx));
+                    let acp_id =
+                        cx.new(|cx| composer::Composer::with_placeholder("acp_work", true, cx));
+                    for field in [&acp_label, &acp_id] {
+                        cx.subscribe_in(
+                            field,
+                            window,
+                            |view: &mut Preview, _, _: &composer::SendRequested, window, cx| {
+                                view.review_acp_draft(window, cx);
+                            },
+                        )
+                        .detach();
+                    }
                     let registry_query = cx
                         .new(|cx| composer::Composer::with_placeholder("Search agents…", true, cx));
                     cx.subscribe(
@@ -1402,6 +1666,14 @@ fn main() {
                         registry_back_focus: cx.focus_handle(),
                         registry_search_focus: cx.focus_handle(),
                         registry_request: 0,
+                        registry_row_focus: Vec::new(),
+                        acp_draft: None,
+                        acp_origin_row: 0,
+                        acp_label,
+                        acp_id,
+                        acp_back_focus: cx.focus_handle(),
+                        acp_cancel_focus: cx.focus_handle(),
+                        acp_next_focus: cx.focus_handle(),
                     };
                     view.refresh(cx);
                     if args.test_thread {

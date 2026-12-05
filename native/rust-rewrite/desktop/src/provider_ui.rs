@@ -30,6 +30,10 @@ enum Status {
 }
 
 impl Provider {
+    pub fn id(&self) -> &str {
+        &self.instance_id
+    }
+
     pub fn name(&self) -> &str {
         self.display_name.as_deref().unwrap_or(&self.driver)
     }

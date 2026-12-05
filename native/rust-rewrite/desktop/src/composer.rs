@@ -97,6 +97,16 @@ impl Composer {
         &self.text
     }
 
+    pub fn set_draft(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.text.clear();
+        self.text.push_str(value);
+        self.anchor = self.text.len();
+        self.caret = self.anchor;
+        self.marked = None;
+        self.layout = None;
+        cx.notify();
+    }
+
     pub fn can_send(&self) -> bool {
         !self.locked && self.marked.is_none() && (self.allow_empty || !self.text.trim().is_empty())
     }

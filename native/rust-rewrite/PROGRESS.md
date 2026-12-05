@@ -125,6 +125,20 @@ real T3 user state are not changed by these passes.
 - **Keybinding data:** Rust resolves pinned defaults, valid overrides and
   diagnostics from bounded supplied configuration text. No shortcut actions or
   settings writes are connected to this parser.
-- **Next:** Connect ACP session setup to an approved runtime and native
-  setup controls, and safely expose the workspace status projection. Real
-  provider turns, original web/mobile startup and paired captures remain open.
+- **Local ACP subprocess diagnostic:** An explicit trusted executable can
+  receive initialize and session/new over pipes with isolated temporary
+  paths, cleared inherited environment and bounded cleanup. Tested with a
+  deterministic child, not a real provider account or model.
+- **ACP setup draft:** The native Registry can advance to a draft review,
+  and Rust has an inert ACP instance-create payload validator. Neither
+  saves settings, installs, authenticates, nor exposes provider mutations.
+- **Shortcut metadata:** Opt-in fixture config now exposes all 93 pinned
+  defaults and respects the original stream omission option without file access.
+- **Git ref listing:** Pure Rust ref/worktree selection, filtering and paging
+  from supplied data, not a Git command or an app route.
+- **Copy code:** Fenced assistant messages now offer an explicit native copy
+  control. Literal payload tests passed; graphical clipboard and keyboard
+  interaction remain unverified.
+- **Next:** Connect vetted provider setup to persistence and ACP runtime
+  management, and expand the exact session/prompt/cancel path. Real provider
+  turns, original web/mobile startup and paired visual captures remain open.

@@ -253,6 +253,10 @@ async fn upgrade(
     // preview row for the disposable thread workspace, not an installation claim.
     let fixture_catalog = auth.test_thread.is_some()
         && std::env::var_os("T3_NATIVE_TEST_PROVIDER_CATALOG").is_some_and(|value| value == "1");
+    // Only enable the baseline in disposable workspaces. Never load the path
+    // printed in the original descriptor or register any shortcut actions.
+    let fixture_keybindings = auth.test_thread.is_some()
+        && std::env::var_os("T3_NATIVE_TEST_KEYBINDINGS").is_some_and(|value| value == "1");
     let (expiry, configuration, fixture_operate, can_read) = {
         let Ok(mut state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
@@ -281,6 +285,7 @@ async fn upgrade(
             source.snapshot(
                 descriptor(&state, &auth.shared.cookie_name, now),
                 fixture_catalog,
+                fixture_keybindings,
             )
         });
         (expiry, configuration, fixture_operate, can_read)
@@ -325,14 +330,20 @@ pub(super) struct ConfigSource {
 }
 
 impl ConfigSource {
-    fn snapshot(&self, auth: AuthDescriptor, fixture_catalog: bool) -> Value {
+    fn snapshot(
+        &self,
+        auth: AuthDescriptor,
+        fixture_catalog: bool,
+        fixture_keybindings: bool,
+    ) -> Value {
+        let bindings = fixture_keybindings.then(default_keybinding_state);
         json!({
             "environment": self.environment,
             "auth": auth,
             "cwd": self.cwd.to_string_lossy(),
             "keybindingsConfigPath": self.state_dir.join("keybindings.json").to_string_lossy(),
-            "keybindings": [],
-            "issues": [],
+            "keybindings": bindings.map(|config| config.keybindings.as_slice()).unwrap_or_default(),
+            "issues": bindings.map(|config| config.issues.as_slice()).unwrap_or_default(),
             "providers": public_provider_catalog(fixture_catalog),
             "availableEditors": [],
             "observability": {
@@ -345,6 +356,12 @@ impl ConfigSource {
             "settings": {},
         })
     }
+}
+
+fn default_keybinding_state() -> &'static crate::keybinding_config::KeybindingsState {
+    static DEFAULTS: std::sync::OnceLock<crate::keybinding_config::KeybindingsState> =
+        std::sync::OnceLock::new();
+    DEFAULTS.get_or_init(|| crate::keybinding_config::resolve_keybindings(None))
 }
 
 fn public_provider_catalog(fixture_enabled: bool) -> Vec<Value> {
@@ -692,7 +709,12 @@ impl Connection {
                 if self.config_subscription.is_none()
                     && payload.values().all(Value::is_boolean) =>
             {
-                let config = self.configuration.as_ref().ok_or(())?;
+                let mut config = self.configuration.clone().ok_or(())?;
+                if payload.get("omitKeybindings").and_then(Value::as_bool) == Some(true)
+                    && let Some(keybindings) = config.get_mut("keybindings")
+                {
+                    *keybindings = json!([]);
+                }
                 self.config_subscription = Some(id.clone());
                 Ok(Some(json!({
                     "_tag": "Chunk", "requestId": id,
