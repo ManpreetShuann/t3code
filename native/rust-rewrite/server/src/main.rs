@@ -1,5 +1,7 @@
 mod acp_process;
 mod provider_probe;
+#[cfg(target_os = "linux")]
+mod workspace_api;
 
 use std::{
     error::Error,
@@ -49,6 +51,27 @@ struct Args {
     /// Initialize a trusted local ACP agent and create a disposable session, then exit.
     #[arg(long, value_name = "ABSOLUTE_EXECUTABLE", conflicts_with_all = ["probe_codex_app_server", "probe_mock_codex_turn", "probe_mock_codex_interrupt", "test_thread_fixture", "test_turn_submit"])]
     probe_acp_agent: Option<PathBuf>,
+    /// Start isolated Linux workspace mode with an explicit approved root.
+    #[arg(
+        long,
+        value_name = "ABSOLUTE_DIRECTORY",
+        requires = "workspace_file",
+        conflicts_with_all = [
+            "readiness_secret",
+            "test_thread_fixture",
+            "test_turn_submit",
+            "test_acp_drafts",
+            "test_web_startup",
+            "probe_codex_app_server",
+            "probe_mock_codex_turn",
+            "probe_mock_codex_interrupt",
+            "probe_acp_agent",
+        ]
+    )]
+    workspace_root: Option<PathBuf>,
+    /// Approve one relative source file. Repeat for each allowed file.
+    #[arg(long, value_name = "RELATIVE_SOURCE_FILE", requires = "workspace_root")]
+    workspace_file: Vec<String>,
 }
 
 fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
@@ -67,6 +90,23 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
+    if let Some(root) = &args.workspace_root {
+        if std::env::var_os("T3_NATIVE_DESKTOP_BOOTSTRAP").is_some() {
+            return Err("Workspace mode cannot be combined with browser bootstrap.".into());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            workspace_api::serve(args.listen, root, &args.workspace_file, shutdown()).await?;
+            return Ok(());
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = root;
+            return Err(
+                "Approved workspace mode is only available on supported Linux hosts.".into(),
+            );
+        }
+    }
     if let Some(executable) = args.probe_acp_agent {
         acp_process::probe(&executable).await?;
         println!("ACP initialization and session creation passed; no prompt was sent.");

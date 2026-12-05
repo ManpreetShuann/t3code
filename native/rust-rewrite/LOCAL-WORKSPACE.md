@@ -38,3 +38,31 @@ and capped inputs, and stale client selection. Check matching native panels
 for text and keyboard behaviors. Linux-specific confinement must not be
 marketed as macOS or Windows support; do not run a weaker path on unsupported
 kernels. Add platform-specific boundaries before shipping broad support.
+
+## Try the separate Linux preview
+
+The first viewer opens a small, explicit list of relative source paths.
+From `native/rust-rewrite`:
+
+```sh
+bash tools/run_local_workspace.sh /absolute/path/to/project README.md src/main.rs
+```
+
+Use only files you intend to open in the preview. Do not list credentials
+or private configuration. The viewer displays relative paths from your
+manifest, lets you find and open a file, and renders numbered text. Reload
+re-reads the manifest view; reopening a file reads the current bytes at its
+approved path. There is no directory scan, editing, Git diff, terminal,
+provider, or import of your original T3 state in this mode.
+
+The launcher starts a separate loopback listener with a fresh per-launch
+secret, does not enable browser or fixture routes, and stops its child
+server when the viewer closes. Keep it local: do not put this service
+behind a proxy, forward it, or bind it on another interface. Marked
+paths can be unavailable on older kernels, non-Linux systems, or
+unsupported filesystems; the viewer does not use a weaker fallback.
+
+To exercise the same Rust transport without a display, add `--headless`
+before the absolute directory. This checks the first approved file and
+does not print its name or contents. When testing the port, use a
+disposable directory and generated source text.

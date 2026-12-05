@@ -109,4 +109,12 @@ if (( run_desktop )); then
         bash tools/run_preview.sh --headless --read-only --no-build
 fi
 
+if [[ "$(uname -s)" == Linux ]]; then
+    workspace_smoke=("$server")
+    if (( run_desktop )); then
+        workspace_smoke+=("$desktop")
+    fi
+    python3 tools/smoke_local_workspace.py "${workspace_smoke[@]}"
+fi
+
 echo 'Rust port checks passed. This does not measure visual parity.'

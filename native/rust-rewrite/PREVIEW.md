@@ -70,3 +70,6 @@ server and remove the temporary transcript, drafts, and private server log.
 Each run starts fresh. Do not expose the preview through a proxy, tunnel,
 or LAN. Live providers, real project operations, migration, original
 web/mobile replacement, and the 95% visual parity target are not verified.
+
+For the separate Linux viewer that opens only explicitly named local files,
+see [the approved local workspace preview](LOCAL-WORKSPACE.md#try-the-separate-linux-preview).

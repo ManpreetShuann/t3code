@@ -9,6 +9,7 @@ mod sidebar;
 mod thread;
 mod transcript_actions;
 mod transcript_markup;
+mod workspace_app;
 
 use std::{
     collections::HashMap,
@@ -31,6 +32,12 @@ use t3_native_protocol::{ENVIRONMENT_PATH, EnvironmentDescriptor};
 struct Args {
     #[arg(long, default_value = "127.0.0.1:43831", value_parser = loopback)]
     server: SocketAddr,
+    /// Open the read-only local workspace viewer instead of the sample app.
+    #[arg(long, conflicts_with_all = ["check_local_workspace", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "test_acp_chat", "check_test_acp_chat", "send_test_message"])]
+    local_workspace: bool,
+    /// Verify local manifest and first approved file without opening a window or printing content.
+    #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "test_acp_chat", "check_test_acp_chat", "send_test_message"])]
+    check_local_workspace: bool,
     /// Load the synthetic test transcript in the native window.
     #[arg(long, conflicts_with_all = ["print_test_thread", "watch_test_message", "check_test_history"])]
     test_thread: bool,
@@ -3181,6 +3188,25 @@ fn headless_files(server: SocketAddr) -> Result<(), &'static str> {
 
 fn main() {
     let args = Args::parse();
+    if args.local_workspace || args.check_local_workspace {
+        let client = std::env::var("T3_NATIVE_WORKSPACE_TOKEN")
+            .map_err(|_| "A local workspace token is required.")
+            .and_then(|token| thread::LocalWorkspace::new(args.server, &token));
+        match client {
+            Ok(client) if args.local_workspace => workspace_app::run(client),
+            Ok(client) => {
+                if let Err(error) = workspace_app::check(&client) {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.check_test_files {
         if let Err(error) = headless_files(args.server) {
             eprintln!("{error}");

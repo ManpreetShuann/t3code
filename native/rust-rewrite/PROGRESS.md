@@ -339,3 +339,18 @@ real T3 user state are not changed by these passes.
   rendered markup. Incomplete turns are not copied and the app never reads
   the clipboard for this action. Original directive transforms and grouped
   row eligibility are not ported here.
+
+
+### Read-only approved local workspace on Linux
+
+- The separate native viewer can read text from an explicit manifest inside
+  one operator-selected directory. GPUI keeps relative paths, local search
+  and numbered content; the unavailable Diff tab is not shown. Files are
+  not added by scanning and the original application state is not opened.
+- The Rust server's distinct mode has only protected loopback tree and
+  preview routes. Exact Host and Origin and a non-cookie secret are
+  required. The operator supplies a manifest before startup, not through
+  any route. Sanitized failures and bounds apply before displaying text.
+- The launcher and native headless entry point are covered using generated
+  local files in temporary directories. Graphical behavior, general project
+  integration, original diff operations, and other platforms remain open.

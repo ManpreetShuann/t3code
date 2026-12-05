@@ -38,6 +38,12 @@ const WORKSPACE_ENTRY_LIMIT: usize = 256;
 const WORKSPACE_PATH_LIMIT: usize = 1_024;
 const WORKSPACE_DEPTH_LIMIT: usize = 32;
 const INVALID_WORKSPACE: &str = "The server returned invalid test workspace data.";
+const LOCAL_WORKSPACE_ENDPOINT: &str = "/api/native-workspace/tree";
+const LOCAL_WORKSPACE_PREVIEW_ENDPOINT: &str = "/api/native-workspace/preview";
+const LOCAL_WORKSPACE_ENTRY_LIMIT: usize = 64;
+const LOCAL_WORKSPACE_PATH_LIMIT: usize = 192;
+const LOCAL_WORKSPACE_DEPTH_LIMIT: usize = 8;
+const INVALID_LOCAL_WORKSPACE: &str = "The server returned invalid local workspace data.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transcript {
@@ -92,6 +98,14 @@ pub struct Session {
     cookie: String,
     writable: bool,
     acp_drafts_writable: bool,
+}
+
+/// Separate local read-only capability. The bearer never becomes a test
+/// session credential or a browser cookie.
+#[derive(Clone)]
+pub struct LocalWorkspace {
+    server: SocketAddr,
+    credential: ureq::http::HeaderValue,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -560,6 +574,176 @@ fn validate_workspace_preview(
         return Err(INVALID_WORKSPACE);
     }
     Ok(preview)
+}
+
+fn valid_local_workspace_path(path: &str, file: bool) -> bool {
+    if path.is_empty() || path.len() > LOCAL_WORKSPACE_PATH_LIMIT {
+        return false;
+    }
+    let mut last = "";
+    for (depth, segment) in path.split('/').enumerate() {
+        if depth >= LOCAL_WORKSPACE_DEPTH_LIMIT
+            || segment.is_empty()
+            || segment.starts_with(['.', ' '])
+            || segment.ends_with(['.', ' '])
+            || !segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-. ".contains(&byte))
+            || segment.split(['.', '-', '_', ' ']).any(|word| {
+                matches!(
+                    word.to_ascii_lowercase().as_str(),
+                    "secret"
+                        | "secrets"
+                        | "credentials"
+                        | "credential"
+                        | "passwd"
+                        | "password"
+                        | "key"
+                        | "keys"
+                        | "token"
+                        | "tokens"
+                        | "auth"
+                        | "env"
+                )
+            })
+        {
+            return false;
+        }
+        last = segment;
+    }
+    !file
+        || matches!(last, "Makefile" | "Dockerfile" | "LICENSE")
+        || last.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext,
+                "rs" | "toml"
+                    | "md"
+                    | "txt"
+                    | "py"
+                    | "go"
+                    | "c"
+                    | "cpp"
+                    | "h"
+                    | "hpp"
+                    | "java"
+                    | "kt"
+                    | "swift"
+                    | "lua"
+                    | "js"
+                    | "jsx"
+                    | "ts"
+                    | "tsx"
+                    | "css"
+                    | "html"
+                    | "json"
+                    | "yaml"
+                    | "yml"
+                    | "sh"
+            )
+        })
+}
+
+fn validate_local_workspace_entries(
+    entries: Vec<WorkspaceEntry>,
+) -> PreviewResult<Vec<WorkspaceEntry>> {
+    if entries.len() > LOCAL_WORKSPACE_ENTRY_LIMIT
+        || entries.iter().any(|entry| {
+            entry.ignored
+                || !valid_local_workspace_path(&entry.path, entry.kind == WorkspaceEntryKind::File)
+        })
+    {
+        return Err(INVALID_LOCAL_WORKSPACE);
+    }
+    validate_workspace_entries(entries).map_err(|_| INVALID_LOCAL_WORKSPACE)
+}
+
+fn validate_local_workspace_preview(
+    path: &str,
+    preview: WorkspacePreview,
+) -> PreviewResult<WorkspacePreview> {
+    if !valid_local_workspace_path(path, true)
+        || preview.path != path
+        || preview.diff.is_some()
+        || preview.text.len() > WORKSPACE_PREVIEW_TEXT_LIMIT
+        || preview.text.chars().any(|ch| {
+            (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+                || matches!(
+                    ch,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        })
+    {
+        return Err(INVALID_LOCAL_WORKSPACE);
+    }
+    Ok(preview)
+}
+
+impl LocalWorkspace {
+    pub fn new(server: SocketAddr, token_value: &str) -> PreviewResult<Self> {
+        if !server.ip().is_loopback() || server.port() == 0 {
+            return Err("Use a numeric loopback address with a nonzero workspace port.");
+        }
+        if !token(token_value) || token_value.bytes().all(|byte| byte == b'0') {
+            return Err("Use a valid, separate local workspace credential.");
+        }
+        let mut credential = ureq::http::HeaderValue::from_str(&format!("Bearer {token_value}"))
+            .map_err(|_| "Use a valid, separate local workspace credential.")?;
+        credential.set_sensitive(true);
+        Ok(Self { server, credential })
+    }
+
+    pub fn workspace_entries(&self) -> PreviewResult<Vec<WorkspaceEntry>> {
+        let wire: WorkspaceEntries = self.read_json(LOCAL_WORKSPACE_ENDPOINT, None)?;
+        validate_local_workspace_entries(wire.entries)
+    }
+
+    pub fn workspace_preview(&self, path: &str) -> PreviewResult<WorkspacePreview> {
+        if !valid_local_workspace_path(path, true) {
+            return Err("Use an approved relative source-file path.");
+        }
+        let wire = self.read_json(LOCAL_WORKSPACE_PREVIEW_ENDPOINT, Some(path))?;
+        validate_local_workspace_preview(path, wire)
+    }
+
+    fn read_json<T: serde::de::DeserializeOwned>(
+        &self,
+        endpoint: &'static str,
+        path: Option<&str>,
+    ) -> PreviewResult<T> {
+        let origin = format!("http://{}", self.server);
+        let req = http_agent()
+            .get(format!("{origin}{endpoint}"))
+            .header("Authorization", self.credential.clone())
+            .header("Origin", &origin);
+        let mut response = if let Some(path) = path {
+            req.query("path", path).call()
+        } else {
+            req.call()
+        }
+        .map_err(|error| match error {
+            ureq::Error::StatusCode(401 | 403) => {
+                "This credential cannot read the local workspace."
+            }
+            ureq::Error::StatusCode(404) if path.is_some() => {
+                "This approved file is not available."
+            }
+            ureq::Error::StatusCode(404) => "Local workspace preview is not enabled on the server.",
+            ureq::Error::StatusCode(413) => "This approved file is too large to preview.",
+            ureq::Error::StatusCode(415 | 422) => {
+                "This approved file cannot be shown as plain text."
+            }
+            _ => "Could not read the local workspace preview.",
+        })?;
+        if response.status().as_u16() != 200 {
+            return Err("The server did not return a local workspace preview.");
+        }
+        response
+            .body_mut()
+            .with_config()
+            .limit(WORKSPACE_REPLY_LIMIT)
+            .read_json()
+            .map_err(|_| INVALID_LOCAL_WORKSPACE)
+    }
 }
 
 impl Session {
@@ -1962,6 +2146,119 @@ mod tests {
             validate_workspace_entries(excessive),
             Err(INVALID_WORKSPACE)
         );
+    }
+
+    #[test]
+    fn local_workspace_credential_is_separate_and_rejects_unsafe_ports_and_tokens() {
+        let credential = "a1".repeat(32);
+        for address in ["192.0.2.1:43831", "127.0.0.1:0", "[::]:43831"] {
+            assert!(LocalWorkspace::new(address.parse().unwrap(), &credential).is_err());
+        }
+        for address in ["127.0.0.1:43831", "[::1]:43831"] {
+            let addr = address.parse().unwrap();
+            let client = LocalWorkspace::new(addr, &credential).unwrap();
+            assert!(client.credential.is_sensitive());
+            assert_eq!(client.credential.as_bytes().len(), 71);
+            for bad in [
+                "",
+                &"0".repeat(64),
+                &credential.to_uppercase(),
+                &format!("{credential}\n"),
+            ] {
+                assert!(LocalWorkspace::new(addr, bad).is_err());
+            }
+            // Validate before connection even for an apparent loopback peer.
+            for bad_path in ["../outside.rs", ".env", "secret.txt", "src/.git/file.rs"] {
+                assert_eq!(
+                    client.workspace_preview(bad_path),
+                    Err("Use an approved relative source-file path.")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn local_workspace_validates_manifest_rows_and_file_body() {
+        use WorkspaceEntryKind::{Directory, File};
+        let path = "src/a file.rs";
+        let long_path = format!("{}.rs", "a".repeat(189));
+        assert!(valid_local_workspace_path(&long_path, true));
+        assert!(!valid_local_workspace_path(&format!("a{long_path}"), true));
+        assert!(!valid_local_workspace_path("a/b/c/d/e/f/g/h/file.rs", true));
+        for bad in [
+            "C:/outside.rs",
+            "/outside.rs",
+            "src\\code.rs",
+            "src/./code.rs",
+            "auth/code.rs",
+            "src/line\nfile.rs",
+            "src/a\u{202e}file.rs",
+            "src/Token-rules.rs",
+            "src/code.exe",
+            "src/ code.rs",
+            "src/code.rs ",
+        ] {
+            assert!(!valid_local_workspace_path(bad, true), "{bad:?}");
+        }
+        let rows = vec![workspace_row("src", Directory), workspace_row(path, File)];
+        assert_eq!(validate_local_workspace_entries(rows.clone()), Ok(rows));
+        let too_many = (0..=LOCAL_WORKSPACE_ENTRY_LIMIT)
+            .map(|i| workspace_row(&format!("file-{i}.rs"), File))
+            .collect();
+        assert_eq!(
+            validate_local_workspace_entries(too_many),
+            Err(INVALID_LOCAL_WORKSPACE)
+        );
+        for malformed in [
+            vec![workspace_row(path, File)],
+            vec![workspace_row("file.bin", File)],
+            vec![WorkspaceEntry {
+                ignored: true,
+                ..workspace_row("code.rs", File)
+            }],
+        ] {
+            assert_eq!(
+                validate_local_workspace_entries(malformed),
+                Err(INVALID_LOCAL_WORKSPACE)
+            );
+        }
+
+        let preview = WorkspacePreview {
+            path: path.to_owned(),
+            text: "pub fn hello() {}\r\n\t// Unicode Ω".to_owned(),
+            diff: None,
+        };
+        assert_eq!(
+            validate_local_workspace_preview(path, preview.clone()),
+            Ok(preview.clone())
+        );
+        for malformed in [
+            WorkspacePreview {
+                path: "src/another.rs".to_owned(),
+                ..preview.clone()
+            },
+            WorkspacePreview {
+                diff: Some("".to_owned()),
+                ..preview.clone()
+            },
+            WorkspacePreview {
+                text: "x".repeat(WORKSPACE_PREVIEW_TEXT_LIMIT + 1),
+                ..preview.clone()
+            },
+            WorkspacePreview {
+                text: "null\0".to_owned(),
+                ..preview.clone()
+            },
+            WorkspacePreview {
+                text: "bidi\u{2066}".to_owned(),
+                ..preview
+            },
+        ] {
+            assert_eq!(
+                validate_local_workspace_preview(path, malformed),
+                Err(INVALID_LOCAL_WORKSPACE)
+            );
+        }
     }
 
     #[test]

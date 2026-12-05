@@ -1,5 +1,5 @@
-//! Native Files tab for the isolated sample workspace. File previews are
-//! read-only fixture responses; paths never become OS paths.
+//! Native Files panel for the sample or explicitly approved local workspace.
+//! The view consumes relative paths and read-only content; it never opens files.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,7 +29,58 @@ pub struct PreviewRequested {
     pub request_id: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkspaceMode {
+    Sample,
+    Local,
+}
+
+impl WorkspaceMode {
+    fn preview_tab(self, requested: PreviewTab) -> PreviewTab {
+        match self {
+            Self::Sample => requested,
+            Self::Local => PreviewTab::Content,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Sample => "Sample workspace · read-only",
+            Self::Local => "Local workspace · read-only",
+        }
+    }
+
+    fn loading_files(self) -> &'static str {
+        match self {
+            Self::Sample => "Loading sample files…",
+            Self::Local => "Loading approved files…",
+        }
+    }
+
+    fn no_files(self) -> &'static str {
+        match self {
+            Self::Sample => "No files.",
+            Self::Local => "No approved files are available.",
+        }
+    }
+
+    fn loading_preview(self) -> &'static str {
+        match self {
+            Self::Sample => "Loading sample preview…",
+            Self::Local => "Loading file preview…",
+        }
+    }
+
+    fn empty_file(self) -> &'static str {
+        match self {
+            Self::Sample => "This sample file is empty.",
+            Self::Local => "This file is empty.",
+        }
+    }
+}
+
 pub struct Panel {
+    mode: WorkspaceMode,
     focus: FocusHandle,
     search_focus: FocusHandle,
     search_input: Entity<Composer>,
@@ -97,7 +148,7 @@ impl PreviewSelection {
         }
         selected.state = match result {
             Ok(preview) if preview.path == selected.path => PreviewState::Ready(preview),
-            Ok(_) => PreviewState::Failed("The preview did not match the selected sample file."),
+            Ok(_) => PreviewState::Failed("The preview did not match the selected file."),
             Err(error) => PreviewState::Failed(error),
         };
         true
@@ -380,6 +431,14 @@ fn valid_path(path: &str) -> bool {
 
 impl Panel {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::with_mode(WorkspaceMode::Sample, cx)
+    }
+
+    pub fn new_local(cx: &mut Context<Self>) -> Self {
+        Self::with_mode(WorkspaceMode::Local, cx)
+    }
+
+    fn with_mode(mode: WorkspaceMode, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| Composer::with_placeholder("Search files…", true, cx));
         cx.observe(&search_input, |panel, _, cx| panel.apply_filter(cx))
             .detach();
@@ -388,6 +447,7 @@ impl Panel {
         })
         .detach();
         Self {
+            mode,
             focus: cx.focus_handle(),
             search_focus: cx.focus_handle(),
             search_input,
@@ -518,7 +578,8 @@ impl Panel {
             cx.stop_propagation();
             return;
         }
-        if !search_focused
+        if self.mode == WorkspaceMode::Sample
+            && !search_focused
             && self.preview.selected.is_some()
             && matches!(k.key.as_str(), "left" | "right")
         {
@@ -621,11 +682,13 @@ fn preview_text(text: &str, tab: PreviewTab, request_id: u64) -> impl IntoElemen
 fn preview_area(
     selected: &SelectedPreview,
     ignored: bool,
+    mode: WorkspaceMode,
     cx: &mut Context<Panel>,
 ) -> impl IntoElement {
+    let tab = mode.preview_tab(selected.tab);
     let body = match &selected.state {
         PreviewState::Loading => {
-            preview_message("Loading sample preview…", DARK.muted).into_any_element()
+            preview_message(mode.loading_preview(), DARK.muted).into_any_element()
         }
         PreviewState::Failed(error) => div()
             .child(preview_message(error, 0xfca5a5))
@@ -644,16 +707,16 @@ fn preview_area(
                     })),
             )
             .into_any_element(),
-        PreviewState::Ready(preview) => match selected.tab {
+        PreviewState::Ready(preview) => match tab {
             PreviewTab::Content if preview.text.is_empty() => {
-                preview_message("This sample file is empty.", DARK.muted).into_any_element()
+                preview_message(mode.empty_file(), DARK.muted).into_any_element()
             }
             PreviewTab::Content => {
-                preview_text(&preview.text, selected.tab, selected.request_id).into_any_element()
+                preview_text(&preview.text, tab, selected.request_id).into_any_element()
             }
             PreviewTab::Diff => match preview.diff.as_deref() {
                 Some(diff) if !diff.is_empty() => {
-                    preview_text(diff, selected.tab, selected.request_id).into_any_element()
+                    preview_text(diff, tab, selected.request_id).into_any_element()
                 }
                 _ => preview_message("No changes in this sample file.", DARK.muted)
                     .into_any_element(),
@@ -674,7 +737,7 @@ fn preview_area(
                 .flex_shrink_0()
                 .truncate()
                 .text_sm()
-                .child(if ignored {
+                .child(if ignored && mode == WorkspaceMode::Sample {
                     format!("{} · ignored by Git", selected.path)
                 } else {
                     selected.path.clone()
@@ -695,8 +758,16 @@ fn preview_area(
                         (PreviewTab::Diff, "fixture-file-diff-tab", "Diff ›"),
                     ]
                     .into_iter()
+                    .filter(|(tab, _, _)| mode.preview_tab(*tab) == *tab)
                     .map(|(tab, id, name)| {
                         let active = selected.tab == tab;
+                        if mode == WorkspaceMode::Local {
+                            return div()
+                                .text_xs()
+                                .text_color(rgb(DARK.muted))
+                                .child("Content")
+                                .into_any_element();
+                        }
                         div()
                             .id(id)
                             .rounded_md()
@@ -714,6 +785,7 @@ fn preview_area(
                                     cx.notify();
                                 }
                             }))
+                            .into_any_element()
                     })
                     .collect::<Vec<_>>(),
                 ),
@@ -757,11 +829,12 @@ impl Render for Panel {
             LoadState::Loading => div()
                 .p_3()
                 .text_color(rgb(DARK.muted))
-                .child("Loading sample files…"),
+                .child(self.mode.loading_files()),
             LoadState::Failed(error) => div().p_3().text_color(rgb(0xfca5a5)).child(*error),
-            LoadState::Ready(tree) if tree.nodes.is_empty() => {
-                div().p_3().text_color(rgb(DARK.muted)).child("No files.")
-            }
+            LoadState::Ready(tree) if tree.nodes.is_empty() => div()
+                .p_3()
+                .text_color(rgb(DARK.muted))
+                .child(self.mode.no_files()),
             LoadState::Ready(tree)
                 if tree
                     .filtered
@@ -803,11 +876,13 @@ impl Render for Panel {
                             .pr_2()
                             .py_1()
                             .text_sm()
-                            .text_color(rgb(if node.ignored {
-                                DARK.muted
-                            } else {
-                                DARK.foreground
-                            }))
+                            .text_color(rgb(
+                                if node.ignored && self.mode == WorkspaceMode::Sample {
+                                    DARK.muted
+                                } else {
+                                    DARK.foreground
+                                },
+                            ))
                             .when(active, |row| row.bg(rgb(DARK.sidebar_active)))
                             .when(keyboard, |row| row.bg(rgba(DARK.selection_rgba)))
                             .child(div().w(px(12.0)).text_color(rgb(DARK.muted)).child(glyph))
@@ -830,9 +905,9 @@ impl Render for Panel {
         };
         let selected = self.preview.selected.as_ref().and_then(|preview| {
             if let LoadState::Ready(tree) = &self.state {
-                tree.nodes
-                    .get(&preview.path)
-                    .map(|node| preview_area(preview, node.ignored, cx).into_any_element())
+                tree.nodes.get(&preview.path).map(|node| {
+                    preview_area(preview, node.ignored, self.mode, cx).into_any_element()
+                })
             } else {
                 None
             }
@@ -878,8 +953,16 @@ impl Render for Panel {
                     .pt_2()
                     .text_xs()
                     .text_color(rgb(DARK.muted))
-                    .child("Sample workspace · read-only"),
+                    .child(self.mode.title()),
             )
+            .children((self.mode == WorkspaceMode::Local).then(|| {
+                div()
+                    .px_3()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(rgb(DARK.muted))
+                    .child("Only explicitly approved files are shown.")
+            }))
             .children(search)
             .child(content)
             .children(selected)
@@ -990,6 +1073,13 @@ mod tests {
         assert!(tree.selected.is_none());
         assert!(tree.set_filter("  "));
         assert_eq!(tree.cursor.as_deref(), Some("README.md"));
+    }
+
+    #[test]
+    fn local_workspace_only_presents_content() {
+        assert!(WorkspaceMode::Local.preview_tab(PreviewTab::Content) == PreviewTab::Content);
+        assert!(WorkspaceMode::Local.preview_tab(PreviewTab::Diff) == PreviewTab::Content);
+        assert!(WorkspaceMode::Sample.preview_tab(PreviewTab::Diff) == PreviewTab::Diff);
     }
 
     fn sample_preview(path: &str) -> WorkspacePreview {
