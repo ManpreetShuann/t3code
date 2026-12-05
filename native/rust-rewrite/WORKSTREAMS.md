@@ -6,6 +6,7 @@ A synthetic test can validate a contract or failure mode, not replace an
 original-client or real-provider end-to-end test. Maintain the detailed
 [UI matrix](UI-PARITY.md) and [provider matrix](PROVIDER-PARITY.md);
 1:1 coverage is the goal, including ACP Registry and local ACP sources.
+For work assignments and external handoffs, use [the task ledger](TASKS.md).
 
 | Workstream | Reference surfaces | Evidence needed before declaring parity |
 | --- | --- | --- |
