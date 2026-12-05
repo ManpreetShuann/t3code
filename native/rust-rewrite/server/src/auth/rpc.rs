@@ -248,6 +248,10 @@ async fn upgrade(
         return denied();
     }
     let digest: [u8; 32] = Sha256::digest(ticket).into();
+    // No provider probing occurs here. The opt-in catalog is only a static
+    // preview row for the disposable thread workspace, not an installation claim.
+    let fixture_catalog = auth.test_thread.is_some()
+        && std::env::var_os("T3_NATIVE_TEST_PROVIDER_CATALOG").is_some_and(|value| value == "1");
     let (expiry, configuration, fixture_operate) = {
         let Ok(mut state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
@@ -271,10 +275,12 @@ async fn upgrade(
             return denied();
         };
         state.tickets.swap_remove(index);
-        let configuration = auth
-            .config
-            .as_ref()
-            .map(|source| source.snapshot(descriptor(&state, &auth.shared.cookie_name, now)));
+        let configuration = auth.config.as_ref().map(|source| {
+            source.snapshot(
+                descriptor(&state, &auth.shared.cookie_name, now),
+                fixture_catalog,
+            )
+        });
         (expiry, configuration, fixture_operate)
     };
     let test_thread = auth.test_thread;
@@ -310,7 +316,7 @@ pub(super) struct ConfigSource {
 }
 
 impl ConfigSource {
-    fn snapshot(&self, auth: AuthDescriptor) -> Value {
+    fn snapshot(&self, auth: AuthDescriptor, fixture_catalog: bool) -> Value {
         json!({
             "environment": self.environment,
             "auth": auth,
@@ -318,7 +324,7 @@ impl ConfigSource {
             "keybindingsConfigPath": self.state_dir.join("keybindings.json").to_string_lossy(),
             "keybindings": [],
             "issues": [],
-            "providers": [],
+            "providers": public_provider_catalog(fixture_catalog),
             "availableEditors": [],
             "observability": {
                 "logsDirectoryPath": self.state_dir.join("logs").to_string_lossy(),
@@ -330,6 +336,45 @@ impl ConfigSource {
             "settings": {},
         })
     }
+}
+
+fn public_provider_catalog(fixture_enabled: bool) -> Vec<Value> {
+    if !fixture_enabled {
+        return Vec::new();
+    }
+    // Emit from an explicit allowlist, not a provider config/session record.
+    // Avoid implicit model selectors, auth metadata, or host runtime paths.
+    let checked_at = OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+    [
+        ("rust-fixture-codex", "codex", "Codex (test fixture)"),
+        (
+            "rust-fixture-acp",
+            "acpRegistry",
+            "ACP Registry (test fixture)",
+        ),
+    ]
+    .into_iter()
+    .map(|(instance_id, driver, display_name)| {
+        json!({
+            "instanceId": instance_id,
+            "driver": driver,
+            "displayName": display_name,
+            "enabled": false,
+            "installed": false,
+            "version": null,
+            "status": "disabled",
+            "auth": {"status":"unknown"},
+            "checkedAt": checked_at,
+            "message": "Synthetic catalog entry; no provider runtime is configured.",
+            "availability": "unavailable",
+            "models": [],
+            "slashCommands": [],
+            "skills": [],
+        })
+    })
+    .collect()
 }
 
 #[derive(Default)]

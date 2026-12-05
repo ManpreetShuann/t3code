@@ -102,6 +102,16 @@ real T3 user state are not changed by these passes.
   local-command settings with distribution and custom model metadata. Five
   shared cases compare Rust with the original TypeScript decoder. This is
   data-only: not discovery, installation, provider selection or live ACP.
-- **Next:** Wire settings data to the real provider instance registry and native
-  setup UI, then exercise transport and session compatibility. Real provider
-  turns, original web/mobile startup and paired visual captures remain open.
+- **Provider catalog and UI:** The native read-only provider preview reads
+  original-compatible public metadata. Disabled Codex and ACP Registry example
+  entries require an explicit disposable server opt-in; no runtime is installed.
+- **ACP primitives:** Rust can rank and filter a supplied ACP Registry catalog
+  and exchange bounded newline JSON-RPC initialization frames. Tests use
+  pinned synthetic data; there is still no registry fetch or live agent session.
+- **Transcript markup:** The native preview renders fenced code, headings and
+  lists in assistant rows. Raw HTML, links and external content stay inert.
+- **Git status foundation:** The Rust parser decodes bounded porcelain v2
+  status records. The app does not run Git or expose a Git status route yet.
+- **Next:** Connect the ACP catalog and transport to provider setup and
+  session flows, and connect parsed status to approved workspace operations.
+  Real provider turns, original web/mobile startup and paired captures remain open.

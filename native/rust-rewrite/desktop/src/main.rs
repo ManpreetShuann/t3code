@@ -1,7 +1,9 @@
 mod appearance;
 mod composer;
+mod provider_ui;
 mod sidebar;
 mod thread;
+mod transcript_markup;
 
 use std::{
     io::{self, Write},
@@ -38,6 +40,9 @@ struct Args {
     /// Print the authenticated fixture sidebar for a headless smoke test.
     #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history"])]
     print_test_sidebar: bool,
+    /// Print sanitized test provider metadata without opening GPUI.
+    #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar"])]
+    print_test_providers: bool,
     /// Send synthetic plain text before printing the updated transcript.
     #[arg(long, requires = "print_test_thread")]
     send_test_message: Option<String>,
@@ -80,6 +85,12 @@ struct Preview {
     project_focus: FocusHandle,
     sidebar_thread_focus: FocusHandle,
     transcript_focus: FocusHandle,
+    provider_screen: ProviderScreen,
+    provider_selected: usize,
+    provider_request: u64,
+    providers_focus: FocusHandle,
+    back_focus: FocusHandle,
+    provider_row_focus: Vec<FocusHandle>,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -95,6 +106,13 @@ enum TestThread {
     Disabled,
     Loading,
     Ready(thread::Session, thread::Transcript),
+    Unavailable(&'static str),
+}
+
+enum ProviderScreen {
+    Closed,
+    Loading,
+    Ready(Vec<provider_ui::Provider>),
     Unavailable(&'static str),
 }
 
@@ -265,6 +283,190 @@ impl Preview {
         .detach();
     }
 
+    fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let TestThread::Ready(session, _) = &self.test_thread else {
+            return;
+        };
+        self.provider_request = self.provider_request.wrapping_add(1);
+        let epoch = self.provider_request;
+        self.provider_selected = 0;
+        self.provider_screen = ProviderScreen::Loading;
+        self.back_focus.focus(window);
+        let session = session.clone();
+        let request = cx
+            .background_executor()
+            .spawn(async move { session.providers() });
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.provider_request != epoch
+                    || !matches!(view.provider_screen, ProviderScreen::Loading)
+                {
+                    return;
+                }
+                view.provider_row_focus.clear();
+                view.provider_screen = match result {
+                    Ok(entries) => {
+                        view.provider_row_focus =
+                            (0..entries.len()).map(|_| cx.focus_handle()).collect();
+                        ProviderScreen::Ready(entries)
+                    }
+                    Err(error) => ProviderScreen::Unavailable(error),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn close_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.provider_screen = ProviderScreen::Closed;
+        self.provider_row_focus.clear();
+        self.providers_focus.focus(window);
+        cx.notify();
+    }
+
+    fn provider_link(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id("providers-settings-link")
+            .track_focus(&self.providers_focus)
+            .tab_stop(true)
+            .px_2()
+            .py_1()
+            .text_sm()
+            .rounded_md()
+            .border_1()
+            .border_color(if self.providers_focus.is_focused(window) {
+                rgb(DARK.action)
+            } else {
+                rgba(0)
+            })
+            .cursor_pointer()
+            .child("Providers")
+            .on_click(cx.listener(|view, _, window, cx| view.open_providers(window, cx)))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if activation_key(event) {
+                    view.open_providers(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+    }
+
+    fn render_providers(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        // Mirrors the original Providers section: permission banner above a
+        // responsive list/detail group. Configuration controls are deliberately absent.
+        let split = window.viewport_size().width >= px(768.);
+        let back = div()
+            .id("providers-back")
+            .track_focus(&self.back_focus)
+            .tab_stop(true)
+            .px_2()
+            .py_1()
+            .text_sm()
+            .rounded_md()
+            .border_1()
+            .border_color(if self.back_focus.is_focused(window) {
+                rgb(DARK.action)
+            } else {
+                rgba(0)
+            })
+            .cursor_pointer()
+            .child("‹ Back to chat")
+            .on_click(cx.listener(|view, _, window, cx| view.close_providers(window, cx)))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if activation_key(event) {
+                    view.close_providers(window, cx);
+                    cx.stop_propagation();
+                }
+            }));
+        let body = match &self.provider_screen {
+            ProviderScreen::Loading => provider_ui::group()
+                .p_6()
+                .child(provider_ui::muted("Loading provider metadata…")),
+            ProviderScreen::Unavailable(error) => {
+                provider_ui::group().p_6().child(provider_ui::muted(*error))
+            }
+            ProviderScreen::Closed => div(),
+            ProviderScreen::Ready(entries) => {
+                let group = provider_ui::group().flex();
+                let group = if split { group } else { group.flex_col() };
+                let rows = div()
+                    .bg(rgb(DARK.composer_surface))
+                    .flex_shrink_0()
+                    .border_color(rgba(DARK.border_rgba));
+                let rows = if split {
+                    rows.w(px(272.)).border_r_1()
+                } else {
+                    rows.border_b_1()
+                };
+                let list = rows.children(
+                    entries
+                        .iter()
+                        .zip(&self.provider_row_focus)
+                        .enumerate()
+                        .map(|(i, (entry, focus))| {
+                            let selected = self.provider_selected == i;
+                            div()
+                                .id(("provider-row", i))
+                                .track_focus(focus)
+                                .tab_stop(true)
+                                .px_3()
+                                .py_2()
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(if focus.is_focused(window) {
+                                    rgb(DARK.action)
+                                } else {
+                                    rgba(0)
+                                })
+                                .bg(rgb(if selected {
+                                    DARK.sidebar_active
+                                } else {
+                                    DARK.composer_surface
+                                }))
+                                .child(div().text_sm().child(entry.name().to_owned()))
+                                .child(provider_ui::muted(entry.state_label()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.provider_selected = i;
+                                    cx.notify();
+                                }))
+                                .on_key_down(cx.listener(
+                                    move |view, event: &KeyDownEvent, _, cx| {
+                                        if activation_key(event) {
+                                            view.provider_selected = i;
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                        }),
+                );
+                group
+                    .children((!entries.is_empty()).then_some(list))
+                    .child(provider_ui::detail(entries.get(self.provider_selected)))
+            }
+        };
+        div().size_full().bg(rgb(DARK.canvas)).text_color(rgb(DARK.foreground))
+            .flex().flex_col()
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if !event.is_held && event.keystroke.key == "escape" {
+                    view.close_providers(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(div().flex().items_center().gap_3().px_3().h(px(LAYOUT.topbar_height))
+                .border_b_1().border_color(rgba(DARK.border_rgba)).child(back)
+                .child(provider_ui::muted("Settings / Providers")))
+            .child(div().id("provider-settings-scroll").overflow_y_scroll().flex_1().min_h_0()
+                .p(px(24.)).flex().flex_col().gap_4()
+                .child(div().text_xl().font_weight(gpui::FontWeight::SEMIBOLD).child("Providers"))
+                .child(provider_ui::group().p_4()
+                    .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Limited permissions"))
+                    .child(provider_ui::muted("This Rust preview can display local provider metadata but cannot change settings.")))
+                .child(body))
+    }
+
     fn refresh_sidebar(&mut self, cx: &mut Context<Self>) {
         let TestThread::Ready(session, _) = &self.test_thread else {
             return;
@@ -309,6 +511,7 @@ impl Preview {
                     .text_color(rgb(DARK.sidebar_muted))
                     .child("Projects"),
             );
+        let root = root.child(self.provider_link(window, cx));
         let Some(result) = &self.sidebar else {
             return root.child(div().text_xs().child("Loading projects…"));
         };
@@ -447,6 +650,9 @@ fn read_environment(server: SocketAddr) -> Result<EnvironmentDescriptor, ureq::E
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !matches!(self.provider_screen, ProviderScreen::Closed) {
+            return self.render_providers(window, cx);
+        }
         let wide = window.viewport_size().width >= px(LAYOUT.wide_breakpoint);
         let lane_gutter = if wide {
             LAYOUT.lane_gutter_wide
@@ -524,7 +730,11 @@ impl Render for Preview {
                                         .text_color(rgb(DARK.muted))
                                         .child(message.author),
                                 )
-                                .child(message.text);
+                                .child(if user {
+                                    div().child(message.text).into_any_element()
+                                } else {
+                                    transcript_markup::render(&message.text)
+                                });
                             let row = div().flex().w_full();
                             if user {
                                 row.justify_end().child(
@@ -857,6 +1067,27 @@ fn headless_history(server: SocketAddr) -> Result<(), &'static str> {
 
 fn main() {
     let args = Args::parse();
+    if args.print_test_providers {
+        match test_session(args.server).and_then(|session| session.providers()) {
+            Ok(entries) => println!(
+                "{}",
+                serde_json::Value::Array(
+                    entries
+                        .iter()
+                        .map(|entry| serde_json::json!({
+                            "name":entry.name(), "driver":entry.driver, "state":entry.state_label(),
+                            "enabled":entry.enabled, "installed":entry.installed,
+                        }))
+                        .collect()
+                )
+            ),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.print_test_sidebar {
         match test_session(args.server).and_then(|session| session.sidebar()) {
             Ok(data) => println!(
@@ -947,6 +1178,12 @@ fn main() {
                         project_focus: cx.focus_handle(),
                         sidebar_thread_focus: cx.focus_handle(),
                         transcript_focus: cx.focus_handle(),
+                        provider_screen: ProviderScreen::Closed,
+                        provider_selected: 0,
+                        provider_request: 0,
+                        providers_focus: cx.focus_handle(),
+                        back_focus: cx.focus_handle(),
+                        provider_row_focus: Vec::new(),
                     };
                     view.refresh(cx);
                     if args.test_thread {

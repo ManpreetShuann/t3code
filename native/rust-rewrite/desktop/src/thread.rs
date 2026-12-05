@@ -372,6 +372,25 @@ impl Session {
         Ok(snapshot)
     }
 
+    pub fn providers(&self) -> PreviewResult<Vec<crate::provider_ui::Provider>> {
+        const ID: &str = "native-providers";
+        let mut socket = self.socket()?;
+        socket
+            .send(message(json!({
+                "_tag":"Request", "id":ID, "tag":"server.getConfig", "payload":{},
+            })))
+            .map_err(|_| "Could not request local provider metadata.")?;
+        let result = read_frame(&mut socket)?;
+        let _ = socket.close(None);
+        if result["_tag"] != "Exit"
+            || result["requestId"] != ID
+            || result["exit"]["_tag"] != "Success"
+        {
+            return Err("Provider metadata is not available on this Rust server.");
+        }
+        crate::provider_ui::decode_config(&result["exit"]["value"])
+    }
+
     pub fn sidebar(&self) -> PreviewResult<crate::sidebar::Sidebar> {
         let origin = format!("http://{}", self.server);
         let body: Value = http_agent()

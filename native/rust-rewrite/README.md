@@ -128,6 +128,16 @@ project mutations. The fixture also serves `orchestration.subscribeShell`
 for a snapshot and newer thread summaries over WebSocket. It has no
 historical shell replay; older cursors need a fresh snapshot.
 
+## Provider preview
+
+In an isolated fixture server only, add `T3_NATIVE_TEST_PROVIDER_CATALOG=1`
+alongside `--test-thread-fixture` to expose disabled Codex and ACP Registry
+example rows. The native Providers screen reads authenticated
+`server.getConfig`; the default provider list remains empty. The screen
+does not install, authenticate, launch, save or switch a real provider.
+The ACP Registry search and ACP transport modules are internal Rust
+foundations, separate from the disabled preview rows.
+
 ## Provider protocol diagnostics
 
 `t3-native-server --probe-codex-app-server /absolute/path/to/trusted/codex`
