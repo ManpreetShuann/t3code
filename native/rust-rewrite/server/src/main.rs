@@ -33,6 +33,9 @@ struct Args {
     /// Check a trusted absolute Codex executable's App Server handshake, then exit.
     #[arg(long, value_name = "ABSOLUTE_EXECUTABLE", conflicts_with_all = ["test_thread_fixture", "test_turn_submit"])]
     probe_codex_app_server: Option<PathBuf>,
+    /// Verify an in-memory synthetic Codex protocol turn, then exit.
+    #[arg(long, conflicts_with_all = ["probe_codex_app_server", "test_thread_fixture", "test_turn_submit"])]
+    probe_mock_codex_turn: bool,
 }
 
 fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
@@ -54,6 +57,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if let Some(executable) = args.probe_codex_app_server {
         provider_probe::probe(&executable).await?;
         println!("Codex App Server handshake passed; no provider turn was started.");
+        return Ok(());
+    }
+    if args.probe_mock_codex_turn {
+        let deltas = provider_probe::probe_mock_turn().await?;
+        println!(
+            "Synthetic Codex protocol turn completed ({deltas} deltas); no executable or provider was used."
+        );
         return Ok(());
     }
     let id = load_or_create_identity(&args.state_dir)?;

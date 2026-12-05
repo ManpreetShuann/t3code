@@ -53,6 +53,10 @@ The tests use synthetic image pairs and do not count as application evidence.
 
 ### Recording reviewable evidence
 
+Follow [the graphical Linux capture kit](CAPTURE.md) to record each window
+separately and assemble a manifest without transcribing revisions or hashes.
+For a manually assembled manifest, follow the format below.
+
 Use the manifest scorer for evidence that will be reviewed against the parity
 target. Save the files together, then run:
 

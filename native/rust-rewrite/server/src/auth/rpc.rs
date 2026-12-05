@@ -1,7 +1,8 @@
 use axum::{
     Json, Router,
     extract::{
-        Query, State, WebSocketUpgrade,
+        Path, Query, State, WebSocketUpgrade,
+        rejection::QueryRejection,
         ws::{CloseFrame, Message, WebSocket, close_code, rejection::WebSocketUpgradeRejection},
     },
     http::{HeaderMap, StatusCode},
@@ -37,6 +38,124 @@ pub(super) fn routes() -> Router<BrowserAuth> {
     Router::new()
         .route("/api/auth/websocket-ticket/rpc", post(mint))
         .route("/ws", get(upgrade))
+        .route(
+            "/api/orchestration/threads/{thread_id}/bounded",
+            get(http_bounded),
+        )
+        .route(
+            "/api/orchestration/threads/{thread_id}/history",
+            get(http_history),
+        )
+}
+
+async fn http_bounded(
+    State(auth): State<BrowserAuth>,
+    Path(thread_id): Path<String>,
+    headers: HeaderMap,
+    query: Result<Query<thread_fixture::BoundedQuery>, QueryRejection>,
+) -> Response {
+    http_fixture_read(
+        auth,
+        headers,
+        "orchestration_thread_bounded_snapshot_failed",
+        move |store| {
+            let Query(query) = query.map_err(|_| thread_fixture::HistoryError::InvalidCursor)?;
+            store.bounded_snapshot(&thread_id, query)
+        },
+    )
+    .await
+}
+
+async fn http_history(
+    State(auth): State<BrowserAuth>,
+    Path(thread_id): Path<String>,
+    headers: HeaderMap,
+    query: Result<Query<thread_fixture::HistoryQuery>, QueryRejection>,
+) -> Response {
+    http_fixture_read(
+        auth,
+        headers,
+        "orchestration_thread_history_failed",
+        move |store| {
+            let Query(query) = query.map_err(|_| thread_fixture::HistoryError::InvalidCursor)?;
+            store.history(&thread_id, query)
+        },
+    )
+    .await
+}
+
+async fn http_fixture_read(
+    auth: BrowserAuth,
+    headers: HeaderMap,
+    reason: &'static str,
+    read: impl FnOnce(&thread_fixture::FixtureStore) -> Result<Value, thread_fixture::HistoryError>
+    + Send
+    + 'static,
+) -> Response {
+    if !auth.local_request(&headers) {
+        return no_store(StatusCode::FORBIDDEN);
+    }
+    {
+        let Ok(state) = auth.shared.state.lock() else {
+            return no_store(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        if authenticated_session(&state, &headers, &auth.shared.cookie_name, Instant::now())
+            .is_none()
+        {
+            return denied();
+        }
+    }
+    if super::unique_header(
+        &headers,
+        axum::http::HeaderName::from_static("x-t3-orchestration-protocol"),
+    ) != Some(Some("2"))
+    {
+        return incompatible();
+    }
+    let result = match auth.test_thread {
+        Some(store) => tokio::task::spawn_blocking(move || read(&store))
+            .await
+            .unwrap_or(Err(thread_fixture::HistoryError::Storage)),
+        None => Err(thread_fixture::HistoryError::MissingThread),
+    };
+    let (status, tag, code, reason) = match result {
+        Ok(value) => return no_store(Json(value)),
+        Err(thread_fixture::HistoryError::InvalidCursor) => (
+            StatusCode::BAD_REQUEST,
+            "EnvironmentRequestInvalidError",
+            "invalid_request",
+            "invalid_history_cursor",
+        ),
+        Err(thread_fixture::HistoryError::MissingThread) => (
+            StatusCode::NOT_FOUND,
+            "EnvironmentResourceNotFoundError",
+            "not_found",
+            "thread_not_found",
+        ),
+        Err(thread_fixture::HistoryError::Storage) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "EnvironmentInternalError",
+            "internal_error",
+            reason,
+        ),
+    };
+    no_store((
+        status,
+        Json(json!({
+            "_tag": tag, "code": code, "reason": reason, "traceId": Uuid::new_v4().to_string(),
+        })),
+    ))
+}
+
+fn incompatible() -> Response {
+    no_store((
+        StatusCode::UPGRADE_REQUIRED,
+        Json(json!({
+            "code": "orchestration_protocol_incompatible",
+            "message": "Update this client to one that supports orchestration protocol 2.",
+            "orchestrationProtocolVersion": 2,
+        })),
+    ))
 }
 
 async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
@@ -95,14 +214,7 @@ async fn upgrade(
         return no_store(StatusCode::BAD_REQUEST);
     };
     if query.orchestration_protocol.as_deref() != Some("2") {
-        return no_store((
-            StatusCode::UPGRADE_REQUIRED,
-            Json(json!({
-                "code": "orchestration_protocol_incompatible",
-                "message": "Update this client to one that supports orchestration protocol 2.",
-                "orchestrationProtocolVersion": 2,
-            })),
-        ));
+        return incompatible();
     }
     let (Some(ticket), Ok(socket)) = (query.ws_ticket, socket) else {
         return denied();

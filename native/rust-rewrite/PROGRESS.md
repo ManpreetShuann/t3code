@@ -65,10 +65,18 @@ real T3 user state are not changed by these passes.
 - **Recent transcript projection:** The fixture implements read-only
   `orchestration.getThreadProjection` for the latest ten user turns. The
   original schema accepted the live response and unknown-thread error.
-  Bounded history pagination and its cursors are still unported.
 - **Provider startup diagnostic:** An explicitly invoked local probe reproduces
   the original Codex App Server startup handshake. It was verified with a
   mock subprocess; no actual provider installation, account or turn was tested.
-- **Next:** Port bounded history cursors and pagination together, and extend
-  the provider lifecycle with a deterministic turn adapter. Visual parity
-  still needs paired captures on a functioning graphical environment.
+- **Bounded fixture history:** The local SQLite fixture serves bounded
+  snapshots with opaque cursors and older pages over the original authenticated
+  HTTP routes. Only the synthetic conversation is in scope.
+- **Mock Codex turn protocol:** The in-memory diagnostic covers one fixed turn
+  from startup to streamed text and terminal completion. It does not run Codex,
+  use an account, handle tools or connect the composer to a provider.
+- **Graphical capture workflow:** The Linux capture guide and receipt utility
+  pair matching application screenshots and validate their hashes, revision and
+  fixture metadata before scoring. No actual app captures yet.
+- **Next:** Use bounded snapshots/pages in the native transcript UI, improve
+  the native desktop shell, and capture both apps on a working graphical host.
+  Real provider turns and original web/mobile startup remain open.

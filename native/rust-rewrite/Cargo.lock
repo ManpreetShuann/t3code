@@ -889,6 +889,7 @@ name = "t3-native-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "clap",
  "hex",
  "hmac",

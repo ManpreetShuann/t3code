@@ -44,12 +44,22 @@ cargo test --locked --workspace "${cargo_extra[@]}"
 cargo clippy --locked --workspace --all-targets "${cargo_extra[@]}" -- -D warnings
 cargo build --locked -p t3-native-server "${cargo_extra[@]}"
 server="$server_target/debug/t3-native-server"
+(
+    disposable="$(mktemp -d)"
+    trap 'rm -rf -- "$disposable"' EXIT
+    "$server" --probe-mock-codex-turn --state-dir "$disposable/unused"
+    if [[ -e "$disposable/unused" ]]; then
+        echo 'Mock provider probe unexpectedly created server state.' >&2
+        exit 1
+    fi
+)
 python3 tools/export_launch_fixture.py --check
 python3 tools/inventory.py --check
 python3 -m unittest discover -s tools -p 'test_*.py'
 python3 tools/smoke_rpc.py "$server" "${schema[@]}"
 python3 tools/smoke_fixture_turn.py "$server" "${schema[@]}"
 python3 tools/smoke_thread_projection.py "$server" "${schema[@]}"
+python3 tools/smoke_fixture_history.py "$server" "${schema[@]}"
 
 if (( run_desktop )); then
     export CARGO_TARGET_DIR="$desktop_target"

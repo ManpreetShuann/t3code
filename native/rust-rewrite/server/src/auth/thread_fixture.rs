@@ -7,11 +7,12 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::watch;
@@ -385,18 +386,21 @@ fn thread_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<String, D::
     Ok(trimmed.to_owned())
 }
 
-fn recent_projection_start(items: &[Value]) -> usize {
+fn user_turn(item: &Value) -> bool {
+    item["type"] == "user_message"
+        && item["createdBy"] == "user"
+        && matches!(
+            item["inputIntent"].as_str(),
+            Some("turn_start" | "queued_turn")
+        )
+}
+
+fn projection_start(items: &[Value], max_user_turns: usize) -> usize {
     let mut user_turns = 0;
     for (pos, item) in items.iter().enumerate().rev() {
-        if item["type"] == "user_message"
-            && item["createdBy"] == "user"
-            && matches!(
-                item["inputIntent"].as_str(),
-                Some("turn_start" | "queued_turn")
-            )
-        {
+        if user_turn(item) {
             user_turns += 1;
-            if user_turns == PROJECTION_MAX_USER_TURNS {
+            if user_turns == max_user_turns {
                 return pos;
             }
         }
@@ -408,6 +412,193 @@ fn recent_projection_start(items: &[Value]) -> usize {
     } else {
         0
     }
+}
+
+fn recent_projection_start(items: &[Value]) -> usize {
+    projection_start(items, PROJECTION_MAX_USER_TURNS)
+}
+
+#[derive(Debug)]
+pub(super) enum HistoryError {
+    InvalidCursor,
+    MissingThread,
+    Storage,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Cursor {
+    v: u8,
+    seq: u64,
+    st: String,
+    si: String,
+    p: usize,
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    o: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    inclusive: Option<bool>,
+}
+
+impl Cursor {
+    fn decode(encoded: &str) -> Result<Self, HistoryError> {
+        let encoded = encoded.trim();
+        if encoded.is_empty() || encoded.len() > 4096 {
+            return Err(HistoryError::InvalidCursor);
+        }
+        let bytes = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|_| HistoryError::InvalidCursor)?;
+        let cursor: Self =
+            serde_json::from_slice(&bytes).map_err(|_| HistoryError::InvalidCursor)?;
+        if cursor.v != 1 || cursor.st.is_empty() || cursor.si.is_empty() {
+            return Err(HistoryError::InvalidCursor);
+        }
+        Ok(cursor)
+    }
+
+    fn end(&self, items: &[Value]) -> usize {
+        if self.st == THREAD {
+            if let Some(pos) = items.iter().position(|item| item["id"] == self.si) {
+                return pos + usize::from(self.inclusive == Some(true));
+            }
+            if let Some(ordinal) = self.o {
+                return items
+                    .iter()
+                    .position(|item| {
+                        item["ordinal"].as_u64().is_some_and(|o| {
+                            o > ordinal
+                                || (o == ordinal
+                                    && item["id"].as_str().is_some_and(|id| id >= self.si.as_str()))
+                        })
+                    })
+                    .unwrap_or(items.len());
+            }
+            if self.inclusive == Some(true) {
+                return items
+                    .iter()
+                    .position(|item| item["ordinal"].as_u64().is_some_and(|o| o > self.p as u64))
+                    .unwrap_or(items.len());
+            }
+        } else if self.o.is_some() || self.inclusive == Some(true) {
+            return items.len();
+        }
+        self.p.min(items.len())
+    }
+}
+
+fn page_cursor(launch: &LaunchThread, start: usize) -> Option<String> {
+    if start == 0 {
+        return None;
+    }
+    let oldest = &launch.turn_items[start];
+    let cursor = Cursor {
+        v: 1,
+        seq: launch.turn_items.len() as u64,
+        st: THREAD.into(),
+        si: oldest["id"].as_str()?.to_owned(),
+        p: start,
+        o: oldest["ordinal"].as_u64(),
+        inclusive: None,
+    };
+    Some(
+        URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&cursor).expect("cursor fields are serializable")),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BoundedQuery {
+    compact_turn_items: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct HistoryQuery {
+    cursor: String,
+    through_entry_id: Option<String>,
+    view: Option<HistoryView>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum HistoryView {
+    Activity,
+    Conversation,
+    Work,
+}
+
+impl FixtureStore {
+    pub(super) fn bounded_snapshot(
+        &self,
+        thread: &str,
+        query: BoundedQuery,
+    ) -> Result<Value, HistoryError> {
+        if thread.trim() != THREAD {
+            return Err(HistoryError::MissingThread);
+        }
+        let launch = self.read().map_err(|_| HistoryError::Storage)?;
+        Ok(bounded_snapshot(
+            &launch,
+            query.compact_turn_items.as_deref() == Some("1"),
+        ))
+    }
+
+    pub(super) fn history(&self, thread: &str, query: HistoryQuery) -> Result<Value, HistoryError> {
+        let cursor = Cursor::decode(&query.cursor)?;
+        if thread.trim() != THREAD {
+            return Err(HistoryError::MissingThread);
+        }
+        let launch = self.read().map_err(|_| HistoryError::Storage)?;
+        let before = &launch.turn_items[..cursor.end(&launch.turn_items)];
+        let target = query.through_entry_id.as_deref().map(str::trim);
+        // Only conversation items exist. The fixture cap is also below the detached-jump threshold.
+        if matches!(query.view, Some(HistoryView::Work)) {
+            if !before.iter().any(|item| item["id"].as_str() == target) {
+                return Err(HistoryError::Storage);
+            }
+            return Ok(json!({
+                "snapshotSequence": launch.turn_items.len(), "items": [],
+                "nextCursor": null, "hasMoreHistory": false,
+            }));
+        }
+        let requested_turns = target
+            .and_then(|target| {
+                let pos = before.iter().position(|item| {
+                    item["messageId"].as_str().or_else(|| item["id"].as_str()) == Some(target)
+                })?;
+                let turns = before[pos..].iter().filter(|item| user_turn(item)).count();
+                Some((turns + usize::from(!user_turn(&before[pos]))).max(1))
+            })
+            .unwrap_or(20);
+        let start = projection_start(before, requested_turns);
+        Ok(json!({
+            "snapshotSequence": launch.turn_items.len(), "items": projected_items(&before[start..]),
+            "nextCursor": page_cursor(&launch, start), "hasMoreHistory": start > 0,
+        }))
+    }
+}
+
+fn bounded_snapshot(launch: &LaunchThread, compact: bool) -> Value {
+    let start = recent_projection_start(&launch.turn_items);
+    let mut result = json!({
+        "snapshotSequence": launch.turn_items.len(),
+        "projection": projection(launch, &launch.turn_items[start..]),
+        "historyCursor": page_cursor(launch, start), "hasMoreHistory": start > 0,
+        "latestLocalTurnOrdinal": launch.turn_items.iter().filter_map(|item| item["ordinal"].as_u64()).max(),
+    });
+    if compact {
+        result["projection"]["turnItems"] = json!([]);
+        result["turnItemsOmitLocalVisible"] = json!(true);
+    }
+    result
 }
 
 #[derive(Deserialize)]
@@ -423,7 +614,7 @@ pub(super) struct Subscribe {
         rename = "acceptBoundedSnapshot",
         deserialize_with = "optional_value"
     )]
-    _accept_bounded_snapshot: Option<bool>,
+    accept_bounded_snapshot: Option<bool>,
     #[serde(
         default,
         rename = "acceptDeferredWork",
@@ -435,7 +626,7 @@ pub(super) struct Subscribe {
         rename = "acceptCompactTurnItems",
         deserialize_with = "optional_value"
     )]
-    _accept_compact_turn_items: Option<bool>,
+    accept_compact_turn_items: Option<bool>,
     #[serde(
         default,
         rename = "acceptDedupedBodies",
@@ -467,6 +658,12 @@ impl Subscribe {
         let sequence = launch.turn_items.len() as u64;
         let mut items = match self.after_sequence {
             Some(cursor) if cursor <= sequence => events_after(&launch, cursor),
+            _ if self.accept_bounded_snapshot == Some(true) => {
+                let mut item =
+                    bounded_snapshot(&launch, self.accept_compact_turn_items == Some(true));
+                item["kind"] = json!("snapshot");
+                vec![item]
+            }
             _ => vec![snapshot(&launch, sequence)],
         };
         if self.request_completion_marker == Some(true) {
@@ -515,9 +712,8 @@ fn snapshot(launch: &LaunchThread, sequence: u64) -> Value {
     })
 }
 
-fn projection(launch: &LaunchThread, items: &[Value]) -> Value {
-    let thread = &launch.thread;
-    let visible: Vec<_> = items
+fn projected_items(items: &[Value]) -> Vec<Value> {
+    items
         .iter()
         .enumerate()
         .map(|(position, item)| {
@@ -526,12 +722,16 @@ fn projection(launch: &LaunchThread, items: &[Value]) -> Value {
                 "sourceItemId": item["id"], "item": item,
             })
         })
-        .collect();
+        .collect()
+}
+
+fn projection(launch: &LaunchThread, items: &[Value]) -> Value {
+    let thread = &launch.thread;
     json!({
         "thread": thread,
         "runs": [], "attempts": [], "nodes": [], "subagents": [], "providerSessions": [],
         "providerThreads": [], "providerTurns": [], "runtimeRequests": [], "messages": [],
-        "plans": [], "turnItems": items, "visibleTurnItems": visible,
+        "plans": [], "turnItems": items, "visibleTurnItems": projected_items(items),
         "checkpointScopes": [], "checkpoints": [], "contextHandoffs": [],
         "contextTransfers": [], "updatedAt": thread["updatedAt"],
     })

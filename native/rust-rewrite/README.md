@@ -110,9 +110,16 @@ Run the real-socket check with
 `python3 tools/smoke_fixture_turn.py target/debug/t3-native-server --verify-original-schema`.
 
 The fixture also supports authenticated `orchestration.getThreadProjection`
-for the most recent ten user turns. It is not a full history pagination API.
+for the most recent ten user turns. The same fixture provides authenticated
+`GET /api/orchestration/threads/launch-check-thread/bounded` and
+`GET /api/orchestration/threads/launch-check-thread/history?cursor=...`.
+Send `X-T3-Orchestration-Protocol: 2` and the local browser session cookie,
+and follow opaque cursors returned by the snapshot or preceding page.
+For a bounded WebSocket snapshot send `acceptBoundedSnapshot: true` when
+subscribing. Only fixture history is in scope; the native preview does not
+fetch older pages.
 
-## Provider handshake diagnostic
+## Provider protocol diagnostics
 
 `t3-native-server --probe-codex-app-server /absolute/path/to/trusted/codex`
 runs only the original App Server `initialize` / `initialized` exchange
@@ -120,7 +127,12 @@ over subprocess pipes, then exits without opening a listener. It uses a fresh
 temporary home and a cleared environment; this is not a sandbox, so pass
 only a trusted executable. The checked-in tests use a deterministic mock
 subprocess, not an installed Codex or a real provider account. No agent
-turn or tool is supported by the diagnostic.
+turn or tool is supported by the subprocess diagnostic.
+
+`t3-native-server --probe-mock-codex-turn` separately exercises mock startup,
+thread creation, turn start, streamed text and completion. It does not
+launch an executable or call a provider. It exits before opening a listener
+or a state directory and is not wired into the composer.
 
 ## Compatibility checklist
 
@@ -138,7 +150,8 @@ required end-to-end evidence.
 With the development prerequisites installed, `bash tools/check_port.sh`
 checks both Rust builds, the synthetic conversation flow, and the original
 schema. Pass `--server-only` to omit GPUI build and client checks. This suite
-does not create or score any real application screenshots.
+does not create or score any real application screenshots. Use the separate
+[graphical capture kit](CAPTURE.md) to collect evidence from both apps.
 
 ```sh
 cargo test --locked --workspace
