@@ -7,6 +7,7 @@ mod provider_ui;
 mod quick_switch;
 mod sidebar;
 mod thread;
+mod transcript_actions;
 mod transcript_markup;
 
 use std::{
@@ -102,6 +103,9 @@ struct Preview {
     files_toggle_focus: FocusHandle,
     files_panel: Entity<files_panel::Panel>,
     transcript_scroll: ScrollHandle,
+    transcript_copy_focus: HashMap<String, FocusHandle>,
+    transcript_copy_feedback: transcript_actions::CopyFeedback,
+    transcript_copy_task: Option<Task<()>>,
     live_task: Option<Task<()>>,
     live_status: LiveStatus,
     pending: Option<thread::Draft>,
@@ -280,6 +284,86 @@ impl Preview {
         {
             self.transcript_scroll.scroll_to_bottom();
         }
+    }
+
+    fn sync_transcript_copy_focus(&mut self, cx: &mut Context<Self>) {
+        let TestThread::Ready(_, transcript) = &self.test_thread else {
+            self.transcript_copy_focus.clear();
+            return;
+        };
+        let mut old = std::mem::take(&mut self.transcript_copy_focus);
+        self.transcript_copy_focus = transcript
+            .messages
+            .iter()
+            .filter(|message| transcript_actions::CopyFeedback::can_copy(&message.text))
+            .map(|message| {
+                let id = message.id();
+                let handle = old.remove(id).unwrap_or_else(|| cx.focus_handle());
+                (id.to_owned(), handle)
+            })
+            .collect();
+    }
+
+    fn copy_transcript_message(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.transcript_copy_feedback.is_active(id) {
+            return;
+        }
+        let TestThread::Ready(_, transcript) = &self.test_thread else {
+            return;
+        };
+        let Some(payload) = transcript
+            .messages
+            .iter()
+            .find(|message| message.id() == id)
+            .and_then(|message| transcript_actions::CopyFeedback::payload(&message.text))
+        else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(payload.to_owned()));
+        let generation = self.transcript_copy_feedback.mark(id);
+        let timer = cx.background_executor().timer(Duration::from_secs(1));
+        self.transcript_copy_task = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.transcript_copy_feedback.expire(generation) {
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn render_transcript_copy(
+        &self,
+        message: &thread::TranscriptMessage,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let id = message.id();
+        let focus = self.transcript_copy_focus.get(id)?;
+        let click_id = id.to_owned();
+        let key_id = id.to_owned();
+        let copied = self.transcript_copy_feedback.is_active(id);
+        Some(
+            Self::registry_control(
+                gpui::SharedString::from(format!("copy-transcript-message-{id}")),
+                if copied { "Copied" } else { "Copy message" },
+                focus,
+                window,
+            )
+            .text_xs()
+            .text_color(rgb(if copied { DARK.action } else { DARK.muted }))
+            .on_click(
+                cx.listener(move |view, _, _, cx| view.copy_transcript_message(&click_id, cx)),
+            )
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                if activation_key(event) && event.keystroke.modifiers.number_of_modifiers() == 0 {
+                    view.copy_transcript_message(&key_id, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .into_any_element(),
+        )
     }
 
     fn load_older(&mut self, cx: &mut Context<Self>) {
@@ -2498,6 +2582,7 @@ impl Render for Preview {
                 "Start t3-native-server, then try again.".into(),
             ),
         };
+        self.sync_transcript_copy_focus(cx);
         let thread_panel = match &self.test_thread {
             TestThread::Disabled => div()
                 .child("Connection preview only. Agent sessions are not wired up.")
@@ -2535,6 +2620,7 @@ impl Render for Preview {
                         ))
                         .children(thread.messages.iter().cloned().map(|message| {
                             let user = message.author == "You";
+                            let copy = self.render_transcript_copy(&message, window, cx);
                             let message_body = div()
                                 .min_w_0()
                                 .max_w_full()
@@ -2548,7 +2634,8 @@ impl Render for Preview {
                                     div().child(message.text).into_any_element()
                                 } else {
                                     transcript_markup::render(&message.text)
-                                });
+                                })
+                                .children(copy.map(|button| div().flex().pt_1().child(button)));
                             let row = div().flex().w_full();
                             if user {
                                 row.justify_end().child(
@@ -3333,6 +3420,9 @@ fn main() {
                         files_toggle_focus: cx.focus_handle(),
                         files_panel,
                         transcript_scroll: ScrollHandle::new(),
+                        transcript_copy_focus: HashMap::new(),
+                        transcript_copy_feedback: transcript_actions::CopyFeedback::default(),
+                        transcript_copy_task: None,
                         live_task: None,
                         live_status: LiveStatus::default(),
                         pending: None,

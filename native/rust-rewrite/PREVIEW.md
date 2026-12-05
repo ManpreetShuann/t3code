@@ -50,6 +50,8 @@ builds download Rust crates and can take several minutes; reruns reuse builds.
    one draft without affecting the others. Nothing is installed, executed, or
    uninstalled. Never enter secrets or real provider credentials.
 
+Committed messages have a **Copy message** button for their original text.
+
 Press **Ctrl+K** (Linux) or **Cmd+K** (macOS) to switch between the seeded
 thread and Providers. The local picker does not search message text.
 
@@ -57,7 +59,10 @@ Open **Files** in the chat header to expand folders and select a file in the
 seeded project. **Content** shows numbered source lines, and **Diff** shows
 the sample change to `README.md`. Unchanged files have no diff. In the
 panel, use Up/Down and Enter to select a file and Left/Right to switch
-between Content and Diff. The preview does not scan your machine or open
+between Content and Diff. To filter the sample tree, click **Search files…**
+or press **Ctrl+F** / **Cmd+F** while Files is focused. Up/Down and Enter
+select a match. Escape or Clear clears the query; Escape in an empty query
+returns focus to the tree. The preview does not scan your machine or open
 real files.
 
 Close the app (or press Ctrl-C in the launcher terminal) to stop the

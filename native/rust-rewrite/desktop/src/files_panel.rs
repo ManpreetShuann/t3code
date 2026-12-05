@@ -4,17 +4,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{
-    Context, EventEmitter, FocusHandle, KeyDownEvent, Window, div, prelude::*, px, rgb, rgba,
+    Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, ScrollHandle, Window, div,
+    prelude::*, px, rgb, rgba,
 };
 
 use crate::{
     appearance::DARK,
+    composer::{Composer, SendRequested},
     thread::{WorkspaceEntry, WorkspaceEntryKind as Kind, WorkspacePreview},
 };
 
 const MAX_ROWS: usize = 64;
 const MAX_PATH_BYTES: usize = 256;
 const MAX_DEPTH: usize = 8;
+const MAX_QUERY_BYTES: usize = MAX_PATH_BYTES;
 const INVALID: &str = "The preview received invalid file metadata.";
 
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +31,9 @@ pub struct PreviewRequested {
 
 pub struct Panel {
     focus: FocusHandle,
+    search_focus: FocusHandle,
+    search_input: Entity<Composer>,
+    tree_scroll: ScrollHandle,
     state: LoadState,
     preview: PreviewSelection,
 }
@@ -120,7 +126,14 @@ struct Node {
     children: Vec<String>,
 }
 
+struct FilteredTree {
+    query: String,
+    shown: BTreeSet<String>,
+    previous_cursor: Option<String>,
+}
+
 struct Tree {
+    filtered: Option<FilteredTree>,
     nodes: BTreeMap<String, Node>,
     root: Vec<String>,
     expanded: BTreeSet<String>,
@@ -173,12 +186,96 @@ impl Tree {
         }
         let cursor = root.first().cloned();
         Ok(Self {
+            filtered: None,
             nodes,
             root,
             expanded: BTreeSet::new(),
             cursor,
             selected: None,
         })
+    }
+
+    fn set_filter(&mut self, query: &str) -> bool {
+        let query = query.trim();
+        if query.is_empty() {
+            let Some(filtered) = self.filtered.take() else {
+                return false;
+            };
+            self.cursor = filtered.previous_cursor;
+        } else {
+            // Text input is already bounded; this additionally caps case
+            // normalization and each comparison to the relative path budget.
+            let query = if query.len() <= MAX_QUERY_BYTES {
+                query.to_lowercase()
+            } else {
+                String::new()
+            };
+            if self.filtered.as_ref().is_some_and(|old| old.query == query) {
+                return false;
+            }
+            let previous_cursor = self
+                .filtered
+                .take()
+                .map_or_else(|| self.cursor.clone(), |old| old.previous_cursor);
+            let mut shown = BTreeSet::new();
+            if !query.is_empty() {
+                for (path, _) in self.nodes.iter().filter(|(path, node)| {
+                    node.kind == Kind::File && path.to_lowercase().contains(&query)
+                }) {
+                    let mut current = path.as_str();
+                    loop {
+                        shown.insert(current.to_owned());
+                        let Some((parent, _)) = current.rsplit_once('/') else {
+                            break;
+                        };
+                        current = parent;
+                    }
+                }
+            }
+            self.filtered = Some(FilteredTree {
+                query,
+                shown,
+                previous_cursor,
+            });
+        }
+
+        // A hidden selection must not keep a stale preview alive. Prefer the
+        // first matching file as the cursor without selecting or reading it.
+        let (cursor, selection_visible) = {
+            let rows = self.visible();
+            let selection_visible = self
+                .selected
+                .as_deref()
+                .is_some_and(|selection| rows.iter().any(|(path, ..)| *path == selection));
+            let cursor = self.cursor.as_deref().filter(|current| {
+                rows.iter().any(|(path, node, _)| {
+                    current == path && (self.filtered.is_none() || node.kind == Kind::File)
+                })
+            });
+            let cursor = cursor.or_else(|| {
+                rows.iter().find_map(|(path, node, _)| {
+                    (self.filtered.is_none() || node.kind == Kind::File).then_some(*path)
+                })
+            });
+            (cursor.map(str::to_owned), selection_visible)
+        };
+        self.cursor = cursor;
+        if !selection_visible {
+            self.selected = None;
+        }
+        true
+    }
+
+    fn is_expanded(&self, path: &str) -> bool {
+        self.filtered.as_ref().map_or_else(
+            || self.expanded.contains(path),
+            |filter| {
+                self.nodes[path]
+                    .children
+                    .iter()
+                    .any(|child| filter.shown.contains(child))
+            },
+        )
     }
 
     fn visible(&self) -> Vec<(&str, &Node, usize)> {
@@ -194,9 +291,16 @@ impl Tree {
         rows: &mut Vec<(&'a str, &'a Node, usize)>,
     ) {
         for path in paths {
+            if self
+                .filtered
+                .as_ref()
+                .is_some_and(|filter| !filter.shown.contains(path))
+            {
+                continue;
+            }
             let node = &self.nodes[path];
             rows.push((path, node, level));
-            if self.expanded.contains(path) {
+            if self.is_expanded(path) {
                 self.append_visible(&node.children, level + 1, rows);
             }
         }
@@ -206,6 +310,13 @@ impl Tree {
         let Some(node) = self.nodes.get(path) else {
             return false;
         };
+        if self
+            .filtered
+            .as_ref()
+            .is_some_and(|filter| !filter.shown.contains(path) || node.kind == Kind::Directory)
+        {
+            return false;
+        }
         self.cursor = Some(path.to_owned());
         match node.kind {
             Kind::Directory => {
@@ -231,7 +342,11 @@ impl Tree {
     }
 
     fn move_cursor(&mut self, forward: bool) {
-        let rows = self.visible();
+        let rows: Vec<_> = self
+            .visible()
+            .into_iter()
+            .filter(|(_, node, _)| self.filtered.is_none() || node.kind == Kind::File)
+            .collect();
         let Some(first) = rows.first() else {
             return;
         };
@@ -265,8 +380,18 @@ fn valid_path(path: &str) -> bool {
 
 impl Panel {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let search_input = cx.new(|cx| Composer::with_placeholder("Search files…", true, cx));
+        cx.observe(&search_input, |panel, _, cx| panel.apply_filter(cx))
+            .detach();
+        cx.subscribe(&search_input, |panel, _, _: &SendRequested, cx| {
+            panel.activate_cursor(cx);
+        })
+        .detach();
         Self {
             focus: cx.focus_handle(),
+            search_focus: cx.focus_handle(),
+            search_input,
+            tree_scroll: ScrollHandle::new(),
             state: LoadState::Loading,
             preview: PreviewSelection::default(),
         }
@@ -278,6 +403,9 @@ impl Panel {
 
     pub fn set_loading(&mut self, cx: &mut Context<Self>) {
         self.state = LoadState::Loading;
+        self.tree_scroll = ScrollHandle::new();
+        self.search_input
+            .update(cx, |input, cx| input.set_draft("", cx));
         self.preview.selected = None;
         cx.notify();
     }
@@ -316,19 +444,84 @@ impl Panel {
         }
     }
 
-    fn keydown(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        let input = self.search_input.read(cx);
+        if input.is_composing() {
+            return;
+        }
+        let LoadState::Ready(tree) = &mut self.state else {
+            return;
+        };
+        if !tree.set_filter(input.draft()) {
+            return;
+        }
+        if tree.selected.is_none() {
+            self.preview.select(None);
+        }
+        self.tree_scroll = ScrollHandle::new();
+        self.scroll_cursor();
+        cx.notify();
+    }
+
+    fn scroll_cursor(&self) {
+        if let LoadState::Ready(tree) = &self.state
+            && let Some(cursor) = tree.cursor.as_deref()
+            && let Some(index) = tree.visible().iter().position(|(path, ..)| *path == cursor)
+        {
+            self.tree_scroll.scroll_to_item(index);
+        }
+    }
+
+    fn activate_cursor(&mut self, cx: &mut Context<Self>) {
+        if let LoadState::Ready(tree) = &mut self.state
+            && tree.activate_cursor()
+        {
+            self.sync_preview(cx);
+        }
+        cx.notify();
+    }
+
+    fn keydown(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        let search_focused = self.search_focus.contains_focused(window, cx);
+        if search_focused && self.search_input.read(cx).is_composing() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let search_chord = k.modifiers.platform && !k.modifiers.control;
+        #[cfg(not(target_os = "macos"))]
+        let search_chord = k.modifiers.control && !k.modifiers.platform;
+        if k.key == "f" && search_chord && !k.modifiers.alt && !k.modifiers.shift {
+            if !event.is_held && matches!(self.state, LoadState::Ready(_)) {
+                self.search_input.read(cx).focus(window);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if k.modifiers.control || k.modifiers.platform || k.modifiers.alt || k.modifiers.shift {
             return;
         }
         if k.key == "escape" {
             if !event.is_held {
-                cx.emit(CloseRequested);
+                if search_focused {
+                    if self.search_input.read(cx).draft().is_empty() {
+                        self.focus(window);
+                        cx.notify();
+                    } else {
+                        self.search_input
+                            .update(cx, |input, cx| input.set_draft("", cx));
+                    }
+                } else {
+                    cx.emit(CloseRequested);
+                }
             }
             cx.stop_propagation();
             return;
         }
-        if self.preview.selected.is_some() && matches!(k.key.as_str(), "left" | "right") {
+        if !search_focused
+            && self.preview.selected.is_some()
+            && matches!(k.key.as_str(), "left" | "right")
+        {
             if self.preview.set_tab(if k.key == "left" {
                 PreviewTab::Content
             } else {
@@ -345,13 +538,14 @@ impl Panel {
         match k.key.as_str() {
             "up" => tree.move_cursor(false),
             "down" => tree.move_cursor(true),
-            "enter" | "space" => {
-                if !event.is_held && tree.activate_cursor() {
-                    self.sync_preview(cx);
+            "enter" | "space" if !search_focused => {
+                if !event.is_held {
+                    self.activate_cursor(cx);
                 }
             }
             _ => return,
         }
+        self.scroll_cursor();
         cx.notify();
         cx.stop_propagation();
     }
@@ -529,7 +723,36 @@ fn preview_area(
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus.is_focused(window);
+        let focused =
+            self.focus.is_focused(window) || self.search_focus.contains_focused(window, cx);
+        let search = matches!(self.state, LoadState::Ready(_)).then(|| {
+            let show_clear = !self.search_input.read(cx).draft().is_empty();
+            div()
+                .id("fixture-file-search")
+                .track_focus(&self.search_focus)
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .child(self.search_input.clone())
+                .children(show_clear.then(|| {
+                    div()
+                        .id("fixture-file-search-clear")
+                        .text_xs()
+                        .text_color(rgb(DARK.muted))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|panel, _, window, cx| {
+                            panel
+                                .search_input
+                                .update(cx, |input, cx| input.set_draft("", cx));
+                            panel.search_input.read(cx).focus(window);
+                        }))
+                        .child("Clear")
+                }))
+                .into_any_element()
+        });
         let content = match &self.state {
             LoadState::Loading => div()
                 .p_3()
@@ -539,20 +762,35 @@ impl Render for Panel {
             LoadState::Ready(tree) if tree.nodes.is_empty() => {
                 div().p_3().text_color(rgb(DARK.muted)).child("No files.")
             }
+            LoadState::Ready(tree)
+                if tree
+                    .filtered
+                    .as_ref()
+                    .is_some_and(|filter| filter.shown.is_empty()) =>
+            {
+                div()
+                    .p_3()
+                    .text_color(rgb(DARK.muted))
+                    .child("No matching files.")
+            }
             LoadState::Ready(tree) => div().flex().flex_col().flex_1().min_h_0().child(
                 div()
                     .id("fixture-files-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.tree_scroll)
                     .py_1()
                     .children(tree.visible().into_iter().map(|(path, node, level)| {
                         let path = path.to_owned();
                         let active = tree.selected.as_deref() == Some(path.as_str());
                         let keyboard = focused && tree.cursor.as_deref() == Some(path.as_str());
                         let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+                        let filter_directory =
+                            tree.filtered.is_some() && node.kind == Kind::Directory;
                         let glyph = match node.kind {
-                            Kind::Directory if tree.expanded.contains(&path) => "▾",
+                            Kind::Directory if tree.is_expanded(&path) => "▾",
+                            Kind::Directory if filter_directory => "·",
                             Kind::Directory => "▸",
                             Kind::File => "·",
                         };
@@ -572,19 +810,21 @@ impl Render for Panel {
                             }))
                             .when(active, |row| row.bg(rgb(DARK.sidebar_active)))
                             .when(keyboard, |row| row.bg(rgba(DARK.selection_rgba)))
-                            .hover(|row| row.bg(rgb(DARK.sidebar_active)))
-                            .cursor_pointer()
                             .child(div().w(px(12.0)).text_color(rgb(DARK.muted)).child(glyph))
                             .child(div().truncate().child(name))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                if let LoadState::Ready(tree) = &mut view.state
-                                    && tree.activate(&path)
-                                {
-                                    view.sync_preview(cx);
-                                }
-                                view.focus(window);
-                                cx.notify();
-                            }))
+                            .when(!filter_directory, |row| {
+                                row.hover(|row| row.bg(rgb(DARK.sidebar_active)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        if let LoadState::Ready(tree) = &mut view.state
+                                            && tree.activate(&path)
+                                        {
+                                            view.sync_preview(cx);
+                                        }
+                                        view.focus(window);
+                                        cx.notify();
+                                    }))
+                            })
                     })),
             ),
         };
@@ -640,6 +880,7 @@ impl Render for Panel {
                     .text_color(rgb(DARK.muted))
                     .child("Sample workspace · read-only"),
             )
+            .children(search)
             .child(content)
             .children(selected)
     }
@@ -688,6 +929,67 @@ mod tests {
         assert_eq!(tree.selected, None);
         tree.activate("../secret");
         assert_eq!(tree.selected, None);
+    }
+
+    #[test]
+    fn search_matches_relative_paths_and_keeps_only_matching_ancestors() {
+        let mut tree = Tree::new(vec![
+            entry("src", Kind::Directory),
+            entry("src/lib", Kind::Directory),
+            entry("src/lib/a.rs", Kind::File),
+            entry("src/lib/Échantillon.rs", Kind::File),
+            entry("README.md", Kind::File),
+            entry("z-empty", Kind::Directory),
+        ])
+        .expect("valid fixture");
+        tree.activate_cursor();
+        assert!(tree.expanded.contains("src"));
+        assert!(!tree.expanded.contains("src/lib"));
+        assert!(tree.set_filter(" LiB/éCHANTILLON "));
+        assert_eq!(
+            tree.visible().iter().map(|row| row.0).collect::<Vec<_>>(),
+            ["src", "src/lib", "src/lib/Échantillon.rs"]
+        );
+        assert_eq!(tree.cursor.as_deref(), Some("src/lib/Échantillon.rs"));
+        assert!(!tree.activate("src/lib/a.rs"));
+        assert!(!tree.activate("src/lib"));
+        assert!(tree.activate_cursor());
+        assert_eq!(tree.selected.as_deref(), Some("src/lib/Échantillon.rs"));
+
+        assert!(tree.set_filter("z-empty"));
+        assert!(
+            tree.visible().is_empty(),
+            "empty directories are not file results"
+        );
+        assert!(tree.set_filter("no match"));
+        assert!(tree.visible().is_empty());
+        assert!(tree.cursor.is_none());
+        assert!(tree.selected.is_none());
+        assert!(!tree.activate_cursor());
+        assert!(tree.set_filter(""));
+        assert_eq!(
+            tree.visible().iter().map(|row| row.0).collect::<Vec<_>>(),
+            ["src", "src/lib", "z-empty", "README.md"]
+        );
+        assert_eq!(tree.cursor.as_deref(), Some("src"));
+    }
+
+    #[test]
+    fn search_moves_over_files_and_preserves_a_visible_selection() {
+        let mut tree = tree();
+        tree.activate("README.md");
+        assert!(tree.set_filter("."));
+        assert_eq!(tree.cursor.as_deref(), Some("README.md"));
+        assert_eq!(tree.selected.as_deref(), Some("README.md"));
+        tree.move_cursor(false);
+        assert_eq!(tree.cursor.as_deref(), Some("src/lib.rs"));
+        tree.move_cursor(false);
+        assert_eq!(tree.cursor.as_deref(), Some("src/lib.rs"));
+        assert!(tree.set_filter(&"x".repeat(MAX_QUERY_BYTES + 1)));
+        assert!(tree.visible().is_empty());
+        assert!(tree.selected.is_none());
+        assert!(tree.set_filter("  "));
+        assert_eq!(tree.cursor.as_deref(), Some("README.md"));
     }
 
     fn sample_preview(path: &str) -> WorkspacePreview {

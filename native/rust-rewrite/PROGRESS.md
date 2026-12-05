@@ -320,3 +320,22 @@ real T3 user state are not changed by these passes.
 - The native headless and real HTTP checks cover rename, clear, stale and
   missing drafts, and unchanged peers. This uses only the temporary
   scratch store; it is not a settings import or evidence of live ACP parity.
+
+
+### Native Files search and local workspace boundary
+
+- GPUI Files can filter loaded relative paths without a server search.
+  Matching files retain their ancestor labels, normal folder expansion
+  comes back when cleared, and keyboard selection will not open a stale
+  hidden row. The fixture still does not scan the local filesystem.
+- The internal Linux reader is tested with disposable manifests for
+  explicitly approved relative source paths. Descriptor-bound reads
+  reject links, hardlinks, special files, changed or oversized snapshots,
+  and non-text. It has no startup option, HTTP/RPC route, or GPUI access.
+  The next integration must enforce the [local workspace boundary](LOCAL-WORKSPACE.md).
+
+- Committed transcript rows have a keyboard-accessible **Copy message**
+  control. It copies the exact stored body as plain text, not UI labels or
+  rendered markup. Incomplete turns are not copied and the app never reads
+  the clipboard for this action. Original directive transforms and grouped
+  row eligibility are not ported here.

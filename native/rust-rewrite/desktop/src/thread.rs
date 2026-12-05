@@ -55,6 +55,12 @@ pub struct TranscriptMessage {
     pub text: String,
 }
 
+impl TranscriptMessage {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
 const LIVE_ID: &str = "native-live";
 const LIVE_POLL: Duration = Duration::from_millis(250);
 const LIVE_IDLE: Duration = Duration::from_secs(4);
