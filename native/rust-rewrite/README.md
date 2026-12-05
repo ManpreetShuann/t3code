@@ -7,6 +7,9 @@ use the assigned file boundary and handoff rules.
 
 ## Run
 
+For the one-command disposable desktop demo (with synthetic ACP), see
+[Run the native preview](PREVIEW.md).
+
 From this directory, in one terminal:
 
 ```sh

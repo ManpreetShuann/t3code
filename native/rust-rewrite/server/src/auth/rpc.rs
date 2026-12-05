@@ -23,11 +23,15 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use super::{BrowserAuth, authenticated_session, denied, descriptor, no_store, thread_fixture};
-use crate::acp_catalog::{CatalogAgent, CatalogHost, MAX_AGENTS, search_catalog};
+use crate::{
+    acp_catalog::{CatalogAgent, CatalogHost, MAX_AGENTS, search_catalog},
+    lifecycle_fixture::launch_fixture_welcome,
+};
 
 const TICKET_TTL: Duration = Duration::from_secs(30);
 const MAX_PENDING_TICKETS: usize = 32;
 const MAX_MESSAGE_BYTES: usize = 4096;
+const MAX_LIFECYCLE_SUBSCRIPTIONS: usize = 8;
 
 pub(super) struct Ticket {
     digest: [u8; 32],
@@ -284,7 +288,7 @@ async fn upgrade(
     // printed in the original descriptor or register any shortcut actions.
     let fixture_keybindings = auth.test_thread.is_some()
         && std::env::var_os("T3_NATIVE_TEST_KEYBINDINGS").is_some_and(|value| value == "1");
-    let (expiry, configuration, fixture_operate, can_read) = {
+    let (expiry, configuration, lifecycle_welcome, fixture_operate, can_read) = {
         let Ok(mut state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
         };
@@ -321,7 +325,26 @@ async fn upgrade(
                 fixture_keybindings,
             )
         });
-        (expiry, configuration, fixture_operate, can_read)
+        let lifecycle_welcome = if ticket_digest.is_none() && can_read {
+            // The ticketless upgrade already passed the exact-origin web
+            // fixture gate. Do not expose a lifecycle for ticket or ordinary
+            // server connections, or read the host working directory here.
+            auth.config
+                .as_ref()
+                .filter(|source| source.environment.orchestration_protocol_version == Some(2))
+                .and_then(|source| {
+                    serde_json::to_value(launch_fixture_welcome(&source.environment)).ok()
+                })
+        } else {
+            None
+        };
+        (
+            expiry,
+            configuration,
+            lifecycle_welcome,
+            fixture_operate,
+            can_read,
+        )
     };
     let test_thread = auth.test_thread;
     no_store(
@@ -333,11 +356,15 @@ async fn upgrade(
                     expiry.into(),
                     serve(
                         &mut socket,
-                        configuration,
-                        test_thread,
-                        fixture_operate,
-                        can_read,
-                        fixture_catalog,
+                        Connection {
+                            configuration,
+                            lifecycle_welcome,
+                            test_thread,
+                            fixture_operate,
+                            can_read,
+                            fixture_catalog,
+                            ..Default::default()
+                        },
                     ),
                 )
                 .await
@@ -476,6 +503,8 @@ fn fixture_registry_agents() -> &'static [CatalogAgent] {
 struct Connection {
     configuration: Option<Value>,
     config_subscription: Option<Value>,
+    lifecycle_welcome: Option<Value>,
+    lifecycle_subscriptions: Vec<Value>,
     thread_subscription: Option<Subscription>,
     shell_subscription: Option<Subscription>,
     test_thread: Option<Arc<thread_fixture::FixtureStore>>,
@@ -491,25 +520,16 @@ struct Subscription {
     finish_after_ack: bool,
 }
 
-async fn serve(
-    socket: &mut WebSocket,
-    configuration: Option<Value>,
-    test_thread: Option<Arc<thread_fixture::FixtureStore>>,
-    fixture_operate: bool,
-    can_read: bool,
-    fixture_catalog: bool,
-) -> Option<&'static str> {
+async fn serve(socket: &mut WebSocket, mut connection: Connection) -> Option<&'static str> {
     // Register before any snapshot read so commits during initialization cannot be missed.
-    let mut updates = test_thread.as_ref().map(|store| store.watch_updates());
-    let mut shell_updates = test_thread.as_ref().map(|store| store.watch_updates());
-    let mut connection = Connection {
-        configuration,
-        test_thread,
-        fixture_operate,
-        can_read,
-        fixture_catalog,
-        ..Default::default()
-    };
+    let mut updates = connection
+        .test_thread
+        .as_ref()
+        .map(|store| store.watch_updates());
+    let mut shell_updates = connection
+        .test_thread
+        .as_ref()
+        .map(|store| store.watch_updates());
     loop {
         let poll_live = connection
             .thread_subscription
@@ -643,6 +663,12 @@ impl Connection {
                 }
                 if self.config_subscription.as_ref() == Some(id) {
                     self.config_subscription = None;
+                } else if let Some(index) = self
+                    .lifecycle_subscriptions
+                    .iter()
+                    .position(|active| active == id)
+                {
+                    self.lifecycle_subscriptions.swap_remove(index);
                 } else if self
                     .thread_subscription
                     .as_ref()
@@ -670,6 +696,7 @@ impl Connection {
     fn handle_request(&mut self, request: &Value) -> Result<Option<Value>, ()> {
         let id = rpc_id(request, "id")?;
         if self.config_subscription.as_ref() == Some(id)
+            || self.lifecycle_subscriptions.contains(id)
             || self
                 .thread_subscription
                 .as_ref()
@@ -753,6 +780,16 @@ impl Connection {
                     "_tag": "Chunk", "requestId": id,
                     "values": [{"version": 1, "type": "snapshot", "config": config}],
                 })))
+            }
+            Some("subscribeServerLifecycle")
+                if payload.is_empty()
+                    && self.lifecycle_subscriptions.len() < MAX_LIFECYCLE_SUBSCRIPTIONS =>
+            {
+                let welcome = self.lifecycle_welcome.clone().ok_or(())?;
+                // The original stream remains open after the snapshot. The
+                // fixture has no live lifecycle source, so Ack is a no-op.
+                self.lifecycle_subscriptions.push(id.clone());
+                Ok(Some(chunk(id, vec![welcome])))
             }
             Some("orchestration.dispatchCommand") if self.fixture_operate => {
                 let input = serde_json::from_value::<thread_fixture::TestCommand>(
@@ -986,6 +1023,88 @@ mod tests {
         assert_eq!(interrupted["exit"]["cause"][0]["_tag"], "Interrupt");
         assert!(connection.config_subscription.is_none());
         assert!(connection.handle_message(subscribe).is_ok());
+    }
+
+    #[test]
+    fn browser_lifecycle_welcome_is_opt_in_and_keeps_its_stream_id_until_interrupt() {
+        let subscribe = |id: &str, payload: Value| {
+            json!({"_tag":"Request","id":id,"tag":"subscribeServerLifecycle","payload":payload})
+                .to_string()
+        };
+        let request = subscribe("lifecycle", json!({}));
+        assert!(Connection::default().handle_message(&request).is_err());
+        let environment: EnvironmentDescriptor = serde_json::from_value(json!({
+            "environmentId": "test-fixture-environment",
+            "label": "Launch Check Test",
+            "platform": {"os": "linux", "arch": "x64"},
+            "serverVersion": "0.0.0",
+            "orchestrationProtocolVersion": 2,
+            "capabilities": {"repositoryIdentity": false}
+        }))
+        .unwrap();
+        let welcome = serde_json::to_value(launch_fixture_welcome(&environment)).unwrap();
+        let mut connection = Connection {
+            lifecycle_welcome: Some(welcome.clone()),
+            config_subscription: Some(json!("other-stream")),
+            ..Default::default()
+        };
+        for invalid in [json!(null), json!({"unsafe": true})] {
+            assert!(
+                connection
+                    .handle_message(&subscribe("lifecycle", invalid))
+                    .is_err()
+            );
+        }
+        assert!(
+            connection
+                .handle_message(&subscribe("other-stream", json!({})))
+                .is_err()
+        );
+        let expected = chunk(&json!("lifecycle"), vec![welcome]);
+        assert_eq!(
+            connection.handle_message(&request),
+            Ok(Some(expected.clone()))
+        );
+        assert_eq!(
+            connection.handle_message(r#"{"_tag":"Ack","requestId":"lifecycle"}"#),
+            Ok(None)
+        );
+        assert!(connection.handle_message(&request).is_err());
+        let second = connection
+            .handle_message(&subscribe("second", json!({})))
+            .unwrap()
+            .unwrap();
+        assert_eq!(second["requestId"], "second");
+        for i in 2..MAX_LIFECYCLE_SUBSCRIPTIONS {
+            assert!(
+                connection
+                    .handle_message(&subscribe(&format!("stream-{i}"), json!({})))
+                    .is_ok()
+            );
+        }
+        assert!(
+            connection
+                .handle_message(&subscribe("overflow", json!({})))
+                .is_err()
+        );
+        let probe = |id: &str| {
+            json!({"_tag":"Request","tag":"server.probe","id":id,"payload":{}}).to_string()
+        };
+        assert!(connection.handle_message(&probe("lifecycle")).is_err());
+        assert!(connection.handle_message(&probe("free")).is_ok());
+
+        let interrupt = r#"{"_tag":"Interrupt","requestId":"lifecycle"}"#;
+        let reply = connection.handle_message(interrupt).unwrap().unwrap();
+        assert_eq!(reply["requestId"], "lifecycle");
+        assert_eq!(reply["exit"]["cause"][0]["_tag"], "Interrupt");
+        assert_eq!(connection.handle_message(interrupt), Ok(None));
+        assert_eq!(connection.config_subscription, Some(json!("other-stream")));
+        assert!(
+            connection
+                .lifecycle_subscriptions
+                .contains(&json!("second"))
+        );
+        assert_eq!(connection.handle_message(&request), Ok(Some(expected)));
     }
 
     #[test]

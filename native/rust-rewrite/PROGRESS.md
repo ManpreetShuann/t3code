@@ -210,3 +210,20 @@ real T3 user state are not changed by these passes.
 - **Next:** Wire provider setup and selection to the original settings and
   configuration lifecycle, and verify more pinned client startup paths.
   Real provider sessions and paired visual captures remain open.
+
+### Preview launcher and original client runtime
+
+- Added [a one-command native preview](PREVIEW.md) using a disposable
+  loopback sidecar and synthetic ACP. Headless uses the same native Rust chat
+  client, not graphical rendering. No Electron, accounts, or real T3 data.
+- The pinned TypeScript resolver and RPC session run unchanged against the
+  read-only Rust startup fixture through a Node socket adapter and reach ready,
+  config, probe, shell and lifecycle welcome on two successive connections.
+  The original browser UI and mobile app have not run. Lifecycle sends typed
+  fixture welcome only, scoped to the read-only browser fixture, with independent
+  cancellation and no fabricated server-ready event.
+- Deterministic ACP v1/v2 peers confirm a fixed negotiated config option before
+  prompting. This proves the wire exchange, not a user-facing model picker or
+  live registry/provider support.
+- A synthetic read-only settings shape also matches the pinned schema in both
+  directions. It is not an RPC and reads no user settings.

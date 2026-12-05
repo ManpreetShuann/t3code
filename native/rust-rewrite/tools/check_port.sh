@@ -6,12 +6,14 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 usage() {
     cat <<'HELP'
-Usage: bash tools/check_port.sh [--server-only] [--offline] [--skip-original-schema]
+Usage: bash tools/check_port.sh [--server-only] [--offline] [--skip-original-schema] [--with-original-runtime]
 
 Requires Cargo (including rustfmt and Clippy), Python with websockets==16.0,
 and the pinned tools/visual-requirements.txt. The original schema checks also
 require Node and the original workspace packages, including contracts,
 provider-acp-registry, and their effect dependency.
+Pass --with-original-runtime to execute the unchanged TypeScript client
+resolver and session factory (needs the original workspace dependencies).
 A native run requires the system libraries used to link GPUI, but no display.
 
 Use absolute CARGO_TARGET_DIR and T3_DESKTOP_TARGET_DIR to reuse server/desktop
@@ -20,11 +22,13 @@ HELP
 }
 
 run_desktop=1
+original_runtime=0
 cargo_extra=()
 schema=(--verify-original-schema)
 for arg in "$@"; do
     case "$arg" in
         --server-only) run_desktop=0 ;;
+        --with-original-runtime) original_runtime=1 ;;
         --offline) cargo_extra+=(--offline) ;;
         --skip-original-schema) schema=() ;;
         -h|--help) usage; exit 0 ;;
@@ -59,12 +63,16 @@ if (( ${#schema[@]} )); then
     node tools/verify-acp-registry-settings.mjs
     node tools/verify-client-settings-patch.mjs
     node tools/verify-git-local-status.mjs
+    node tools/verify-server-settings-fixture.mjs
 fi
 python3 tools/export_launch_fixture.py --check
 python3 tools/inventory.py --check
 python3 -m unittest discover -s tools -p 'test_*.py'
 python3 tools/smoke_rpc.py "$server" "${schema[@]}"
 python3 tools/smoke_web_startup.py "$server" "${schema[@]}"
+if (( original_runtime )); then
+    node tools/smoke_original_runtime.mjs "$server"
+fi
 python3 tools/smoke_fixture_turn.py "$server" "${schema[@]}"
 python3 tools/smoke_thread_projection.py "$server" "${schema[@]}"
 python3 tools/smoke_fixture_history.py "$server" "${schema[@]}"
@@ -94,6 +102,8 @@ if (( run_desktop )); then
     python3 tools/smoke_desktop_registry.py "$server" "$desktop"
     python3 tools/smoke_desktop_acp_drafts.py "$server" "$desktop"
     python3 tools/smoke_acp_chat.py "$server" --desktop "$desktop"
+    CARGO_TARGET_DIR="$server_target" T3_DESKTOP_TARGET_DIR="$desktop_target" \
+        bash tools/run_preview.sh --headless --no-build
 fi
 
 echo 'Rust port checks passed. This does not measure visual parity.'

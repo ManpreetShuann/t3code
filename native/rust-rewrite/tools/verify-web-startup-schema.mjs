@@ -13,7 +13,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "../../../packages/contracts/src/environment.ts";
 import { OrchestrationV2RpcSchemas, OrchestrationV2ShellHttpSnapshot } from "../../../packages/contracts/src/orchestrationV2.ts";
-import { ServerConfigStreamEvent } from "../../../packages/contracts/src/server.ts";
+import { ServerConfigStreamEvent, ServerLifecycleStreamEvent } from "../../../packages/contracts/src/server.ts";
 
 const require = createRequire(new URL("../../../packages/contracts/package.json", import.meta.url));
 const Schema = await import(pathToFileURL(require.resolve("effect/Schema")).href);
@@ -66,6 +66,17 @@ for (const input of wire.shellInputs ?? []) {
 }
 for (const event of wire.shellEvents ?? []) {
   decode("shell reconnect event", OrchestrationV2RpcSchemas.subscribeShell.output, event);
+}
+if (wire.lifecycle !== undefined) {
+  assert.equal(wire.lifecycle.length, 3);
+  for (const event of wire.lifecycle) {
+    const welcome = decode("server lifecycle stream", ServerLifecycleStreamEvent, event);
+    assert.equal(welcome.type, "welcome");
+    assert.equal(welcome.sequence, 1);
+    assert.deepEqual(welcome.payload.environment, descriptor);
+    assert.equal(welcome.payload.bootstrapThreadId, "launch-check-thread");
+  }
+  console.log("Pinned TypeScript lifecycle codec accepted welcome and its reconnect replay.");
 }
 console.log("Pinned TypeScript discovery, authentication, config and shell codecs accepted startup.");
 

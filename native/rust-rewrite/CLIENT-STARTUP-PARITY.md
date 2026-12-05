@@ -74,30 +74,37 @@ flows are not covered by this audit.
 
 | Surface | Evidence on the Rust branch | Gap before unchanged client startup |
 | --- | --- | --- |
-| Discovery | Rust descriptor and identity endpoint tested. | Default still omits `orchestrationProtocolVersion`; explicit `--test-web-startup` fixture advertises 2. Full original resolver acceptance remains open. |
-| Web cookie auth | One-use local bootstrap, session probe, strict loopback Host/Origin, and HttpOnly cookie tested. | The explicit read-only web fixture admits exact-origin cookie upgrades without a ticket. The harness decodes live auth payloads with pinned HTTP schemas; stock client startup is still unverified. |
+| Discovery | Rust descriptor and identity endpoint tested. | Default still omits `orchestrationProtocolVersion`; explicit `--test-web-startup` fixture advertises 2. The original resolver accepts the fixture descriptor in the Node smoke. |
+| Web cookie auth | One-use local bootstrap, session probe, strict loopback Host/Origin, and HttpOnly cookie tested. | The explicit read-only web fixture admits exact-origin cookie upgrades without a ticket. The harness decodes live auth payloads with pinned HTTP schemas; The stock browser shell and its sign-in UI are still unverified. |
 | Native mobile auth | Cookie-backed ticket path and one-use behavior tested. | No original `/oauth/token` direct pairing exchange, bearer auth at the ticket endpoint, or DPoP lifecycle. Existing tests mint a ticket using a fixture cookie, not a saved mobile credential. |
-| Initial config and shell | `tools/smoke_rpc.py`, `tools/smoke_keybinding_config.py`, and the shell fixture smokes exercise original codecs, an initial config stream, and fixture snapshot/cursor reconnect. | These are selective contract tests with a purpose-built harness, not the original session factory, desktop lifecycle welcome, or full web/mobile shell. |
+| Initial config and shell | `tools/smoke_rpc.py`, `tools/smoke_keybinding_config.py`, and the shell fixture smokes exercise original codecs, an initial config stream, and fixture snapshot/cursor reconnect. | The unchanged original session factory reaches ready, config, probe, shell and lifecycle welcome on two successive Node connections. No web/mobile UI was launched. |
 
-## Smallest next acceptance target
+## Original client runtime smoke
 
-Exercise the **unchanged local web startup transport** against a Rust
-loopback fixture, before adding a remote or mobile credential flow. Fixture-only protocol negotiation and exact-origin cookie upgrades now pass
-a loopback harness, without changing the default descriptor or ticket path.
-Use the
-pinned resolver/session factory and original HTTP codecs against the loopback
-server, not a patched client that manufactures a ticket or bypasses preflight.
+With the pinned TypeScript workspace dependencies installed (in particular
+Effect and `gt-i18n` in the original runtime, contracts and shared packages)
+and a built server, run:
 
-Proposed unchanged-client test (not run by this audit or the wire harness): build the Rust server via
-`bash tools/check_port.sh --offline --server-only`, start it with a fresh
-temporary fixture directory and per-run synthetic bootstrap, and drive the
-pinned browser runtime with a fresh browser context on the same origin.
-Assert signed-out → bootstrap → authenticated state; discovery ID and
-protocol; credentialed upgrade without a ticket; original config snapshot
-providing session readiness; original shell projection of the fixture thread;
-and reconnect without duplicate rows. Keep a negative case for an
-incompatible descriptor, an unauthenticated upgrade, and a foreign Origin.
-When testing the actual web UI, serve its unmodified pinned build on that
-same authorized fixture origin and check welcome/lifecycle separately
-rather than masking missing RPCs in the harness. No live credentials,
-network exposure, or graphical parity claim is part of this gate.
+```sh
+node tools/smoke_original_runtime.mjs /absolute/path/to/t3-native-server
+```
+
+The smoke launches the isolated, read-only fixture with a fresh bootstrap
+nonce and uses the unmodified descriptor fetcher, connection resolver and RPC
+session factory. The adapter supplies the fixture cookie and Origin to Node’s
+WebSocket implementation as a browser would; it never injects a ticket or
+calls remote auth. The original runtime reaches ready, initial config, probe,
+shell snapshot and lifecycle welcome on a real local socket, then repeats
+the exchange on a fresh connection. The contract smoke separately verifies
+signed-out/sign-in responses, negative Origin, mutations and ticket paths,
+and shell snapshot/reconnect contents. The lifecycle fixture sends one welcome
+per subscription but does not synthesize the subsequent server-ready event.
+
+## Next: unchanged browser shell
+
+Build the unchanged pinned web app and serve only its static output through a
+browser test at the live Rust fixture origin. Let discovery, auth, shell HTTP
+and WebSocket reach Rust directly; a differently hosted Vite proxy cannot
+satisfy strict Host/Origin. Verify that the original app signs in and shows the
+seeded project/thread and welcome; loading a bundle alone is not acceptance.
+No live provider, remote auth, native visual or mobile claim follows.

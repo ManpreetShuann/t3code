@@ -1,0 +1,49 @@
+# Try the native Rust desktop preview
+
+This is a source-based preview of the `rust-rewrite` branch, not a drop-in
+replacement or a signed installer. From that branch's repository root, run:
+
+```sh
+cd native/rust-rewrite
+bash tools/run_preview.sh
+```
+
+The command builds the Rust server and GPUI app using locked dependencies,
+starts a server on a free local-only port, and opens a window on that server.
+No Electron, Bun, Node, login, API key, or original T3 data is required. First
+builds download Rust crates and can take several minutes; reruns reuse builds.
+
+## Before you run it
+
+- Install a recent stable Rust/Cargo toolchain, a C compiler/linker, and
+  `openssl` on your PATH. Leave a few GB free for build artifacts.
+- **Linux desktop:** launch from a local Wayland or X11 session with working
+  Vulkan graphics. On Ubuntu/Debian, common development prerequisites are
+  `build-essential pkg-config clang libclang-dev libfontconfig1-dev
+  libfreetype6-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`.
+  Install a working Vulkan driver for your GPU; a server with no desktop
+  session cannot show the GPUI window.
+- **macOS:** requires Xcode with the Metal toolchain available. A native
+  macOS build and window have not yet been verified. No signed `.app` or
+  installer is shipped.
+- On a headless Linux box, append `--headless` to run the real local
+  client/server ACP Send/Stop check instead of opening a window. This
+  still links GPUI, so the Linux build dependencies still apply. Use
+  `--offline` only if all required Cargo dependencies are already cached.
+
+## What to try
+
+1. Open the sample thread in the sidebar. Type a short test message and
+   click **Send**. Try **Stop** while a reply is still streaming.
+2. Try **Current New**, **Legacy Load**, and **Current Resume**. These
+   exercise deterministic ACP test sessions, including seeded history;
+   they don't resume your original T3 sessions.
+3. In **Providers**, browse/search the sample ACP Registry or try saving a
+   disabled configuration draft. Nothing is installed or executed. Never
+   enter secrets or real provider credentials.
+
+Close the app (or press Ctrl-C in the launcher terminal) to stop the
+server and remove the temporary transcript, drafts, and private server log.
+Each run starts fresh. Do not expose the preview through a proxy, tunnel,
+or LAN. Live providers, real project operations, migration, original
+web/mobile replacement, and the 95% visual parity target are not verified.

@@ -829,6 +829,11 @@ fn prompt_stop_reason(
             "max_turn_requests" => PromptStopReason::MaxTurnRequests,
             "refusal" => PromptStopReason::Refusal,
             "cancelled" => PromptStopReason::Cancelled,
+            // The pinned provider adapter treats the v2 "error" extension
+            // as a failed turn even when no structured error was supplied.
+            "error" if generation == ProtocolGeneration::V2 => {
+                return Err(TransportError::PromptRejected);
+            }
             _ if generation == ProtocolGeneration::V2 => PromptStopReason::Other,
             _ => return Err(TransportError::InvalidPromptResult),
         },
@@ -836,7 +841,7 @@ fn prompt_stop_reason(
     })
 }
 
-/// Display/configuration metadata only; there is no runtime option application.
+/// Display/configuration metadata with no production option application.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionSetup {
     pub session_id: String,
@@ -893,7 +898,10 @@ pub struct ChoiceItem {
     pub description: Option<String>,
 }
 
-fn session_setup(result: Value, generation: ProtocolGeneration) -> TransportResult<SessionSetup> {
+pub(crate) fn session_setup(
+    result: Value,
+    generation: ProtocolGeneration,
+) -> TransportResult<SessionSetup> {
     let failure = TransportError::InvalidSessionResult;
     let session_id = result["sessionId"]
         .as_str()

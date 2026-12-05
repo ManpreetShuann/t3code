@@ -120,6 +120,52 @@ def initial_config(socket, descriptor):
     return event
 
 
+def initial_lifecycle(socket, descriptor, shell_http, request_id):
+    reply = rpc(socket, "subscribeServerLifecycle", {}, request_id)
+    assert reply["_tag"] == "Chunk"
+    event, = reply["values"]
+    thread, = shell_http["threads"]
+    assert event == {
+        "version": 1, "sequence": 1, "type": "welcome",
+        "payload": {
+            "environment": descriptor, "cwd": "/tmp/t3-launch-check-workspace",
+            "projectName": "Launch Check", "bootstrapThreadId": thread["id"],
+            "bootstrapProjectId": thread["projectId"],
+        },
+    }
+    control(socket, "Ack", requestId=request_id)
+    # Ping is processed after Ack. No additional event (particularly no
+    # synthetic ready) or terminal response may precede the Pong.
+    control(socket, "Ping")
+    assert json.loads(socket.recv(timeout=4)) == {"_tag": "Pong"}
+    return event
+
+
+def interrupt_lifecycle(socket, request_id):
+    control(socket, "Interrupt", requestId=request_id, interruptors=[])
+    reply = json.loads(socket.recv(timeout=4))
+    assert reply["_tag"] == "Exit" and reply["requestId"] == request_id
+    assert reply["exit"]["_tag"] == "Failure"
+    assert [item["_tag"] for item in reply["exit"]["cause"]] == ["Interrupt"]
+
+
+def check_lifecycle_policy(socket, request_id, payload=None):
+    try:
+        rpc(socket, "subscribeServerLifecycle", {} if payload is None else payload, request_id)
+    except ConnectionClosedError as error:
+        assert error.rcvd is not None and error.rcvd.code == 1008
+    else:
+        raise AssertionError("Unsupported lifecycle request did not close with policy denial")
+
+
+def check_ticket_lifecycle_denied(address, origin, cookie):
+    _, grant = request(address, "POST", "/api/auth/websocket-ticket/rpc",
+                       headers={**cookie, "Origin": origin})
+    ticket_url = f"ws://{address}/ws{WS_QUERY}&wsTicket={grant['ticket']}"
+    with ws(ticket_url, origin=origin) as socket:
+        check_lifecycle_policy(socket, "ticket-lifecycle")
+
+
 def check_no_write(socket):
     payload = {
         "threadId": "launch-check-thread", "type": "message.dispatch",
@@ -146,6 +192,7 @@ def smoke(server_binary, verify_schema):
             cookie, *_ = login(address, origin, nonce)
             deny(f"ws://{address}/ws{WS_QUERY}", {401}, origin=origin,
                  additional_headers=cookie)
+            check_ticket_lifecycle_denied(address, origin, cookie)
 
         with server(server_binary, root / "browser", startup=True) as (address, origin, nonce):
             _, descriptor = request(address, "GET", DESCRIPTOR)
@@ -174,6 +221,8 @@ def smoke(server_binary, verify_schema):
                 deny(socket_url + "&wsTicket=" + invalid_ticket, {401}, origin=origin,
                      additional_headers=cookie)
 
+            check_ticket_lifecycle_denied(address, origin, cookie)
+
             _, shell_http = request(address, "GET", SHELL, headers={**cookie, **PROTOCOL})
             assert shell_http["snapshotSequence"] == 2
             thread, = shell_http["threads"]
@@ -183,6 +232,7 @@ def smoke(server_binary, verify_schema):
                               "knownProjectIdentities": shell_http["projectIdentities"]}
             with ws(socket_url, origin=origin, additional_headers=cookie) as socket:
                 config_event = initial_config(socket, descriptor)
+                welcome = initial_lifecycle(socket, descriptor, shell_http, "boot-lifecycle")
                 initial, marker = rpc(socket, "orchestration.subscribeShell", options,
                                       "boot-shell")["values"]
                 assert initial["kind"] == "snapshot"
@@ -191,16 +241,31 @@ def smoke(server_binary, verify_schema):
                 }
                 assert marker == {"kind": "synchronized"}
                 control(socket, "Ack", requestId="boot-shell")
+                interrupt_lifecycle(socket, "boot-lifecycle")
+                resubscribed = initial_lifecycle(socket, descriptor, shell_http, "next-lifecycle")
+                assert resubscribed == welcome
                 check_no_write(socket)
 
             with ws(socket_url, origin=origin, additional_headers=cookie) as socket:
                 assert initial_config(socket, descriptor) == config_event
+                reconnected = initial_lifecycle(socket, descriptor, shell_http, "reconnect-lifecycle")
+                assert reconnected == welcome
                 replay = rpc(socket, "orchestration.subscribeShell", resume_options,
                              "resume-shell")["values"]
                 assert replay == [marker], "A current cursor must not duplicate the thread row"
                 control(socket, "Ack", requestId="resume-shell")
                 control(socket, "Ping")
                 assert json.loads(socket.recv(timeout=4)) == {"_tag": "Pong"}
+            with ws(socket_url, origin=origin, additional_headers=cookie) as socket:
+                assert initial_lifecycle(socket, descriptor, shell_http, "first-lifecycle") == welcome
+                assert initial_lifecycle(socket, descriptor, shell_http, "second-lifecycle") == welcome
+                interrupt_lifecycle(socket, "first-lifecycle")
+                assert initial_lifecycle(socket, descriptor, shell_http, "first-lifecycle") == welcome
+                # The second subscription is still active despite interrupting
+                # the first. Reusing its ID must be rejected.
+                check_lifecycle_policy(socket, "second-lifecycle")
+            with ws(socket_url, origin=origin, additional_headers=cookie) as socket:
+                check_lifecycle_policy(socket, "malformed-lifecycle", {"afterSequence": 1})
             assert request(address, "GET", SHELL, headers={**cookie, **PROTOCOL})[1] == shell_http
 
             if verify_schema:
@@ -213,6 +278,7 @@ def smoke(server_binary, verify_schema):
                         "defaultDescriptor": default_descriptor, "shellHttp": shell_http,
                         "shellEvents": [initial, marker],
                         "shellInputs": [options, resume_options],
+                        "lifecycle": [welcome, resubscribed, reconnected],
                     }), text=True, check=True, timeout=15,
                 )
 
@@ -223,4 +289,4 @@ if __name__ == "__main__":
     parser.add_argument("--verify-original-schema", action="store_true")
     args = parser.parse_args()
     smoke(args.server, args.verify_original_schema)
-    print("Read-only web fixture discovery, cookie startup, shell replay and denials passed.")
+    print("Read-only web fixture discovery, cookie startup, lifecycle welcome/replay, shell replay and denials passed.")

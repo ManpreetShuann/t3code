@@ -7,17 +7,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader, duplex, empty, sink, split},
-    time::sleep,
+    time::{sleep, timeout},
 };
 
-use crate::acp_transport::{
-    AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, Frame, PromptStopReason, ProtocolGeneration,
-    ReplayAuthor, RequestId, RestoreMode, TransportError,
+use crate::{
+    acp_option_update::{LegacyBooleanSupport, OptionValue, prepare_option_update},
+    acp_transport::{
+        AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, Frame, PromptStopReason,
+        ProtocolGeneration, ReplayAuthor, RequestId, RestoreMode, SessionConfigValue, SessionSetup,
+        TransportError, session_setup,
+    },
 };
 
 const SESSION: &str = "deterministic-acp-fixture";
 const MESSAGE: &str = "fixture-text-response";
 const CHUNK_PAUSE: Duration = Duration::from_millis(160);
+const OPTION_TIMEOUT: Duration = Duration::from_secs(5);
+const FIXTURE_OPTION: &str = "model";
+const DEFAULT_MODEL: &str = "fixture-default";
+const ALT_MODEL: &str = "fixture-alternate";
 const SEEDED_HISTORY: &str = "Previously completed fixture introduction.";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -59,6 +67,25 @@ impl FixtureProfile {
             Self::LegacyLoad => "session/load",
             Self::CurrentResume => "session/resume",
         }
+    }
+
+    fn config_options(self, current: &str) -> Value {
+        let mut option = json!({
+            "name": "Fixture model",
+            "category": "model",
+            "type": "select",
+            "currentValue": current,
+            "options": [
+                {"value": DEFAULT_MODEL, "name": "Default"},
+                {"value": ALT_MODEL, "name": "Alternate"}
+            ]
+        });
+        let key = match self.generation() {
+            ProtocolGeneration::V1 => "id",
+            ProtocolGeneration::V2 => "configId",
+        };
+        option[key] = json!(FIXTURE_OPTION);
+        json!([option])
     }
 
     fn initialize(self) -> Value {
@@ -147,8 +174,17 @@ pub async fn run_fixture_profile(
                 restored.setup
             }
         };
+        let updated = update_fixture_option(
+            &mut client,
+            profile.generation(),
+            &session,
+            next_id(2),
+            FIXTURE_OPTION,
+            OptionValue::Select(ALT_MODEL),
+        )
+        .await?;
         client
-            .prompt_text_cancellable(next_id(2), &session.session_id, text, cancel, |chunk, _| {
+            .prompt_text_cancellable(next_id(3), &updated.session_id, text, cancel, |chunk, _| {
                 on_chunk(chunk);
             })
             .await
@@ -156,6 +192,68 @@ pub async fn run_fixture_profile(
 
     let (stop, ()) = tokio::try_join!(client_turn, fixture_peer(peer, profile, cwd))?;
     Ok(stop)
+}
+
+// This adapter is private to the deterministic peer. It is not a production
+// provider option RPC, and nothing from a submitted prompt reaches it.
+async fn update_fixture_option<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    client: &mut AcpTransport<R, W>,
+    generation: ProtocolGeneration,
+    setup: &SessionSetup,
+    id: RequestId,
+    config_id: &str,
+    value: OptionValue<'_>,
+) -> Result<SessionSetup, TransportError> {
+    let Some(request) = prepare_option_update(
+        generation,
+        setup,
+        id.clone(),
+        config_id,
+        value,
+        LegacyBooleanSupport::NotAdvertised,
+    )
+    .map_err(|_| TransportError::InvalidSessionRequest)?
+    else {
+        return Ok(setup.clone());
+    };
+    timeout(OPTION_TIMEOUT, async {
+        client.write_frame(&request).await?;
+        let Some(Frame::Success {
+            id: response_id,
+            result,
+        }) = client.read_frame().await?
+        else {
+            return Err(TransportError::UnexpectedSessionFrame);
+        };
+        if response_id != id {
+            return Err(TransportError::UnexpectedSessionFrame);
+        }
+        let config = result
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .filter(|options| options.len() == 1)
+            .ok_or(TransportError::InvalidSessionResult)?;
+        let mut updated = session_setup(
+            json!({"sessionId": setup.session_id, "configOptions": config}),
+            generation,
+        )?;
+        let [option] = updated.config_options.as_slice() else {
+            return Err(TransportError::InvalidSessionResult);
+        };
+        let matches = match (&option.value, value) {
+            (SessionConfigValue::Select { current, .. }, OptionValue::Select(next)) => {
+                current == next
+            }
+            _ => false,
+        };
+        if option.id != config_id || !matches {
+            return Err(TransportError::InvalidSessionResult);
+        }
+        updated.legacy_modes.clone_from(&setup.legacy_modes);
+        Ok(updated)
+    })
+    .await
+    .unwrap_or(Err(TransportError::SessionCreationTimedOut))
 }
 
 async fn fixture_peer(
@@ -197,12 +295,26 @@ async fn fixture_peer(
         )
         .await?;
     }
-    let result = if profile == FixtureProfile::CurrentNew {
-        json!({"sessionId": SESSION})
-    } else {
-        json!({})
-    };
+    let mut result = json!({"configOptions": profile.config_options(DEFAULT_MODEL)});
+    if profile == FixtureProfile::CurrentNew {
+        result["sessionId"] = json!(SESSION);
+    }
     writer.write_frame(&Frame::Success { id, result }).await?;
+    let (id, params) = expect_request(&mut reader, "session/set_config_option").await?;
+    let mut expected =
+        json!({"sessionId": SESSION, "configId": FIXTURE_OPTION, "value": ALT_MODEL});
+    if profile.generation() == ProtocolGeneration::V2 {
+        expected["type"] = json!("id");
+    }
+    if params != expected {
+        return Err(TransportError::InvalidSessionRequest);
+    }
+    writer
+        .write_frame(&Frame::Success {
+            id,
+            result: json!({"configOptions": profile.config_options(ALT_MODEL)}),
+        })
+        .await?;
     let (id, params) = expect_request(&mut reader, "session/prompt").await?;
     let prompt = params["prompt"]
         .as_array()
@@ -366,6 +478,100 @@ mod tests {
             .unwrap();
             assert_eq!(chunks, [profile.reply_prefix()]);
             assert_eq!(stop, PromptStopReason::Cancelled);
+        }
+    }
+
+    #[tokio::test]
+    async fn option_noop_and_invalid_inputs_do_not_send_a_frame() {
+        use tokio::io::AsyncReadExt;
+
+        let profile = FixtureProfile::CurrentNew;
+        let setup = session_setup(
+            json!({"sessionId": SESSION, "configOptions": profile.config_options(DEFAULT_MODEL)}),
+            profile.generation(),
+        )
+        .unwrap();
+        let (client, mut peer) = duplex(4096);
+        let (read, write) = split(client);
+        let mut client = AcpTransport::new(BufReader::new(read), write);
+        for (config_id, value) in [
+            ("missing", OptionValue::Select(ALT_MODEL)),
+            (FIXTURE_OPTION, OptionValue::Boolean(true)),
+            (FIXTURE_OPTION, OptionValue::Select("not-advertised")),
+            (FIXTURE_OPTION, OptionValue::Select("not\0an-id")),
+        ] {
+            assert_eq!(
+                update_fixture_option(
+                    &mut client,
+                    profile.generation(),
+                    &setup,
+                    RequestId::Number(1.into()),
+                    config_id,
+                    value
+                )
+                .await,
+                Err(TransportError::InvalidSessionRequest),
+            );
+        }
+        assert_eq!(
+            update_fixture_option(
+                &mut client,
+                profile.generation(),
+                &setup,
+                RequestId::Number(1.into()),
+                FIXTURE_OPTION,
+                OptionValue::Select(DEFAULT_MODEL)
+            )
+            .await,
+            Ok(setup),
+        );
+        drop(client);
+        let mut output = Vec::new();
+        peer.read_to_end(&mut output).await.unwrap();
+        assert!(output.is_empty());
+    }
+
+    #[tokio::test]
+    async fn option_requires_correlated_response_with_updated_current_value() {
+        let profile = FixtureProfile::LegacyLoad;
+        let setup = session_setup(
+            json!({"sessionId": SESSION, "configOptions": profile.config_options(DEFAULT_MODEL)}),
+            profile.generation(),
+        )
+        .unwrap();
+        for (response_id, current, error) in [
+            (2, ALT_MODEL, TransportError::UnexpectedSessionFrame),
+            (1, DEFAULT_MODEL, TransportError::InvalidSessionResult),
+        ] {
+            let (client, peer) = duplex(4096);
+            let (read, write) = split(client);
+            let mut client = AcpTransport::new(BufReader::new(read), write);
+            let (read, write) = split(peer);
+            let mut peer = AcpTransport::new(BufReader::new(read), write);
+            let reply = async {
+                let (request_id, _) = expect_request(&mut peer, "session/set_config_option")
+                    .await
+                    .unwrap();
+                assert_eq!(request_id, RequestId::Number(1.into()));
+                peer.write_frame(&Frame::Success {
+                    id: RequestId::Number(response_id.into()),
+                    result: json!({"configOptions": profile.config_options(current)}),
+                })
+                .await
+                .unwrap();
+            };
+            let (result, ()) = tokio::join!(
+                update_fixture_option(
+                    &mut client,
+                    profile.generation(),
+                    &setup,
+                    RequestId::Number(1.into()),
+                    FIXTURE_OPTION,
+                    OptionValue::Select(ALT_MODEL)
+                ),
+                reply
+            );
+            assert_eq!(result, Err(error));
         }
     }
 
