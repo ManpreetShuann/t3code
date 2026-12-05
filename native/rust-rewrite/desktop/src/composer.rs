@@ -150,6 +150,10 @@ impl Composer {
         self.focus.focus(window);
     }
 
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     pub fn draft(&self) -> &str {
         &self.text
     }

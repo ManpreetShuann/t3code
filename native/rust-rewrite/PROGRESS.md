@@ -268,3 +268,15 @@ real T3 user state are not changed by these passes.
   an ID, malformed requests, forbidden origins, disabled/read-only modes,
   and cleanup. The headless native client exercises the same removal and
   refresh transport; only rendered dialog/input behavior remains unverified.
+
+### Native Quick Switch
+
+- The disposable desktop preview adds Ctrl/Cmd+K Quick Switch for the
+  loaded sample thread and the Providers screen. The local query, result
+  rank, keyboard selection and empty results are bounded and do not call
+  an index or the server. Escape returns focus; confirmation and IME guards
+  avoid consuming shortcuts in incompatible contexts.
+- This is not original global search: no message body, filesystem, project
+  enumeration, command catalog or user-defined shortcut support. Real
+  keyboard/input on a graphical host and original visual comparison remain
+  acceptance gates.

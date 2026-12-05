@@ -3,6 +3,7 @@ mod appearance;
 mod composer;
 mod fixture_acp_ui;
 mod provider_ui;
+mod quick_switch;
 mod sidebar;
 mod thread;
 mod transcript_markup;
@@ -87,6 +88,11 @@ struct Preview {
     connection: Connection,
     test_thread: TestThread,
     composer: Entity<composer::Composer>,
+    quick_switch_open: bool,
+    quick_switch: quick_switch::State,
+    quick_switch_query: Entity<composer::Composer>,
+    quick_switch_return_focus: Option<FocusHandle>,
+    _quick_switch_open_trigger: gpui::Subscription,
     transcript_scroll: ScrollHandle,
     live_task: Option<Task<()>>,
     live_status: LiveStatus,
@@ -1888,6 +1894,183 @@ impl Preview {
             }))
     }
 
+    fn quick_switch_thread_title(&self) -> Option<&str> {
+        match &self.test_thread {
+            TestThread::Ready(_, transcript) => Some(&transcript.title),
+            _ => None,
+        }
+    }
+
+    fn open_quick_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.quick_switch_open
+            || self.quick_switch_thread_title().is_none()
+            || self.acp_draft.is_some()
+            || self.acp_remove_candidate.is_some()
+            || self.acp_remove_pending
+            || !matches!(self.registry_screen, RegistryScreen::Closed)
+            || self.composer.read(cx).is_composing()
+        {
+            return false;
+        }
+        self.quick_switch_return_focus = window.focused(cx);
+        self.quick_switch_open = true;
+        self.quick_switch.reset();
+        self.quick_switch_query
+            .update(cx, |query, cx| query.set_draft("", cx));
+        self.quick_switch_query.read(cx).focus(window);
+        cx.notify();
+        true
+    }
+
+    fn close_quick_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quick_switch_open = false;
+        self.quick_switch.reset();
+        if let Some(focus) = self.quick_switch_return_focus.take() {
+            focus.focus(window);
+        } else {
+            window.blur();
+        }
+        cx.notify();
+    }
+
+    fn choose_quick_switch(
+        &mut self,
+        requested: Option<quick_switch::Item>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.quick_switch_open || !self.quick_switch_query.read(cx).can_send() {
+            return;
+        }
+        let query = self.quick_switch_query.read(cx).draft();
+        let title = self.quick_switch_thread_title();
+        let selected = match requested {
+            Some(item) => quick_switch::State::matching(query, title)
+                .contains(&item)
+                .then_some(item),
+            None => self.quick_switch.selection(query, title),
+        };
+        let Some(selected) = selected else {
+            return;
+        };
+        self.close_quick_switch(window, cx);
+        match selected {
+            quick_switch::Item::Thread => {
+                if !matches!(self.provider_screen, ProviderScreen::Closed) {
+                    self.close_providers(window, cx);
+                }
+                self.project_expanded = true;
+                self.transcript_focus.focus(window);
+                cx.notify();
+            }
+            quick_switch::Item::Providers => {
+                if matches!(self.provider_screen, ProviderScreen::Closed) {
+                    self.open_providers(window, cx);
+                } else {
+                    self.back_focus.focus(window);
+                }
+            }
+        }
+    }
+
+    fn quick_switch_shell(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .size_full()
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                let modifiers = event.keystroke.modifiers;
+                let toggle = !event.is_held && quick_switch_chord(&event.keystroke);
+                if !view.quick_switch_open {
+                    return;
+                }
+                if view.quick_switch_query.read(cx).is_composing() {
+                    // Leave candidate navigation and cancellation to the IME.
+                    return;
+                }
+                if toggle || (key == "escape" && !event.is_held && !modifiers.modified()) {
+                    view.close_quick_switch(window, cx);
+                    cx.stop_propagation();
+                } else if !modifiers.modified() && matches!(key, "up" | "down") {
+                    let direction = if key == "up" {
+                        quick_switch::Direction::Up
+                    } else {
+                        quick_switch::Direction::Down
+                    };
+                    let title = view.quick_switch_thread_title().map(str::to_owned);
+                    let query = view.quick_switch_query.read(cx).draft();
+                    view.quick_switch
+                        .move_selection(query, title.as_deref(), direction);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(body)
+    }
+
+    fn render_quick_switch(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let query = self.quick_switch_query.read(cx).draft();
+        let title = self.quick_switch_thread_title();
+        let matches = quick_switch::State::matching(query, title);
+        let selected = self.quick_switch.selection(query, title);
+        let empty = matches.is_empty();
+        let results = matches.into_iter().enumerate().map(|(index, item)| {
+            let chosen = Some(item) == selected;
+            div()
+                .id(("quick-switch-result", index))
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(rgb(if chosen {
+                    DARK.action_foreground
+                } else {
+                    DARK.foreground
+                }))
+                .bg(rgb(if chosen {
+                    DARK.action
+                } else {
+                    DARK.composer_surface
+                }))
+                .child(item.label(title).to_owned())
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.choose_quick_switch(Some(item), window, cx);
+                }))
+        });
+        // Render only the picker while open. Hidden chat controls never
+        // receive Tab, mouse, or keyboard actions during this switch.
+        div()
+            .size_full()
+            .bg(rgb(DARK.canvas))
+            .text_color(rgb(DARK.foreground))
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt_12()
+            .px_4()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(520.))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .rounded_lg()
+                    .p_4()
+                    .border_1()
+                    .border_color(rgba(DARK.border_rgba))
+                    .bg(rgb(DARK.sidebar))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Quick Switch"),
+                    )
+                    .child(self.quick_switch_query.clone())
+                    .children(results)
+                    .children(empty.then(|| provider_ui::muted("No matching destinations.")))
+                    .child(provider_ui::muted("↑ ↓ Select   Enter Open   Esc Close")),
+            )
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.connection = Connection::Connecting;
         cx.notify();
@@ -1912,6 +2095,12 @@ impl Preview {
     }
 }
 
+fn quick_switch_chord(keystroke: &gpui::Keystroke) -> bool {
+    keystroke.key == "k"
+        && keystroke.modifiers.secondary()
+        && keystroke.modifiers.number_of_modifiers() == 1
+}
+
 fn activation_key(event: &KeyDownEvent) -> bool {
     !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
@@ -1934,6 +2123,10 @@ fn read_environment(server: SocketAddr) -> Result<EnvironmentDescriptor, ureq::E
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.quick_switch_open {
+            let content = self.render_quick_switch(cx);
+            return self.quick_switch_shell(content, cx);
+        }
         if let Some(draft) = &self.acp_draft {
             return self.render_acp_draft(draft, window, cx);
         }
@@ -1941,7 +2134,8 @@ impl Render for Preview {
             return self.render_registry(window, cx);
         }
         if !matches!(self.provider_screen, ProviderScreen::Closed) {
-            return self.render_providers(window, cx);
+            let content = self.render_providers(window, cx);
+            return self.quick_switch_shell(content, cx);
         }
         let wide = window.viewport_size().width >= px(LAYOUT.wide_breakpoint);
         let lane_gutter = if wide {
@@ -2194,7 +2388,7 @@ impl Render for Preview {
             .text_color(rgb(DARK.foreground))
             .flex()
             .flex_col();
-        if let Some(title) = fixture_title {
+        let content = if let Some(title) = fixture_title {
             let chat = root
                 .min_w_0()
                 .flex_1()
@@ -2257,7 +2451,8 @@ impl Render for Preview {
                 )
                 .child(refresh)
                 .child(thread_panel)
-        }
+        };
+        self.quick_switch_shell(content, cx)
     }
 }
 
@@ -2607,11 +2802,51 @@ fn main() {
                         },
                     )
                     .detach();
+                    let quick_switch_query = cx.new(|cx| {
+                        composer::Composer::with_placeholder(
+                            "Find the test thread or Providers…",
+                            true,
+                            cx,
+                        )
+                    });
+                    cx.observe(&quick_switch_query, |_, _, cx| cx.notify())
+                        .detach();
+                    cx.subscribe_in(
+                        &quick_switch_query,
+                        window,
+                        |view: &mut Preview, _, _: &composer::SendRequested, window, cx| {
+                            view.choose_quick_switch(None, window, cx);
+                        },
+                    )
+                    .detach();
+                    // The first keystroke may precede any focused element.
+                    // Keep the opener tied to this window and weak view; the
+                    // focused picker handles closing and movement itself.
+                    let quick_switch_window = window.window_handle().window_id();
+                    let weak_preview = cx.weak_entity();
+                    let quick_switch_open_trigger =
+                        cx.intercept_keystrokes(move |event, window, cx| {
+                            if window.window_handle().window_id() == quick_switch_window
+                                && quick_switch_chord(&event.keystroke)
+                            {
+                                let opened = weak_preview
+                                    .update(cx, |view, cx| view.open_quick_switch(window, cx))
+                                    .unwrap_or(false);
+                                if opened {
+                                    cx.stop_propagation();
+                                }
+                            }
+                        });
                     let mut view = Preview {
                         server: args.server,
                         connection: Connection::default(),
                         test_thread: TestThread::Disabled,
                         composer,
+                        quick_switch_open: false,
+                        quick_switch: quick_switch::State::default(),
+                        quick_switch_query,
+                        quick_switch_return_focus: None,
+                        _quick_switch_open_trigger: quick_switch_open_trigger,
                         transcript_scroll: ScrollHandle::new(),
                         live_task: None,
                         live_status: LiveStatus::default(),
@@ -2685,4 +2920,20 @@ fn main() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod quick_switch_chord_tests {
+    use super::quick_switch_chord;
+
+    #[test]
+    fn only_the_pinned_platform_modifier_and_k_open_quick_switch() {
+        use gpui::Keystroke;
+        assert!(quick_switch_chord(
+            &Keystroke::parse("secondary-k").unwrap()
+        ));
+        for other in ["k", "secondary-shift-k", "secondary-alt-k", "secondary-j"] {
+            assert!(!quick_switch_chord(&Keystroke::parse(other).unwrap()));
+        }
+    }
 }

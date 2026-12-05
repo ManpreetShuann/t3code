@@ -49,6 +49,9 @@ builds download Rust crates and can take several minutes; reruns reuse builds.
    without affecting the others. Nothing is installed, executed, or
    uninstalled. Never enter secrets or real provider credentials.
 
+Press **Ctrl+K** (Linux) or **Cmd+K** (macOS) to switch between the seeded
+thread and Providers. The local picker does not search message text.
+
 Close the app (or press Ctrl-C in the launcher terminal) to stop the
 server and remove the temporary transcript, drafts, and private server log.
 Each run starts fresh. Do not expose the preview through a proxy, tunnel,
