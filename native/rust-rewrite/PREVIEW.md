@@ -60,7 +60,8 @@ Press **Ctrl+K** (Linux) or **Cmd+K** (macOS) to switch between the seeded
 thread and Providers. To search the loaded chat, open **Find** or press
 **Ctrl+F** (Linux) / **Cmd+F** (macOS). Enter moves to the next result,
 Shift+Enter goes back, and Escape closes Find. The active message is outlined.
-This searches only loaded messages, not the whole server history.
+Find starts with loaded messages. If earlier messages exist, **Include older**
+loads the rest of the stored test thread and adds it to the search.
 
 Open **Files** in the chat header to expand folders and select a file in the
 seeded project. **Content** shows numbered source lines, and **Diff** shows

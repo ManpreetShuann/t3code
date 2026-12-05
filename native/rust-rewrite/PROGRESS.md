@@ -384,3 +384,18 @@ real T3 user state are not changed by these passes.
 - The headless loopback check exercises the same matcher on the Rust
   server transcript. Original server-wide thread search, inline occurrence
   highlight, rich-content search and graphical interaction remain open.
+
+
+### Include earlier messages in native Find
+
+- When there is more stored test history, Find offers **Include older**.
+  It loads the earlier pages through the authenticated Rust history route
+  and searches them alongside the recent messages without changing the
+  live resume sequence. The bar distinguishes loaded, loading, complete
+  and retry states and preserves already-loaded results.
+- Older history is read-only and bounded; a stale or incomplete batch
+  cannot partially overwrite the visible transcript. Headless acceptance
+  puts a unique match outside the initial page and checks both occurrences
+  after loading older entries. No user database is touched.
+- This covers all history of the disposable test thread, not the original's
+  general search RPC, rich results, or database migration.

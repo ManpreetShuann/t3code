@@ -76,6 +76,9 @@ struct Args {
     /// Verify find on a disposable loaded transcript without opening a window.
     #[arg(long, conflicts_with_all = ["local_workspace", "check_local_workspace", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "test_acp_chat", "check_test_acp_chat", "send_test_message"])]
     check_test_thread_find: bool,
+    /// Verify that a marker in earlier stored history becomes findable after loading.
+    #[arg(long, conflicts_with_all = ["local_workspace", "check_local_workspace", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "test_acp_chat", "check_test_acp_chat", "send_test_message"])]
+    check_test_thread_find_history: bool,
     /// Use the temporary synthetic ACP stream in the fixture composer.
     #[arg(long, requires = "test_thread", conflicts_with = "check_test_acp_chat")]
     test_acp_chat: bool,
@@ -119,7 +122,10 @@ struct Preview {
     thread_find_open: bool,
     thread_find: thread_find::State,
     thread_find_input: Entity<composer::Composer>,
-    thread_find_controls: [FocusHandle; 3],
+    thread_find_controls: [FocusHandle; 4],
+    thread_find_history_pending: bool,
+    thread_find_history_error: Option<&'static str>,
+    thread_find_history_expanded: bool,
     thread_find_open_focus: FocusHandle,
     thread_find_return_focus: Option<FocusHandle>,
     files_open: bool,
@@ -2502,6 +2508,75 @@ impl Preview {
         }
     }
 
+    fn expand_find_history(&mut self, cx: &mut Context<Self>) {
+        let TestThread::Ready(session, transcript) = &self.test_thread else {
+            return;
+        };
+        let Some(cursor) = transcript.history_cursor.clone() else {
+            return;
+        };
+        if !self.thread_find_open
+            || self.history_pending
+            || self.thread_find_input.read(cx).is_composing()
+        {
+            return;
+        }
+        self.history_pending = true;
+        self.thread_find_history_pending = true;
+        self.thread_find_history_error = None;
+        self.history_error = None;
+        let session = session.clone();
+        let request = cx
+            .background_executor()
+            .spawn(async move { session.load_all_older(&cursor) });
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                view.history_pending = false;
+                view.thread_find_history_pending = false;
+                if let TestThread::Ready(_, transcript) = &mut view.test_thread {
+                    match result {
+                        Ok(batch) => {
+                            if transcript.prepend_history_batch(batch) {
+                                view.thread_find_history_expanded = true;
+                            } else {
+                                view.thread_find_history_error =
+                                    Some("The loaded history changed. Try including older messages again.");
+                            }
+                        }
+                        Err(error) => view.thread_find_history_error = Some(error),
+                    }
+                }
+                view.update_thread_find(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn find_history_state(&self) -> thread_find_ui::HistoryState {
+        use thread_find_ui::HistoryState;
+        if self.thread_find_history_pending {
+            return HistoryState::Loading;
+        }
+        if let TestThread::Ready(_, transcript) = &self.test_thread {
+            if transcript.history_cursor.is_some() {
+                if self.history_pending {
+                    return HistoryState::Loading;
+                }
+                if let Some(error) = self.thread_find_history_error {
+                    return HistoryState::Failed(error);
+                }
+                return HistoryState::Available;
+            }
+            if self.thread_find_history_expanded {
+                return HistoryState::Complete;
+            }
+        }
+        HistoryState::Loaded
+    }
+
     fn reveal_find_hit(&self) {
         if let Some(hit) = self.thread_find.current() {
             // The status note is the first child of the scroll handle.
@@ -2815,6 +2890,7 @@ impl Render for Preview {
                 self.thread_find_input.clone(),
                 self.thread_find.label(),
                 self.thread_find.has_matches(),
+                self.find_history_state(),
                 &self.thread_find_controls,
                 window,
                 cx,
@@ -3436,6 +3512,45 @@ fn headless_thread_find(server: SocketAddr) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn headless_thread_find_history(server: SocketAddr) -> Result<(), &'static str> {
+    fn refresh(state: &mut thread_find::State, transcript: &thread::Transcript) {
+        state.refresh(
+            "early-history-search-marker",
+            transcript
+                .messages
+                .iter()
+                .map(|message| (message.id(), message.text.as_str())),
+        );
+    }
+    let session = test_session(server)?;
+    let mut transcript = session.transcript()?;
+    let mut state = thread_find::State::default();
+    refresh(&mut state, &transcript);
+    if state.has_matches() {
+        return Err("The earlier marker is already visible in the bounded transcript.");
+    }
+    let cursor = transcript
+        .history_cursor
+        .as_deref()
+        .ok_or("The fixture contains no older page.")?;
+    let batch = session.load_all_older(cursor)?;
+    let sequence = transcript.sequence;
+    let before_len = transcript.messages.len();
+    if !transcript.prepend_history_batch(batch)
+        || transcript.history_cursor.is_some()
+        || transcript.sequence != sequence
+        || transcript.messages.len() <= before_len
+    {
+        return Err("The earlier pages did not merge without changing the live sequence.");
+    }
+    refresh(&mut state, &transcript);
+    if state.label() != "1/2" || !state.step(false) || state.label() != "2/2" {
+        return Err("The complete test transcript did not contain the expected earlier matches.");
+    }
+    println!("Native thread find verified earlier stored messages beyond the loaded page.");
+    Ok(())
+}
+
 fn headless_files(server: SocketAddr) -> Result<(), &'static str> {
     let session = test_session(server)?;
     let rows = session.workspace_entries()?;
@@ -3507,6 +3622,13 @@ fn main() {
                 eprintln!("{error}");
                 std::process::exit(1);
             }
+        }
+        return;
+    }
+    if args.check_test_thread_find_history {
+        if let Err(error) = headless_thread_find_history(args.server) {
+            eprintln!("{error}");
+            std::process::exit(1);
         }
         return;
     }
@@ -3778,6 +3900,9 @@ fn main() {
                         thread_find: thread_find::State::default(),
                         thread_find_input,
                         thread_find_controls: std::array::from_fn(|_| cx.focus_handle()),
+                        thread_find_history_pending: false,
+                        thread_find_history_error: None,
+                        thread_find_history_expanded: false,
                         thread_find_open_focus: cx.focus_handle(),
                         thread_find_return_focus: None,
                         files_open: false,

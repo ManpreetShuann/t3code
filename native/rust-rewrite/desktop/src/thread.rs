@@ -1,6 +1,6 @@
 //! Connect to the opt-in synthetic thread using the real loopback transport.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     net::{SocketAddr, TcpStream},
     thread,
@@ -74,6 +74,19 @@ const LIVE_IDLE: Duration = Duration::from_secs(4);
 pub struct HistoryPage {
     messages: Vec<TranscriptMessage>,
     next_cursor: Option<String>,
+}
+
+const HISTORY_BATCH_MAX_PAGES: usize = 8;
+const HISTORY_BATCH_MAX_ROWS: usize = 128;
+const HISTORY_BATCH_MAX_BYTES: usize = 16 * 1024;
+const HISTORY_BATCH_TOO_LARGE: &str =
+    "Older history exceeds the amount that can be loaded for Find.";
+
+/// Complete, bounded chain from one cursor to the earliest available history.
+/// Only the collector constructs it; no partially loaded batch can escape.
+pub struct HistoryBatch {
+    start_cursor: String,
+    messages: Vec<TranscriptMessage>,
 }
 
 pub enum LiveUpdate {
@@ -1372,6 +1385,10 @@ impl Session {
         })
     }
 
+    pub fn load_all_older(&self, cursor: &str) -> PreviewResult<HistoryBatch> {
+        collect_history_batch(cursor, |requested| self.older_history(requested))
+    }
+
     fn get_thread_route(
         &self,
         route: &'static str,
@@ -1443,6 +1460,71 @@ fn valid_cursor(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+#[derive(Default)]
+struct HistoryBudget {
+    rows: usize,
+    bytes: usize,
+}
+
+impl HistoryBudget {
+    fn include(&mut self, message: &TranscriptMessage) -> bool {
+        // A decoded history page is independently capped on the wire. Keep
+        // retained source/identifier data within the fixture's full budget too.
+        let Some(bytes) = self
+            .bytes
+            .checked_add(message.id.len())
+            .and_then(|bytes| bytes.checked_add(message.text.len()))
+        else {
+            return false;
+        };
+        if self.rows >= HISTORY_BATCH_MAX_ROWS || bytes > HISTORY_BATCH_MAX_BYTES {
+            return false;
+        }
+        self.rows += 1;
+        self.bytes = bytes;
+        true
+    }
+}
+
+fn collect_history_batch(
+    start_cursor: &str,
+    mut read_page: impl FnMut(&str) -> PreviewResult<HistoryPage>,
+) -> PreviewResult<HistoryBatch> {
+    if !valid_cursor(start_cursor) {
+        return Err("The older-history cursor is invalid.");
+    }
+    let mut cursor = start_cursor.to_owned();
+    let mut visited = HashSet::with_capacity(HISTORY_BATCH_MAX_PAGES);
+    let mut messages = Vec::new();
+    let mut budget = HistoryBudget::default();
+    for _ in 0..HISTORY_BATCH_MAX_PAGES {
+        if !visited.insert(cursor.clone()) {
+            return Err("The older-history cursor chain repeated.");
+        }
+        let page = read_page(&cursor)?;
+        for message in page.messages {
+            if !budget.include(&message) {
+                return Err(HISTORY_BATCH_TOO_LARGE);
+            }
+            messages.push(message);
+        }
+        match page.next_cursor {
+            Some(next) if valid_cursor(&next) && !visited.contains(&next) => cursor = next,
+            Some(next) if visited.contains(&next) => {
+                return Err("The older-history cursor chain repeated.");
+            }
+            Some(_) => return Err("The server returned an invalid history cursor."),
+            None => {
+                return Ok(HistoryBatch {
+                    start_cursor: start_cursor.to_owned(),
+                    messages,
+                });
+            }
+        }
+    }
+    Err(HISTORY_BATCH_TOO_LARGE)
 }
 
 fn decode_cursor(body: &Value, key: &str) -> PreviewResult<Option<String>> {
@@ -1599,6 +1681,36 @@ impl Transcript {
             sort_rows(&mut self.messages);
         }
         changed
+    }
+
+    pub fn prepend_history_batch(&mut self, batch: HistoryBatch) -> bool {
+        if self.history_cursor.as_deref() != Some(batch.start_cursor.as_str()) {
+            return false;
+        }
+        let mut budget = HistoryBudget::default();
+        let mut known = HashSet::with_capacity(HISTORY_BATCH_MAX_ROWS);
+        for message in &self.messages {
+            if !budget.include(message) {
+                return false;
+            }
+            known.insert(message.id.clone());
+        }
+        // Stage all changes before moving the cursor or touching existing rows.
+        // Loaded/live rows win; for overlaps in earlier pages, prefer the
+        // first (nearest) page's copy.
+        let mut additions = Vec::with_capacity(batch.messages.len());
+        for message in batch.messages {
+            if known.insert(message.id.clone()) {
+                if !budget.include(&message) {
+                    return false;
+                }
+                additions.push(message);
+            }
+        }
+        self.messages.extend(additions);
+        sort_rows(&mut self.messages);
+        self.history_cursor = None;
+        true
     }
 
     pub fn prepend_history(&mut self, requested_cursor: &str, page: HistoryPage) -> bool {
@@ -1763,6 +1875,165 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["first", "second", "third-live", "fourth", "fifth"]
         );
+    }
+
+    fn history_row(ordinal: u64, text: &str) -> TranscriptMessage {
+        TranscriptMessage {
+            id: format!("id-{ordinal}"),
+            ordinal,
+            author: "You",
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn history_batch_merges_entire_chain_without_replacing_live_rows_or_sequence() {
+        let mut cursors = Vec::new();
+        let batch = collect_history_batch("previous", |cursor| {
+            cursors.push(cursor.to_owned());
+            match cursor {
+                "previous" => Ok(HistoryPage {
+                    messages: vec![
+                        history_row(4, "fourth-stale"),
+                        history_row(3, "third-near"),
+                        history_row(2, "second"),
+                    ],
+                    next_cursor: Some("earliest".into()),
+                }),
+                "earliest" => Ok(HistoryPage {
+                    messages: vec![history_row(3, "third-older"), history_row(1, "first")],
+                    next_cursor: None,
+                }),
+                _ => panic!("unexpected cursor"),
+            }
+        })
+        .unwrap();
+        assert_eq!(cursors, ["previous", "earliest"]);
+
+        let mut current = Transcript {
+            sequence: 42,
+            title: "Fixture".into(),
+            history_cursor: Some("previous".into()),
+            messages: vec![history_row(4, "fourth-live"), history_row(5, "fifth")],
+        };
+        assert!(current.prepend_history_batch(batch));
+        assert_eq!(current.sequence, 42);
+        assert_eq!(current.title, "Fixture");
+        assert_eq!(current.history_cursor, None);
+        assert_eq!(
+            current
+                .messages
+                .iter()
+                .map(|row| row.text.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second", "third-near", "fourth-live", "fifth"],
+        );
+    }
+
+    #[test]
+    fn history_merge_leaves_transcript_untouched_if_stale_or_over_budget() {
+        let batch = |start| {
+            collect_history_batch(start, |_| {
+                Ok(HistoryPage {
+                    messages: vec![history_row(1, "old")],
+                    next_cursor: None,
+                })
+            })
+            .unwrap()
+        };
+        let mut current = Transcript {
+            sequence: 12,
+            title: "Fixture".into(),
+            history_cursor: Some("current".into()),
+            messages: vec![history_row(9, "live")],
+        };
+        let before = current.clone();
+        assert!(!current.prepend_history_batch(batch("stale")));
+        assert_eq!(current, before);
+
+        current.messages = (2..=HISTORY_BATCH_MAX_ROWS as u64 + 1)
+            .map(|ordinal| history_row(ordinal, "loaded"))
+            .collect();
+        let before = current.clone();
+        assert!(!current.prepend_history_batch(batch("current")));
+        assert_eq!(current, before);
+    }
+
+    #[test]
+    fn history_collection_rejects_cycles_invalid_cursors_and_incomplete_chains() {
+        let mut reads = Vec::new();
+        let cycle = collect_history_batch("first", |cursor| {
+            reads.push(cursor.to_owned());
+            Ok(HistoryPage {
+                messages: vec![],
+                next_cursor: Some(if cursor == "first" { "second" } else { "first" }.into()),
+            })
+        });
+        assert!(matches!(
+            cycle,
+            Err("The older-history cursor chain repeated.")
+        ));
+        assert_eq!(reads, ["first", "second"]);
+        assert!(
+            collect_history_batch("../invalid", |_| panic!("attempted a history read")).is_err()
+        );
+        assert!(
+            collect_history_batch("first", |_| Ok(HistoryPage {
+                messages: vec![],
+                next_cursor: Some("../invalid".into()),
+            }))
+            .is_err()
+        );
+
+        let mut total = 0;
+        let unending = collect_history_batch("first", |_| {
+            total += 1;
+            Ok(HistoryPage {
+                messages: vec![],
+                next_cursor: Some(format!("next-{total}")),
+            })
+        });
+        assert!(matches!(unending, Err(HISTORY_BATCH_TOO_LARGE)));
+        assert_eq!(total, HISTORY_BATCH_MAX_PAGES);
+
+        total = 0;
+        let final_page = collect_history_batch("first", |_| {
+            total += 1;
+            Ok(HistoryPage {
+                messages: vec![],
+                next_cursor: (total < HISTORY_BATCH_MAX_PAGES).then(|| format!("next-{total}")),
+            })
+        });
+        assert!(final_page.is_ok());
+        assert_eq!(total, HISTORY_BATCH_MAX_PAGES);
+    }
+
+    #[test]
+    fn history_collection_bounds_rows_and_bytes_across_multiple_pages() {
+        let rows = collect_history_batch("first", |cursor| {
+            Ok(HistoryPage {
+                messages: if cursor == "first" {
+                    (1..=HISTORY_BATCH_MAX_ROWS as u64)
+                        .map(|ordinal| history_row(ordinal, "row"))
+                        .collect()
+                } else {
+                    vec![history_row(HISTORY_BATCH_MAX_ROWS as u64 + 1, "row")]
+                },
+                next_cursor: (cursor == "first").then(|| "extra".into()),
+            })
+        });
+        assert!(matches!(rows, Err(HISTORY_BATCH_TOO_LARGE)));
+
+        let bytes = collect_history_batch("first", |cursor| {
+            Ok(HistoryPage {
+                messages: vec![history_row(
+                    if cursor == "first" { 2 } else { 1 },
+                    &"x".repeat(HISTORY_BATCH_MAX_BYTES / 2),
+                )],
+                next_cursor: (cursor == "first").then(|| "extra".into()),
+            })
+        });
+        assert!(matches!(bytes, Err(HISTORY_BATCH_TOO_LARGE)));
     }
 
     #[test]
