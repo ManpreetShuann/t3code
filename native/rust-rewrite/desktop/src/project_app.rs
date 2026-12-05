@@ -449,6 +449,8 @@ struct ProjectView {
     git_open_focus: FocusHandle,
     git_close_focus: FocusHandle,
     git_refresh_focus: FocusHandle,
+    git_filter: Entity<Composer>,
+    git_filter_clear_focus: FocusHandle,
     snapshot: Option<Snapshot>,
     min_sequence: u64,
     selection: Option<Selection>,
@@ -542,6 +544,7 @@ impl ProjectView {
         self.stale = false;
         if self.git_index.target().is_some() && self.git_index.target() != self.selected_project() {
             self.git_index.close();
+            self.clear_git_filter(cx);
         }
         self.sync_chat(cx);
         Ok(())
@@ -2612,7 +2615,8 @@ impl ProjectView {
         if !self.can_open_git(cx) || self.known_git_selection() != Some(expected) {
             return;
         }
-        self.git_close_focus.focus(window);
+        self.clear_git_filter(cx);
+        self.git_filter.read(cx).focus(window);
         self.load_git(expected.to_owned(), cx);
     }
 
@@ -2621,11 +2625,12 @@ impl ProjectView {
             return;
         };
         if self.known_git_selection() != Some(target)
+            || self.git_filter.read(cx).is_composing()
             || matches!(self.git_index.state, project_git_view::State::Loading)
         {
             return;
         }
-        self.git_close_focus.focus(window);
+        self.git_filter.read(cx).focus(window);
         self.load_git(target.to_owned(), cx);
     }
 
@@ -2654,11 +2659,19 @@ impl ProjectView {
     fn close_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let visible = self.git_index.target().is_some();
         self.git_index.close();
+        self.clear_git_filter(cx);
         if visible && self.can_open_git(cx) {
             self.git_open_focus.focus(window);
         } else {
             self.sidebar_toggle_focus.focus(window);
         }
+        cx.notify();
+    }
+
+    fn clear_git_filter(&mut self, cx: &mut Context<Self>) {
+        self.git_index.filter = project_git_view::Filter::default();
+        self.git_filter
+            .update(cx, |input, cx| input.set_draft("", cx));
         cx.notify();
     }
 
@@ -2704,8 +2717,23 @@ impl ProjectView {
                 "Read-only Git index. Paths and index stages only. No file contents or working-tree status.",
             ))
             .child(
+                div().flex().items_center().gap_2()
+                    .child(div().text_xs().text_color(rgb(palette.muted)).child("Filter loaded paths"))
+                    .child(self.git_filter.clone())
+                    .children((!self.git_filter.read(cx).draft().is_empty()).then(|| control(
+                        palette, "native-project-git-clear-filter", "Clear".into(),
+                        &self.git_filter_clear_focus, window, cx,
+                        |view, window, cx| {
+                            if !view.git_filter.read(cx).is_composing() {
+                                view.clear_git_filter(cx);
+                                view.git_filter.read(cx).focus(window);
+                            }
+                        },
+                    ))),
+            )
+            .child(
                 div().id("native-project-git-scroll").flex_1().min_h_0().overflow_y_scroll()
-                    .child(project_git_view::results(&self.git_index.state, palette)),
+                    .child(project_git_view::results(&self.git_index.state, &self.git_index.filter, palette)),
             )
     }
 
@@ -3027,11 +3055,22 @@ impl Render for ProjectView {
             .size_full()
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if view.git_index.target().is_some() {
-                    if !event.is_held
+                    if view.git_filter.read(cx).is_composing() {
+                        return;
+                    }
+                    if project_find_chord(event) {
+                        view.git_filter.read(cx).focus(window);
+                        cx.stop_propagation();
+                    } else if !event.is_held
                         && event.keystroke.key == "escape"
                         && event.keystroke.modifiers.number_of_modifiers() == 0
                     {
-                        view.close_git(window, cx);
+                        if view.git_filter.read(cx).draft().is_empty() {
+                            view.close_git(window, cx);
+                        } else {
+                            view.clear_git_filter(cx);
+                            view.git_filter.read(cx).focus(window);
+                        }
                         cx.stop_propagation();
                     }
                     return;
@@ -3168,6 +3207,19 @@ pub fn run(
                         .detach();
                         providers
                     });
+                    let git_filter = cx
+                        .new(|cx| Composer::with_placeholder("Type a path or filename…", true, cx));
+                    cx.observe(&git_filter, |view: &mut ProjectView, input, cx| {
+                        let input = input.read(cx);
+                        if view.git_index.target().is_some() && !input.is_composing() {
+                            let filter = project_git_view::Filter::from_input(input.draft());
+                            if view.git_index.filter != filter {
+                                view.git_index.filter = filter;
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .detach();
                     let mut view = ProjectView {
                         session,
                         approved_files,
@@ -3182,6 +3234,8 @@ pub fn run(
                         git_open_focus: cx.focus_handle(),
                         git_close_focus: cx.focus_handle(),
                         git_refresh_focus: cx.focus_handle(),
+                        git_filter,
+                        git_filter_clear_focus: cx.focus_handle(),
                         input,
                         chat_input,
                         find_input,

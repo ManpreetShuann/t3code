@@ -40,6 +40,9 @@ struct Args {
     /// Enable the title-only native thread edit over the original dispatch RPC.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_rpc_title_compat: bool,
+    /// Disclose stored workspace paths on the original shell HTTP format for project-only catalogs.
+    #[arg(long, requires = "native_project_metadata")]
+    enable_project_rpc_shell_compat: bool,
     /// Read the index only for a linked workspace; no Git process or working-file reads.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_git_index: bool,
@@ -168,6 +171,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             args.enable_synthetic_project_chat,
             args.enable_project_acp_drafts,
             args.enable_project_rpc_title_compat,
+            args.enable_project_rpc_shell_compat,
             args.enable_project_git_index,
         )
         .await;
@@ -371,6 +375,7 @@ async fn serve_project_metadata(
     synthetic_chat: bool,
     project_acp_drafts: bool,
     project_rpc_title_compat: bool,
+    project_rpc_shell_compat: bool,
     project_git_index: bool,
 ) -> Result<(), Box<dyn Error>> {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -413,6 +418,11 @@ async fn serve_project_metadata(
     };
     let auth = if project_rpc_title_compat {
         auth.with_project_rpc_title_compat()?
+    } else {
+        auth
+    };
+    let auth = if project_rpc_shell_compat {
+        auth.with_project_rpc_shell_compat()?
     } else {
         auth
     };

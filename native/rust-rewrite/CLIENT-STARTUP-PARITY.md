@@ -148,3 +148,15 @@ title form of `orchestration.dispatchCommand`. It edits actual catalog
 records and shares exact receipts with the native endpoint. The server
 continues to advertise no full original orchestration support in this
 mode, and the unchanged full web/mobile clients do not yet use this slice.
+
+### Private project-only shell read
+
+With the separate `--enable-project-rpc-shell-compat` (launcher
+`--rpc-shell-compat`), `GET /api/orchestration/shell` without a query can
+return the original project-shell JSON shape for a catalog with actual
+linked projects and no threads. It requires the native session cookie,
+an explicit exact Origin and protocol header 2. The operator opt-in
+allows the authenticated recipient to see the saved absolute workspace
+paths; the default still never exposes them. Incomplete or unsupported
+catalogs fail closed. This is not a browser bootstrap, a thread stream,
+or full original client compatibility.

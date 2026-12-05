@@ -741,3 +741,21 @@ real T3 user state are not changed by these passes.
 - This is real tracked-file inventory for supported linked repositories,
   not status, source diff, editing, worktrees, or a networked forge. It
   also does not verify how the GPUI window looks on a native display.
+
+### Read real linked projects in the original shell shape
+
+- An opt-in private HTTP read emits actual saved project IDs, titles,
+  workspace roots, UTC timestamps and catalog sequence in the pinned
+  project-shell shape. It does not read those workspace files. The read
+  is atomic and refuses to return a partial view when a row is unlinked,
+  dates are unknown, or any active or archived thread needs projection.
+- Exact origin, protocol and authentication gates are required to read
+  absolute roots; the regular catalog API never discloses them. The
+  generated test creates and links two real directories and checks
+  restart, redacted refusal and the exact project-only response.
+- Git Index now filters its already-loaded path labels locally. It
+  preserves the same-project filter on refresh, distinguishes no matches
+  from an empty index, and does not imply that truncated rows were searched.
+- A bounded Jira workflow-status decoder preserves safe display names
+  and maps only the exact `done` category to closed. It does not accept
+  full Jira issues, reach a server or perform transitions.

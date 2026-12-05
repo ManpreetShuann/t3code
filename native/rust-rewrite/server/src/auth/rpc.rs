@@ -1,5 +1,7 @@
 #[path = "rpc/native_metadata.rs"]
 pub(super) mod native_metadata;
+#[path = "rpc/native_shell.rs"]
+pub(super) mod native_shell;
 
 use axum::{
     Json, Router,
@@ -8,7 +10,7 @@ use axum::{
         rejection::QueryRejection,
         ws::{CloseFrame, Message, WebSocket, close_code, rejection::WebSocketUpgradeRejection},
     },
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, Uri, header},
     response::Response,
     routing::{get, post},
 };
@@ -66,9 +68,14 @@ struct ShellQuery {
 
 async fn http_shell(
     State(auth): State<BrowserAuth>,
+    method: Method,
+    uri: Uri,
     headers: HeaderMap,
     query: Result<Query<ShellQuery>, QueryRejection>,
 ) -> Response {
+    if let Some(shell) = &auth.project_rpc_shell_compat {
+        return shell.read(&auth, &method, &uri, &headers).await;
+    }
     http_fixture_read(
         auth,
         headers,

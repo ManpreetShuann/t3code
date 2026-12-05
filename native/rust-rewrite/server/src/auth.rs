@@ -72,6 +72,7 @@ pub struct BrowserAuth {
     test_web_startup: bool,
     project_metadata: Option<Arc<crate::native_project_store::ProjectStore>>,
     project_rpc_title_compat: Option<Arc<rpc::native_metadata::Lane>>,
+    project_rpc_shell_compat: Option<Arc<rpc::native_shell::Lane>>,
     project_git_index: bool,
     project_acp_drafts: Option<Arc<crate::acp_instance_store::AcpInstanceStore>>,
     synthetic_project_chat: bool,
@@ -175,6 +176,7 @@ impl BrowserAuth {
             test_web_startup: false,
             project_metadata: None,
             project_rpc_title_compat: None,
+            project_rpc_shell_compat: None,
             project_git_index: false,
             project_acp_drafts: None,
             synthetic_project_chat: false,
@@ -247,6 +249,30 @@ impl BrowserAuth {
         }
         self.project_rpc_title_compat =
             Some(Arc::new(rpc::native_metadata::Lane::new(store.clone())));
+        Ok(self)
+    }
+
+    /// Permit private HTTP disclosure of already linked workspace paths for
+    /// the limited project-only snapshot, under the native metadata cookie.
+    pub fn with_project_rpc_shell_compat(mut self) -> io::Result<Self> {
+        let Some(store) = self.project_metadata.as_ref() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Project shell compatibility requires native metadata.",
+            ));
+        };
+        if self.test_thread.is_some()
+            || self.test_acp_drafts.is_some()
+            || self.test_acp_chat.is_some()
+            || self.test_web_startup
+            || self.config.is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Project shell compatibility requires a dedicated native metadata server.",
+            ));
+        }
+        self.project_rpc_shell_compat = Some(Arc::new(rpc::native_shell::Lane::new(store.clone())));
         Ok(self)
     }
 

@@ -5,11 +5,51 @@ use crate::{
 };
 use gpui::{Div, div, prelude::*, rgb};
 
+const MAX_FILTER_BYTES: usize = 256;
+
+#[derive(Default, PartialEq, Eq, Debug)]
+pub(super) enum Filter {
+    #[default]
+    All,
+    Literal(String),
+    Invalid,
+}
+
+impl Filter {
+    pub(super) fn from_input(raw: &str) -> Self {
+        if raw.is_empty() {
+            Self::All
+        } else if raw.len() > MAX_FILTER_BYTES
+            || raw.chars().any(|ch| {
+                ch.is_control()
+                    || matches!(
+                        ch,
+                        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                            | '\u{2066}'..='\u{2069}'
+                    )
+            })
+        {
+            Self::Invalid
+        } else {
+            Self::Literal(raw.to_lowercase())
+        }
+    }
+
+    fn matches(&self, path: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Literal(query) => path.to_lowercase().contains(query.as_str()),
+            Self::Invalid => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct View {
     generation: u64,
     target: Option<String>,
     pub(super) state: State,
+    pub(super) filter: Filter,
 }
 
 #[derive(Default)]
@@ -34,6 +74,9 @@ impl View {
 
     pub(super) fn start(&mut self, project_id: String) -> Request {
         self.generation = self.generation.wrapping_add(1);
+        if self.target() != Some(project_id.as_str()) {
+            self.filter = Filter::default();
+        }
         self.target = Some(project_id.clone());
         self.state = State::Loading;
         Request {
@@ -46,6 +89,7 @@ impl View {
         self.generation = self.generation.wrapping_add(1);
         self.target = None;
         self.state = State::Closed;
+        self.filter = Filter::default();
     }
 
     fn accepts(&self, request: &Request, selection: Option<&str>) -> bool {
@@ -72,7 +116,7 @@ impl View {
     }
 }
 
-pub(super) fn results(state: &State, palette: Palette) -> Div {
+pub(super) fn results(state: &State, filter: &Filter, palette: Palette) -> Div {
     let surface = div().flex().flex_col().gap_1();
     match state {
         State::Closed => surface,
@@ -83,45 +127,98 @@ pub(super) fn results(state: &State, palette: Palette) -> Div {
                 .text_color(rgb(palette.error))
                 .child(*message),
         ),
-        State::Loaded(data) if data.entries.is_empty() => surface.child("No indexed paths."),
-        State::Loaded(data) => surface
-            .child(div().text_sm().child(format!(
-                "{} indexed {}{}",
+        State::Loaded(data) => {
+            let shown = data
+                .entries
+                .iter()
+                .filter(|entry| filter.matches(&entry.path))
+                .collect::<Vec<_>>();
+            let label = format!(
+                "{} of {} loaded index {} shown",
+                shown.len(),
                 data.entries.len(),
                 if data.entries.len() == 1 {
                     "entry"
                 } else {
                     "entries"
                 },
-                if data.truncated {
-                    " shown · listing is truncated"
-                } else {
-                    ""
-                },
-            )))
-            .children(data.entries.iter().map(|row: &ProjectGitEntry| {
-                div()
-                    .p_2()
-                    .min_w_0()
-                    .bg(rgb(palette.sidebar))
-                    .rounded_md()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_sm().child(row.path.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(palette.muted))
-                            .child(format!("Mode {} · Stage {}", row.mode, row.stage)),
+            );
+            surface
+                .child(div().text_sm().child(label))
+                .children(data.truncated.then(|| {
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.muted))
+                        .child("The index listing was truncated. Unloaded paths are not searched.")
+                }))
+                .children((*filter == Filter::Invalid).then(|| {
+                    div().text_sm().text_color(rgb(palette.error)).child(
+                        "Use a single-line filter of at most 256 bytes without control characters.",
                     )
-            })),
+                }))
+                .children((shown.is_empty() && *filter != Filter::Invalid).then(|| {
+                    div().text_sm().child(if data.entries.is_empty() {
+                        "No indexed paths were loaded."
+                    } else {
+                        "No loaded paths match this filter."
+                    })
+                }))
+                .children(shown.into_iter().map(|row: &ProjectGitEntry| {
+                    div()
+                        .p_2()
+                        .min_w_0()
+                        .bg(rgb(palette.sidebar))
+                        .rounded_md()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_sm().child(row.path.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette.muted))
+                                .child(format!("Mode {} · Stage {}", row.mode, row.stage)),
+                        )
+                }))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_git_filter_matches_case_insensitively_and_keeps_literals() {
+        let literal = Filter::from_input("SRC/[ext].RS");
+        assert!(literal.matches("src/[ext].rs"));
+        assert!(!literal.matches("src/e.rs"));
+        assert!(Filter::from_input("📁/Öl").matches("src/📁/Öl/README"));
+        assert!(!Filter::from_input(" src").matches("src/file.rs"));
+        assert!(Filter::from_input(" ").matches("src/my file.rs"));
+        assert!(!Filter::from_input(" ").matches("src/file.rs"));
+        assert!(Filter::from_input("").matches("anything"));
+    }
+
+    #[test]
+    fn project_git_filter_is_bounded_and_resets_for_a_new_project() {
+        assert_ne!(Filter::from_input(&"é".repeat(128)), Filter::Invalid);
+        assert_eq!(Filter::from_input(&"é".repeat(129)), Filter::Invalid);
+        assert_eq!(Filter::from_input("a\nb"), Filter::Invalid);
+        assert_eq!(Filter::from_input("a\u{202e}b"), Filter::Invalid);
+        assert!(!Filter::Invalid.matches("any path"));
+
+        let mut view = View::default();
+        view.start("first".into());
+        view.filter = Filter::from_input("literal");
+        view.start("first".into());
+        assert_eq!(view.filter, Filter::from_input("literal"));
+        view.start("second".into());
+        assert_eq!(view.filter, Filter::All);
+        view.filter = Filter::from_input("another");
+        view.close();
+        assert_eq!(view.filter, Filter::All);
+    }
 
     #[test]
     fn project_git_index_rejects_stale_reads_and_wrong_project() {

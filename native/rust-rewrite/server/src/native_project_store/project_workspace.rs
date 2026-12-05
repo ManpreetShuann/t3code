@@ -7,7 +7,8 @@ use std::{
 };
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use time::OffsetDateTime;
+use serde::Serialize;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{ProjectStore, StoreError, safe_title_characters, valid_id};
 
@@ -21,6 +22,57 @@ pub struct LinkedProjectShell {
     pub workspace_root: PathBuf,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
+}
+
+/// Exact project-only subset of the pinned OrchestrationV2ShellHttpSnapshot.
+/// Contains absolute private roots. Serialize only behind an explicit
+/// path-disclosure gate; do not insert this response into native catalog APIs.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectOnlyShellSnapshot {
+    schema_version: u8,
+    snapshot_sequence: u64,
+    projects: Vec<WireProject>,
+    threads: [(); 0],
+    archived_threads: [(); 0],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireProject {
+    id: String,
+    title: String,
+    workspace_root: String,
+    default_model_selection: Option<()>,
+    scripts: [(); 0],
+    created_at: String,
+    updated_at: String,
+}
+
+impl TryFrom<LinkedProjectShell> for WireProject {
+    type Error = StoreError;
+
+    fn try_from(link: LinkedProjectShell) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: link.id,
+            title: link.title,
+            workspace_root: link
+                .workspace_root
+                .into_os_string()
+                .into_string()
+                .map_err(|_| StoreError::Storage)?,
+            default_model_selection: None,
+            scripts: [],
+            created_at: link
+                .created_at
+                .format(&Rfc3339)
+                .map_err(|_| StoreError::Storage)?,
+            updated_at: link
+                .updated_at
+                .format(&Rfc3339)
+                .map_err(|_| StoreError::Storage)?,
+        })
+    }
 }
 
 impl ProjectStore {
@@ -118,39 +170,78 @@ impl ProjectStore {
         if !valid_id(project_id) {
             return Err(StoreError::Invalid);
         }
-        let conn = self.connect(true)?;
-        let (title, workspace, created, updated): (
-            String,
-            Option<String>,
-            Option<i64>,
-            Option<i64>,
-        ) = conn
-            .query_row(
-                "SELECT projects.title, workspace_root, created_at_ms, updated_at_ms
-                 FROM projects LEFT JOIN native_project_workspaces ON id = project_id
-                 WHERE id = ?1",
-                [project_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()?
-            .ok_or(StoreError::NotFound)?;
-        let workspace = PathBuf::from(workspace.ok_or(StoreError::NotFound)?);
-        path_text(&workspace).map_err(|_| StoreError::Storage)?;
-        if title.trim() != title
-            || title.is_empty()
-            || title.len() > super::MAX_TITLE_BYTES
-            || !safe_title_characters(&title)
+        read_linked_project_shell(&self.connect(true)?, project_id)
+    }
+
+    /// All project rows, dates and sequence come from one SQLite snapshot.
+    /// No rows are silently discarded: any thread or incomplete project
+    /// requires capabilities not yet ported and makes the whole read fail.
+    pub fn project_only_shell_snapshot(&self) -> Result<ProjectOnlyShellSnapshot, StoreError> {
+        let mut conn = self.connect(true)?;
+        let tx = conn.transaction()?;
+        let metadata = Self::snapshot_rows(&tx)?;
+        if metadata.projects.is_empty()
+            || !metadata.threads.is_empty()
+            || metadata.sequence > super::MAX_COMMANDS
+            || metadata.sequence < metadata.projects.len() as u64
         {
-            return Err(StoreError::Storage);
+            return Err(StoreError::Conflict);
         }
-        Ok(LinkedProjectShell {
-            id: project_id.to_owned(),
-            title,
-            workspace_root: workspace,
-            created_at: decode_time(created)?,
-            updated_at: decode_time(updated)?,
+        let mut projects = Vec::with_capacity(metadata.projects.len());
+        for project in metadata.projects {
+            if !valid_id(&project.id) {
+                return Err(StoreError::Storage);
+            }
+            let link = read_linked_project_shell(&tx, &project.id).map_err(|error| {
+                if error == StoreError::NotFound {
+                    StoreError::Conflict
+                } else {
+                    error
+                }
+            })?;
+            projects.push(WireProject::try_from(link)?);
+        }
+        tx.commit()?;
+        Ok(ProjectOnlyShellSnapshot {
+            schema_version: 2,
+            snapshot_sequence: metadata.sequence,
+            projects,
+            threads: [],
+            archived_threads: [],
         })
     }
+}
+
+fn read_linked_project_shell(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<LinkedProjectShell, StoreError> {
+    let (title, workspace, created, updated): (String, Option<String>, Option<i64>, Option<i64>) =
+        conn.query_row(
+            "SELECT projects.title, workspace_root, created_at_ms, updated_at_ms
+                 FROM projects LEFT JOIN native_project_workspaces ON id = project_id
+                 WHERE id = ?1",
+            [project_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?
+        .ok_or(StoreError::NotFound)?;
+    let workspace = PathBuf::from(workspace.ok_or(StoreError::NotFound)?);
+    path_text(&workspace).map_err(|_| StoreError::Storage)?;
+    if title.trim() != title
+        || title.is_empty()
+        || title.len() > super::MAX_TITLE_BYTES
+        || !safe_title_characters(&title)
+    {
+        return Err(StoreError::Storage);
+    }
+    Ok(LinkedProjectShell {
+        id: project_id.to_owned(),
+        title,
+        workspace_root: workspace,
+        created_at: decode_time(created)?,
+        updated_at: decode_time(updated)?,
+    })
 }
 
 fn canonical_workspace(workspace_root: &Path) -> Result<PathBuf, StoreError> {
@@ -385,5 +476,114 @@ mod tests {
         let dates = store.snapshot_with_dates().unwrap();
         assert_eq!(dates.projects_by_id[&id].created_at, None);
         assert_eq!(dates.projects_by_id[&id].updated_at, None);
+    }
+
+    #[test]
+    fn project_only_wire_snapshot_contains_all_linked_projects_at_actual_sequence() {
+        let temporary = tempfile::tempdir().unwrap();
+        let state = make_dir(temporary.path(), "state");
+        let workspace = make_dir(temporary.path(), "work");
+        let other = make_dir(temporary.path(), "other");
+        let store = ProjectStore::open(&state).unwrap();
+        assert!(matches!(
+            store.project_only_shell_snapshot(),
+            Err(StoreError::Conflict)
+        ));
+        let first = create_project(&store, "First");
+        store.link_project_workspace(&first, &workspace).unwrap();
+        let one = serde_json::to_value(store.project_only_shell_snapshot().unwrap()).unwrap();
+        assert_eq!(one["snapshotSequence"], 1);
+        assert_eq!(one["projects"].as_array().unwrap().len(), 1);
+        let second = create_project(&store, "Second");
+        assert!(matches!(
+            store.project_only_shell_snapshot(),
+            Err(StoreError::Conflict)
+        ));
+        store.link_project_workspace(&second, &other).unwrap();
+        store
+            .dispatch(Command::ProjectUpdate {
+                command_id: Uuid::new_v4().to_string(),
+                project_id: first.clone(),
+                title: "First (edited)".into(),
+            })
+            .unwrap();
+        let wire = serde_json::to_value(store.project_only_shell_snapshot().unwrap()).unwrap();
+        let dates = store.snapshot_with_dates().unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "schemaVersion": 2,
+                "snapshotSequence": 3,
+                "projects": [
+                    {
+                        "id": first,
+                        "title": "First (edited)",
+                        "workspaceRoot": workspace.to_str().unwrap(),
+                        "defaultModelSelection": null,
+                        "scripts": [],
+                        "createdAt": dates.projects_by_id[&first].created_at.unwrap().format(&Rfc3339).unwrap(),
+                        "updatedAt": dates.projects_by_id[&first].updated_at.unwrap().format(&Rfc3339).unwrap(),
+                    },
+                    {
+                        "id": second,
+                        "title": "Second",
+                        "workspaceRoot": other.to_str().unwrap(),
+                        "defaultModelSelection": null,
+                        "scripts": [],
+                        "createdAt": dates.projects_by_id[&second].created_at.unwrap().format(&Rfc3339).unwrap(),
+                        "updatedAt": dates.projects_by_id[&second].updated_at.unwrap().format(&Rfc3339).unwrap(),
+                    },
+                ],
+                "threads": [],
+                "archivedThreads": [],
+            })
+        );
+        // A legacy unknown date poisons the complete snapshot, not just a row.
+        let conn = store.connect(true).unwrap();
+        conn.execute(
+            "UPDATE projects SET created_at_ms = NULL WHERE id = ?1",
+            [second],
+        )
+        .unwrap();
+        assert!(matches!(
+            store.project_only_shell_snapshot(),
+            Err(StoreError::Conflict)
+        ));
+    }
+
+    #[test]
+    fn project_only_snapshot_fails_closed_for_active_or_archived_threads() {
+        let temporary = tempfile::tempdir().unwrap();
+        let state = make_dir(temporary.path(), "state");
+        let workspace = make_dir(temporary.path(), "work");
+        let store = ProjectStore::open(&state).unwrap();
+        let project_id = create_project(&store, "First");
+        store
+            .link_project_workspace(&project_id, &workspace)
+            .unwrap();
+        assert!(store.project_only_shell_snapshot().is_ok());
+        let thread_id = Uuid::new_v4().to_string();
+        store
+            .dispatch(Command::ThreadCreate {
+                command_id: Uuid::new_v4().to_string(),
+                project_id,
+                thread_id: thread_id.clone(),
+                title: "Real thread metadata".into(),
+            })
+            .unwrap();
+        assert!(matches!(
+            store.project_only_shell_snapshot(),
+            Err(StoreError::Conflict)
+        ));
+        store
+            .dispatch(Command::ThreadArchive {
+                command_id: Uuid::new_v4().to_string(),
+                thread_id,
+            })
+            .unwrap();
+        assert!(matches!(
+            store.project_only_shell_snapshot(),
+            Err(StoreError::Conflict)
+        ));
     }
 }
