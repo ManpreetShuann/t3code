@@ -12,6 +12,11 @@ pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const FIRST_TYPED_REQUEST_ID: u64 = 1 << 30;
 const INITIALIZE_FRAME_LIMIT: usize = 16;
 const SESSION_NEW_TIMEOUT: Duration = Duration::from_secs(10);
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
+const PROMPT_FRAME_LIMIT: usize = 4096;
+const PROMPT_INPUT_BYTES: usize = 32 * 1024;
+const PROMPT_OUTPUT_BYTES: usize = 1024 * 1024;
+const SESSION_ID_BYTES: usize = 4096;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -67,6 +72,12 @@ pub enum TransportError {
     SessionCreationRejected,
     UnexpectedSessionFrame,
     SessionCreationTimedOut,
+    InvalidPromptRequest,
+    InvalidPromptResult,
+    UnexpectedPromptFrame,
+    PromptRejected,
+    PromptTimedOut,
+    PromptLimitReached,
 }
 
 impl fmt::Display for TransportError {
@@ -236,6 +247,7 @@ pub struct AcpTransport<R, W> {
     usable: bool,
     generation: Option<ProtocolGeneration>,
     initialize_id: Option<RequestId>,
+    latest_session: Option<(String, RequestId)>,
 }
 
 impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
@@ -246,6 +258,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
             usable: true,
             generation: None,
             initialize_id: None,
+            latest_session: None,
         }
     }
 
@@ -389,11 +402,169 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         })
         .await
         .unwrap_or(Err(TransportError::SessionCreationTimedOut));
+        match &result {
+            Ok(session) => self.latest_session = Some((session.session_id.clone(), id)),
+            Err(_) => self.usable = false,
+        }
+        result
+    }
+
+    /// Submit a text-only prompt to this stream's most recently created session.
+    /// Delivers each matching assistant text chunk in order (not tool calls,
+    /// thoughts, attachments or message replacements). The callback must be
+    /// quick and nonblocking. If the turn fails, emitted chunks are partial.
+    /// ACP v1 completes with the request's response; v2 requires both a
+    /// correlated acknowledgement and an idle update for the same session.
+    pub async fn prompt_text(
+        &mut self,
+        id: RequestId,
+        session_id: &str,
+        text: &str,
+        mut on_chunk: impl FnMut(&str, Option<&str>),
+    ) -> TransportResult<PromptStopReason> {
+        let generation = self
+            .generation
+            .ok_or(TransportError::SessionNotInitialized)?;
+        if !self
+            .latest_session
+            .as_ref()
+            .is_some_and(|(active, request_id)| active == session_id && request_id != &id)
+            || self.initialize_id.as_ref() == Some(&id)
+            || text.is_empty()
+            || text.len() > PROMPT_INPUT_BYTES
+        {
+            return Err(TransportError::InvalidPromptRequest);
+        }
+        let result = tokio::time::timeout(PROMPT_TIMEOUT, async {
+            self.write_frame(&Frame::Request {
+                id: id.clone(),
+                method: "session/prompt".into(),
+                params: Some(
+                    json!({"sessionId":session_id, "prompt":[{"type":"text","text":text}]}),
+                ),
+            })
+            .await?;
+            let mut ack = false;
+            let mut idle = None;
+            let mut budget = PROMPT_OUTPUT_BYTES;
+            for _ in 0..PROMPT_FRAME_LIMIT {
+                match self.read_frame().await? {
+                    Some(Frame::Success {
+                        id: response_id,
+                        result,
+                    }) if response_id == id && !ack => {
+                        if !result.is_object() {
+                            return Err(TransportError::InvalidPromptResult);
+                        }
+                        if generation == ProtocolGeneration::V1 {
+                            return prompt_stop_reason(&result, generation);
+                        }
+                        if !result["_meta"].is_null() && !result["_meta"].is_object() {
+                            return Err(TransportError::InvalidPromptResult);
+                        }
+                        ack = true;
+                    }
+                    Some(Frame::Failure {
+                        id: Some(response_id),
+                        ..
+                    }) if response_id == id && !ack => return Err(TransportError::PromptRejected),
+                    Some(Frame::Notification { method, params }) if method == "session/update" => {
+                        let params = params.ok_or(TransportError::UnexpectedPromptFrame)?;
+                        let receiving_session = params["sessionId"]
+                            .as_str()
+                            .ok_or(TransportError::UnexpectedPromptFrame)?;
+                        if receiving_session != session_id || idle.is_some() {
+                            continue;
+                        }
+                        let update = &params["update"];
+                        match update["sessionUpdate"].as_str() {
+                            Some("agent_message_chunk") => {
+                                let content = &update["content"];
+                                let kind = content["type"]
+                                    .as_str()
+                                    .ok_or(TransportError::UnexpectedPromptFrame)?;
+                                if kind != "text" {
+                                    continue;
+                                }
+                                let text = content["text"]
+                                    .as_str()
+                                    .ok_or(TransportError::UnexpectedPromptFrame)?;
+                                let message_id = match &update["messageId"] {
+                                    Value::Null if generation == ProtocolGeneration::V1 => None,
+                                    Value::String(id)
+                                        if !id.is_empty() && id.len() <= SESSION_ID_BYTES =>
+                                    {
+                                        Some(id.as_str())
+                                    }
+                                    _ => return Err(TransportError::UnexpectedPromptFrame),
+                                };
+                                budget = budget
+                                    .checked_sub(text.len())
+                                    .ok_or(TransportError::PromptLimitReached)?;
+                                on_chunk(text, message_id);
+                            }
+                            Some("state_update")
+                                if generation == ProtocolGeneration::V2
+                                    && update["state"] == "idle" =>
+                            {
+                                if !update["error"].is_null() {
+                                    // Do not surface arbitrary peer error text or data.
+                                    return Err(TransportError::PromptRejected);
+                                }
+                                idle = Some(prompt_stop_reason(update, generation)?);
+                            }
+                            Some(_) => (),
+                            None => return Err(TransportError::UnexpectedPromptFrame),
+                        }
+                    }
+                    Some(Frame::Notification { .. }) => (),
+                    // Never respond to inbound requests, including permission
+                    // or filesystem/terminal callbacks, even for this session.
+                    _ => return Err(TransportError::UnexpectedPromptFrame),
+                }
+                if ack && let Some(stop) = idle {
+                    return Ok(stop);
+                }
+            }
+            Err(TransportError::PromptLimitReached)
+        })
+        .await
+        .unwrap_or(Err(TransportError::PromptTimedOut));
         if result.is_err() {
             self.usable = false;
         }
         result
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PromptStopReason {
+    EndTurn,
+    MaxTokens,
+    MaxTurnRequests,
+    Refusal,
+    Cancelled,
+    /// Open-ended in v2. Do not surface arbitrary protocol extensions here.
+    Other,
+}
+
+fn prompt_stop_reason(
+    result: &Value,
+    generation: ProtocolGeneration,
+) -> TransportResult<PromptStopReason> {
+    Ok(match &result["stopReason"] {
+        Value::Null if generation == ProtocolGeneration::V2 => PromptStopReason::EndTurn,
+        Value::String(reason) => match reason.as_str() {
+            "end_turn" => PromptStopReason::EndTurn,
+            "max_tokens" => PromptStopReason::MaxTokens,
+            "max_turn_requests" => PromptStopReason::MaxTurnRequests,
+            "refusal" => PromptStopReason::Refusal,
+            "cancelled" => PromptStopReason::Cancelled,
+            _ if generation == ProtocolGeneration::V2 => PromptStopReason::Other,
+            _ => return Err(TransportError::InvalidPromptResult),
+        },
+        _ => return Err(TransportError::InvalidPromptResult),
+    })
 }
 
 /// Display/configuration metadata only; there is no runtime option application.
@@ -457,7 +628,7 @@ fn session_setup(result: Value, generation: ProtocolGeneration) -> TransportResu
     let failure = TransportError::InvalidSessionResult;
     let session_id = result["sessionId"]
         .as_str()
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty() && value.len() <= SESSION_ID_BYTES)
         .ok_or(failure)?
         .to_owned();
     let legacy_modes = if generation == ProtocolGeneration::V1 {
@@ -1065,6 +1236,345 @@ mod tests {
                 .unwrap_err();
             assert_eq!(error, expected);
             assert!(!error.to_string().contains("PRIVATE_BODY"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+    use tokio::io::{BufReader, duplex, split};
+
+    fn setup_input(version: u8) -> Vec<u8> {
+        let init = if version == 1 {
+            json!({"protocolVersion":1})
+        } else {
+            json!({"protocolVersion":2, "info":{"name":"fixture","version":"1"}})
+        };
+        format!(
+            "{}\n{}\n",
+            json!({"jsonrpc":"2.0","id":1,"result":init}),
+            json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"registry-replay-session-1"}}),
+        )
+        .into_bytes()
+    }
+
+    fn id(value: u64) -> RequestId {
+        RequestId::Number(value.into())
+    }
+
+    fn info() -> ClientInfo {
+        ClientInfo {
+            name: "t3-code".into(),
+            version: "0.1.0".into(),
+            title: None,
+        }
+    }
+
+    async fn setup<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+        transport: &mut AcpTransport<R, W>,
+    ) -> String {
+        transport.initialize(id(1), &info()).await.unwrap();
+        let cwd = if cfg!(windows) {
+            r"C:\fixture"
+        } else {
+            "/fixture"
+        };
+        transport.new_session(id(2), cwd).await.unwrap().session_id
+    }
+
+    fn notification(session: &str, update: Value) -> Frame {
+        Frame::Notification {
+            method: "session/update".into(),
+            params: Some(json!({"sessionId":session,"update":update})),
+        }
+    }
+
+    fn chunk(session: &str, message_id: &str, text: &str) -> Frame {
+        notification(
+            session,
+            json!({
+                "sessionUpdate":"agent_message_chunk",
+                "messageId":message_id, "content":{"type":"text","text":text}
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn v1_replays_pinned_plain_text_and_correlated_stop() {
+        // Taken verbatim from the original acp_elicitation semantic fixture,
+        // after the user-input exchange (which this slice cannot perform).
+        let mut records = include_str!("../fixtures/acp-prompt-v1-replay.ndjson")
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let mut input = setup_input(1);
+        let update = records.next().unwrap();
+        let complete = records.next().unwrap();
+        input.extend(
+            encode_frame(&Frame::Notification {
+                method: update["frame"]["method"].as_str().unwrap().into(),
+                params: Some(update["frame"]["params"].clone()),
+            })
+            .unwrap(),
+        );
+        input.extend(
+            encode_frame(&Frame::Success {
+                id: id(3),
+                result: complete["frame"]["result"].clone(),
+            })
+            .unwrap(),
+        );
+        let mut written = Vec::new();
+        let mut t = AcpTransport::new(BufReader::with_capacity(3, &input[..]), &mut written);
+        let session = setup(&mut t).await;
+        for (request_id, session_id, text) in [
+            (id(1), session.as_str(), "hello"),
+            (id(2), session.as_str(), "hello"),
+            (id(3), "unknown session", "hello"),
+            (id(3), session.as_str(), ""),
+            (
+                id(3),
+                session.as_str(),
+                &"🚀".repeat(PROMPT_INPUT_BYTES / 4 + 1),
+            ),
+        ] {
+            assert_eq!(
+                t.prompt_text(request_id, session_id, text, |_, _| {}).await,
+                Err(TransportError::InvalidPromptRequest)
+            );
+        }
+        let mut chunks = Vec::new();
+        let reason = t
+            .prompt_text(id(3), &session, "plain\ntext 🦀", |text, id| {
+                assert!(id.is_none());
+                chunks.push(text.to_owned());
+            })
+            .await
+            .unwrap();
+        assert_eq!(reason, PromptStopReason::EndTurn);
+        assert_eq!(chunks, ["plan questions fixture complete"]);
+        let lines: Vec<_> = written
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        let Some(Frame::Request {
+            id: request_id,
+            method,
+            params,
+        }) = lines.last().map(|line| decode_frame(line).unwrap())
+        else {
+            panic!("expected prompt request");
+        };
+        assert_eq!(request_id, id(3));
+        assert_eq!(method, "session/prompt");
+        assert_eq!(
+            params,
+            Some(json!({
+                "sessionId":session,
+                "prompt":[{"type":"text","text":"plain\ntext 🦀"}]
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn v2_waits_for_both_ack_and_idle_and_delivers_only_matching_chunks() {
+        for ack_first in [true, false] {
+            let mut input = setup_input(2);
+            let session = "registry-replay-session-1";
+            let ack = Frame::Success {
+                id: id(3),
+                result: json!({}),
+            };
+            let idle = notification(
+                session,
+                json!({
+                    "sessionUpdate":"state_update", "state":"idle", "stopReason":"cancelled"
+                }),
+            );
+            for frame in [
+                chunk("different-session", "other", "ignore"),
+                notification(
+                    "different-session",
+                    json!({"sessionUpdate":"state_update", "state":"idle"}),
+                ),
+                notification(
+                    session,
+                    json!({
+                        "sessionUpdate":"agent_thought_chunk", "content":{"type":"text","text":"ignore"}
+                    }),
+                ),
+                notification(
+                    session,
+                    json!({
+                        "sessionUpdate":"agent_message_chunk", "content":{"type":"image"}
+                    }),
+                ),
+                chunk(session, "m1", "first "),
+                if ack_first {
+                    ack.clone()
+                } else {
+                    chunk(session, "m2", "second")
+                },
+                if ack_first {
+                    chunk(session, "m2", "second")
+                } else {
+                    idle.clone()
+                },
+                if ack_first { idle } else { ack },
+            ] {
+                input.extend(encode_frame(&frame).unwrap());
+            }
+            let mut t = AcpTransport::new(BufReader::new(input.as_slice()), tokio::io::sink());
+            setup(&mut t).await;
+            let mut chunks = Vec::new();
+            let reason = t
+                .prompt_text(id(3), session, "plain", |text, id| {
+                    chunks.push((text.to_owned(), id.map(str::to_owned)));
+                })
+                .await
+                .unwrap();
+            assert_eq!(reason, PromptStopReason::Cancelled);
+            assert_eq!(
+                chunks,
+                [
+                    ("first ".into(), Some("m1".into())),
+                    ("second".into(), Some("m2".into()))
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn emits_text_before_completion_over_a_live_duplex_stream() {
+        let (client, peer) = duplex(4096);
+        let (read, write) = split(client);
+        let mut t = AcpTransport::new(BufReader::new(read), write);
+        let (read, write) = split(peer);
+        let mut peer = AcpTransport::new(BufReader::new(read), write);
+        let (send, received) = tokio::sync::oneshot::channel();
+        let client_task = async {
+            let session = setup(&mut t).await;
+            let mut send = Some(send);
+            t.prompt_text(id(3), &session, "test", |text, _| {
+                send.take().unwrap().send(text.to_owned()).unwrap();
+            })
+            .await
+        };
+        let peer_task = async {
+            let session = "registry-replay-session-1";
+            for (request_id, result) in [
+                (id(1), json!({"protocolVersion":1})),
+                (id(2), json!({"sessionId":session})),
+            ] {
+                assert!(
+                    matches!(peer.read_frame().await.unwrap(), Some(Frame::Request { id, .. }) if id == request_id)
+                );
+                peer.write_frame(&Frame::Success {
+                    id: request_id,
+                    result,
+                })
+                .await
+                .unwrap();
+            }
+            assert!(
+                matches!(peer.read_frame().await.unwrap(), Some(Frame::Request { id: request_id, method, .. }) if request_id == id(3) && method == "session/prompt")
+            );
+            peer.write_frame(&chunk(session, "m1", "partial"))
+                .await
+                .unwrap();
+            assert_eq!(received.await.unwrap(), "partial");
+            peer.write_frame(&Frame::Success {
+                id: id(3),
+                result: json!({"stopReason":"max_tokens"}),
+            })
+            .await
+            .unwrap();
+        };
+        let (reason, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(client_task, peer_task)
+        })
+        .await
+        .unwrap();
+        assert_eq!(reason.unwrap(), PromptStopReason::MaxTokens);
+    }
+
+    #[tokio::test]
+    async fn rejects_callbacks_mismatches_incomplete_v2_and_redacts_failures() {
+        for (wire, version, expected) in [
+            (
+                r#"{"jsonrpc":"2.0","id":4,"method":"session/request_permission","params":{}}"#,
+                1,
+                TransportError::UnexpectedPromptFrame,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":"3","result":{"stopReason":"end_turn"}}"#,
+                1,
+                TransportError::UnexpectedPromptFrame,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"unknown"}}"#,
+                1,
+                TransportError::InvalidPromptResult,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+                2,
+                TransportError::UnexpectedPromptFrame,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":3,"error":{"code":-1,"message":"PRIVATE_BODY"}}"#,
+                1,
+                TransportError::PromptRejected,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"registry-replay-session-1","update":{"sessionUpdate":"state_update","state":"idle","error":{"message":"PRIVATE_BODY"}}}}"#,
+                2,
+                TransportError::PromptRejected,
+            ),
+        ] {
+            let mut input = setup_input(version);
+            input.extend_from_slice(wire.as_bytes());
+            input.push(b'\n');
+            let mut written = Vec::new();
+            let mut t = AcpTransport::new(BufReader::new(input.as_slice()), &mut written);
+            let session = setup(&mut t).await;
+            let err = t
+                .prompt_text(id(3), &session, "hello", |_, _| panic!("unexpected output"))
+                .await
+                .unwrap_err();
+            assert_eq!(err, expected);
+            assert!(!err.to_string().contains("PRIVATE_BODY"));
+            assert_eq!(
+                t.prompt_text(id(5), &session, "hello", |_, _| {}).await,
+                Err(TransportError::IncompleteFrame)
+            );
+            assert_eq!(written.iter().filter(|&&byte| byte == b'\n').count(), 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn bounds_a_stream_of_small_or_large_notifications() {
+        let session = "registry-replay-session-1";
+        let large = encode_frame(&chunk(session, "m1", &"x".repeat(240 * 1024))).unwrap();
+        let small =
+            encode_frame(&notification(session, json!({"sessionUpdate":"future"}))).unwrap();
+        for (frame, count, expected) in
+            [(&large, 5, 4 * 240 * 1024), (&small, PROMPT_FRAME_LIMIT, 0)]
+        {
+            let mut input = setup_input(1);
+            for _ in 0..count {
+                input.extend(frame);
+            }
+            let mut t = AcpTransport::new(BufReader::new(input.as_slice()), tokio::io::sink());
+            setup(&mut t).await;
+            let mut seen = 0;
+            assert_eq!(
+                t.prompt_text(id(3), session, "hello", |text, _| seen += text.len())
+                    .await,
+                Err(TransportError::PromptLimitReached),
+            );
+            assert_eq!(seen, expected);
         }
     }
 }

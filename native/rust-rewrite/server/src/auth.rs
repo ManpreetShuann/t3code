@@ -1,3 +1,4 @@
+mod acp_fixture;
 mod rpc;
 mod thread_fixture;
 
@@ -30,12 +31,20 @@ const SESSION_TTL: Duration = Duration::from_secs(3600);
 const COOKIE_METHOD: &str = "browser-session-cookie";
 const SCOPES: &[&str] = &["orchestration:read"];
 const FIXTURE_OPERATE_SCOPES: &[&str] = &["orchestration:read", "orchestration:operate"];
+const FIXTURE_ACP_WRITE_SCOPE: &str = "native-test:acp-drafts:write";
+const FIXTURE_ACP_SCOPES: &[&str] = &["orchestration:read", FIXTURE_ACP_WRITE_SCOPE];
+const FIXTURE_BOTH_SCOPES: &[&str] = &[
+    "orchestration:read",
+    "orchestration:operate",
+    FIXTURE_ACP_WRITE_SCOPE,
+];
 
 #[derive(Clone)]
 pub struct BrowserAuth {
     shared: Arc<Shared>,
     config: Option<Arc<rpc::ConfigSource>>,
     test_thread: Option<Arc<thread_fixture::FixtureStore>>,
+    test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
 }
 
 struct Shared {
@@ -62,14 +71,16 @@ struct Session {
     deadline: Instant,
     expires_at: String,
     fixture_operate: bool,
+    fixture_acp_write: bool,
 }
 
 impl Session {
     fn response(&self) -> BrowserSession {
-        let scopes = if self.fixture_operate {
-            FIXTURE_OPERATE_SCOPES
-        } else {
-            SCOPES
+        let scopes = match (self.fixture_operate, self.fixture_acp_write) {
+            (true, true) => FIXTURE_BOTH_SCOPES,
+            (true, false) => FIXTURE_OPERATE_SCOPES,
+            (false, true) => FIXTURE_ACP_SCOPES,
+            (false, false) => SCOPES,
         };
         BrowserSession {
             authenticated: true,
@@ -114,6 +125,7 @@ impl BrowserAuth {
         Ok(Self {
             config: None,
             test_thread: None,
+            test_acp_drafts: None,
             shared: Arc::new(Shared {
                 authority: address.to_string(),
                 origin: format!("http://{address}"),
@@ -152,6 +164,17 @@ impl BrowserAuth {
         Ok(self)
     }
 
+    pub fn with_test_acp_drafts(mut self) -> io::Result<Self> {
+        if self.test_thread.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ACP drafts require a thread fixture",
+            ));
+        }
+        self.test_acp_drafts = Some(Arc::new(acp_fixture::ScratchDrafts::new()?));
+        Ok(self)
+    }
+
     fn local_request(&self, headers: &HeaderMap) -> bool {
         if unique_header(headers, header::HOST) != Some(Some(self.shared.authority.as_str())) {
             return false;
@@ -179,6 +202,7 @@ pub fn routes(state: BrowserAuth) -> Router {
         .route(AUTH_SESSION_PATH, get(get_session))
         .route(AUTH_BROWSER_SESSION_PATH, post(create_session))
         .merge(rpc::routes())
+        .merge(acp_fixture::routes())
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .with_state(state)
 }
@@ -320,6 +344,7 @@ async fn create_session(
             .test_thread
             .as_ref()
             .is_some_and(|store| store.writable),
+        fixture_acp_write: auth.test_acp_drafts.is_some(),
     };
     let response = session.response();
     // Check and consume under the same lock so two requests cannot use one nonce.
@@ -370,6 +395,7 @@ mod tests {
             deadline: Instant::now() - Duration::from_secs(1),
             expires_at: "1970-01-01T00:00:00Z".into(),
             fixture_operate: false,
+            fixture_acp_write: false,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:1234"));

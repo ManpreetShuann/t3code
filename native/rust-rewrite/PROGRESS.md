@@ -139,6 +139,21 @@ real T3 user state are not changed by these passes.
 - **Copy code:** Fenced assistant messages now offer an explicit native copy
   control. Literal payload tests passed; graphical clipboard and keyboard
   interaction remain unverified.
-- **Next:** Connect vetted provider setup to persistence and ACP runtime
-  management, and expand the exact session/prompt/cancel path. Real provider
-  turns, original web/mobile startup and paired visual captures remain open.
+- **Local ACP setup review:** Providers can draft a local executable, ID, label
+  and ordered literal arguments without resolving or running the command.
+  Native Save is not connected yet.
+- **Disposable ACP draft storage:** The explicit `--test-acp-drafts` mode
+  creates and lists disabled records through a same-origin, scoped fixture API.
+  Storage is separate from settings and discarded when the server exits. The
+  API does not enable providers or implement the original settings RPC.
+- **ACP text stream:** Bounded ACP v1/v2 prompt framing and streamed message
+  chunks pass on controlled streams. Not wired to a child process or composer;
+  permission callbacks, interruption, resume, and real agents remain open.
+- **Other slices:** Native assistant tables support limited Markdown syntax;
+  Rust decodes a bounded subset of the original settings patch without writing
+  settings, and projects per-file Git review metadata from supplied patches
+  without running Git in the app.
+- **Next:** Connect the native draft review to authenticated Save and list
+  refresh in fixture mode, and run the ACP text stream with a deterministic
+  subprocess. Real provider turns, original web/mobile startup and paired
+  visual captures remain open.

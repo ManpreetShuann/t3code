@@ -103,7 +103,12 @@ struct Preview {
     registry_request: u64,
     registry_row_focus: Vec<FocusHandle>,
     acp_draft: Option<acp_draft::Draft>,
-    acp_origin_row: usize,
+    acp_origin_row: Option<usize>,
+    acp_local_focus: FocusHandle,
+    acp_add_argument_focus: FocusHandle,
+    acp_executable: Entity<composer::Composer>,
+    acp_arguments: Vec<(usize, Entity<composer::Composer>, FocusHandle)>,
+    acp_next_argument: usize,
     acp_label: Entity<composer::Composer>,
     acp_id: Entity<composer::Composer>,
     acp_back_focus: FocusHandle,
@@ -480,22 +485,66 @@ impl Preview {
         self.acp_label
             .update(cx, |input, cx| input.set_draft(&draft.agent_name, cx));
         self.acp_id.update(cx, |input, cx| input.set_draft(&id, cx));
-        self.acp_origin_row = row;
+        self.acp_origin_row = Some(row);
         self.acp_draft = Some(draft);
         self.acp_label.read(cx).focus(window);
         cx.notify();
     }
 
+    fn open_local_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = acp_draft::Draft::from_local();
+        let known = match &self.provider_screen {
+            ProviderScreen::Ready(rows) => rows.as_slice(),
+            _ => &[],
+        };
+        let id = acp_draft::Draft::local_default_id(known.iter().map(|row| row.id().to_owned()));
+        self.acp_label
+            .update(cx, |input, cx| input.set_draft(&draft.agent_name, cx));
+        self.acp_id.update(cx, |input, cx| input.set_draft(&id, cx));
+        self.acp_origin_row = None;
+        self.acp_draft = Some(draft);
+        self.acp_executable.read(cx).focus(window);
+        cx.notify();
+    }
+
+    fn add_acp_argument(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.acp_arguments.len() >= acp_draft::MAX_ARGUMENTS {
+            return;
+        }
+        let field = cx.new(|cx| composer::Composer::with_placeholder("Literal argument", true, cx));
+        let id = self.acp_next_argument;
+        self.acp_next_argument += 1;
+        field.read(cx).focus(window);
+        self.acp_arguments.push((id, field, cx.focus_handle()));
+        cx.notify();
+    }
+
+    fn remove_acp_argument(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.acp_arguments
+            .retain(|(candidate, ..)| *candidate != id);
+        self.acp_add_argument_focus.focus(window);
+        cx.notify();
+    }
+
     fn cancel_acp_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.acp_draft = None;
+        self.acp_executable
+            .update(cx, |input, cx| input.set_pending(false, true, cx));
+        self.acp_arguments.clear();
+        self.acp_next_argument = 0;
         self.acp_label
             .update(cx, |input, cx| input.set_pending(false, true, cx));
         self.acp_id
             .update(cx, |input, cx| input.set_pending(false, true, cx));
-        if let Some(focus) = self.registry_row_focus.get(self.acp_origin_row) {
-            focus.focus(window);
-        } else {
-            self.registry_query.read(cx).focus(window);
+        match self.acp_origin_row {
+            Some(row) => {
+                if let Some(focus) = self.registry_row_focus.get(row) {
+                    focus.focus(window);
+                } else {
+                    self.registry_query.read(cx).focus(window);
+                }
+            }
+            None => self.acp_local_focus.focus(window),
         }
         cx.notify();
     }
@@ -519,6 +568,12 @@ impl Preview {
         if draft.step != acp_draft::Step::Identity
             || !self.acp_label.read(cx).can_send()
             || !self.acp_id.read(cx).can_send()
+            || (draft.local
+                && (!self.acp_executable.read(cx).can_send()
+                    || self
+                        .acp_arguments
+                        .iter()
+                        .any(|(_, field, _)| !field.read(cx).can_send())))
         {
             return;
         }
@@ -532,10 +587,84 @@ impl Preview {
             self.acp_label.read(cx).draft(),
             self.acp_id.read(cx).draft(),
             known.iter().map(provider_ui::Provider::id),
+            draft.local.then(|| {
+                (
+                    self.acp_executable.read(cx).draft(),
+                    self.acp_arguments
+                        .iter()
+                        .map(|(_, field, _)| field.read(cx).draft())
+                        .collect(),
+                )
+            }),
         ) {
             self.acp_back_focus.focus(window);
         }
         cx.notify();
+    }
+
+    fn render_acp_local_fields(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let add = (self.acp_arguments.len() < acp_draft::MAX_ARGUMENTS).then(|| {
+            Self::registry_control(
+                "acp-add-arg",
+                "Add argument",
+                &self.acp_add_argument_focus,
+                window,
+            )
+            .on_click(cx.listener(|view, _, window, cx| view.add_acp_argument(window, cx)))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if activation_key(event) {
+                    view.add_acp_argument(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+        });
+        let args = self
+            .acp_arguments
+            .iter()
+            .enumerate()
+            .map(|(index, (id, field, focus))| {
+                let id = *id;
+                let remove =
+                    Self::registry_control(("acp-remove-arg", id), "Remove", focus, window)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.remove_acp_argument(id, window, cx)
+                        }))
+                        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                            if activation_key(event) {
+                                view.remove_acp_argument(id, window, cx);
+                                cx.stop_propagation();
+                            }
+                        }));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(provider_ui::muted(format!("Argument {}", index + 1)))
+                    .child(div().min_w_0().flex_1().flex().child(field.clone()))
+                    .child(remove)
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Executable"),
+            )
+            .child(div().flex().child(self.acp_executable.clone()))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Arguments"),
+            )
+            .child(provider_ui::muted(
+                "One literal argument per row, in launch order.",
+            ))
+            .children(args)
+            .children(add)
     }
 
     fn render_acp_draft(
@@ -549,6 +678,8 @@ impl Preview {
             "acp-draft-back",
             if review {
                 "‹ Back"
+            } else if draft.local {
+                "‹ Back to Providers"
             } else {
                 "‹ Back to ACP Registry"
             },
@@ -593,7 +724,20 @@ impl Preview {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child("Review draft"),
                 )
-                .child(provider_ui::muted(format!("Label: {}", identity.label)))
+                .child(provider_ui::muted(format!(
+                    "Label: {}",
+                    if identity.label.is_empty() {
+                        "(default)"
+                    } else {
+                        &identity.label
+                    }
+                )))
+                .children(
+                    draft
+                        .command
+                        .as_ref()
+                        .map(provider_ui::review_local_command),
+                )
                 .child(provider_ui::muted(format!("Instance ID: {}", identity.id)))
                 .child(provider_ui::muted(
                     "Nothing will be added. Back edits this draft and Cancel discards it.",
@@ -619,6 +763,11 @@ impl Preview {
                 )
                 .child(provider_ui::muted("Letters, digits, '-', or '_'."))
                 .child(div().flex().child(self.acp_id.clone()))
+                .children(
+                    draft
+                        .local
+                        .then(|| self.render_acp_local_fields(window, cx)),
+                )
                 .children(
                     draft
                         .error
@@ -647,7 +796,11 @@ impl Preview {
                     .border_b_1()
                     .border_color(rgba(DARK.border_rgba))
                     .child(back)
-                    .child(provider_ui::muted("Settings / Providers / ACP Registry")),
+                    .child(provider_ui::muted(if draft.local {
+                        "Settings / Providers / Local ACP"
+                    } else {
+                        "Settings / Providers / ACP Registry"
+                    })),
             )
             .child(
                 div()
@@ -677,10 +830,11 @@ impl Preview {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(draft.agent_name.clone()),
                             )
-                            .child(provider_ui::muted(format!(
-                                "Registry agent · {} · {}",
-                                draft.agent_id, draft.version
-                            ))),
+                            .child(provider_ui::muted(if draft.local {
+                                "Custom local ACP command".to_owned()
+                            } else {
+                                format!("Registry agent · {} · {}", draft.agent_id, draft.version)
+                            })),
                     )
                     .child(fields)
                     .child(
@@ -807,6 +961,19 @@ impl Preview {
                 cx.stop_propagation();
             }
         }));
+        let local = Self::registry_control(
+            "configure-local-acp",
+            "Configure local ACP",
+            &self.acp_local_focus,
+            window,
+        )
+        .on_click(cx.listener(|view, _, window, cx| view.open_local_acp_draft(window, cx)))
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            if activation_key(event) {
+                view.open_local_acp_draft(window, cx);
+                cx.stop_propagation();
+            }
+        }));
         let body = match &self.provider_screen {
             ProviderScreen::Loading => provider_ui::group()
                 .p_6()
@@ -891,7 +1058,7 @@ impl Preview {
                 .child(provider_ui::group().p_4()
                     .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Limited permissions"))
                     .child(provider_ui::muted("This Rust preview can display local provider metadata but cannot change settings.")))
-                .child(registry)
+                .child(div().flex().flex_wrap().gap_2().child(registry).child(local))
                 .child(body))
     }
 
@@ -1609,7 +1776,10 @@ fn main() {
                         cx.new(|cx| composer::Composer::with_placeholder("e.g. Work", true, cx));
                     let acp_id =
                         cx.new(|cx| composer::Composer::with_placeholder("acp_work", true, cx));
-                    for field in [&acp_label, &acp_id] {
+                    let acp_executable = cx.new(|cx| {
+                        composer::Composer::with_placeholder("Executable path", true, cx)
+                    });
+                    for field in [&acp_label, &acp_id, &acp_executable] {
                         cx.subscribe_in(
                             field,
                             window,
@@ -1668,7 +1838,12 @@ fn main() {
                         registry_request: 0,
                         registry_row_focus: Vec::new(),
                         acp_draft: None,
-                        acp_origin_row: 0,
+                        acp_origin_row: None,
+                        acp_local_focus: cx.focus_handle(),
+                        acp_add_argument_focus: cx.focus_handle(),
+                        acp_executable,
+                        acp_arguments: Vec::new(),
+                        acp_next_argument: 0,
                         acp_label,
                         acp_id,
                         acp_back_focus: cx.focus_handle(),

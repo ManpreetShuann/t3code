@@ -1,11 +1,14 @@
 pub mod acp_catalog;
 pub mod acp_instance_draft;
+pub mod acp_instance_store;
 pub mod acp_registry_settings;
 pub mod acp_transport;
 pub mod auth;
 pub mod git_refs;
+pub mod git_review;
 pub mod git_status;
 pub mod keybinding_config;
+pub mod settings_client_patch;
 
 use std::{fs, io, path::Path};
 

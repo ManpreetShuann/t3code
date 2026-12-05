@@ -1,5 +1,5 @@
 //! Inert transcript markup for the preview. Pinned ChatMarkdown.tsx delegates
-//! fenced code to MarkdownCodeBlock and renders heading/list nodes through the
+//! fenced code to MarkdownCodeBlock and renders heading/list/table nodes through the
 //! web renderer. This subset formats bounded blocks and simple inline spans.
 //! It has no syntax highlighting, embeds, or link activation, and it never
 //! interprets raw HTML.
@@ -17,6 +17,14 @@ const MAX_MARKUP_BYTES: usize = 64 * 1024;
 const MAX_MARKUP_LINES: usize = 256;
 const MAX_INLINE_BYTES: usize = 4096;
 const MAX_INLINE_DELIMITERS: usize = 128;
+const MAX_TABLE_COLUMNS: usize = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Alignment {
+    Left,
+    Center,
+    Right,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Block<'a> {
@@ -30,6 +38,11 @@ enum Block<'a> {
     ListItem {
         marker: &'a str,
         text: &'a str,
+    },
+    Table {
+        header: Vec<&'a str>,
+        alignments: Vec<Alignment>,
+        rows: Vec<Vec<&'a str>>,
     },
     Code {
         language: Option<&'a str>,
@@ -112,6 +125,50 @@ fn block_line(line: &str) -> Block<'_> {
     Block::Text(line)
 }
 
+/// Recognize pipe rows with at most three spaces of indentation. Escaped
+/// pipes are not column separators. A prose line without pipes ends a table
+/// in this subset rather than being silently absorbed as a single cell.
+fn table_cells(line: &str) -> Option<Vec<&str>> {
+    let (rest, _) = left_indented(line)?;
+    let line = rest.trim_end();
+    let mut offsets = line
+        .bytes()
+        .enumerate()
+        .filter_map(|(i, ch)| (ch == b'|' && !escaped(line, i)).then_some(i))
+        .peekable();
+    offsets.peek()?;
+    let mut cells = Vec::new();
+    let mut start = 0;
+    for pipe in offsets {
+        if pipe != 0 {
+            cells.push(line[start..pipe].trim());
+            if cells.len() > MAX_TABLE_COLUMNS {
+                return None;
+            }
+        }
+        start = pipe + 1;
+    }
+    if start < line.len() {
+        cells.push(line[start..].trim());
+    }
+    (!cells.is_empty() && cells.len() <= MAX_TABLE_COLUMNS).then_some(cells)
+}
+
+fn table_alignment(cell: &str) -> Option<Alignment> {
+    let left = cell.starts_with(':');
+    let right = cell.ends_with(':');
+    let dashes = cell.strip_prefix(':').unwrap_or(cell);
+    let dashes = dashes.strip_suffix(':').unwrap_or(dashes);
+    if dashes.is_empty() || !dashes.bytes().all(|byte| byte == b'-') {
+        return None;
+    }
+    Some(match (left, right) {
+        (true, true) => Alignment::Center,
+        (false, true) => Alignment::Right,
+        _ => Alignment::Left,
+    })
+}
+
 fn parse(input: &str) -> Vec<Block<'_>> {
     if input.len() > MAX_MARKUP_BYTES
         || input.lines().take(MAX_MARKUP_LINES + 1).count() > MAX_MARKUP_LINES
@@ -120,10 +177,40 @@ fn parse(input: &str) -> Vec<Block<'_>> {
     }
 
     let mut blocks = Vec::new();
-    let mut lines = input.lines();
+    let mut lines = input.lines().peekable();
     while let Some(line) = lines.next() {
         let Some((indent, marker, count, info)) = fence(line) else {
-            blocks.push(block_line(line));
+            let block = block_line(line);
+            if matches!(block, Block::Text(_))
+                && let Some(header) = table_cells(line)
+                && let Some(delimiter) = lines.peek().and_then(|line| table_cells(line))
+                && header.len() == delimiter.len()
+                && let Some(alignments) = delimiter
+                    .into_iter()
+                    .map(table_alignment)
+                    .collect::<Option<Vec<_>>>()
+            {
+                lines.next();
+                let mut rows = Vec::new();
+                while let Some(line) = lines.peek() {
+                    if fence(line).is_some() || !matches!(block_line(line), Block::Text(_)) {
+                        break;
+                    }
+                    let Some(mut row) = table_cells(line) else {
+                        break;
+                    };
+                    row.resize(header.len(), "");
+                    rows.push(row);
+                    lines.next();
+                }
+                blocks.push(Block::Table {
+                    header,
+                    alignments,
+                    rows,
+                });
+            } else {
+                blocks.push(block);
+            }
             continue;
         };
         let language = info.split_whitespace().next().filter(|label| {
@@ -397,6 +484,53 @@ fn code_block(language: Option<&str>, lines: &[&str]) -> AnyElement {
         .into_any_element()
 }
 
+fn table_row(cells: &[&str], alignments: &[Alignment], header: bool) -> impl IntoElement {
+    div()
+        .flex()
+        .w_full()
+        .border_b_1()
+        .border_color(rgba(DARK.border_rgba))
+        .when(header, |row| {
+            row.bg(rgb(DARK.composer_surface))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .children(
+            cells
+                .iter()
+                .zip(alignments)
+                .enumerate()
+                .map(|(index, (cell, alignment))| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_2()
+                        .py_1()
+                        .when(index > 0, |cell| {
+                            cell.border_l_1().border_color(rgba(DARK.border_rgba))
+                        })
+                        .when(*alignment == Alignment::Center, |cell| cell.text_center())
+                        .when(*alignment == Alignment::Right, |cell| cell.text_right())
+                        .child(InlineLine((*cell).to_owned()))
+                }),
+        )
+}
+
+fn table(header: &[&str], alignments: &[Alignment], rows: &[Vec<&str>]) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .my_2()
+        .rounded_md()
+        .overflow_hidden()
+        .border_1()
+        .border_color(rgba(DARK.border_rgba))
+        .text_sm()
+        .child(table_row(header, alignments, true))
+        .children(rows.iter().map(|row| table_row(row, alignments, false)))
+        .into_any_element()
+}
+
 /// Display a bounded subset of assistant transcript markup without side effects.
 pub(crate) fn render(input: &str) -> AnyElement {
     div()
@@ -437,6 +571,11 @@ pub(crate) fn render(input: &str) -> AnyElement {
                     }))
                     .child(div().min_w_0().child(InlineLine(text.to_owned())))
                     .into_any_element(),
+                Block::Table {
+                    header,
+                    alignments,
+                    rows,
+                } => table(&header, &alignments, &rows),
                 Block::Code { language, lines } => code_block(language, &lines),
             }
         }))
@@ -585,6 +724,58 @@ mod tests {
             }]
         );
         assert_eq!(parse("```foo`"), vec![Block::Text("```foo`")]);
+    }
+
+    #[test]
+    fn pipe_table_aligns_and_normalizes_rows_with_inert_markup() {
+        assert_eq!(
+            parse(concat!(
+                "  | Name | **Middle** | End |\n",
+                "  | :--- | :---: | ---: |\n",
+                "| é \\| x | <b>literal</b> |\n",
+                "1 | 2 | 3 | ignored\n",
+                "markdown [link](https://example.invalid)\n",
+            )),
+            vec![
+                Block::Table {
+                    header: vec!["Name", "**Middle**", "End"],
+                    alignments: vec![Alignment::Left, Alignment::Center, Alignment::Right],
+                    rows: vec![vec![r"é \| x", "<b>literal</b>", ""], vec!["1", "2", "3"]],
+                },
+                Block::Text("markdown [link](https://example.invalid)"),
+            ],
+        );
+    }
+
+    #[test]
+    fn malformed_unfinished_and_large_tables_stay_literal() {
+        for (header, delimiter) in [
+            ("a | b", "--- | x"),
+            ("a | b", "| --- |"),
+            ("a | b", ":--- | :::"),
+        ] {
+            assert_eq!(
+                parse(&format!("{header}\n{delimiter}")),
+                vec![Block::Text(header), Block::Text(delimiter)]
+            );
+        }
+        let wide = "| cell ".repeat(MAX_TABLE_COLUMNS + 1);
+        assert!(table_cells(&wide).is_none());
+        assert_eq!(parse("a | b"), vec![Block::Text("a | b")]);
+        assert_eq!(
+            parse("a | b\n- | -\n~~~txt\n1 | 2\n~~~"),
+            vec![
+                Block::Table {
+                    header: vec!["a", "b"],
+                    alignments: vec![Alignment::Left, Alignment::Left],
+                    rows: vec![],
+                },
+                Block::Code {
+                    language: Some("txt"),
+                    lines: vec!["1 | 2"]
+                },
+            ],
+        );
     }
 
     #[test]

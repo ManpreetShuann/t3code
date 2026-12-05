@@ -1,4 +1,4 @@
-//! Read-only slice of the original Providers settings layout.
+//! Read-only metadata and inert drafts in the original Providers settings layout.
 use gpui::{Div, FontWeight, div, prelude::*, px, rgb, rgba};
 use serde::Deserialize;
 use serde_json::Value;
@@ -182,6 +182,24 @@ pub fn muted(label: impl Into<gpui::SharedString>) -> Div {
         .text_sm()
         .text_color(rgb(DARK.muted))
         .child(label.into())
+}
+
+pub fn review_local_command(command: &crate::acp_draft::LocalCommand) -> Div {
+    // JSON-escaped display distinguishes blank arguments and whitespace.
+    // This is presentation only, never a shell command or launch preview.
+    let quote = |text: &str| Value::String(text.to_owned()).to_string();
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(muted(format!("Executable: {}", quote(&command.executable))))
+        .children(
+            command
+                .arguments
+                .iter()
+                .enumerate()
+                .map(|(index, arg)| muted(format!("Argument {}: {}", index + 1, quote(arg)))),
+        )
 }
 
 pub fn detail(provider: Option<&Provider>) -> Div {

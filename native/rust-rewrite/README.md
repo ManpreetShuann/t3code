@@ -205,3 +205,20 @@ cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo check --locked --manifest-path desktop/Cargo.toml
 ```
+
+
+## Disposable ACP draft preview
+
+The native Providers screen can review both registry and custom local ACP
+drafts. It does not save from the UI or check that executable paths exist.
+Do not enter secrets in a fixture draft, including in the argument fields.
+
+To exercise storage independently, launch with an explicit bootstrap nonce,
+a fresh application state directory, `--test-thread-fixture`, and
+`--test-acp-drafts`. A separately scoped browser session can use
+`GET /api/native-test/acp-drafts` to list disabled draft metadata and
+`POST /api/native-test/acp-drafts` with an exact loopback Origin to write an
+inert draft. Run `python3 tools/smoke_acp_drafts.py PATH_TO_SERVER` for
+the disposable entry-point check. These routes are not the original
+settings API. They do not configure or launch a provider. The scratch
+database is independent of T3 user settings and removed on clean exit.

@@ -31,6 +31,9 @@ struct Args {
     /// Allow a signed-in test client to send plain text to the fixed echo fixture.
     #[arg(long, requires = "test_thread_fixture")]
     test_turn_submit: bool,
+    /// Allow an authenticated client to save inert ACP drafts in temporary storage.
+    #[arg(long, requires = "test_thread_fixture")]
+    test_acp_drafts: bool,
     /// Check a trusted absolute Codex executable's App Server handshake, then exit.
     #[arg(long, value_name = "ABSOLUTE_EXECUTABLE", conflicts_with_all = ["test_thread_fixture", "test_turn_submit"])]
     probe_codex_app_server: Option<PathBuf>,
@@ -85,6 +88,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
+    if args.test_acp_drafts && std::env::var_os("T3_NATIVE_DESKTOP_BOOTSTRAP").is_none() {
+        return Err("Test ACP drafts require an explicit desktop bootstrap credential.".into());
+    }
     let id = load_or_create_identity(&args.state_dir)?;
     let state = AppState {
         descriptor: EnvironmentDescriptor {
@@ -119,6 +125,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     );
     let auth = if args.test_thread_fixture {
         auth.with_test_thread_fixture(&state_dir, args.test_turn_submit)?
+    } else {
+        auth
+    };
+    let auth = if args.test_acp_drafts {
+        auth.with_test_acp_drafts()?
     } else {
         auth
     };
