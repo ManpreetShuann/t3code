@@ -99,15 +99,33 @@ the same command does not append duplicates, even after a restart.
 
 There is no real provider, filesystem access, or general write RPC support.
 Open thread subscriptions receive committed test turns in sequence and acknowledge
-each batch before the next one. The native preview's test composer uses the locally
-granted operate scope and refreshes its transcript after a send. It retains the
+each batch before the next one. The native preview follows the authenticated live subscription, resumes from
+its last sequence on a transient disconnect, and deduplicates live updates
+against the snapshot it fetches after a send. Its composer uses the locally
+granted operate scope. It retains the
 draft on failure and reuses the same command when retrying an unchanged draft.
 The desktop transport check runs without a display; it does not verify visuals
 or platform input handling.
 Run the real-socket check with
 `python3 tools/smoke_fixture_turn.py target/debug/t3-native-server --verify-original-schema`.
 
+The fixture also supports authenticated `orchestration.getThreadProjection`
+for the most recent ten user turns. It is not a full history pagination API.
+
+## Provider handshake diagnostic
+
+`t3-native-server --probe-codex-app-server /absolute/path/to/trusted/codex`
+runs only the original App Server `initialize` / `initialized` exchange
+over subprocess pipes, then exits without opening a listener. It uses a fresh
+temporary home and a cleared environment; this is not a sandbox, so pass
+only a trusted executable. The checked-in tests use a deterministic mock
+subprocess, not an installed Codex or a real provider account. No agent
+turn or tool is supported by the diagnostic.
+
 ## Compatibility checklist
+
+See [the workstream map](WORKSTREAMS.md) for the original surfaces and
+required end-to-end evidence.
 
 - **Implemented:** `/.well-known/t3/environment` wire shape, persistent environment identity, optional HMAC desktop readiness proof, the local cookie-based slice of `/api/auth/browser-session` and `/api/auth/session`, and authenticated probe, initial configuration and test-thread streams. The descriptor intentionally does not advertise general orchestration protocol support.
 - **Next:** capture and review the original and native chat windows; legacy cookie import, bearer/DPoP, pairing, and remote auth remain unported. Follow the contracts from `apps/server/src/auth` and `packages/contracts/src/environmentHttp.ts`. Use synthetic clients to compare responses, error semantics and capability flags before enabling remote binds.

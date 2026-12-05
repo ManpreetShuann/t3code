@@ -2,7 +2,8 @@
 use std::{
     io,
     net::{SocketAddr, TcpStream},
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
@@ -21,14 +22,27 @@ const THREAD_ID: &str = "launch-check-thread";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transcript {
+    pub sequence: u64,
     pub title: String,
     pub messages: Vec<TranscriptMessage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranscriptMessage {
+    id: String,
     pub author: &'static str,
     pub text: String,
+}
+
+const LIVE_ID: &str = "native-live";
+const LIVE_POLL: Duration = Duration::from_millis(250);
+const LIVE_IDLE: Duration = Duration::from_secs(4);
+
+pub enum LiveUpdate {
+    Connected(Transcript),
+    Changed(Transcript),
+    Reconnecting,
+    Disconnected,
 }
 
 type PreviewResult<T> = Result<T, &'static str>;
@@ -168,6 +182,149 @@ impl Session {
         Ok(ws)
     }
 
+    pub fn watch(&self, initial: Transcript) -> PreviewResult<async_channel::Receiver<LiveUpdate>> {
+        // Each window owns one receiver; dropping it stops the worker, including
+        // during an idle socket read or on the next bounded connection timeout.
+        let (tx, rx) = async_channel::bounded(4);
+        let session = self.clone();
+        thread::Builder::new()
+            .name("native-test-live".into())
+            .spawn(move || session.watch_loop(initial, tx))
+            .map_err(|_| "Could not start live test updates.")?;
+        Ok(rx)
+    }
+
+    fn watch_loop(&self, mut current: Transcript, updates: async_channel::Sender<LiveUpdate>) {
+        let mut attempts = 0;
+        while !updates.is_closed() {
+            let connection_started = Instant::now();
+            let mut synchronized = false;
+            let result = self.watch_once(&mut current, &updates, &mut synchronized);
+            if updates.is_closed() || result.is_ok() {
+                break;
+            }
+            if synchronized && connection_started.elapsed() > TIMEOUT {
+                attempts = 0;
+            }
+            if attempts == 3 {
+                let _ = updates.send_blocking(LiveUpdate::Disconnected);
+                break;
+            }
+            if updates.send_blocking(LiveUpdate::Reconnecting).is_err() {
+                break;
+            }
+            // 0.5s, 1s, then 2s between failures; bail early when the window drops.
+            let ticks = 2usize << attempts;
+            attempts += 1;
+            for _ in 0..ticks {
+                if updates.is_closed() {
+                    return;
+                }
+                thread::sleep(LIVE_POLL);
+            }
+        }
+    }
+
+    fn watch_once(
+        &self,
+        current: &mut Transcript,
+        updates: &async_channel::Sender<LiveUpdate>,
+        synchronized: &mut bool,
+    ) -> PreviewResult<()> {
+        let mut ws = self.socket()?;
+        ws.get_mut()
+            .set_read_timeout(Some(LIVE_POLL))
+            .map_err(|_| "Could not set the live read timeout.")?;
+        ws.send(message(json!({
+            "_tag":"Request","id":LIVE_ID,"tag":"orchestration.subscribeThread",
+            "payload":{
+                "threadId":THREAD_ID,
+                "afterSequence":current.sequence,
+                "requestCompletionMarker":true,
+            },
+        })))
+        .map_err(|_| "Could not subscribe to live test updates.")?;
+        let started = Instant::now();
+        let mut last_inbound = started;
+        let mut ping = None;
+        while !updates.is_closed() {
+            if !*synchronized && started.elapsed() >= TIMEOUT {
+                return Err("Live test updates did not synchronize.");
+            }
+            if ping.is_some_and(|time: Instant| time.elapsed() >= TIMEOUT) {
+                return Err("Live test updates stopped responding.");
+            }
+            match ws.read() {
+                Ok(Message::Text(raw)) => {
+                    last_inbound = Instant::now();
+                    let frame: Value = serde_json::from_str(raw.as_str())
+                        .map_err(|_| "Invalid live test update.")?;
+                    if frame["_tag"] == "Pong" {
+                        ping = None;
+                        continue;
+                    }
+                    if frame["_tag"] != "Chunk" || frame["requestId"] != LIVE_ID {
+                        return Err("The server ended live test updates.");
+                    }
+                    let mut changed = false;
+                    let mut ready = false;
+                    for item in frame["values"]
+                        .as_array()
+                        .ok_or("Invalid live test update.")?
+                    {
+                        match item["kind"].as_str() {
+                            Some("synchronized") => {
+                                ready = !*synchronized;
+                                *synchronized = true;
+                            }
+                            Some("snapshot") => {
+                                // The original server may fall back to a full snapshot for a stale cursor.
+                                *current = decode_snapshot(item)?;
+                                changed = true;
+                            }
+                            Some("event") => changed |= current.apply(item)?,
+                            _ => return Err("Invalid live test update."),
+                        }
+                    }
+                    ws.send(message(json!({"_tag":"Ack","requestId":LIVE_ID})))
+                        .map_err(|_| "Could not acknowledge a live test update.")?;
+                    if *synchronized && (ready || changed) {
+                        let update = if ready {
+                            LiveUpdate::Connected(current.clone())
+                        } else {
+                            LiveUpdate::Changed(current.clone())
+                        };
+                        if updates.send_blocking(update).is_err() {
+                            break;
+                        }
+                    }
+                }
+                Ok(Message::Ping(_) | Message::Pong(_)) => {
+                    ws.flush().map_err(|_| "The live test connection ended.")?;
+                }
+                Err(tungstenite::Error::Io(error))
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    if ping.is_none() && last_inbound.elapsed() >= LIVE_IDLE {
+                        ws.send(message(json!({"_tag":"Ping"})))
+                            .map_err(|_| "The live test connection ended.")?;
+                        ping = Some(Instant::now());
+                    }
+                }
+                _ => return Err("The live test connection ended."),
+            }
+        }
+
+        let _ = ws.send(message(
+            json!({"_tag":"Interrupt","requestId":LIVE_ID,"interruptors":[]}),
+        ));
+        let _ = ws.close(None);
+        Ok(())
+    }
+
     pub fn send_and_read(&self, draft: &Draft) -> PreviewResult<Transcript> {
         if !self.can_send() {
             return Err(
@@ -267,39 +424,97 @@ fn decode(frame: &Value) -> PreviewResult<Transcript> {
     if frame["_tag"] != "Chunk" || frame["requestId"] != RPC_ID {
         return Err(invalid);
     }
-    let item = &frame["values"][0];
+    decode_snapshot(&frame["values"][0])
+}
+
+fn decode_snapshot(item: &Value) -> PreviewResult<Transcript> {
+    let invalid = "The test server did not send a valid transcript snapshot.";
     let thread = &item["projection"]["thread"];
     if item["kind"] != "snapshot" || thread["id"] != THREAD_ID {
         return Err(invalid);
     }
+    let sequence = item["snapshotSequence"].as_u64().ok_or(invalid)?;
     let title = thread["title"]
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or(invalid)?
         .to_owned();
-    let messages = item["projection"]["visibleTurnItems"]
+    let mut messages = Vec::new();
+    for row in item["projection"]["visibleTurnItems"]
         .as_array()
         .ok_or(invalid)?
-        .iter()
-        .filter_map(|row| {
-            let item = &row["item"];
-            let author = match item["type"].as_str() {
-                Some("user_message") => "You",
-                Some("assistant_message") => "Assistant",
-                _ => return None,
-            };
-            Some(
-                item["text"]
-                    .as_str()
-                    .map(|text| TranscriptMessage {
-                        author,
-                        text: text.to_owned(),
-                    })
-                    .ok_or(invalid),
-            )
-        })
-        .collect::<PreviewResult<_>>()?;
-    Ok(Transcript { title, messages })
+    {
+        if let Some(message) = decode_message(&row["item"])? {
+            if messages
+                .iter()
+                .any(|prior: &TranscriptMessage| prior.id == message.id)
+            {
+                return Err(invalid);
+            }
+            messages.push(message);
+        }
+    }
+    Ok(Transcript {
+        sequence,
+        title,
+        messages,
+    })
+}
+
+fn decode_message(item: &Value) -> PreviewResult<Option<TranscriptMessage>> {
+    let invalid = "Invalid live transcript message.";
+    let author = match item["type"].as_str() {
+        Some("user_message") => "You",
+        Some("assistant_message") => "Assistant",
+        _ => return Ok(None),
+    };
+    let id = item["id"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or(invalid)?
+        .to_owned();
+    let text = item["text"].as_str().ok_or(invalid)?.to_owned();
+    Ok(Some(TranscriptMessage { id, author, text }))
+}
+
+impl Transcript {
+    fn apply(&mut self, envelope: &Value) -> PreviewResult<bool> {
+        let invalid = "Invalid live test update sequence.";
+        let sequence = envelope["sequence"].as_u64().ok_or(invalid)?;
+        if sequence <= self.sequence {
+            return Ok(false);
+        }
+        if Some(sequence) != self.sequence.checked_add(1) {
+            return Err(invalid);
+        }
+        let event = &envelope["event"];
+        if event["threadId"] != THREAD_ID {
+            return Err("Received a live update for an unrelated thread.");
+        }
+        let mut changed = false;
+        if event["type"] == "turn-item.updated"
+            && let Some(message) = decode_message(&event["payload"])?
+        {
+            if let Some(old) = self.messages.iter_mut().find(|old| old.id == message.id) {
+                changed = *old != message;
+                *old = message;
+            } else {
+                self.messages.push(message);
+                changed = true;
+            }
+        }
+        self.sequence = sequence;
+        Ok(changed)
+    }
+
+    pub fn read_if_current(&mut self, other: Self) -> bool {
+        if other.sequence < self.sequence {
+            return false;
+        }
+        let changed = *self != other;
+        *self = other;
+        changed
+    }
 }
 
 #[cfg(test)]
@@ -309,16 +524,18 @@ mod tests {
     #[test]
     fn rejects_a_mismatched_snapshot_and_malformed_assistant_item() {
         let mut frame = json!({"_tag":"Chunk","requestId":RPC_ID,"values":[{
-            "kind":"snapshot","projection":{
+            "kind":"snapshot","snapshotSequence":1,"projection":{
                 "thread":{"id":THREAD_ID,"title":"Example"},
-                "visibleTurnItems":[{"item":{"type":"assistant_message","text":"Hello"}}],
+                "visibleTurnItems":[{"item":{"id":"first","type":"assistant_message","text":"Hello"}}],
             }
         }]});
         assert_eq!(
             decode(&frame).unwrap(),
             Transcript {
+                sequence: 1,
                 title: "Example".into(),
                 messages: vec![TranscriptMessage {
+                    id: "first".into(),
                     author: "Assistant",
                     text: "Hello".into()
                 }]
@@ -328,6 +545,33 @@ mod tests {
         assert!(decode(&frame).is_err());
         frame["requestId"] = json!("another-request");
         assert!(decode(&frame).is_err());
+    }
+
+    #[test]
+    fn live_replay_is_ordered_and_upserts_existing_rows() {
+        let mut transcript = Transcript {
+            sequence: 5,
+            title: "Test".into(),
+            messages: vec![],
+        };
+        let event = |sequence, text| {
+            json!({
+                "kind":"event","sequence":sequence,"event":{
+                     "type":"turn-item.updated","threadId":THREAD_ID,
+                     "payload":{"id":"one","type":"assistant_message","text":text},
+                },
+            })
+        };
+        assert!(transcript.apply(&event(7, "gap")).is_err());
+        assert_eq!(transcript.sequence, 5);
+        assert!(transcript.apply(&event(6, "first")).unwrap());
+        assert!(!transcript.apply(&event(6, "duplicate")).unwrap());
+        assert_eq!(transcript.messages[0].text, "first");
+        let stale = transcript.clone();
+        assert!(transcript.apply(&event(7, "updated")).unwrap());
+        assert!(!transcript.read_if_current(stale));
+        assert_eq!(transcript.messages.len(), 1);
+        assert_eq!(transcript.messages[0].text, "updated");
     }
 
     #[test]

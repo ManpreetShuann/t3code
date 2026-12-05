@@ -1,3 +1,5 @@
+mod provider_probe;
+
 use std::{
     error::Error,
     io,
@@ -28,6 +30,9 @@ struct Args {
     /// Allow a signed-in test client to send plain text to the fixed echo fixture.
     #[arg(long, requires = "test_thread_fixture")]
     test_turn_submit: bool,
+    /// Check a trusted absolute Codex executable's App Server handshake, then exit.
+    #[arg(long, value_name = "ABSOLUTE_EXECUTABLE", conflicts_with_all = ["test_thread_fixture", "test_turn_submit"])]
+    probe_codex_app_server: Option<PathBuf>,
 }
 
 fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
@@ -46,6 +51,11 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
+    if let Some(executable) = args.probe_codex_app_server {
+        provider_probe::probe(&executable).await?;
+        println!("Codex App Server handshake passed; no provider turn was started.");
+        return Ok(());
+    }
     let id = load_or_create_identity(&args.state_dir)?;
     let state = AppState {
         descriptor: EnvironmentDescriptor {

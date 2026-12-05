@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+async-channel = "2"
 clap = { version = "4", features = ["derive"] }
 gpui = "=0.2.2"
 t3-native-protocol = { path = "../protocol" }

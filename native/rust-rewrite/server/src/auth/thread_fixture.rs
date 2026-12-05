@@ -24,6 +24,10 @@ const SCHEMA_VERSION: i64 = 2;
 const MAX_ITEMS: usize = 128;
 const MAX_RECORD_BYTES: usize = 8192;
 const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024;
+// Original compatibility projection policy. Fixture metadata plus the complete
+// fixture transcript are already bounded well below its one MiB byte budget.
+const PROJECTION_MAX_USER_TURNS: usize = 10;
+const PROJECTION_MAX_WITHOUT_USER_TURNS: usize = 75;
 
 type StoreResult<T> = Result<T, Box<dyn Error>>;
 
@@ -355,6 +359,59 @@ fn load(tx: &Transaction<'_>) -> StoreResult<LaunchThread> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct GetProjection {
+    #[serde(deserialize_with = "thread_id")]
+    thread_id: String,
+}
+
+impl GetProjection {
+    pub(super) fn read(self, store: &FixtureStore) -> Result<Value, Value> {
+        if self.thread_id != THREAD {
+            return Err(projection_not_found(&self.thread_id));
+        }
+        let launch = store.read().map_err(|_| projection_read_error())?;
+        let items = &launch.turn_items;
+        let start = recent_projection_start(items);
+        Ok(projection(&launch, &items[start..]))
+    }
+}
+
+fn thread_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<String, D::Error> {
+    let value = String::deserialize(decoder)?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(serde::de::Error::custom("threadId is empty"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn recent_projection_start(items: &[Value]) -> usize {
+    let mut user_turns = 0;
+    for (pos, item) in items.iter().enumerate().rev() {
+        if item["type"] == "user_message"
+            && item["createdBy"] == "user"
+            && matches!(
+                item["inputIntent"].as_str(),
+                Some("turn_start" | "queued_turn")
+            )
+        {
+            user_turns += 1;
+            if user_turns == PROJECTION_MAX_USER_TURNS {
+                return pos;
+            }
+        }
+    }
+    if user_turns == 0 {
+        items
+            .len()
+            .saturating_sub(PROJECTION_MAX_WITHOUT_USER_TURNS)
+    } else {
+        0
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Subscribe {
     thread_id: String,
     #[serde(default, deserialize_with = "optional_value")]
@@ -404,11 +461,7 @@ where
 impl Subscribe {
     pub(super) fn initial_items(self, store: &FixtureStore) -> Result<(u64, Vec<Value>), Value> {
         if self.thread_id != THREAD {
-            return Err(json!({
-                "_tag": "OrchestrationV2GetThreadProjectionError",
-                "threadId": self.thread_id,
-                "message": "The requested thread is not in the Rust fixture.",
-            }));
+            return Err(projection_not_found(&self.thread_id));
         }
         let launch = store.read().map_err(|_| projection_read_error())?;
         let sequence = launch.turn_items.len() as u64;
@@ -421,6 +474,13 @@ impl Subscribe {
         }
         Ok((sequence, items))
     }
+}
+
+fn projection_not_found(thread_id: &str) -> Value {
+    json!({
+        "_tag": "OrchestrationV2GetThreadProjectionError",
+        "threadId": thread_id, "message": "The requested thread is not in the Rust fixture.",
+    })
 }
 
 fn projection_read_error() -> Value {
@@ -449,8 +509,14 @@ fn events_after(launch: &LaunchThread, cursor: u64) -> Vec<Value> {
 }
 
 fn snapshot(launch: &LaunchThread, sequence: u64) -> Value {
+    json!({
+        "kind": "snapshot", "snapshotSequence": sequence,
+        "projection": projection(launch, &launch.turn_items),
+    })
+}
+
+fn projection(launch: &LaunchThread, items: &[Value]) -> Value {
     let thread = &launch.thread;
-    let items = &launch.turn_items;
     let visible: Vec<_> = items
         .iter()
         .enumerate()
@@ -462,21 +528,34 @@ fn snapshot(launch: &LaunchThread, sequence: u64) -> Value {
         })
         .collect();
     json!({
-        "kind": "snapshot", "snapshotSequence": sequence,
-        "projection": {
-            "thread": thread,
-            "runs": [], "attempts": [], "nodes": [], "subagents": [], "providerSessions": [],
-            "providerThreads": [], "providerTurns": [], "runtimeRequests": [], "messages": [],
-            "plans": [], "turnItems": items, "visibleTurnItems": visible,
-            "checkpointScopes": [], "checkpoints": [], "contextHandoffs": [],
-            "contextTransfers": [], "updatedAt": thread["updatedAt"],
-        },
+        "thread": thread,
+        "runs": [], "attempts": [], "nodes": [], "subagents": [], "providerSessions": [],
+        "providerThreads": [], "providerTurns": [], "runtimeRequests": [], "messages": [],
+        "plans": [], "turnItems": items, "visibleTurnItems": visible,
+        "checkpointScopes": [], "checkpoints": [], "contextHandoffs": [],
+        "contextTransfers": [], "updatedAt": thread["updatedAt"],
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatibility_projection_keeps_ten_recent_user_turns_and_their_replies() {
+        let mut items = Vec::new();
+        for _ in 0..11 {
+            items
+                .push(json!({"type":"user_message","createdBy":"user","inputIntent":"turn_start"}));
+            items.push(json!({"type":"assistant_message"}));
+        }
+        assert_eq!(recent_projection_start(&items), 2);
+        assert_eq!(recent_projection_start(&items[2..]), 0);
+        assert_eq!(
+            recent_projection_start(&vec![json!({"type":"assistant_message"}); 80]),
+            5
+        );
+    }
 
     #[test]
     fn seed_is_transactional_and_reopening_does_not_replace_rows() {

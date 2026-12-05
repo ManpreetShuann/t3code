@@ -378,6 +378,18 @@ impl Connection {
                 };
                 Ok(Some(reply))
             }
+            Some("orchestration.getThreadProjection") if self.test_thread.is_some() => {
+                let input = serde_json::from_value::<thread_fixture::GetProjection>(
+                    request["payload"].clone(),
+                )
+                .map_err(|_| ())?;
+                Ok(Some(
+                    match input.read(self.test_thread.as_deref().ok_or(())?) {
+                        Ok(projection) => success(id, projection),
+                        Err(error) => failure(id, error),
+                    },
+                ))
+            }
             Some("orchestration.subscribeThread")
                 if self.test_thread.is_some() && self.thread_subscription.is_none() =>
             {

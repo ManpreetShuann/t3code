@@ -49,6 +49,7 @@ python3 tools/inventory.py --check
 python3 -m unittest discover -s tools -p 'test_*.py'
 python3 tools/smoke_rpc.py "$server" "${schema[@]}"
 python3 tools/smoke_fixture_turn.py "$server" "${schema[@]}"
+python3 tools/smoke_thread_projection.py "$server" "${schema[@]}"
 
 if (( run_desktop )); then
     export CARGO_TARGET_DIR="$desktop_target"
@@ -61,6 +62,7 @@ if (( run_desktop )); then
     if [[ -f tools/smoke_desktop_composer.py ]]; then
         python3 tools/smoke_desktop_composer.py "$server" "$desktop"
     fi
+    python3 tools/smoke_desktop_live.py "$server" "$desktop"
 fi
 
 echo 'Rust port checks passed. This does not measure visual parity.'

@@ -5454,6 +5454,7 @@ dependencies = [
 name = "t3-native-desktop"
 version = "0.1.0"
 dependencies = [
+ "async-channel 2.5.0",
  "clap",
  "gpui",
  "serde",

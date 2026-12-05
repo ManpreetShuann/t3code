@@ -58,6 +58,17 @@ real T3 user state are not changed by these passes.
 - **Capture evidence:** A manifest validator checks matching capture settings,
   PNG hashes, the pinned baseline, and documented masks before scoring. The
   manifest tests use generated images, not app captures.
-- **Next:** Wire live subscription updates into the native view and add the
-  first real provider integration, with disposable state and no real credentials.
-  Real screenshot captures still require a functioning graphical environment.
+- **Native live subscription:** The desktop now consumes committed updates
+  from the same authenticated WebSocket stream, resumes from its last cursor
+  after transient disconnection, and deduplicates updates that overlap its
+  own send refresh. A headless loopback diagnostic verified the transport.
+- **Recent transcript projection:** The fixture implements read-only
+  `orchestration.getThreadProjection` for the latest ten user turns. The
+  original schema accepted the live response and unknown-thread error.
+  Bounded history pagination and its cursors are still unported.
+- **Provider startup diagnostic:** An explicitly invoked local probe reproduces
+  the original Codex App Server startup handshake. It was verified with a
+  mock subprocess; no actual provider installation, account or turn was tested.
+- **Next:** Port bounded history cursors and pagination together, and extend
+  the provider lifecycle with a deterministic turn adapter. Visual parity
+  still needs paired captures on a functioning graphical environment.
