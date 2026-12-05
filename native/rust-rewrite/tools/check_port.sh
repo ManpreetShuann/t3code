@@ -98,6 +98,7 @@ if (( run_desktop )); then
     python3 tools/smoke_desktop_live.py "$server" "$desktop"
     python3 tools/smoke_desktop_history.py "$server" "$desktop"
     python3 tools/smoke_desktop_sidebar.py "$server" "$desktop"
+    python3 tools/smoke_desktop_files.py "$server" "$desktop"
     python3 tools/smoke_desktop_providers.py "$server" "$desktop"
     python3 tools/smoke_desktop_registry.py "$server" "$desktop"
     python3 tools/smoke_desktop_acp_drafts.py "$server" "$desktop"

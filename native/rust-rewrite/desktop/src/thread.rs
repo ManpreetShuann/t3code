@@ -1,5 +1,6 @@
 //! Connect to the opt-in synthetic thread using the real loopback transport.
 use std::{
+    collections::HashMap,
     io,
     net::{SocketAddr, TcpStream},
     thread,
@@ -27,6 +28,12 @@ const ACP_TURN_ENDPOINT: &str = "/api/native-test/acp-turns";
 const ACP_TURN_TEXT_LIMIT: usize = 16 * 1024;
 const ACP_TURN_REPLY_LIMIT: u64 = 128 * 1024;
 const ACP_TURN_REQUEST_LIMIT: usize = 4 * 1024;
+const WORKSPACE_ENDPOINT: &str = "/api/native-test/workspace-tree";
+const WORKSPACE_REPLY_LIMIT: u64 = 64 * 1024;
+const WORKSPACE_ENTRY_LIMIT: usize = 256;
+const WORKSPACE_PATH_LIMIT: usize = 1_024;
+const WORKSPACE_DEPTH_LIMIT: usize = 32;
+const INVALID_WORKSPACE: &str = "The server returned invalid test workspace data.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transcript {
@@ -75,6 +82,27 @@ pub struct Session {
     cookie: String,
     writable: bool,
     acp_drafts_writable: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceEntryKind {
+    Directory,
+    File,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceEntry {
+    pub path: String,
+    pub kind: WorkspaceEntryKind,
+    pub ignored: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceEntries {
+    entries: Vec<WorkspaceEntry>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -389,6 +417,43 @@ fn validate_saved_acp_drafts(drafts: Vec<SavedAcpDraft>) -> PreviewResult<Vec<Sa
         return Err("The server returned an invalid test ACP draft list.");
     }
     Ok(drafts)
+}
+
+fn valid_workspace_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() <= WORKSPACE_PATH_LIMIT
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && !(bytes.get(1) == Some(&b':') && bytes[0].is_ascii_alphabetic())
+        && path.split('/').count() <= WORKSPACE_DEPTH_LIMIT
+        && path
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | ".." | ".git"))
+}
+
+fn validate_workspace_entries(entries: Vec<WorkspaceEntry>) -> PreviewResult<Vec<WorkspaceEntry>> {
+    if entries.len() > WORKSPACE_ENTRY_LIMIT {
+        return Err(INVALID_WORKSPACE);
+    }
+    let mut by_path = HashMap::with_capacity(entries.len());
+    for entry in &entries {
+        if !valid_workspace_path(&entry.path)
+            || by_path.insert(entry.path.as_str(), entry.kind).is_some()
+        {
+            return Err(INVALID_WORKSPACE);
+        }
+    }
+    // The fixture emits every folder explicitly. Refuse partial trees or
+    // file/child conflicts instead of coercing inconsistent wire records.
+    if entries.iter().any(|entry| {
+        entry
+            .path
+            .rsplit_once('/')
+            .is_some_and(|(parent, _)| by_path.get(parent) != Some(&WorkspaceEntryKind::Directory))
+    }) {
+        return Err(INVALID_WORKSPACE);
+    }
+    Ok(entries)
 }
 
 impl Session {
@@ -896,6 +961,37 @@ impl Session {
             .read_json()
             .map_err(|_| "The server returned invalid fixture sidebar data.")?;
         crate::sidebar::decode(body, THREAD_ID)
+    }
+
+    // Read only the fixed loopback metadata endpoint. No caller supplies an
+    // address or path, and nothing interprets the returned names as OS paths.
+    pub fn workspace_entries(&self) -> PreviewResult<Vec<WorkspaceEntry>> {
+        if !self.server.ip().is_loopback() || self.server.port() == 0 {
+            return Err("Use a loopback test workspace server.");
+        }
+        let origin = format!("http://{}", self.server);
+        let mut response = http_agent()
+            .get(format!("{origin}{WORKSPACE_ENDPOINT}"))
+            .header("Cookie", &self.cookie)
+            .header("Origin", &origin)
+            .call()
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(404) => "Test workspace files are not enabled.",
+                ureq::Error::StatusCode(401 | 403) => {
+                    "The test session cannot read workspace files."
+                }
+                _ => "Could not load the test workspace files.",
+            })?;
+        if response.status().as_u16() != 200 {
+            return Err("The server did not return test workspace files.");
+        }
+        let wire: WorkspaceEntries = response
+            .body_mut()
+            .with_config()
+            .limit(WORKSPACE_REPLY_LIMIT)
+            .read_json()
+            .map_err(|_| INVALID_WORKSPACE)?;
+        validate_workspace_entries(wire.entries)
     }
 
     pub fn transcript(&self) -> PreviewResult<Transcript> {
@@ -1572,6 +1668,75 @@ mod tests {
         let mut extra = row;
         extra["commandPath"] = json!("private fixture path");
         assert!(read(extra).is_err());
+    }
+
+    fn workspace_row(path: &str, kind: WorkspaceEntryKind) -> WorkspaceEntry {
+        WorkspaceEntry {
+            path: path.into(),
+            kind,
+            ignored: false,
+        }
+    }
+
+    #[test]
+    fn accepts_exact_workspace_envelope_and_valid_relative_metadata() {
+        let payload = r#"{"entries":[{"path":"src/é.rs","kind":"file","ignored":true},{"path":"src","kind":"directory","ignored":false}]}"#;
+        let wire: WorkspaceEntries = serde_json::from_str(payload).unwrap();
+        let entries = validate_workspace_entries(wire.entries).unwrap();
+        assert_eq!(entries[0].path, "src/é.rs");
+        assert!(entries[0].ignored);
+        assert_eq!(entries[1].kind, WorkspaceEntryKind::Directory);
+        for bad in [
+            r#"{}"#,
+            r#"{"entries":[],"privatePath":"/outside"}"#,
+            r#"{"entries":[{"path":"x","kind":"file"}]}"#,
+            r#"{"entries":[{"path":"x","kind":"link","ignored":false}]}"#,
+            r#"{"entries":[{"path":"x","kind":"file","ignored":false,"id":1}]}"#,
+            r#"{"entries":[{"path":"a","path":"b","kind":"file","ignored":false}]}"#,
+        ] {
+            assert!(serde_json::from_str::<WorkspaceEntries>(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_unsafe_workspace_paths_and_inconsistent_hierarchies() {
+        use WorkspaceEntryKind::{Directory, File};
+        for path in [
+            "",
+            "/",
+            "/outside",
+            "./src",
+            "../src",
+            "src/../outside",
+            "src//file",
+            "src/",
+            ".git/config",
+            "src/.git/config",
+            "C:/outside",
+            "src\\outside",
+            "line\nfile",
+        ] {
+            assert!(!valid_workspace_path(path), "{path:?}");
+        }
+        assert!(!valid_workspace_path(&"x".repeat(WORKSPACE_PATH_LIMIT + 1)));
+        assert!(!valid_workspace_path(
+            &["x"; WORKSPACE_DEPTH_LIMIT + 1].join("/")
+        ));
+        for entries in [
+            vec![workspace_row("x", File), workspace_row("x", File)],
+            vec![workspace_row("x", File), workspace_row("x", Directory)],
+            vec![workspace_row("x/y", File)],
+            vec![workspace_row("x", File), workspace_row("x/y", File)],
+        ] {
+            assert_eq!(validate_workspace_entries(entries), Err(INVALID_WORKSPACE));
+        }
+        let excessive = (0..=WORKSPACE_ENTRY_LIMIT)
+            .map(|i| workspace_row(&format!("file-{i}"), File))
+            .collect();
+        assert_eq!(
+            validate_workspace_entries(excessive),
+            Err(INVALID_WORKSPACE)
+        );
     }
 
     #[test]

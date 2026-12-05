@@ -2,6 +2,7 @@ mod acp_chat;
 mod acp_fixture;
 mod rpc;
 mod thread_fixture;
+mod workspace_fixture;
 
 use std::{
     io,
@@ -240,6 +241,7 @@ pub fn routes(state: BrowserAuth) -> Router {
         .merge(rpc::routes())
         .merge(acp_fixture::routes())
         .merge(acp_chat::routes())
+        .merge(workspace_fixture::routes())
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .with_state(state)
 }

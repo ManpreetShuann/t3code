@@ -280,3 +280,14 @@ real T3 user state are not changed by these passes.
   enumeration, command catalog or user-defined shortcut support. Real
   keyboard/input on a graphical host and original visual comparison remain
   acceptance gates.
+
+### Native Files panel
+
+- A **Files** control in the sample chat opens the GPUI file tree. Expand
+  nested folders, select a file, and inspect its relative path and status
+  without leaving chat. Narrow layouts keep the draft while showing Files.
+- The Rust client requests bounded read-only workspace metadata from the
+  authenticated local fixture route. The corpus is fixed. No real workspace
+  scan, arbitrary path or content access, Git action, or remote exposure.
+  The CLI smoke exercises the native transport rather than a graphical
+  window. Full file, diff and terminal workflows are not verified.

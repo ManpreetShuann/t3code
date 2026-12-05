@@ -1,6 +1,7 @@
 mod acp_draft;
 mod appearance;
 mod composer;
+mod files_panel;
 mod fixture_acp_ui;
 mod provider_ui;
 mod quick_switch;
@@ -53,6 +54,9 @@ struct Args {
     /// Check temporary ACP draft save/list through the same client, without GPUI.
     #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry"])]
     check_test_acp_drafts: bool,
+    /// Verify the fixture Files metadata through the native client without opening a window.
+    #[arg(long, conflicts_with_all = ["test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_acp_chat"])]
+    check_test_files: bool,
     /// Use the temporary synthetic ACP stream in the fixture composer.
     #[arg(long, requires = "test_thread", conflicts_with = "check_test_acp_chat")]
     test_acp_chat: bool,
@@ -93,6 +97,10 @@ struct Preview {
     quick_switch_query: Entity<composer::Composer>,
     quick_switch_return_focus: Option<FocusHandle>,
     _quick_switch_open_trigger: gpui::Subscription,
+    files_open: bool,
+    files_request: u64,
+    files_toggle_focus: FocusHandle,
+    files_panel: Entity<files_panel::Panel>,
     transcript_scroll: ScrollHandle,
     live_task: Option<Task<()>>,
     live_status: LiveStatus,
@@ -646,17 +654,95 @@ impl Preview {
         }
     }
 
+    fn toggle_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files_open {
+            self.close_files_panel(window, cx);
+            return;
+        }
+        let TestThread::Ready(session, _) = &self.test_thread else {
+            return;
+        };
+        if self.quick_switch_open
+            || self.acp_draft.is_some()
+            || !matches!(self.registry_screen, RegistryScreen::Closed)
+            || !matches!(self.provider_screen, ProviderScreen::Closed)
+            || self.composer.read(cx).is_composing()
+        {
+            return;
+        }
+        let session = session.clone();
+        self.files_open = true;
+        self.files_request = self.files_request.wrapping_add(1);
+        let generation = self.files_request;
+        self.files_panel
+            .update(cx, |panel, cx| panel.set_loading(cx));
+        self.files_panel.read(cx).focus(window);
+        let task = cx
+            .background_executor()
+            .spawn(async move { session.workspace_entries() });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.files_open && view.files_request == generation {
+                    view.files_panel
+                        .update(cx, |panel, cx| panel.set_result(result, cx));
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn close_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.files_open {
+            return;
+        }
+        self.files_open = false;
+        self.files_request = self.files_request.wrapping_add(1);
+        self.files_toggle_focus.focus(window);
+        cx.notify();
+    }
+
+    fn render_files_toggle(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        Self::registry_control(
+            "toggle-test-files",
+            "Files",
+            &self.files_toggle_focus,
+            window,
+        )
+        .flex_shrink_0()
+        .bg(rgb(if self.files_open {
+            DARK.action
+        } else {
+            DARK.composer_surface
+        }))
+        .text_color(rgb(if self.files_open {
+            DARK.action_foreground
+        } else {
+            DARK.muted
+        }))
+        .on_click(cx.listener(|view, _, window, cx| view.toggle_files_panel(window, cx)))
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            if activation_key(event) {
+                view.toggle_files_panel(window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .into_any_element()
+    }
+
     fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let TestThread::Ready(session, _) = &self.test_thread else {
             return;
         };
+        let session = session.clone();
+        self.close_files_panel(window, cx);
         self.provider_request = self.provider_request.wrapping_add(1);
         let epoch = self.provider_request;
         let draft_epoch = self.acp_save_request;
         self.provider_selected = 0;
         self.provider_screen = ProviderScreen::Loading;
         self.back_focus.focus(window);
-        let session = session.clone();
         self.set_saved_acp_drafts(None, cx);
         let request = cx.background_executor().spawn(async move {
             let providers = session.providers();
@@ -1956,6 +2042,7 @@ impl Preview {
         self.close_quick_switch(window, cx);
         match selected {
             quick_switch::Item::Thread => {
+                self.close_files_panel(window, cx);
                 if !matches!(self.provider_screen, ProviderScreen::Closed) {
                     self.close_providers(window, cx);
                 }
@@ -2389,6 +2476,44 @@ impl Render for Preview {
             .flex()
             .flex_col();
         let content = if let Some(title) = fixture_title {
+            // A compact window uses the chat column for the side pane until
+            // dismissed. The composer entity and live subscription stay intact.
+            let dock_files = window.viewport_size().width >= px(960.);
+            let show_chat = !self.files_open || dock_files;
+            let transcript = div()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(px(lane_gutter))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(live_panel)
+                        .children(history_panel),
+                )
+                .child(thread_panel)
+                .children(composer_panel);
+            let files = self.files_open.then(|| {
+                let pane = div()
+                    .min_w_0()
+                    .min_h_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .border_l_1()
+                    .border_color(rgba(DARK.border_rgba))
+                    .child(self.files_panel.clone());
+                if dock_files {
+                    pane.w(px(288.)).flex_shrink_0()
+                } else {
+                    pane.flex_1()
+                }
+            });
             let chat = root
                 .min_w_0()
                 .flex_1()
@@ -2405,24 +2530,25 @@ impl Render for Preview {
                         .border_color(rgba(DARK.border_rgba))
                         .child(
                             div()
+                                .min_w_0()
+                                .flex_1()
                                 .text_sm()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .truncate()
                                 .child(title),
                         )
+                        .child(self.render_files_toggle(window, cx))
                         .child(refresh),
                 )
                 .child(
                     div()
-                        .px(px(lane_gutter))
                         .flex()
-                        .flex_col()
-                        .gap_2()
-                        .children(live_panel)
-                        .children(history_panel),
-                )
-                .child(thread_panel)
-                .children(composer_panel);
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .children(show_chat.then_some(transcript))
+                        .children(files),
+                );
             div()
                 .size_full()
                 .flex()
@@ -2646,8 +2772,41 @@ fn headless_acp_drafts(server: SocketAddr) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn headless_files(server: SocketAddr) -> Result<(), &'static str> {
+    let session = test_session(server)?;
+    let rows = session.workspace_entries()?;
+    use thread::WorkspaceEntryKind::{Directory, File};
+    let expected = [
+        ("src", Directory, false),
+        ("src/lib.rs", File, false),
+        ("src/main.rs", File, false),
+        ("target", Directory, true),
+        ("target/demo.txt", File, true),
+        ("tests", Directory, false),
+        ("tests/preview.rs", File, false),
+        ("Cargo.toml", File, false),
+        ("README.md", File, false),
+    ];
+    if !rows
+        .iter()
+        .map(|row| (row.path.as_str(), row.kind, row.ignored))
+        .eq(expected)
+    {
+        return Err("The fixture did not return the expected Files metadata.");
+    }
+    println!("Read fixture Files metadata through the native client.");
+    Ok(())
+}
+
 fn main() {
     let args = Args::parse();
+    if args.check_test_files {
+        if let Err(error) = headless_files(args.server) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.check_test_acp_chat {
         let result =
             test_session(args.server).and_then(|session| fixture_acp_ui::headless_check(&session));
@@ -2837,6 +2996,15 @@ fn main() {
                                 }
                             }
                         });
+                    let files_panel = cx.new(files_panel::Panel::new);
+                    cx.subscribe_in(
+                        &files_panel,
+                        window,
+                        |view: &mut Preview, _, _: &files_panel::CloseRequested, window, cx| {
+                            view.close_files_panel(window, cx);
+                        },
+                    )
+                    .detach();
                     let mut view = Preview {
                         server: args.server,
                         connection: Connection::default(),
@@ -2847,6 +3015,10 @@ fn main() {
                         quick_switch_query,
                         quick_switch_return_focus: None,
                         _quick_switch_open_trigger: quick_switch_open_trigger,
+                        files_open: false,
+                        files_request: 0,
+                        files_toggle_focus: cx.focus_handle(),
+                        files_panel,
                         transcript_scroll: ScrollHandle::new(),
                         live_task: None,
                         live_status: LiveStatus::default(),
