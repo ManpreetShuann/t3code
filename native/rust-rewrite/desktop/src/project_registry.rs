@@ -94,6 +94,18 @@ enum State {
     Error(&'static str),
 }
 
+fn selected_registry_id<'a>(state: &'a State, selected: Option<&str>, id: &str) -> Option<&'a str> {
+    let State::Rows(rows) = state else {
+        return None;
+    };
+    if selected != Some(id) {
+        return None;
+    }
+    rows.iter()
+        .find(|row| row.id == id)
+        .map(|row| row.id.as_str())
+}
+
 pub(super) struct View {
     session: Session,
     input: Entity<Composer>,
@@ -101,6 +113,8 @@ pub(super) struct View {
     state: State,
     debounce: Option<Task<()>>,
     selected: Option<String>,
+    copied: bool,
+    copy_focus: FocusHandle,
     row_focus: BTreeMap<String, FocusHandle>,
     results_scroll: ScrollHandle,
     search_focus: FocusHandle,
@@ -142,6 +156,8 @@ impl View {
             state: State::Idle,
             debounce: None,
             selected: None,
+            copied: false,
+            copy_focus: cx.focus_handle(),
             row_focus: BTreeMap::new(),
             results_scroll: ScrollHandle::new(),
             search_focus: cx.focus_handle(),
@@ -175,6 +191,7 @@ impl View {
     fn reset(&mut self) {
         self.state = State::Idle;
         self.selected = None;
+        self.copied = false;
         self.row_focus.clear();
         self.results_scroll = ScrollHandle::new();
     }
@@ -263,11 +280,26 @@ impl View {
         {
             return;
         }
+        self.copied = false;
         self.selected = if self.selected.as_deref() == Some(id) {
             None
         } else {
             Some(id.to_owned())
         };
+        cx.notify();
+    }
+
+    fn copy_selected(&mut self, generation: u64, id: &str, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        if input.is_composing() || !self.gate.accepts(generation, &self.gate.raw, input.draft()) {
+            return;
+        }
+        let Some(loaded_id) = selected_registry_id(&self.state, self.selected.as_deref(), id)
+        else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(loaded_id.to_owned()));
+        self.copied = true;
         cx.notify();
     }
 
@@ -321,7 +353,14 @@ impl View {
         let input = self.input.read(cx);
         if input.is_focused(window) && !input.draft().is_empty() {
             self.clear_query(window, cx);
-        } else if self.selected.take().is_none() {
+        } else if let Some(id) = self.selected.take() {
+            self.copied = false;
+            if self.copy_focus.is_focused(window)
+                && let Some(focus) = self.row_focus.get(&id)
+            {
+                focus.focus(window);
+            }
+        } else {
             self.dismiss(window, cx);
         }
         cx.notify();
@@ -414,6 +453,7 @@ impl Render for View {
                     .children(rows.iter().filter_map(|row| {
                         let focus = self.row_focus.get(&row.id)?;
                         let id = row.id.clone();
+                        let copy_id = id.clone();
                         let is_selected = selected == Some(row.id.as_str());
                         Some(
                             div()
@@ -472,11 +512,27 @@ impl Render for View {
                                         )),
                                 )
                                 .children(is_selected.then(|| {
-                                    div().text_sm().child(if row.description.is_empty() {
-                                        "No description is bundled.".into()
-                                    } else {
-                                        row.description.clone()
-                                    })
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .text_sm()
+                                        .child(if row.description.is_empty() {
+                                            "No description is bundled.".into()
+                                        } else {
+                                            row.description.clone()
+                                        })
+                                        .child(div().text_xs().text_color(rgb(palette.muted)).child(
+                                            "Bundled metadata. Installation and availability are not checked.",
+                                        ))
+                                        .child(div().child(button(
+                                            if self.copied { "Copied registry ID" } else { "Copy registry ID" },
+                                            "project-registry-copy-id",
+                                            &self.copy_focus,
+                                            window,
+                                            cx,
+                                            move |view, _, cx| view.copy_selected(generation, &copy_id, cx),
+                                        )))
                                 })),
                         )
                     }));
@@ -565,7 +621,39 @@ impl Render for View {
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowseFocus, Navigate, RequestGate, navigation_target};
+    use super::{
+        BrowseFocus, Navigate, RegistryAgent, RequestGate, State, navigation_target,
+        selected_registry_id,
+    };
+
+    #[test]
+    fn project_registry_copy_targets_only_the_open_loaded_record() {
+        let row = RegistryAgent {
+            id: "example-acp.v2".into(),
+            name: "Display Name".into(),
+            version: "2.0.0".into(),
+            description: String::new(),
+        };
+        let loaded = State::Rows(vec![row]);
+        assert_eq!(
+            selected_registry_id(&loaded, Some("example-acp.v2"), "example-acp.v2"),
+            Some("example-acp.v2")
+        );
+        assert_eq!(selected_registry_id(&loaded, None, "example-acp.v2"), None);
+        assert_eq!(
+            selected_registry_id(&loaded, Some("other"), "example-acp.v2"),
+            None
+        );
+        assert_eq!(selected_registry_id(&loaded, Some("stale"), "stale"), None);
+        assert_eq!(
+            selected_registry_id(&loaded, Some("example-acp.v2"), "Display Name"),
+            None
+        );
+        assert_eq!(
+            selected_registry_id(&State::Idle, Some("example-acp.v2"), "example-acp.v2"),
+            None
+        );
+    }
 
     #[test]
     fn project_registry_navigation_uses_display_order_and_does_not_wrap() {

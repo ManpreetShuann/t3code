@@ -1,7 +1,7 @@
 //! Explicit search over completed synthetic project messages, not the composer.
 use gpui::{
-    Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent, Stateful, Window, div,
-    prelude::*, rgb, rgba,
+    Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent, ScrollHandle, Stateful, Window,
+    div, prelude::*, rgb, rgba,
 };
 
 use crate::{
@@ -55,12 +55,35 @@ enum State {
     Failed(&'static str),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListFocus {
+    Query,
+    Result(usize),
+}
+
+fn navigation_target(focus: ListFocus, key: &str, count: usize) -> Option<ListFocus> {
+    if count == 0 {
+        return None;
+    }
+    match (focus, key) {
+        (ListFocus::Query, "down") => Some(ListFocus::Result(0)),
+        (ListFocus::Result(index), _) if index >= count => None,
+        (ListFocus::Result(0), "up") => Some(ListFocus::Query),
+        (ListFocus::Result(index), "up") => Some(ListFocus::Result(index - 1)),
+        (ListFocus::Result(index), "down") => Some(ListFocus::Result((index + 1).min(count - 1))),
+        (ListFocus::Result(_), "home") => Some(ListFocus::Result(0)),
+        (ListFocus::Result(_), "end") => Some(ListFocus::Result(count - 1)),
+        _ => None,
+    }
+}
+
 pub(super) struct View {
     session: Session,
     input: Entity<Composer>,
     gate: Gate,
     state: State,
     row_focus: Vec<FocusHandle>,
+    scroll: ScrollHandle,
     search_focus: FocusHandle,
     archived_focus: FocusHandle,
     back_focus: FocusHandle,
@@ -93,6 +116,7 @@ impl View {
             gate: Gate::default(),
             state: State::Idle,
             row_focus: Vec::new(),
+            scroll: ScrollHandle::new(),
             search_focus: cx.focus_handle(),
             archived_focus: cx.focus_handle(),
             back_focus: cx.focus_handle(),
@@ -143,6 +167,8 @@ impl View {
         self.state = State::Idle;
         self.open_error = None;
         self.row_focus.clear();
+        // Drop any pending focus-scroll request from the previous generation.
+        self.scroll = ScrollHandle::new();
     }
 
     fn toggle_archived(&mut self, cx: &mut Context<Self>) {
@@ -199,6 +225,51 @@ impl View {
         })
         .detach();
         cx.notify();
+    }
+
+    fn navigate(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let input = self.input.read(cx);
+        let State::Ready(results) = &self.state else {
+            return false;
+        };
+        if !self.gate.open
+            || self.gate.raw != input.draft()
+            || input.is_composing()
+            || event.keystroke.modifiers.number_of_modifiers() != 0
+        {
+            return false;
+        }
+        let current = if input.is_focused(window) {
+            ListFocus::Query
+        } else if let Some(row) = self
+            .row_focus
+            .iter()
+            .position(|focus| focus.is_focused(window))
+        {
+            ListFocus::Result(row)
+        } else {
+            return false;
+        };
+        match navigation_target(current, event.keystroke.key.as_str(), results.hits.len()) {
+            Some(ListFocus::Query) => input.focus(window),
+            Some(ListFocus::Result(index)) => {
+                let Some(focus) = self.row_focus.get(index) else {
+                    return false;
+                };
+                focus.focus(window);
+                // Child zero holds both status lines, so even a truncated
+                // response has exactly one banner before the first hit.
+                self.scroll.scroll_to_item(index + 1);
+            }
+            None => return false,
+        }
+        cx.notify();
+        true
     }
 
     fn open_hit(&mut self, generation: u64, index: usize, cx: &mut Context<Self>) {
@@ -281,6 +352,7 @@ impl Render for View {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .gap_2();
@@ -294,16 +366,22 @@ impl Render for View {
             (State::Ready(results), true) => {
                 let generation = self.gate.generation;
                 list = list
-                    .child(if results.hits.is_empty() {
-                        "No saved messages matched this search.".into()
-                    } else {
-                        format!("{} saved message matches shown", results.hits.len())
-                    })
-                    .children(results.truncated.then(|| {
-                        div().text_xs().text_color(rgb(palette.muted)).child(
-                            "More matches may exist. Refine the search to narrow the results.",
-                        )
-                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(if results.hits.is_empty() {
+                                "No saved messages matched this search.".into()
+                            } else {
+                                format!("{} saved message matches shown", results.hits.len())
+                            })
+                            .children(results.truncated.then(|| {
+                                div().text_xs().text_color(rgb(palette.muted)).child(
+                                    "More matches may exist. Refine the search to narrow the results.",
+                                )
+                            })),
+                    )
                     .children(results.hits.iter().zip(&self.row_focus).enumerate().map(
                         |(index, (hit, focus))| {
                             let role = match hit.role {
@@ -317,7 +395,11 @@ impl Render for View {
                                 .gap_1()
                                 .p_2()
                                 .rounded_md()
-                                .bg(rgb(palette.sidebar))
+                                .bg(rgb(if focus.is_focused(window) {
+                                    palette.sidebar_active
+                                } else {
+                                    palette.sidebar
+                                }))
                                 .child(
                                     div()
                                         .flex()
@@ -360,6 +442,11 @@ impl Render for View {
             .gap_2()
             .bg(rgb(palette.canvas))
             .text_color(rgb(palette.foreground))
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if view.navigate(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
                 if !event.is_held
                     && !view.input.read(cx).is_composing()
@@ -388,6 +475,11 @@ impl Render for View {
                         &self.archived_focus, window, cx, |view, cx| view.toggle_archived(cx),
                     )),
             )
+            .children(matches!(&self.state, State::Ready(results) if current && !results.hits.is_empty()).then(|| {
+                div().text_xs().text_color(rgb(palette.muted)).child(
+                    "↓ from search to browse · Enter to show the focused message",
+                )
+            }))
             .children(self.open_error.map(|error| div().text_sm().text_color(rgb(palette.error)).child(error)))
             .child(list)
             .child(div().text_xs().text_color(rgb(palette.muted)).child(
@@ -399,6 +491,23 @@ impl Render for View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_search_navigation_preserves_query_editing_and_targets_only_real_rows() {
+        use ListFocus::{Query, Result};
+        assert_eq!(navigation_target(Query, "down", 0), None);
+        for key in ["up", "home", "end", "enter", "left", "right"] {
+            assert_eq!(navigation_target(Query, key, 24), None);
+        }
+        assert_eq!(navigation_target(Query, "down", 24), Some(Result(0)));
+        assert_eq!(navigation_target(Result(0), "up", 24), Some(Query));
+        assert_eq!(navigation_target(Result(0), "down", 24), Some(Result(1)));
+        assert_eq!(navigation_target(Result(23), "down", 24), Some(Result(23)));
+        assert_eq!(navigation_target(Result(22), "end", 24), Some(Result(23)));
+        assert_eq!(navigation_target(Result(23), "home", 24), Some(Result(0)));
+        assert_eq!(navigation_target(Result(24), "up", 24), None);
+        assert_eq!(navigation_target(Result(0), "enter", 24), None);
+    }
 
     #[test]
     fn transcript_search_query_gate_rejects_old_text_archive_and_previous_visits() {

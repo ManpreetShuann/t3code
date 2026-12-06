@@ -214,3 +214,18 @@ the pinned fork. Type to filter by agent name or ID, press Enter to search
 immediately, or use **Clear search** to browse again. **Details** expands a
 result's bundled description. This is not a live catalog or an installer,
 and versions are not checked.
+
+### Isolated original dormant-thread projection
+
+The server's `--test-dormant-projection` mode is a separate integration
+fixture, not the native project launcher. It requires an explicit random
+`T3_NATIVE_DESKTOP_BOOTSTRAP` and an existing, empty private absolute
+`--state-dir`. It seeds one generated root in a temporary child and
+removes that child on normal shutdown. Nothing is imported. Only the
+same-origin, authenticated projection read is exposed over a one-use
+RPC ticket; streams, messages, providers and writes are not available.
+
+Run `python3 tools/smoke_dormant_projection.py /path/to/t3-native-server`
+against the built binary to verify the disposable flow. Add
+`--verify-original-schema` if the pinned TypeScript dependencies are
+installed to check the response and error with the original decoder.

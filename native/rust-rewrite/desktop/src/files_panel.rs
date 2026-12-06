@@ -93,6 +93,7 @@ pub struct Panel {
     expand_all_focus: FocusHandle,
     compare_focus: FocusHandle,
     copy_path_focus: FocusHandle,
+    reveal_file_focus: FocusHandle,
     preview_tabs_focus: FocusHandle,
     git_compare_enabled: bool,
     breadcrumb_focus: [FocusHandle; MAX_DEPTH - 1],
@@ -564,6 +565,31 @@ impl Tree {
         true
     }
 
+    fn can_reveal_filtered_selection(&self, path: &str) -> bool {
+        self.selected.as_deref() == Some(path)
+            && self
+                .filtered
+                .as_ref()
+                .is_some_and(|filter| filter.shown.contains(path))
+            && self
+                .nodes
+                .get(path)
+                .is_some_and(|node| node.kind == Kind::File)
+    }
+
+    fn reveal_filtered_selection(&mut self, path: &str) -> bool {
+        if !self.can_reveal_filtered_selection(path) {
+            return false;
+        }
+        // Validated tree construction guarantees each ancestor is a loaded
+        // directory. Expand only this branch before removing the filter, so
+        // clearing search does not invalidate the selected preview.
+        self.expanded.extend(parent_paths(path).map(str::to_owned));
+        self.set_filter("");
+        self.cursor = Some(path.to_owned());
+        true
+    }
+
     fn reveal_selected_ancestor(&mut self, file: &str, directory: &str) -> bool {
         if self.filtered.is_some()
             || self.selected.as_deref() != Some(file)
@@ -712,6 +738,7 @@ impl Panel {
             expand_all_focus: cx.focus_handle(),
             compare_focus: cx.focus_handle(),
             copy_path_focus: cx.focus_handle(),
+            reveal_file_focus: cx.focus_handle(),
             preview_tabs_focus: cx.focus_handle(),
             git_compare_enabled: false,
             breadcrumb_focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -1054,6 +1081,85 @@ impl Panel {
             self.scroll_cursor();
             cx.notify();
         }
+    }
+
+    fn reveal_filtered_file(
+        &mut self,
+        request_id: u64,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.search_input.read(cx).is_composing()
+            || !self
+                .preview
+                .selected
+                .as_ref()
+                .is_some_and(|selected| selected.request_id == request_id && selected.path == path)
+        {
+            return false;
+        }
+        let LoadState::Ready(tree) = &mut self.state else {
+            return false;
+        };
+        if !tree.reveal_filtered_selection(path) {
+            return false;
+        }
+        self.search_input
+            .update(cx, |input, cx| input.set_draft("", cx));
+        self.tree_scroll = ScrollHandle::new();
+        self.scroll_cursor();
+        self.focus(window);
+        // No activation or sync_preview: preserve bytes, tabs and outstanding
+        // state for this already-selected file, even after a failed read.
+        cx.notify();
+        true
+    }
+
+    fn render_reveal_file(
+        &self,
+        selected: &SelectedPreview,
+        tree: &Tree,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !tree.can_reveal_filtered_selection(&selected.path) {
+            return None;
+        }
+        let request_id = selected.request_id;
+        let path = selected.path.clone();
+        let key_path = path.clone();
+        Some(
+            div()
+                .id("fixture-file-reveal-in-tree")
+                .track_focus(&self.reveal_file_focus)
+                .tab_stop(true)
+                .rounded_md()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .border_1()
+                .border_color(if self.reveal_file_focus.is_focused(window) {
+                    rgb(palette.action)
+                } else {
+                    rgba(0)
+                })
+                .bg(rgb(palette.composer_surface))
+                .cursor_pointer()
+                .child("Reveal in tree")
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.reveal_filtered_file(request_id, &path, window, cx);
+                }))
+                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                    if compare_activation(event)
+                        && view.reveal_filtered_file(request_id, &key_path, window, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }))
+                .into_any_element(),
+        )
     }
 
     fn breadcrumbs(
@@ -1619,6 +1725,7 @@ impl Render for Panel {
             if let LoadState::Ready(tree) = &self.state {
                 tree.nodes.get(&preview.path).map(|node| {
                     let breadcrumbs = self.breadcrumbs(preview, tree, palette, window, cx);
+                    let reveal = self.render_reveal_file(preview, tree, palette, window, cx);
                     let copy_path = self.render_copy_path(preview, palette, window, cx);
                     let breadcrumbs = div()
                         .flex()
@@ -1629,7 +1736,15 @@ impl Render for Panel {
                         .flex_shrink_0()
                         .pr_2()
                         .child(breadcrumbs)
-                        .children(copy_path);
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1()
+                                .children(reveal)
+                                .children(copy_path),
+                        );
                     let comparison = self.render_compare(preview, palette, window, cx);
                     preview_area(
                         preview,
@@ -1876,6 +1991,39 @@ mod tests {
         let mut empty = Tree::new(vec![entry("empty", Kind::Directory)]).unwrap();
         assert_eq!(empty.expand_all_action(), None);
         assert!(!empty.toggle_all_expansion());
+    }
+
+    #[test]
+    fn reveal_filtered_selection_clears_search_and_keeps_exact_file_selected() {
+        let mut tree = Tree::new(vec![
+            entry("docs", Kind::Directory),
+            entry("docs/open.md", Kind::File),
+            entry("src", Kind::Directory),
+            entry("src/nested", Kind::Directory),
+            entry("src/nested/Échantillon.rs", Kind::File),
+            entry("src/shadow", Kind::Directory),
+            entry("src/shadow/Échantillon.rs", Kind::File),
+        ])
+        .unwrap();
+        let target = "src/nested/Échantillon.rs";
+        tree.activate("docs");
+        assert!(tree.is_expanded("docs"));
+        assert!(!tree.reveal_filtered_selection(target));
+        assert!(tree.set_filter("ÉCHANTILLON"));
+        assert!(!tree.reveal_filtered_selection(target)); // cursor alone does not admit
+        assert!(tree.activate(target));
+        assert!(!tree.reveal_filtered_selection("src/shadow/Échantillon.rs"));
+        assert!(!tree.reveal_filtered_selection("../secret"));
+        assert!(tree.reveal_filtered_selection(target));
+        assert!(tree.filtered.is_none());
+        assert_eq!(tree.selected.as_deref(), Some(target));
+        assert_eq!(tree.cursor.as_deref(), Some(target));
+        assert_eq!(
+            tree.expanded,
+            BTreeSet::from(["docs".to_owned(), "src".to_owned(), "src/nested".to_owned()])
+        );
+        assert!(tree.visible().iter().any(|(path, ..)| *path == target));
+        assert!(!tree.reveal_filtered_selection(target));
     }
 
     #[test]

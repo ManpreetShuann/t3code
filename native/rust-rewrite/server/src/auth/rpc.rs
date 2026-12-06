@@ -1,6 +1,5 @@
-#[cfg(test)]
 #[path = "dormant_projection.rs"]
-mod dormant_projection;
+pub(super) mod dormant_projection;
 #[path = "rpc/native_metadata.rs"]
 pub(super) mod native_metadata;
 #[path = "rpc/native_shell.rs"]
@@ -48,10 +47,14 @@ pub(super) struct Ticket {
     deadline: Instant,
 }
 
-pub(super) fn routes() -> Router<BrowserAuth> {
+pub(super) fn ticket_routes() -> Router<BrowserAuth> {
     Router::new()
         .route("/api/auth/websocket-ticket/rpc", post(mint))
         .route("/ws", get(upgrade))
+}
+
+pub(super) fn routes() -> Router<BrowserAuth> {
+    ticket_routes()
         .route("/api/orchestration/shell", get(http_shell))
         .route(
             "/api/orchestration/threads/{thread_id}/bounded",
@@ -219,7 +222,10 @@ async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
     else {
         return denied();
     };
-    if auth.project_rpc_metadata_lane.is_some() && !session.project_metadata_write {
+    if (auth.project_rpc_metadata_lane.is_some() && !session.project_metadata_write)
+        || (auth.test_dormant_projection.is_some()
+            && !session.response().scopes.contains(&"orchestration:read"))
+    {
         return no_store(StatusCode::FORBIDDEN);
     }
     let parent = session.id;
@@ -334,6 +340,7 @@ async fn upgrade(
         fixture_operate,
         can_read,
         metadata_compat,
+        dormant_projection,
     ) = {
         let Ok(mut state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
@@ -368,6 +375,14 @@ async fn upgrade(
         let expiry = session.deadline;
         let fixture_operate = ticket_digest.is_some() && session.fixture_operate;
         let can_read = session.response().scopes.contains(&"orchestration:read");
+        let dormant_projection = if let Some(lane) = auth.test_dormant_projection.as_ref() {
+            if ticket_digest.is_none() || !can_read {
+                return denied();
+            }
+            Some(lane.clone())
+        } else {
+            None
+        };
         if let Some(digest) = ticket_digest {
             let Some(index) = state.tickets.iter().position(|ticket| {
                 ticket.parent == parent
@@ -394,6 +409,7 @@ async fn upgrade(
             fixture_operate,
             can_read,
             metadata_compat,
+            dormant_projection,
         )
     };
     let test_thread = auth.test_thread;
@@ -414,6 +430,7 @@ async fn upgrade(
                             can_read,
                             fixture_catalog,
                             metadata_compat,
+                            dormant_projection,
                             ..Default::default()
                         },
                     ),
@@ -563,6 +580,7 @@ struct Connection {
     can_read: bool,
     fixture_catalog: bool,
     metadata_compat: Option<native_metadata::ConnectionLane>,
+    dormant_projection: Option<Arc<dormant_projection::DormantLane>>,
 }
 
 struct Subscription {
@@ -771,7 +789,21 @@ impl Connection {
             .get("payload")
             .and_then(Value::as_object)
             .ok_or(())?;
-        match request.get("tag").and_then(Value::as_str) {
+        let tag = request.get("tag").and_then(Value::as_str);
+        if let Some(lane) = &self.dormant_projection {
+            if tag != Some("orchestration.getThreadProjection") || !self.can_read {
+                return Err(());
+            }
+            let input = serde_json::from_value::<dormant_projection::GetProjection>(
+                request["payload"].clone(),
+            )
+            .map_err(|_| ())?;
+            return Ok(Some(match lane.read(input) {
+                Ok(projection) => success(id, projection),
+                Err(error) => failure(id, error),
+            }));
+        }
+        match tag {
             Some("server.probe") if payload.is_empty() => {
                 let time = OffsetDateTime::now_utc().format(&Rfc3339).map_err(|_| ())?;
                 Ok(Some(success(id, json!({"serverTime": time}))))

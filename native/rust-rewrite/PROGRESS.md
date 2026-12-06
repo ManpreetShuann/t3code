@@ -1063,3 +1063,22 @@ pass does not verify live providers, screenshot similarity, or performance.
 Next: gate any dormant-root preview on its own loopback read-only fixture
 and extend native ACP setup/lifecycle controls. Real providers, graphical
 interactions, matched screenshot scores and speedup are not verified.
+
+### Complete the isolated dormant read and improve native navigation
+
+- An explicit disposable loopback server mode serves the original
+  `orchestration.getThreadProjection` response for one generated dormant
+  root. Fresh signed-in read scope, exact Origin and a one-use ticket are
+  required. The mode accepts no existing state, logs no credential, and
+  exposes no transcript stream, shell, provider, or write commands.
+- Saved-message search results support keyboard navigation from the query,
+  with exact-result focus, scroll and reveal. Composition and stale query
+  results cannot trigger reveal.
+- Approved Files can reveal an already loaded search selection in the tree
+  without reading the file again. Registry Details can copy the exact
+  bundled registry ID without treating it as installed or available.
+
+The original-client check is deliberately limited to the generated read.
+Next: implement revision-checked replacement of an existing disabled local
+ACP command, with no readback of executable paths or arguments. Live providers,
+graphical interactions, screenshot similarity and performance are not verified.

@@ -68,6 +68,7 @@ pub struct BrowserAuth {
     shared: Arc<Shared>,
     config: Option<Arc<rpc::ConfigSource>>,
     test_thread: Option<Arc<thread_fixture::FixtureStore>>,
+    test_dormant_projection: Option<Arc<rpc::dormant_projection::DormantLane>>,
     test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
     test_web_startup: bool,
     project_metadata: Option<Arc<crate::native_project_store::ProjectStore>>,
@@ -176,6 +177,7 @@ impl BrowserAuth {
         Ok(Self {
             config: None,
             test_thread: None,
+            test_dormant_projection: None,
             test_acp_drafts: None,
             test_web_startup: false,
             project_metadata: None,
@@ -208,11 +210,14 @@ impl BrowserAuth {
         cwd: PathBuf,
         state_dir: PathBuf,
     ) -> Self {
-        self.config = Some(Arc::new(rpc::ConfigSource {
-            environment,
-            cwd,
-            state_dir,
-        }));
+        // A dedicated dormant projection must never expose host config.
+        if self.test_dormant_projection.is_none() {
+            self.config = Some(Arc::new(rpc::ConfigSource {
+                environment,
+                cwd,
+                state_dir,
+            }));
+        }
         self
     }
 
@@ -227,7 +232,11 @@ impl BrowserAuth {
             .map_err(|_| io::Error::other("Could not check project authentication."))?
             .bootstrap
             .is_some();
-        if !has_bootstrap || self.test_thread.is_some() || self.config.is_some() {
+        if !has_bootstrap
+            || self.test_thread.is_some()
+            || self.config.is_some()
+            || self.test_dormant_projection.is_some()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Project metadata needs its own signed-in native server.",
@@ -383,15 +392,59 @@ impl BrowserAuth {
         Ok(self)
     }
 
+    /// Admit one system/server root from a privately seeded fixture store.
+    /// The caller must keep this dedicated app-owned store isolated from all
+    /// other writers and never create it from a real T3 state directory.
+    pub fn with_test_dormant_projection(
+        mut self,
+        store: crate::native_project_store::ProjectStore,
+        thread_id: Uuid,
+    ) -> io::Result<Self> {
+        let ready = {
+            let state =
+                self.shared.state.lock().map_err(|_| {
+                    io::Error::other("Could not check dormant fixture authentication.")
+                })?;
+            state.session.is_none()
+                && state
+                    .bootstrap
+                    .as_ref()
+                    .is_some_and(|entry| entry.deadline > Instant::now())
+        };
+        if !ready
+            || self.config.is_some()
+            || self.test_thread.is_some()
+            || self.test_acp_drafts.is_some()
+            || self.test_acp_chat.is_some()
+            || self.test_web_startup
+            || self.project_metadata.is_some()
+            || self.test_dormant_projection.is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Dormant RPC requires its own fresh loopback bootstrap.",
+            ));
+        }
+        let lane = rpc::dormant_projection::DormantLane::new(store, thread_id);
+        if !lane.admitted() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Dormant RPC requires one eligible server-owned root.",
+            ));
+        }
+        self.test_dormant_projection = Some(Arc::new(lane));
+        Ok(self)
+    }
+
     pub fn with_test_thread_fixture(
         mut self,
         state_dir: &Path,
         writable: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        if self.project_metadata.is_some() {
+        if self.project_metadata.is_some() || self.test_dormant_projection.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Project metadata cannot be combined with a test thread.",
+                "Project metadata or dormant RPC cannot be combined with a test thread.",
             )
             .into());
         }
@@ -449,7 +502,7 @@ impl BrowserAuth {
         }
 
         match unique_header(headers, header::ORIGIN) {
-            Some(None) => true,
+            Some(None) => self.test_dormant_projection.is_none(),
             Some(Some(origin)) => origin == self.shared.origin,
             None => false,
         }
@@ -466,15 +519,21 @@ fn unique_header(headers: &HeaderMap, name: header::HeaderName) -> Option<Option
 }
 
 pub fn routes(state: BrowserAuth) -> Router {
-    Router::new()
+    let router = Router::new()
         .route(AUTH_SESSION_PATH, get(get_session))
-        .route(AUTH_BROWSER_SESSION_PATH, post(create_session))
-        .merge(rpc::routes())
-        .merge(acp_fixture::routes())
-        .merge(acp_chat::routes())
-        .merge(workspace_fixture::routes())
-        .merge(project_metadata::routes())
-        .merge(project_acp_drafts::routes())
+        .route(AUTH_BROWSER_SESSION_PATH, post(create_session));
+    let router = if state.test_dormant_projection.is_some() {
+        router.merge(rpc::ticket_routes())
+    } else {
+        router
+            .merge(rpc::routes())
+            .merge(acp_fixture::routes())
+            .merge(acp_chat::routes())
+            .merge(workspace_fixture::routes())
+            .merge(project_metadata::routes())
+            .merge(project_acp_drafts::routes())
+    };
+    router
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .with_state(state)
 }

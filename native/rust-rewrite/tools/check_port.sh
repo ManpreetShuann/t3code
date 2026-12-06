@@ -75,6 +75,7 @@ if (( original_runtime )); then
 fi
 python3 tools/smoke_fixture_turn.py "$server" "${schema[@]}"
 python3 tools/smoke_thread_projection.py "$server" "${schema[@]}"
+python3 tools/smoke_dormant_projection.py "$server" "${schema[@]}"
 python3 tools/smoke_fixture_history.py "$server" "${schema[@]}"
 python3 tools/smoke_fixture_shell.py "$server" "${schema[@]}"
 python3 tools/smoke_shell_stream.py "$server" "${schema[@]}"

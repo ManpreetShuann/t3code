@@ -12,7 +12,7 @@ use crate::native_project_store::{
     OriginalCreationSource, OriginalDormantRoot, OriginalThreadActor, ProjectStore,
 };
 
-pub(super) struct DormantLane {
+pub(in crate::auth) struct DormantLane {
     store: ProjectStore,
     thread_id: Uuid,
 }
@@ -20,8 +20,15 @@ pub(super) struct DormantLane {
 impl DormantLane {
     // The caller must ensure the store cannot run Preview chat or accept a
     // provider execution; persisted eligibility is not an in-flight fence.
-    pub(super) fn new(store: ProjectStore, thread_id: Uuid) -> Self {
+    pub(in crate::auth) fn new(store: ProjectStore, thread_id: Uuid) -> Self {
         Self { store, thread_id }
+    }
+
+    pub(in crate::auth) fn admitted(&self) -> bool {
+        self.read(GetProjection {
+            thread_id: self.thread_id.to_string(),
+        })
+        .is_ok()
     }
 
     pub(super) fn read(&self, input: GetProjection) -> Result<Value, Value> {
@@ -369,6 +376,164 @@ mod tests {
             output["thread"]["archivedAt"],
             expected.archived_at.unwrap().format(&Rfc3339).unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn dormant_auth_registers_only_bootstrap_ticket_and_ws_routes() {
+        use crate::auth::{BrowserAuth, routes};
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode, header},
+        };
+        use tower::ServiceExt;
+
+        let (dir, _lane, root, untrusted, _) = roots();
+        let fresh_handle = || ProjectStore::open(dir.path()).unwrap();
+        let address = "127.0.0.1:43831".parse().unwrap();
+        let credential = "7".repeat(64);
+        let auth = || BrowserAuth::new(address, Uuid::new_v4(), Some(&credential)).unwrap();
+        assert!(
+            BrowserAuth::new(address, Uuid::new_v4(), None)
+                .unwrap()
+                .with_test_dormant_projection(fresh_handle(), root)
+                .is_err()
+        );
+        assert!(
+            auth()
+                .with_test_dormant_projection(fresh_handle(), untrusted)
+                .is_err()
+        );
+        let dormant = auth()
+            .with_test_dormant_projection(fresh_handle(), root)
+            .unwrap();
+        assert!(
+            dormant
+                .clone()
+                .with_project_metadata(fresh_handle())
+                .is_err()
+        );
+        assert!(
+            dormant
+                .clone()
+                .with_test_thread_fixture(dir.path(), false)
+                .is_err()
+        );
+
+        let app = routes(dormant);
+        let request = |method: &str, path: &str| {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, "127.0.0.1:43831")
+        };
+        async fn status(app: axum::Router, req: Request<Body>) -> StatusCode {
+            app.oneshot(req).await.unwrap().status()
+        }
+        for path in [
+            "/api/orchestration/shell",
+            "/api/orchestration/threads/thread/bounded",
+            "/api/orchestration/threads/thread/history",
+            "/api/native/projects",
+        ] {
+            assert_eq!(
+                status(
+                    app.clone(),
+                    request("GET", path).body(Body::empty()).unwrap()
+                )
+                .await,
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            status(
+                app.clone(),
+                request("GET", "/api/auth/session")
+                    .body(Body::empty())
+                    .unwrap()
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        for path in [
+            "/api/auth/websocket-ticket/rpc",
+            "/ws?orchestrationProtocol=2",
+        ] {
+            let verb = if path.starts_with("/ws") {
+                "GET"
+            } else {
+                "POST"
+            };
+            assert_eq!(
+                status(
+                    app.clone(),
+                    request(verb, path)
+                        .header(header::ORIGIN, "http://foreign.example")
+                        .body(Body::empty())
+                        .unwrap()
+                )
+                .await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                status(
+                    app.clone(),
+                    request(verb, path)
+                        .header(header::ORIGIN, "http://127.0.0.1:43831")
+                        .body(Body::empty())
+                        .unwrap()
+                )
+                .await,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+    }
+
+    #[test]
+    fn dormant_rpc_fences_requests_including_if_read_scope_absent() {
+        use super::super::Connection;
+        use std::sync::Arc;
+        let (_dir, lane, root, untrusted, _) = roots();
+        let lane = Arc::new(lane);
+        let request = |tag: &str, payload: Value| {
+            json!({"_tag":"Request","id":"p","tag": tag,"payload": payload}).to_string()
+        };
+        let project = |id: Uuid| {
+            request(
+                "orchestration.getThreadProjection",
+                json!({"threadId": id.to_string()}),
+            )
+        };
+        let mut unscoped = Connection {
+            dormant_projection: Some(lane.clone()),
+            ..Default::default()
+        };
+        assert!(unscoped.handle_message(&project(root)).is_err());
+        let mut scoped = Connection {
+            can_read: true,
+            dormant_projection: Some(lane),
+            ..Default::default()
+        };
+        let result = scoped.handle_message(&project(root)).unwrap().unwrap();
+        assert_eq!(result["exit"]["_tag"], "Success");
+        assert_eq!(result["exit"]["value"]["thread"]["id"], root.to_string());
+        let error = scoped.handle_message(&project(untrusted)).unwrap().unwrap();
+        assert_eq!(
+            error["exit"]["cause"][0]["error"]["_tag"],
+            "OrchestrationV2GetThreadProjectionError"
+        );
+        for tag in [
+            "orchestration.dispatchCommand",
+            "orchestration.subscribeThread",
+            "orchestration.subscribeShell",
+            "server.getConfig",
+            "server.probe",
+        ] {
+            assert!(
+                scoped.handle_message(&request(tag, json!({}))).is_err(),
+                "{tag}"
+            );
+        }
     }
 
     // Explicit opt-in: cargo test -p t3-native-server dormant_projection_matches_pinned

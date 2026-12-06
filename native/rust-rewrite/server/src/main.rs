@@ -17,7 +17,11 @@ use t3_native_server::{
     acp_instance_store::{AcpInstanceStore, PROJECT_STORE_FILE, PROJECT_STORE_JOURNAL_FILE},
     auth::{BrowserAuth, routes as auth_routes},
     load_or_create_identity,
-    native_project_store::{ProjectStore, STORE_FILE},
+    native_project_store::{
+        Command, OriginalCreationSource, OriginalDormantRootFacts, OriginalThreadActor,
+        ProjectStore, ProviderInstanceKey, ProviderInteractionMode, ProviderRuntimeMode,
+        STORE_FILE,
+    },
     router,
 };
 
@@ -73,6 +77,15 @@ struct Args {
     /// Enable a synthetic, read-only transcript in a disposable environment.
     #[arg(long)]
     test_thread_fixture: bool,
+    /// Serve one generated dormant thread projection in fresh, disposable state.
+    #[arg(long, requires = "state_dir", conflicts_with_all = [
+        "native_project_metadata", "readiness_secret", "test_thread_fixture",
+        "test_turn_submit", "test_acp_drafts", "test_web_startup",
+        "probe_codex_app_server", "probe_mock_codex_turn", "probe_mock_codex_interrupt",
+        "probe_acp_agent", "probe_generated_git_status", "probe_generated_git_diff",
+        "link_native_project_workspace", "unlink_native_project_workspace", "workspace_root",
+    ])]
+    test_dormant_projection: bool,
     /// Allow a signed-in test client to send plain text to the fixed echo fixture.
     #[arg(long, requires = "test_thread_fixture")]
     test_turn_submit: bool,
@@ -155,6 +168,15 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
+    if args.test_dormant_projection {
+        return serve_dormant_projection(
+            args.listen,
+            args.state_dir
+                .as_deref()
+                .expect("clap requires a state directory"),
+        )
+        .await;
+    }
     if let Some(project_id) = args
         .link_native_project_workspace
         .as_ref()
@@ -352,6 +374,115 @@ async fn main() -> Result<(), Box<dyn Error>> {
     axum::serve(listener, router(state).merge(auth_routes(auth)))
         .with_graceful_shutdown(shutdown())
         .await?;
+    Ok(())
+}
+
+/// Accept no existing state, even another native fixture. This path never opens
+/// any database from the supplied directory; it creates a private random child
+/// and drops it when the disposable fixture stops normally.
+fn dormant_state_parent(path: &Path) -> io::Result<PathBuf> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Use an empty private absolute directory for the dormant projection fixture.",
+        )
+    };
+    if !path.is_absolute() {
+        return Err(invalid());
+    }
+    let directory = path
+        .parent()
+        .ok_or_else(invalid)?
+        .join(path.file_name().ok_or_else(invalid)?);
+    let meta = fs::symlink_metadata(&directory).map_err(|_| invalid())?;
+    if !meta.is_dir() {
+        return Err(invalid());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(invalid());
+        }
+    }
+    let parent = directory.canonicalize().map_err(|_| invalid())?;
+    if parent.parent().is_none()
+        || fs::read_dir(&parent)
+            .map_err(|_| invalid())?
+            .next()
+            .is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(parent)
+}
+
+async fn serve_dormant_projection(
+    listen: SocketAddr,
+    state_path: &Path,
+) -> Result<(), Box<dyn Error>> {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return Err("The dormant projection fixture is supported on Linux and macOS.".into());
+    }
+    let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
+        .map_err(|_| "The dormant projection fixture requires an explicit bootstrap credential.")?;
+    if nonce.bytes().all(|byte| byte == b'0') {
+        return Err(
+            "The dormant projection fixture requires a random bootstrap credential.".into(),
+        );
+    }
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let id = uuid::Uuid::new_v4();
+    // Validate the bootstrap before creating any data. No capability other than
+    // the dedicated read-only fixture lane is ever installed on this auth.
+    let auth = BrowserAuth::new(listener.local_addr()?, id, Some(&nonce))?;
+    let parent = dormant_state_parent(state_path)?;
+    let directory = tempfile::Builder::new()
+        .prefix("t3-dormant-")
+        .tempdir_in(parent)?;
+    let store = ProjectStore::open(directory.path())?;
+    let project_id = "b3ff42a1-86e2-42ae-9301-9a5dd9647000";
+    let thread_id = uuid::Uuid::parse_str("b3ff42a1-86e2-42ae-9301-9a5dd9647001")?;
+    store.dispatch(Command::ProjectCreate {
+        command_id: uuid::Uuid::new_v4().to_string(),
+        project_id: project_id.into(),
+        title: "Dormant preview project".into(),
+    })?;
+    let facts = OriginalDormantRootFacts::new(
+        OriginalThreadActor::System,
+        OriginalCreationSource::Server,
+        ProviderInstanceKey::parse("fixture-acp")?,
+        "preview-model",
+        ProviderRuntimeMode::ApprovalRequired,
+        ProviderInteractionMode::Default,
+    )?;
+    store.create_original_dormant_root(
+        uuid::Uuid::new_v4().to_string(),
+        thread_id.to_string(),
+        project_id.into(),
+        "Dormant preview thread".into(),
+        &facts,
+    )?;
+    let auth = auth.with_test_dormant_projection(store, thread_id)?;
+    let state = AppState {
+        descriptor: EnvironmentDescriptor {
+            environment_id: id.to_string(),
+            label: "T3 dormant projection fixture".into(),
+            platform: Platform::current(),
+            server_version: format!("{}-rust-preview", env!("CARGO_PKG_VERSION")),
+            capabilities: Capabilities::default(),
+            orchestration_protocol_version: None,
+        },
+        readiness_secret: None,
+    };
+    eprintln!(
+        "Listening on http://{} (dormant projection fixture, loopback only)",
+        listener.local_addr()?
+    );
+    axum::serve(listener, router(state).merge(auth_routes(auth)))
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    directory.close()?;
     Ok(())
 }
 
@@ -654,5 +785,34 @@ mod project_mode_tests {
         fs::remove_file(&drafts).unwrap();
         drop(AcpInstanceStore::open_project(path).unwrap());
         assert!(project_state_dir(path).is_ok());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod dormant_state_tests {
+    use super::*;
+    use std::os::unix::{fs::PermissionsExt as _, fs::symlink};
+
+    #[test]
+    fn dormant_parent_requires_empty_private_absolute_directory_without_final_symlink() {
+        let private = tempfile::tempdir().unwrap();
+        let directory = private.path().join("generated");
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            dormant_state_parent(&directory).unwrap(),
+            directory.canonicalize().unwrap()
+        );
+        let alias = private.path().join("link");
+        symlink(&directory, &alias).unwrap();
+        assert!(dormant_state_parent(&alias).is_err());
+        assert!(dormant_state_parent(Path::new("relative")).is_err());
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(dormant_state_parent(&directory).is_err());
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let existing = directory.join("environment-id");
+        fs::write(&existing, b"leave me untouched").unwrap();
+        assert!(dormant_state_parent(&directory).is_err());
+        assert_eq!(fs::read(existing).unwrap(), b"leave me untouched");
     }
 }
