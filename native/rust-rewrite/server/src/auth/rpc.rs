@@ -891,8 +891,26 @@ impl Connection {
             Some("server.getConfig") if payload.is_empty() => {
                 Ok(Some(success(id, self.configuration.clone().ok_or(())?)))
             }
+            Some("orchestration.getThreadTitles")
+                if self.can_read
+                    && !self.fixture_operate
+                    && self.test_thread.is_some()
+                    && payload.len() == 1
+                    && payload
+                        .get("threadIds")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty) =>
+            {
+                // The native shell probes with an empty list. Never perform
+                // title lookup or open a workspace on this fixture lane.
+                Ok(Some(success(id, json!({}))))
+            }
             Some("server.getSettings")
-                if payload.is_empty() && self.web_startup_environment.is_some() =>
+                if payload.is_empty()
+                    && (self.web_startup_environment.is_some()
+                        || (self.can_read
+                            && !self.fixture_operate
+                            && self.test_thread.is_some())) =>
             {
                 // No user settings or private state are read or changed.
                 let fixture =
@@ -1215,6 +1233,59 @@ mod tests {
         .unwrap();
         let reply = connection.handle_message(empty).unwrap().unwrap();
         assert_eq!(reply, success(&json!("settings-1"), fixture));
+    }
+
+    #[test]
+    fn native_app_can_only_probe_settings_and_empty_titles_on_the_read_only_fixture() {
+        let state = tempfile::tempdir().unwrap();
+        let mut connection = Connection {
+            test_thread: Some(Arc::new(
+                thread_fixture::FixtureStore::open(state.path(), false).unwrap(),
+            )),
+            ..Default::default()
+        };
+        let request = |tag, payload| {
+            json!({"_tag":"Request","id":"shell-probe","tag":tag,"payload":payload}).to_string()
+        };
+        let titles = request("orchestration.getThreadTitles", json!({"threadIds":[]}));
+        let settings = request("server.getSettings", json!({}));
+        assert!(connection.handle_message(&titles).is_err());
+        assert!(connection.handle_message(&settings).is_err());
+        connection.can_read = true;
+        assert_eq!(
+            connection.handle_message(&titles).unwrap(),
+            Some(success(&json!("shell-probe"), json!({})))
+        );
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../fixtures/read-only-server-settings.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            connection.handle_message(&settings).unwrap(),
+            Some(success(&json!("shell-probe"), fixture))
+        );
+        for invalid in [
+            request(
+                "orchestration.getThreadTitles",
+                json!({"threadIds":["launch-check-thread"]}),
+            ),
+            request(
+                "orchestration.getThreadTitles",
+                json!({"threadIds":[],"extra":true}),
+            ),
+            request("orchestration.getThreadTitles", json!({"threadIds":null})),
+            request("server.getSettings", json!({"extra":true})),
+            request("server.updateSettings", json!({"patch":{}})),
+        ] {
+            assert!(connection.handle_message(&invalid).is_err(), "{invalid}");
+        }
+        connection.fixture_operate = true;
+        assert!(connection.handle_message(&titles).is_err());
+        assert!(connection.handle_message(&settings).is_err());
+        connection.fixture_operate = false;
+        connection.test_thread = None;
+        assert!(connection.handle_message(&titles).is_err());
+        assert!(connection.handle_message(&settings).is_err());
     }
 
     #[test]

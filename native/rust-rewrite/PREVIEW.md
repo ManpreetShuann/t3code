@@ -87,6 +87,21 @@ web/mobile replacement, and the 95% visual parity target are not verified.
 For the separate Linux viewer that opens only explicitly named local files,
 see [the approved local workspace preview](LOCAL-WORKSPACE.md#try-the-separate-linux-preview).
 
+## Try the newer app shell
+
+```sh
+bash tools/run_preview.sh --app
+bash tools/run_preview.sh --app-screen=settings-appearance --appearance=system
+```
+
+This opens the registered **Home**, **General Settings**, and **Appearance**
+screens in the newer GPUI shell. It always uses the disposable read-only
+server. Local controls can change the window's state, but this mode does not
+enable chat writes, real workspace access, real providers, or preference
+persistence. Use the default launcher above for the older synthetic chat and
+Stop demo. The newer shell needs a desktop window; its visual parity has not
+been verified.
+
 ## Standalone project and thread browser
 
 ```sh

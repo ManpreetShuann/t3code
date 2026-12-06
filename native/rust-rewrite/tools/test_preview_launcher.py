@@ -24,7 +24,7 @@ root = Path(os.environ["HARNESS_ROOT"])
 assert sys.argv[1:4] == ["--listen", "127.0.0.1:0", "--state-dir"]
 assert Path(sys.argv[4]).parent.parent == root / "scratch"
 writable_flags = ["--test-turn-submit", "--test-acp-drafts"]
-read_only = bool(os.environ.get("HARNESS_READ_ONLY"))
+read_only = bool(os.environ.get("HARNESS_READ_ONLY") or os.environ.get("HARNESS_APP"))
 assert sys.argv[5:] == ["--test-thread-fixture"] + ([] if read_only else writable_flags)
 assert os.environ.get("T3_NATIVE_TEST_ACP_CHAT") == (None if read_only else "1")
 assert "T3_NATIVE_TEST_KEYBINDINGS" not in os.environ
@@ -46,7 +46,16 @@ import sys
 import time
 
 flag = "--print-test-thread" if os.environ.get("HARNESS_READ_ONLY") else "--check-test-acp-chat"
-assert sys.argv[1:] == ["--server", "127.0.0.1:32329", flag]
+expected = ["--server", "127.0.0.1:32329"]
+if os.environ.get("HARNESS_APP"):
+    expected += ["--app"]
+    if screen := os.environ.get("HARNESS_APP_SCREEN"):
+        expected += ["--app-screen", screen]
+    if appearance := os.environ.get("HARNESS_APPEARANCE"):
+        expected += ["--appearance", appearance]
+else:
+    expected += [flag]
+assert sys.argv[1:] == expected
 assert os.environ["T3_NATIVE_DESKTOP_BOOTSTRAP"] == "ab" * 32
 root = Path(os.environ["HARNESS_ROOT"])
 pid = root / "desktop.pid"
@@ -132,6 +141,37 @@ class PreviewLauncherTest(unittest.TestCase):
         self.assertIn("read-only sample thread", out)
         self.assertNotIn(NONCE, out + err)
         self.assert_clean("server.pid", "desktop.pid")
+
+    def test_app_shell_uses_only_read_fixture_and_keeps_appearance(self):
+        self.command.remove("--headless")
+        self.command += ["--appearance=light", "--app-screen=settings-appearance"]
+        status, out, err = self.run_launcher(
+            DISPLAY=":999", HARNESS_APP="1", HARNESS_APP_SCREEN="settings-appearance",
+            HARNESS_APPEARANCE="light",
+        )
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn("read-only disposable server", out)
+        self.assertNotIn(NONCE, out + err)
+        self.assert_clean("server.pid", "desktop.pid")
+
+    def test_app_defaults_to_shell_home(self):
+        self.command.remove("--headless")
+        self.command += ["--app"]
+        status, out, err = self.run_launcher(DISPLAY=":999", HARNESS_APP="1")
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn("read-only disposable server", out)
+        self.assert_clean("server.pid", "desktop.pid")
+
+    def test_app_conflict_and_bad_screen_do_not_start_children(self):
+        for option in ["--app", "--app-screen=../unsafe", "--app-screen="]:
+            self.command.append(option)
+            status, _, err = self.run_launcher()
+            self.assertEqual(status, 2)
+            self.assertTrue("shell needs a window" in err or "screen ID" in err)
+            self.assertFalse((self.root / "server.pid").exists())
+            self.assertFalse((self.root / "desktop.pid").exists())
+            self.assert_clean()
+            self.command.pop()
 
     def test_desktop_failure_retains_exit_status(self):
         status, _, err = self.run_launcher(HARNESS_DESKTOP_EXIT="11")

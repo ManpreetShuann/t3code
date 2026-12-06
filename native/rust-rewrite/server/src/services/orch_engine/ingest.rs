@@ -1,4 +1,4 @@
-//! Pure normalization of a deliberately narrow assistant-text subset.
+//! Pure normalization of narrow assistant-text and completed-terminal subsets.
 //!
 //! The pinned ProviderEventIngestor maps conversation messages directly and
 //! strips special tool/file payloads from turn items. We only accept plain
@@ -104,6 +104,84 @@ pub fn normalize_assistant_text(
     let kind = EventKind::parse(output_kind)
         .ok_or_else(|| invalid("assistant-text output event kind is not registered"))?;
     Ok(DomainEvent::new(base, kind, Value::Object(record.clone())))
+}
+
+/// Counts from the authoritative pending-native-input projection for this
+/// exact thread and provider turn. The success-only slice cannot dismiss
+/// pending requests, their nodes, or their turn items.
+pub struct PendingNativeInputCounts {
+    pub requests: usize,
+    pub nodes: usize,
+    pub turn_items: usize,
+}
+
+/// Validate the ordinary successful root-terminal branch of the pinned
+/// ProviderEventIngestor. With no pending native inputs it normalizes to an
+/// empty event batch. This is not the separate run/attempt/provider settlement.
+/// The caller must establish that the binding owns the currently active root
+/// attempt and that the counts come from the same guarded state.
+pub fn normalize_completed_root_terminal(
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    expected_run_ordinal: i64,
+    pending: PendingNativeInputCounts,
+) -> Decoded<Vec<DomainEvent>> {
+    const ALLOWED: &[&str] = &[
+        "driver",
+        "providerThreadId",
+        "providerTurnId",
+        "runOrdinal",
+        "status",
+        "failure",
+        "reason",
+        "threadDisposition",
+        "retainedRuntimeRequestIds",
+    ];
+    let provider_thread = binding.provider_thread.map(|id| id.as_str());
+    let provider_turn = binding.provider_turn.map(|id| id.as_str());
+    if source != binding.instance
+        || event.str_field("driver") != Some(binding.driver)
+        || !slug(binding.driver)
+        || !slug(source.as_str())
+        || ![
+            binding.thread.as_str(),
+            binding.run.as_str(),
+            binding.node.as_str(),
+        ]
+        .into_iter()
+        .all(entity)
+        || !provider_thread.is_some_and(entity)
+        || !provider_turn.is_some_and(entity)
+        || event.str_field("providerThreadId") != provider_thread
+        || event.str_field("providerTurnId") != provider_turn
+        || !(1..=9_007_199_254_740_991).contains(&expected_run_ordinal)
+        || event.field("runOrdinal").and_then(Value::as_i64) != Some(expected_run_ordinal)
+    {
+        return Err(invalid("terminal event does not match the bound root turn"));
+    }
+    if event.kind.as_str() != "turn.terminal"
+        || event.str_field("status") != Some("completed")
+        || !event.body.get("failure").is_some_and(Value::is_null)
+        || event.str_field("threadDisposition") != Some("reusable")
+        || !fields_allowed(&event.body, ALLOWED)
+        || event
+            .body
+            .get("reason")
+            .is_some_and(|value| !value.is_string())
+        || event
+            .body
+            .get("retainedRuntimeRequestIds")
+            .is_some_and(|value| !empty_array(value))
+    {
+        return Err(invalid("unsupported or malformed completed root terminal"));
+    }
+    if pending.requests != 0 || pending.nodes != 0 || pending.turn_items != 0 {
+        return Err(invalid(
+            "completed root terminal needs native-input dismissal",
+        ));
+    }
+    Ok(Vec::new())
 }
 
 fn plain_assistant_item(record: &Map<String, Value>, binding: &TextBinding<'_>) -> bool {

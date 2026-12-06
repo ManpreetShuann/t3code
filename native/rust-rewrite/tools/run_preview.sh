@@ -5,8 +5,10 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_preview.sh [--headless] [--read-only] [--appearance=dark|light|system] [--offline] [--no-build]
+Usage: bash tools/run_preview.sh [--headless | --app [--app-screen=ID]] [--read-only] [--appearance=dark|light|system] [--offline] [--no-build]
   --headless  Check the same desktop client without opening a window.
+  --app       Open the native app shell on a read-only disposable fixture.
+  --app-screen=ID Start on a registered shell screen (implies --app).
   --read-only Browse the sample thread and Providers without test writes.
   --appearance=dark|light|system Select the native theme (default: dark).
   --offline   Build using dependencies already in the local Cargo cache.
@@ -21,11 +23,21 @@ cargo_extra=()
 build=1
 headless=0
 read_only=0
+app=0
+app_screen=
 appearance_args=()
 for arg in "$@"; do
     case "$arg" in
         --headless) headless=1 ;;
         --read-only) read_only=1 ;;
+        --app) app=1 ;;
+        --app-screen=*)
+            app=1
+            app_screen="${arg#*=}"
+            if [[ ! "$app_screen" =~ ^[a-z][a-z0-9-]{0,63}$ ]]; then
+                printf '%s\n' 'App screen must be a registered lowercase screen ID.' >&2
+                exit 2
+            fi ;;
         --appearance=dark|--appearance=light|--appearance=system)
             appearance_args=(--appearance "${arg#*=}") ;;
         --appearance=*)
@@ -37,6 +49,10 @@ for arg in "$@"; do
         *) usage >&2; exit 2 ;;
     esac
 done
+if (( headless && app )); then
+    printf '%s\n' 'The app shell needs a window. Drop --headless, or omit --app and --app-screen for the headless chat fixture.' >&2
+    exit 2
+fi
 
 case "$(uname -s)" in
     Linux)
@@ -103,7 +119,13 @@ export T3_NATIVE_DESKTOP_BOOTSTRAP
 
 server_args=(--test-thread-fixture)
 preview_label='T3 native preview: read-only sample thread and registry.'
-if (( read_only )); then
+if (( app )); then
+    # Reuse the constrained read-only test server, not the workspace-services
+    # lane. No native project, local file inspection, or send/draft enables.
+    desktop_args=(--app)
+    if [[ -n "$app_screen" ]]; then desktop_args+=(--app-screen "$app_screen"); fi
+    preview_label='T3 native app shell: read-only disposable server. Screen controls may change local window state.'
+elif (( read_only )); then
     if (( headless )); then
         desktop_args=(--print-test-thread)
     else

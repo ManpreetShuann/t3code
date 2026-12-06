@@ -5,7 +5,10 @@ use t3_native_server::services::orch_engine::{
     ids::{
         NodeId, ProviderInstanceId, ProviderThreadId, ProviderTurnId, RunId, ThreadId, Timestamp,
     },
-    ingest::{TextBinding, normalize_assistant_text},
+    ingest::{
+        PendingNativeInputCounts, TextBinding, normalize_assistant_text,
+        normalize_completed_root_terminal,
+    },
     provider::AdapterEvent,
     store::CommitInput,
     store_read_sqlite::read_command_events,
@@ -171,4 +174,89 @@ fn normalized_text_and_provider_binding_survive_append_and_bounded_replay() {
     assert_eq!(replay, result.result.stored_events);
     assert_eq!(replay.len(), 1);
     assert_eq!(replay[0].event, output);
+}
+
+fn terminal() -> Value {
+    // Pinned RunExecutionService.test.ts rootTerminalEvent("completed").
+    json!({
+        "type":"turn.terminal", "driver":"acp", "providerThreadId":"native-thread",
+        "providerTurnId":"native-turn", "runOrdinal":1, "status":"completed",
+        "threadDisposition":"reusable", "failure":null
+    })
+}
+
+fn terminal_events(
+    wire: &Value,
+    source: &str,
+    pending: (usize, usize, usize),
+) -> Result<Vec<DomainEvent>, String> {
+    let event = AdapterEvent::decode(wire).map_err(|err| err.0)?;
+    normalize_completed_root_terminal(
+        TextBinding {
+            thread: &ThreadId::new("thread-1"),
+            run: &RunId::new("run-1"),
+            node: &NodeId::new("node-1"),
+            driver: "acp",
+            instance: &ProviderInstanceId::new("acp-fixture"),
+            provider_thread: Some(&ProviderThreadId::new("native-thread")),
+            provider_turn: Some(&ProviderTurnId::new("native-turn")),
+        },
+        &source.into(),
+        &event,
+        1,
+        PendingNativeInputCounts {
+            requests: pending.0,
+            nodes: pending.1,
+            turn_items: pending.2,
+        },
+    )
+    .map_err(|err| err.0)
+}
+
+#[test]
+fn normal_completed_terminal_without_native_inputs_does_not_emit_events() {
+    assert!(
+        terminal_events(&terminal(), "acp-fixture", (0, 0, 0))
+            .unwrap()
+            .is_empty()
+    );
+    let mut event = terminal();
+    event["reason"] = json!("ordinary completion");
+    event["retainedRuntimeRequestIds"] = json!([]);
+    assert!(
+        terminal_events(&event, "acp-fixture", (0, 0, 0))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn rejects_wrong_root_terminals_and_terminal_paths_needing_other_processing() {
+    assert!(terminal_events(&terminal(), "other-acp-fixture", (0, 0, 0)).is_err());
+    for (field, value) in [
+        ("driver", json!("other-driver")),
+        ("providerThreadId", json!("other-provider-thread")),
+        ("providerTurnId", json!("child-turn")),
+        ("runOrdinal", json!(2)),
+        ("status", json!("failed")),
+        ("status", json!("interrupted")),
+        ("failure", json!({})),
+        ("threadDisposition", json!("broken")),
+        ("reason", Value::Null),
+        ("promptDropped", json!(true)),
+        ("retainedRuntimeRequestIds", json!(["request-1"])),
+    ] {
+        let mut event = terminal();
+        event[field] = value;
+        assert!(
+            terminal_events(&event, "acp-fixture", (0, 0, 0)).is_err(),
+            "{field}"
+        );
+    }
+    for pending in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+        assert!(
+            terminal_events(&terminal(), "acp-fixture", pending).is_err(),
+            "{pending:?}"
+        );
+    }
 }

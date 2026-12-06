@@ -1,10 +1,15 @@
 use orchestration::{
     db::Store,
     events::{AgentEvent, EventStore, StoredEvent as SqliteEvent},
+    receipts::{Aggregate, Receipt, ReceiptStore},
 };
 use serde_json::{Value, json};
 use t3_native_server::services::{
-    orch_engine::{ids::CommandId, store_read_sqlite::*},
+    orch_engine::{
+        ids::{CommandId, ThreadId},
+        store::{CommandReceipt, ReceiptStatus, Stored},
+        store_read_sqlite::*,
+    },
     orchestration,
 };
 
@@ -137,4 +142,114 @@ fn typed_decode_refuses_unknown_events_and_malformed_ids_metadata_and_payloads()
     let mut source = row();
     source.command_id = None;
     assert!(decode_stored_event(source).unwrap().command_id.is_none());
+}
+
+fn sample_receipt() -> Receipt {
+    Receipt {
+        command_id: "test-command".into(),
+        aggregate_kind: Aggregate::Thread,
+        aggregate_id: "thread-1".into(),
+        command_type: "queued-run.cancel".into(),
+        accepted_at: NOW.into(),
+        result_sequence: 0,
+        status: "accepted".into(),
+        error: None,
+    }
+}
+
+fn read_sample(store: &Store) -> Stored<Option<CommandReceipt>> {
+    read_thread_receipt(
+        store,
+        &ThreadId::new("thread-1"),
+        &CommandId::new("test-command"),
+    )
+}
+
+#[test]
+fn receipt_preserves_sequence_zero_and_rejected_detail_or_fallback() {
+    let store = Store::open_memory().unwrap();
+    let writer = ReceiptStore::new(&store);
+    assert!(read_sample(&store).unwrap().is_none());
+    let mut sample = sample_receipt();
+    writer.upsert(&sample).unwrap();
+    let accepted = read_sample(&store).unwrap().unwrap();
+    assert_eq!(accepted.command_id.as_str(), sample.command_id);
+    assert_eq!(accepted.thread_id.as_str(), sample.aggregate_id);
+    assert_eq!(accepted.command_type, sample.command_type);
+    assert_eq!(accepted.accepted_at.as_str(), NOW);
+    assert_eq!(accepted.result_sequence, 0);
+    assert_eq!(accepted.status, ReceiptStatus::Accepted);
+    assert!(accepted.error.is_none());
+
+    sample.status = "rejected".into();
+    sample.result_sequence = 17;
+    for detail in [None, Some("fixture rejection".to_owned())] {
+        sample.error = detail.clone();
+        writer.upsert(&sample).unwrap();
+        let rejected = read_sample(&store).unwrap().unwrap();
+        assert_eq!(rejected.result_sequence, 17);
+        assert_eq!(rejected.status, ReceiptStatus::Rejected);
+        assert_eq!(rejected.error, detail);
+    }
+}
+
+#[test]
+fn receipt_scope_conflicts_are_indistinguishable_and_never_return_rejection_detail() {
+    let store = Store::open_memory().unwrap();
+    let writer = ReceiptStore::new(&store);
+    let mut sample = sample_receipt();
+    sample.status = "rejected".into();
+    sample.error = Some("private rejection".into());
+    sample.aggregate_id = "secret-other-thread".into();
+    writer.upsert(&sample).unwrap();
+    let cross_thread = read_sample(&store).unwrap_err();
+    store
+        .connection()
+        .execute(
+            "UPDATE orchestration_command_receipts SET error = x'FF' WHERE command_id = 'test-command'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(read_sample(&store).unwrap_err(), cross_thread);
+
+    sample.aggregate_kind = Aggregate::Project;
+    sample.aggregate_id = "thread-1".into();
+    writer.upsert(&sample).unwrap();
+    let cross_kind = read_sample(&store).unwrap_err();
+    assert_eq!(cross_kind, cross_thread);
+    assert_eq!(
+        cross_thread.0,
+        "orchestration command receipt scope conflict"
+    );
+}
+
+#[test]
+fn receipt_refuses_unknown_kind_status_command_and_invalid_rows() {
+    let store = Store::open_memory().unwrap();
+    let writer = ReceiptStore::new(&store);
+    for update in [
+        "aggregate_kind = 'unexpected'",
+        "aggregate_id = ' '",
+        "status = 'unknown'",
+        "command_type = 'legacy'",
+        "result_sequence = -1",
+        "result_sequence = 9007199254740992",
+        "accepted_at = 'not a timestamp'",
+        "error = 'an accepted receipt cannot record a rejection'",
+    ] {
+        writer.upsert(&sample_receipt()).unwrap();
+        store.connection().execute(
+            &format!("UPDATE orchestration_command_receipts SET {update} WHERE command_id = 'test-command'"),
+            [],
+        ).unwrap();
+        assert_eq!(
+            read_sample(&store).unwrap_err().0,
+            "malformed orchestration command receipt",
+            "{update}"
+        );
+    }
+    assert!(
+        read_thread_receipt(&store, &ThreadId::new(" "), &CommandId::new("test-command")).is_err()
+    );
+    assert!(read_thread_receipt(&store, &ThreadId::new("thread-1"), &CommandId::new("")).is_err());
 }
