@@ -8,6 +8,7 @@ pub mod device;
 pub mod files;
 pub mod peer_links;
 pub mod misc_ops;
+pub mod orchestration;
 pub mod preview;
 pub mod pull_requests;
 pub mod scheduled;
@@ -165,6 +166,7 @@ pub async fn route(
     if let Some(reply) = device::dispatch(ctx, tag, payload).await {
     if let Some(reply) = peer_links::dispatch(ctx, tag, payload).await {
     if let Some(reply) = misc_ops::dispatch(ctx, tag, payload).await {
+    if let Some(reply) = orchestration::dispatch(ctx, tag, payload).await {
         return Some(reply);
     }
     scheduled::dispatch(ctx, tag, payload).await
