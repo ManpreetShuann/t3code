@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
+use super::bitbucket;
 use super::convert;
 use super::decode::{FilterOptionsInput, ListFilters, ListInput, Reference};
 use super::errors;
@@ -323,11 +324,23 @@ pub async fn list(state_dir: &std::path::Path, input: &ListInput) -> Result<Valu
     let mut viewers: Map<String, Value> = Map::new();
     let mut providers: Vec<Value> = Vec::new();
     let mut credentials: Vec<(String, Credential)> = Vec::new();
+    // What the Bitbucket drivers read, merged in once this listing's own lists exist.
+    let mut bitbucket_reads: Vec<bitbucket::HostRead> = Vec::new();
     for host in &hosts {
         let on_host: Vec<&Project> = scoped.iter().filter(|one| &one.host == host).collect();
         let ids: Vec<String> = on_host.iter().map(|one| one.id.clone()).collect();
         let unsupported = on_host.iter().any(|one| one.provider != "github");
         if unsupported {
+            // Each module picks its driver by provider: a Bitbucket host is browsed through its
+            // own driver, and every other host answers as it did before.
+            if let Some(read) = bitbucket::list_host(state_dir, &on_host, host, input).await {
+                providers.push(read.provider.clone());
+                if let Some(viewer) = &read.viewer {
+                    viewers.insert(host.clone(), json!(viewer));
+                }
+                bitbucket_reads.push(read);
+                continue;
+            }
             providers.push(json!({
                 "host": host,
                 "kind": on_host[0].provider,
@@ -374,6 +387,11 @@ pub async fn list(state_dir: &std::path::Path, input: &ListInput) -> Result<Valu
     let mut errors: Vec<Value> = Vec::new();
     let mut next_cursors: BTreeMap<String, String> = BTreeMap::new();
     let mut truncated = false;
+    for read in bitbucket_reads {
+        entries.extend(read.entries);
+        errors.extend(read.errors);
+        truncated = truncated || read.truncated;
+    }
     let cursors: BTreeMap<&str, &str> = input
         .cursors
         .iter()
@@ -542,6 +560,10 @@ pub async fn list_stats(state_dir: &std::path::Path, refs: &[Reference]) -> Resu
             continue;
         };
         if target.project.provider != "github" {
+            // Each module picks its driver by provider.
+            if let Some(stat) = bitbucket::stats(state_dir, &target).await {
+                stats.push(stat);
+            }
             continue;
         }
         let Ok((owner, name)) = target.owner_and_name() else {

@@ -1,0 +1,773 @@
+[
+  {
+    "kind": "payload",
+    "name": "cloud-reference",
+    "tag": "pullRequests.detail",
+    "value": {
+      "host": "bitbucket.org",
+      "number": 7,
+      "projectId": "p1",
+      "repository": "ws/repo"
+    }
+  },
+  {
+    "kind": "reply",
+    "name": "cloud-detail",
+    "tag": "pullRequests.detail",
+    "value": {
+      "additions": 15,
+      "author": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": "Ada Lovelace"
+      },
+      "baseBranch": "main",
+      "body": "why it is needed",
+      "capabilities": {
+        "actions": [
+          "merge",
+          "close"
+        ],
+        "comment": true,
+        "diff": true,
+        "edit": {
+          "changeRequest": true,
+          "comment": true
+        },
+        "mentions": false,
+        "mergeMethods": [
+          "merge",
+          "squash",
+          "rebase"
+        ],
+        "reactions": false,
+        "referenceSigils": [],
+        "review": {
+          "inlineComment": true,
+          "reply": true,
+          "resolve": true,
+          "verdicts": [
+            "comment",
+            "approve",
+            "request-changes"
+          ]
+        },
+        "reviewers": {
+          "listCandidates": true,
+          "request": true,
+          "searchCandidates": true
+        },
+        "search": true,
+        "viewedFiles": "environment"
+      },
+      "changedFiles": 2,
+      "checks": [
+        {
+          "description": null,
+          "name": "pipeline",
+          "status": "success",
+          "url": "https://bitbucket.org/ws/repo/pipelines/1"
+        }
+      ],
+      "closedAt": null,
+      "createdAt": "2024-01-01T00:00:00+00:00",
+      "deletions": 2,
+      "headBranch": "feature",
+      "headRepositoryNameWithOwner": null,
+      "headSha": "abcdef1",
+      "isDraft": false,
+      "labels": [],
+      "mergeCapabilities": {
+        "merge": true,
+        "rebase": true,
+        "squash": true
+      },
+      "mergeability": "mergeable",
+      "mergedAt": null,
+      "number": 7,
+      "observedAt": 1704067200000,
+      "projectId": "p1",
+      "projectTitle": "T3 Code",
+      "provider": "bitbucket",
+      "repository": "ws/repo",
+      "reviewers": [
+        {
+          "avatarUrl": null,
+          "login": "bob",
+          "name": "Bob"
+        }
+      ],
+      "state": "open",
+      "title": "Add the thing",
+      "updatedAt": "2024-01-02T00:00:00+00:00",
+      "url": "https://bitbucket.org/ws/repo/pull-requests/7",
+      "viewer": "ada",
+      "viewerPermissions": {
+        "actions": [
+          "merge",
+          "close"
+        ],
+        "comment": true,
+        "labels": false,
+        "requestReviewers": true,
+        "resolve": true,
+        "verdicts": [
+          "comment",
+          "approve",
+          "request-changes"
+        ]
+      },
+      "workspaceRoot": "/workspace"
+    }
+  },
+  {
+    "kind": "reply",
+    "name": "cloud-summary",
+    "tag": "pullRequests.summary",
+    "value": {
+      "additions": 15,
+      "author": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": "Ada Lovelace"
+      },
+      "baseBranch": "main",
+      "changedFiles": 2,
+      "checksState": "passing",
+      "closedAt": null,
+      "deletions": 2,
+      "headBranch": "feature",
+      "headSha": "abcdef1",
+      "isDraft": false,
+      "mergeability": "mergeable",
+      "mergedAt": null,
+      "number": 7,
+      "observedAt": 1704067200000,
+      "projectId": "p1",
+      "provider": "bitbucket",
+      "repository": "ws/repo",
+      "reviewDecision": "approved",
+      "state": "open",
+      "title": "Add the thing",
+      "updatedAt": "2024-01-02T00:00:00+00:00",
+      "url": "https://bitbucket.org/ws/repo/pull-requests/7"
+    }
+  },
+  {
+    "kind": "reply",
+    "name": "cloud-checks",
+    "tag": "pullRequests.checks",
+    "value": {
+      "checks": [
+        {
+          "description": null,
+          "name": "pipeline",
+          "status": "success",
+          "url": "https://bitbucket.org/ws/repo/pipelines/1"
+        }
+      ],
+      "observedAt": 1704067200000,
+      "state": "open"
+    }
+  },
+  {
+    "kind": "reply",
+    "name": "cloud-routing",
+    "tag": "pullRequests.routing",
+    "value": {
+      "accountId": "acc-1",
+      "host": "bitbucket.org",
+      "projectTitle": "T3 Code",
+      "provider": "bitbucket",
+      "viewer": "ada",
+      "workspaceRoot": "/workspace"
+    }
+  },
+  {
+    "kind": "reply",
+    "name": "cloud-activity",
+    "tag": "pullRequests.activity",
+    "value": {
+      "author": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": "Ada Lovelace"
+      },
+      "commentCount": 4,
+      "comments": [
+        {
+          "author": {
+            "avatarUrl": null,
+            "login": "ada",
+            "name": null
+          },
+          "body": "needs a test",
+          "createdAt": "2024-01-02T00:00:00Z",
+          "id": "1",
+          "kind": "review-comment",
+          "path": "src/lib.rs",
+          "reviewState": null,
+          "url": null
+        },
+        {
+          "author": {
+            "avatarUrl": null,
+            "login": "bob",
+            "name": null
+          },
+          "body": "done",
+          "createdAt": "2024-01-03T00:00:00Z",
+          "id": "2",
+          "kind": "issue-comment",
+          "path": null,
+          "reviewState": null,
+          "url": null
+        },
+        {
+          "author": {
+            "avatarUrl": null,
+            "login": "bob",
+            "name": null
+          },
+          "body": "ship it",
+          "createdAt": "2024-01-04T00:00:00Z",
+          "id": "3",
+          "kind": "issue-comment",
+          "path": null,
+          "reviewState": null,
+          "url": null
+        },
+        {
+          "author": {
+            "avatarUrl": null,
+            "login": "bob",
+            "name": "Bob"
+          },
+          "body": "",
+          "createdAt": "2024-01-06T00:00:00+00:00",
+          "id": "7:bob",
+          "kind": "review",
+          "path": null,
+          "reviewState": "approved",
+          "url": null
+        }
+      ],
+      "commentsTruncated": false,
+      "commits": [
+        {
+          "authors": [
+            {
+              "avatarUrl": null,
+              "login": "ada",
+              "name": null
+            }
+          ],
+          "committedDate": "2024-01-01T00:00:00Z",
+          "messageHeadline": "first",
+          "oid": "aaa"
+        },
+        {
+          "authors": [
+            {
+              "avatarUrl": null,
+              "login": "ada",
+              "name": null
+            }
+          ],
+          "committedDate": "2024-01-02T00:00:00Z",
+          "messageHeadline": "second",
+          "oid": "bbb"
+        }
+      ],
+      "reviewThreads": [
+        {
+          "comments": [
+            {
+              "author": {
+                "avatarUrl": null,
+                "login": "ada",
+                "name": null
+              },
+              "body": "needs a test",
+              "createdAt": "2024-01-02T00:00:00Z",
+              "id": "1",
+              "url": null
+            },
+            {
+              "author": {
+                "avatarUrl": null,
+                "login": "bob",
+                "name": null
+              },
+              "body": "done",
+              "createdAt": "2024-01-03T00:00:00Z",
+              "id": "2",
+              "url": null
+            }
+          ],
+          "id": "1",
+          "isOutdated": false,
+          "isResolved": false,
+          "line": 12,
+          "path": "src/lib.rs",
+          "side": "right"
+        }
+      ],
+      "reviewThreadsTruncated": false,
+      "reviewers": [
+        {
+          "avatarUrl": null,
+          "login": "bob",
+          "name": "Bob"
+        }
+      ]
+    }
+  },
+  {
+    "kind": "reply",
+    "name": "cloud-list",
+    "tag": "pullRequests.list",
+    "value": {
+      "entries": [
+        {
+          "additions": 0,
+          "author": {
+            "avatarUrl": null,
+            "login": "ada",
+            "name": "Ada Lovelace"
+          },
+          "baseBranch": "main",
+          "createdAt": "2024-01-01T00:00:00+00:00",
+          "deletions": 0,
+          "headBranch": "feature",
+          "host": "bitbucket.org",
+          "isDraft": false,
+          "labels": [],
+          "mergeability": "unknown",
+          "number": 7,
+          "observedAt": 1704067200000,
+          "projectId": "p1",
+          "projectTitle": "T3 Code",
+          "provider": "bitbucket",
+          "repository": "ws/repo",
+          "reviewDecision": "approved",
+          "state": "open",
+          "title": "Add the thing",
+          "updatedAt": "2024-01-02T00:00:00+00:00",
+          "url": "https://bitbucket.org/ws/repo/pull-requests/7",
+          "viewerReviewRequested": true
+        }
+      ],
+      "errors": [],
+      "nextCursors": {},
+      "providers": [
+        {
+          "actions": [
+            "merge",
+            "close"
+          ],
+          "configured": true,
+          "detail": null,
+          "host": "bitbucket.org",
+          "kind": "bitbucket",
+          "projectCount": 1,
+          "projectIds": [
+            "p1"
+          ],
+          "searchesOnHost": true
+        }
+      ],
+      "truncated": false,
+      "viewers": {
+        "bitbucket.org": "bob"
+      }
+    }
+  },
+  {
+    "kind": "error",
+    "name": "cloud-missing-credential",
+    "tag": "pullRequests.detail",
+    "value": {
+      "_tag": "PullRequestUnavailableError",
+      "provider": "bitbucket",
+      "reason": "cli-missing",
+      "requirement": "Bitbucket needs API credentials on the server. Add them in Settings → Source control & issues."
+    }
+  },
+  {
+    "kind": "payload",
+    "name": "server-reference",
+    "tag": "pullRequests.detail",
+    "value": {
+      "host": "bb.example.invalid",
+      "number": 3,
+      "projectId": "p1",
+      "repository": "proj/app"
+    }
+  },
+  {
+    "kind": "reply",
+    "name": "server-detail",
+    "tag": "pullRequests.detail",
+    "value": {
+      "additions": 12,
+      "author": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": "Ada"
+      },
+      "autoMergeEnabled": false,
+      "baseBranch": "main",
+      "body": "a description",
+      "capabilities": {
+        "actions": [
+          "merge",
+          "ready",
+          "draft",
+          "close",
+          "reopen",
+          "delete-branch",
+          "update-branch",
+          "enable-auto-merge",
+          "disable-auto-merge"
+        ],
+        "comment": true,
+        "deleteBranch": true,
+        "diff": true,
+        "edit": {
+          "changeRequest": true,
+          "comment": true
+        },
+        "mentions": true,
+        "mergeMethods": [
+          "merge",
+          "squash",
+          "rebase"
+        ],
+        "reactions": true,
+        "review": {
+          "inlineComment": true,
+          "rangeComment": true,
+          "reply": true,
+          "resolve": true,
+          "verdicts": [
+            "comment",
+            "approve",
+            "request-changes"
+          ]
+        },
+        "reviewers": {
+          "listCandidates": true,
+          "request": true,
+          "searchCandidates": true
+        },
+        "search": true,
+        "updateMethods": [
+          "rebase"
+        ],
+        "viewedFiles": "environment",
+        "withheldFileDiff": true
+      },
+      "changedFiles": 1,
+      "checks": [
+        {
+          "description": null,
+          "name": "build",
+          "status": "failure",
+          "url": "https://ci.example.invalid/1"
+        },
+        {
+          "description": "Requires 2 approvals before merging.",
+          "name": "You need 2 more approvals.",
+          "required": true,
+          "status": "pending",
+          "url": null
+        }
+      ],
+      "closedAt": null,
+      "createdAt": "2023-11-14T22:13:20.000Z",
+      "deletions": 3,
+      "headBranch": "feature",
+      "headRepositoryNameWithOwner": null,
+      "headSha": "deadbeefcafe",
+      "isDraft": false,
+      "labels": [],
+      "mergeCapabilities": {
+        "merge": true,
+        "rebase": true,
+        "squash": true
+      },
+      "mergeability": "unknown",
+      "mergedAt": null,
+      "number": 3,
+      "observedAt": 1704067200000,
+      "projectId": "p1",
+      "projectTitle": "T3 Code",
+      "provider": "bitbucket-server",
+      "repository": "proj/app",
+      "reviewers": [
+        {
+          "avatarUrl": null,
+          "login": "bob",
+          "name": "Bob"
+        }
+      ],
+      "state": "open",
+      "title": "Fix the thing",
+      "updatedAt": "2023-11-14T22:15:00.000Z",
+      "url": "https://bb.example.invalid/projects/PROJ/repos/app/pull-requests/3",
+      "viewer": "ada",
+      "viewerPermissions": {
+        "actions": [
+          "merge",
+          "ready",
+          "draft",
+          "close",
+          "reopen",
+          "update-branch",
+          "delete-branch",
+          "disable-auto-merge",
+          "enable-auto-merge"
+        ],
+        "comment": true,
+        "labels": false,
+        "requestReviewers": true,
+        "resolve": true,
+        "updateMethods": [
+          "rebase"
+        ],
+        "verdicts": [
+          "comment",
+          "approve",
+          "request-changes"
+        ]
+      },
+      "workspaceRoot": "/workspace"
+    }
+  },
+  {
+    "kind": "reply",
+    "name": "server-checks",
+    "tag": "pullRequests.checks",
+    "value": {
+      "checks": [
+        {
+          "description": null,
+          "name": "build",
+          "status": "failure",
+          "url": "https://ci.example.invalid/1"
+        },
+        {
+          "description": "Requires 2 approvals before merging.",
+          "name": "You need 2 more approvals.",
+          "required": true,
+          "status": "pending",
+          "url": null
+        }
+      ],
+      "observedAt": 1704067200000,
+      "state": "open"
+    }
+  },
+  {
+    "kind": "reply",
+    "name": "server-preview",
+    "tag": "pullRequests.preview",
+    "value": {
+      "author": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": "Ada"
+      },
+      "createdAt": "2023-11-14T22:13:20.000Z",
+      "isDraft": false,
+      "number": 3,
+      "observedAt": 1704067200000,
+      "projectId": "p1",
+      "repository": "proj/app",
+      "state": "open",
+      "title": "Fix the thing",
+      "updatedAt": "2023-11-14T22:15:00.000Z",
+      "url": "https://bb.example.invalid/projects/PROJ/repos/app/pull-requests/3"
+    }
+  },
+  {
+    "kind": "reply",
+    "name": "server-activity",
+    "tag": "pullRequests.activity",
+    "value": {
+      "author": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": "Ada"
+      },
+      "commentCount": 4,
+      "comments": [
+        {
+          "author": {
+            "avatarUrl": null,
+            "login": "ada",
+            "name": null
+          },
+          "body": "here",
+          "createdAt": "2023-11-14T22:13:20.000Z",
+          "id": "100",
+          "kind": "review-comment",
+          "path": "src/lib.rs",
+          "reactions": [],
+          "reviewState": null,
+          "url": "https://bb.example.invalid/projects/PROJ/repos/app/pull-requests/3/overview?commentId=100"
+        },
+        {
+          "author": {
+            "avatarUrl": null,
+            "login": "bob",
+            "name": null
+          },
+          "body": "fixed",
+          "createdAt": "2023-11-14T22:13:21.000Z",
+          "id": "101",
+          "kind": "review-comment",
+          "path": "src/lib.rs",
+          "reactions": [],
+          "reviewState": null,
+          "url": "https://bb.example.invalid/projects/PROJ/repos/app/pull-requests/3/overview?commentId=101"
+        },
+        {
+          "author": {
+            "avatarUrl": null,
+            "login": "ada",
+            "name": null
+          },
+          "body": "overall",
+          "createdAt": "2023-11-14T22:13:22.000Z",
+          "id": "102",
+          "kind": "issue-comment",
+          "path": null,
+          "reactions": [],
+          "reviewState": null,
+          "url": "https://bb.example.invalid/projects/PROJ/repos/app/pull-requests/3/overview?commentId=102"
+        },
+        {
+          "author": {
+            "avatarUrl": null,
+            "login": "bob",
+            "name": null
+          },
+          "body": "",
+          "createdAt": "2023-11-14T22:13:23.000Z",
+          "id": "activity:12",
+          "kind": "review",
+          "path": null,
+          "reviewState": "approved",
+          "url": null
+        }
+      ],
+      "commentsTruncated": false,
+      "commits": [
+        {
+          "authors": [
+            {
+              "avatarUrl": null,
+              "login": "ada",
+              "name": null
+            }
+          ],
+          "committedDate": "2023-11-14T22:13:21.000Z",
+          "messageHeadline": "first",
+          "oid": "aaa"
+        },
+        {
+          "authors": [
+            {
+              "avatarUrl": null,
+              "login": "ada",
+              "name": null
+            }
+          ],
+          "committedDate": "2023-11-14T22:13:22.000Z",
+          "messageHeadline": "second",
+          "oid": "bbb"
+        }
+      ],
+      "overviewThreads": [
+        {
+          "comments": [
+            {
+              "author": {
+                "avatarUrl": null,
+                "login": "ada",
+                "name": null
+              },
+              "body": "overall",
+              "createdAt": "2023-11-14T22:13:22.000Z",
+              "id": "102",
+              "reactions": [],
+              "url": "https://bb.example.invalid/projects/PROJ/repos/app/pull-requests/3/overview?commentId=102"
+            }
+          ],
+          "id": "102",
+          "isOutdated": false,
+          "isResolved": false,
+          "line": null,
+          "path": null,
+          "side": "right"
+        }
+      ],
+      "reviewThreads": [
+        {
+          "comments": [
+            {
+              "author": {
+                "avatarUrl": null,
+                "login": "ada",
+                "name": null
+              },
+              "body": "here",
+              "createdAt": "2023-11-14T22:13:20.000Z",
+              "id": "100",
+              "reactions": [],
+              "url": "https://bb.example.invalid/projects/PROJ/repos/app/pull-requests/3/overview?commentId=100"
+            },
+            {
+              "author": {
+                "avatarUrl": null,
+                "login": "bob",
+                "name": null
+              },
+              "body": "fixed",
+              "createdAt": "2023-11-14T22:13:21.000Z",
+              "id": "101",
+              "reactions": [],
+              "url": "https://bb.example.invalid/projects/PROJ/repos/app/pull-requests/3/overview?commentId=101"
+            }
+          ],
+          "id": "100",
+          "isOutdated": false,
+          "isResolved": true,
+          "line": 4,
+          "path": "src/lib.rs",
+          "side": "right"
+        }
+      ],
+      "reviewThreadsTruncated": false,
+      "reviewers": [
+        {
+          "avatarUrl": null,
+          "login": "bob",
+          "name": "Bob"
+        }
+      ]
+    }
+  },
+  {
+    "kind": "error",
+    "name": "server-labels-refused",
+    "tag": "pullRequests.setLabels",
+    "value": {
+      "_tag": "PullRequestOperationError",
+      "detail": "Bitbucket Data Center does not support labels.",
+      "operation": "setLabels"
+    }
+  }
+]

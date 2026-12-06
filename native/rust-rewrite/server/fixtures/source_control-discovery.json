@@ -172,12 +172,13 @@
           "_tag": "None"
         },
         "detail": {
-          "_tag": "None"
+          "_tag": "Some",
+          "value": "Add a Bitbucket Data Center host and token in Settings → Source Control, or set T3CODE_BITBUCKET_SERVER_URL and T3CODE_BITBUCKET_SERVER_TOKEN on the server."
         },
         "host": {
           "_tag": "None"
         },
-        "status": "unknown"
+        "status": "unauthenticated"
       },
       "detail": {
         "_tag": "None"
@@ -196,12 +197,14 @@
           "_tag": "None"
         },
         "detail": {
-          "_tag": "None"
+          "_tag": "Some",
+          "value": "Add a Bitbucket token in Settings → Source control & issues, or set the T3CODE_BITBUCKET_* environment variables on the server."
         },
         "host": {
-          "_tag": "None"
+          "_tag": "Some",
+          "value": "bitbucket.org"
         },
-        "status": "unknown"
+        "status": "unauthenticated"
       },
       "detail": {
         "_tag": "None"

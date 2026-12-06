@@ -241,11 +241,14 @@ pub fn require(state_dir: &Path, reference: &Reference) -> Result<Target, Value>
     }
 }
 
-/// GitHub is the only driver this port implements, so a project on any other host is refused with
-/// the original's no-provider error rather than read through `gh`, which would answer for the
-/// wrong host or not at all.
+/// GitHub and the two Bitbucket providers are the drivers this port implements, so a project on
+/// any other host is refused with the original's no-provider error rather than read through a
+/// client that would answer for the wrong host or not at all.
 fn with_a_driver(target: Target) -> Result<Target, Value> {
-    if target.project.provider == "github" {
+    if matches!(
+        target.project.provider.as_str(),
+        "github" | "bitbucket" | "bitbucket-server"
+    ) {
         return Ok(target);
     }
     Err(errors::provider_unsupported())
