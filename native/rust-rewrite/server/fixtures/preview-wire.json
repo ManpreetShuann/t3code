@@ -1,0 +1,538 @@
+{
+  "preview.adjust": {
+    "payloads": [
+      {
+        "clear": "cache",
+        "colorScheme": "light",
+        "hardReload": true,
+        "tabId": "tab_1",
+        "threadId": "thread-a",
+        "zoomFactor": 2
+      }
+    ],
+    "success": [
+      {
+        "canGoBack": false,
+        "canGoForward": false,
+        "colorScheme": "light",
+        "navStatus": {
+          "_tag": "Idle"
+        },
+        "tabId": "tab_1",
+        "threadId": "thread-a",
+        "updatedAt": "2026-03-01T12:00:00.000Z",
+        "viewport": {
+          "_tag": "freeform",
+          "height": 600,
+          "width": 800
+        },
+        "zoomFactor": 2.0
+      }
+    ]
+  },
+  "preview.clearProfile": {
+    "error": [
+      {
+        "_tag": "PreviewClearProfileError",
+        "cause": "Not a directory (os error 20)",
+        "profileId": "broken"
+      }
+    ],
+    "payloads": [
+      {
+        "profileId": "work"
+      },
+      {
+        "profileId": "broken"
+      }
+    ],
+    "success": [
+      null
+    ]
+  },
+  "preview.close": {
+    "payloads": [
+      {
+        "tabId": "tab_1",
+        "threadId": "thread-a"
+      }
+    ],
+    "success": [
+      null
+    ]
+  },
+  "preview.list": {
+    "payloads": [
+      {
+        "threadId": "thread-a"
+      }
+    ],
+    "success": [
+      {
+        "revision": 6,
+        "serverEpoch": "00000000-0000-4000-8000-000000000000",
+        "sessions": [
+          {
+            "canGoBack": false,
+            "canGoForward": false,
+            "colorScheme": "dark",
+            "navStatus": {
+              "_tag": "Loading",
+              "title": "",
+              "url": "http://localhost:5173/"
+            },
+            "profileId": "work",
+            "reveal": true,
+            "runtime": "server",
+            "tabId": "tab_2_00000000-0000-4000-8000-000000000000",
+            "threadId": "thread-a",
+            "updatedAt": "2026-03-01T12:00:00.000Z",
+            "viewport": {
+              "_tag": "preset",
+              "height": 844,
+              "presetId": "iphone-12-pro",
+              "width": 390
+            },
+            "zoomFactor": 1.25
+          },
+          {
+            "canGoBack": true,
+            "canGoForward": false,
+            "colorScheme": "light",
+            "navStatus": {
+              "_tag": "LoadFailed",
+              "code": -3,
+              "description": "ERR_ABORTED",
+              "download": {
+                "fileName": "app.zip",
+                "id": "d1"
+              },
+              "title": "",
+              "url": "http://localhost:5173/app.zip"
+            },
+            "tabId": "tab_1",
+            "threadId": "thread-a",
+            "updatedAt": "2026-03-01T12:00:00.000Z",
+            "viewport": {
+              "_tag": "freeform",
+              "height": 600,
+              "width": 800
+            },
+            "zoomFactor": 2.0
+          }
+        ]
+      }
+    ]
+  },
+  "preview.open": {
+    "error": [
+      {
+        "_tag": "PreviewInvalidUrlError",
+        "cause": "Invalid preview URL (unsupported-protocol: ftp:; input length 17). Use an http(s) URL or a schemeless host such as localhost:5173. With preview_open, omit url when creating a new tab to open a blank tab.",
+        "inputLength": 17,
+        "protocol": "ftp:",
+        "reason": "unsupported-protocol"
+      }
+    ],
+    "payloads": [
+      {
+        "colorScheme": "dark",
+        "profileId": "work",
+        "reveal": true,
+        "runtime": "server",
+        "threadId": "thread-a",
+        "url": "localhost:5173",
+        "viewport": {
+          "_tag": "preset",
+          "height": 844,
+          "presetId": "iphone-12-pro",
+          "width": 390
+        },
+        "zoomFactor": 1.25
+      },
+      {
+        "threadId": "thread-a"
+      },
+      {
+        "threadId": "thread-a",
+        "url": "ftp://example.com"
+      }
+    ],
+    "success": [
+      {
+        "canGoBack": false,
+        "canGoForward": false,
+        "colorScheme": "dark",
+        "navStatus": {
+          "_tag": "Loading",
+          "title": "",
+          "url": "http://localhost:5173/"
+        },
+        "profileId": "work",
+        "reveal": true,
+        "runtime": "server",
+        "tabId": "tab_2_00000000-0000-4000-8000-000000000000",
+        "threadId": "thread-a",
+        "updatedAt": "2026-03-01T12:00:00.000Z",
+        "viewport": {
+          "_tag": "preset",
+          "height": 844,
+          "presetId": "iphone-12-pro",
+          "width": 390
+        },
+        "zoomFactor": 1.25
+      },
+      {
+        "canGoBack": false,
+        "canGoForward": false,
+        "navStatus": {
+          "_tag": "Idle"
+        },
+        "tabId": "tab_1",
+        "threadId": "thread-a",
+        "updatedAt": "2026-03-01T12:00:00.000Z",
+        "viewport": {
+          "_tag": "fill"
+        }
+      }
+    ]
+  },
+  "preview.reportProfiles": {
+    "payloads": [
+      {
+        "defaultProfileId": "work",
+        "profiles": [
+          {
+            "id": "work",
+            "kind": "persistent",
+            "name": "Work"
+          }
+        ],
+        "recordingFrameRate": 60
+      }
+    ],
+    "success": [
+      null
+    ]
+  },
+  "preview.reportStatus": {
+    "error": [
+      {
+        "_tag": "PreviewControlRequiredError",
+        "tabId": "tab_2_00000000-0000-4000-8000-000000000000"
+      }
+    ],
+    "payloads": [
+      {
+        "canGoBack": true,
+        "canGoForward": false,
+        "navStatus": {
+          "_tag": "Success",
+          "title": "App",
+          "url": "http://localhost:5173/"
+        },
+        "tabId": "tab_1",
+        "threadId": "thread-a"
+      },
+      {
+        "canGoBack": true,
+        "canGoForward": false,
+        "navStatus": {
+          "_tag": "LoadFailed",
+          "code": -3,
+          "description": "ERR_ABORTED",
+          "download": {
+            "fileName": "app.zip",
+            "id": "d1"
+          },
+          "title": "",
+          "url": "http://localhost:5173/app.zip"
+        },
+        "tabId": "tab_1",
+        "threadId": "thread-a"
+      },
+      {
+        "canGoBack": false,
+        "canGoForward": false,
+        "navStatus": {
+          "_tag": "Idle"
+        },
+        "tabId": "tab_2_00000000-0000-4000-8000-000000000000",
+        "threadId": "thread-a"
+      }
+    ],
+    "success": [
+      null,
+      null
+    ]
+  },
+  "preview.resize": {
+    "error": [
+      {
+        "_tag": "PreviewSessionLookupError",
+        "tabId": "tab_3",
+        "threadId": "thread-a"
+      }
+    ],
+    "payloads": [
+      {
+        "tabId": "tab_1",
+        "threadId": "thread-a",
+        "viewport": {
+          "_tag": "freeform",
+          "height": 600,
+          "width": 800
+        }
+      },
+      {
+        "tabId": "tab_3",
+        "threadId": "thread-a",
+        "viewport": {
+          "_tag": "fill"
+        }
+      }
+    ],
+    "success": [
+      {
+        "canGoBack": false,
+        "canGoForward": false,
+        "navStatus": {
+          "_tag": "Idle"
+        },
+        "tabId": "tab_1",
+        "threadId": "thread-a",
+        "updatedAt": "2026-03-01T12:00:00.000Z",
+        "viewport": {
+          "_tag": "freeform",
+          "height": 600,
+          "width": 800
+        }
+      }
+    ]
+  },
+  "preview.stopLocalServer": {
+    "error": [
+      {
+        "_tag": "PreviewStopLocalServerError",
+        "reason": "not-found"
+      }
+    ],
+    "payloads": [
+      {
+        "pid": 999999,
+        "port": 65535
+      },
+      {
+        "pid": 4243,
+        "port": 4173
+      }
+    ],
+    "success": [
+      null
+    ]
+  },
+  "subscribeDiscoveredLocalServers": {
+    "payloads": [
+      {
+        "configuredUrls": [
+          "http://127.0.0.1:5173/app"
+        ]
+      }
+    ],
+    "success": [
+      {
+        "configuredUrlProbing": true,
+        "scannedAt": "2026-03-01T12:00:00.000Z",
+        "servers": [
+          {
+            "host": "127.0.0.1",
+            "pid": null,
+            "port": 5173,
+            "processName": null,
+            "terminal": null,
+            "url": "http://127.0.0.1:5173/app"
+          }
+        ]
+      }
+    ]
+  },
+  "subscribeHtmlPreviewTheme": {
+    "payloads": [
+      {
+        "theme": {
+          "appearance": "dark",
+          "colors": {
+            "--surface-1": "#101114",
+            "--text-primary": "oklch(0.92 0 0)"
+          }
+        },
+        "threadId": "thread-a"
+      }
+    ],
+    "success": [
+      true
+    ]
+  },
+  "subscribePreviewEvents": {
+    "payloads": [
+      {}
+    ],
+    "success": [
+      {
+        "createdAt": "2026-03-01T12:00:00.000Z",
+        "revision": 1,
+        "serverEpoch": "00000000-0000-4000-8000-000000000000",
+        "snapshot": {
+          "canGoBack": false,
+          "canGoForward": false,
+          "colorScheme": "dark",
+          "navStatus": {
+            "_tag": "Loading",
+            "title": "",
+            "url": "http://localhost:5173/"
+          },
+          "profileId": "work",
+          "reveal": true,
+          "runtime": "server",
+          "tabId": "tab_2_00000000-0000-4000-8000-000000000000",
+          "threadId": "thread-a",
+          "updatedAt": "2026-03-01T12:00:00.000Z",
+          "viewport": {
+            "_tag": "preset",
+            "height": 844,
+            "presetId": "iphone-12-pro",
+            "width": 390
+          },
+          "zoomFactor": 1.25
+        },
+        "tabId": "tab_2_00000000-0000-4000-8000-000000000000",
+        "threadId": "thread-a",
+        "type": "opened"
+      },
+      {
+        "createdAt": "2026-03-01T12:00:00.000Z",
+        "revision": 2,
+        "serverEpoch": "00000000-0000-4000-8000-000000000000",
+        "snapshot": {
+          "canGoBack": false,
+          "canGoForward": false,
+          "navStatus": {
+            "_tag": "Idle"
+          },
+          "tabId": "tab_1",
+          "threadId": "thread-a",
+          "updatedAt": "2026-03-01T12:00:00.000Z",
+          "viewport": {
+            "_tag": "fill"
+          }
+        },
+        "tabId": "tab_1",
+        "threadId": "thread-a",
+        "type": "opened"
+      },
+      {
+        "createdAt": "2026-03-01T12:00:00.000Z",
+        "revision": 3,
+        "serverEpoch": "00000000-0000-4000-8000-000000000000",
+        "snapshot": {
+          "canGoBack": false,
+          "canGoForward": false,
+          "navStatus": {
+            "_tag": "Idle"
+          },
+          "tabId": "tab_1",
+          "threadId": "thread-a",
+          "updatedAt": "2026-03-01T12:00:00.000Z",
+          "viewport": {
+            "_tag": "freeform",
+            "height": 600,
+            "width": 800
+          }
+        },
+        "tabId": "tab_1",
+        "threadId": "thread-a",
+        "type": "resized"
+      },
+      {
+        "createdAt": "2026-03-01T12:00:00.000Z",
+        "request": {
+          "clear": "cache",
+          "hardReload": true
+        },
+        "revision": 4,
+        "serverEpoch": "00000000-0000-4000-8000-000000000000",
+        "snapshot": {
+          "canGoBack": false,
+          "canGoForward": false,
+          "colorScheme": "light",
+          "navStatus": {
+            "_tag": "Idle"
+          },
+          "tabId": "tab_1",
+          "threadId": "thread-a",
+          "updatedAt": "2026-03-01T12:00:00.000Z",
+          "viewport": {
+            "_tag": "freeform",
+            "height": 600,
+            "width": 800
+          },
+          "zoomFactor": 2.0
+        },
+        "tabId": "tab_1",
+        "threadId": "thread-a",
+        "type": "resized"
+      },
+      {
+        "createdAt": "2026-03-01T12:00:00.000Z",
+        "revision": 5,
+        "serverEpoch": "00000000-0000-4000-8000-000000000000",
+        "snapshot": {
+          "canGoBack": true,
+          "canGoForward": false,
+          "colorScheme": "light",
+          "navStatus": {
+            "_tag": "Success",
+            "title": "App",
+            "url": "http://localhost:5173/"
+          },
+          "tabId": "tab_1",
+          "threadId": "thread-a",
+          "updatedAt": "2026-03-01T12:00:00.000Z",
+          "viewport": {
+            "_tag": "freeform",
+            "height": 600,
+            "width": 800
+          },
+          "zoomFactor": 2.0
+        },
+        "tabId": "tab_1",
+        "threadId": "thread-a",
+        "type": "navigated"
+      },
+      {
+        "code": -3,
+        "createdAt": "2026-03-01T12:00:00.000Z",
+        "description": "ERR_ABORTED",
+        "download": {
+          "fileName": "app.zip",
+          "id": "d1"
+        },
+        "revision": 6,
+        "serverEpoch": "00000000-0000-4000-8000-000000000000",
+        "tabId": "tab_1",
+        "threadId": "thread-a",
+        "title": "",
+        "type": "failed",
+        "url": "http://localhost:5173/app.zip"
+      },
+      {
+        "createdAt": "2026-03-01T12:00:00.000Z",
+        "revision": 7,
+        "serverEpoch": "00000000-0000-4000-8000-000000000000",
+        "tabId": "tab_1",
+        "threadId": "thread-a",
+        "type": "closed"
+      }
+    ]
+  }
+}
