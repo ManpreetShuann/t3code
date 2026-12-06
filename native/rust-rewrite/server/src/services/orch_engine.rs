@@ -27,6 +27,7 @@
 //! `OWNED_TAGS`, and a command slice by filling in its own `OWNED_COMMANDS`.
 //! Nothing outside that worker's files changes, including this one.
 
+pub mod checkpoint_intent;
 pub mod command;
 pub mod commit;
 pub mod decider;
@@ -39,12 +40,14 @@ pub mod ids;
 pub mod outbox;
 pub mod outbox_sqlite;
 pub mod plan;
+pub mod project_run_completion_sqlite;
 pub mod project_thread_lifecycle_sqlite;
 pub mod projector;
 pub mod provider;
 pub mod provider_registry;
 pub mod reactor;
 pub mod run_completion;
+pub mod run_completion_sqlite;
 pub mod run_fence_sqlite;
 pub mod state;
 pub mod store;

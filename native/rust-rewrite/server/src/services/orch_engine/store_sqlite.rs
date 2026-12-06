@@ -118,7 +118,7 @@ fn sequence_number(value: i64) -> Stored<u64> {
     u64::try_from(value).map_err(|_| StoreError("negative event sequence".into()))
 }
 
-fn agent_event(event: &DomainEvent) -> AgentEvent {
+pub(crate) fn agent_event(event: &DomainEvent) -> AgentEvent {
     let base = &event.base;
     AgentEvent {
         id: base.id.as_str().to_owned(),
