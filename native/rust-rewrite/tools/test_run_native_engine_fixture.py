@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ import unittest
 LAUNCHER = Path(__file__).resolve().with_name("run_native_engine_fixture.sh")
 BASH = shutil.which("bash")
 REPORT = b'{"format":"t3-scripted-engine-v1","reply":"Hello, fixture."}\n'
+REQUEST = b'{"format":"t3-scripted-engine-request-v1","prompt":"Say hello"}\n'
 
 
 @unittest.skipUnless(os.name == "posix" and BASH, "the launcher requires Bash")
@@ -27,6 +29,9 @@ class NativeEngineFixtureLauncherTest(unittest.TestCase):
         self.payload = self.root / "producer-bytes"
         self.payload.write_bytes(REPORT)
         self.received = self.root / "desktop-stdin"
+        self.request_payload = self.root / "request-bytes"
+        self.request_payload.write_bytes(REQUEST)
+        self.read_request = self.root / "engine-stdin"
         self.stub(
             self.root / "bin/cargo",
             """printf 'cargo[%s] %s\n' "$CARGO_TARGET_DIR" "$*" >> "$LOG"
@@ -36,6 +41,16 @@ exit "${BUILD_STATUS:-0}"
         self.stub(
             self.server / "debug/examples/scripted_engine",
             """printf 'example %s\n' "$*" >> "$LOG"
+if [ "$1" = "--request-wire" ]; then
+    for exchange in "$TMPDIR"/t3-engine-pipes.*; do
+        [ -p "$exchange/request" ] && [ -p "$exchange/response" ] || exit 99
+    done
+    IFS= read -r request || exit 0
+    printf '%s\n' "$request" > "$READ_REQUEST"
+    if [ "${KEEP_PRODUCER_BUSY:-0}" = 1 ]; then
+        exec sleep 30
+    fi
+fi
 cat "$PAYLOAD"
 exit "${PRODUCER_STATUS:-0}"
 """,
@@ -43,7 +58,20 @@ exit "${PRODUCER_STATUS:-0}"
         self.stub(
             self.desktop / "debug/t3-native-desktop",
             """printf 'desktop %s\n' "$*" >> "$LOG"
-cat > "$RECEIVED"
+if [ "$1" = "--interactive-scripted-engine-fixture" ]; then
+    if [ "${CLOSE_WITHOUT_SEND:-0}" = 1 ]; then exit 0; fi
+    cat "$REQUEST_PAYLOAD"
+    if [ "${DESKTOP_STATUS:-0}" != 0 ]; then
+        if [ "${KEEP_PRODUCER_BUSY:-0}" = 1 ]; then
+            while [ ! -s "$READ_REQUEST" ]; do sleep 0.01; done
+        fi
+        exit "$DESKTOP_STATUS"
+    fi
+    cat > "$RECEIVED"
+    if [ "${2:-}" = "--headless" ]; then printf 'native fixture reply\n' >&2; fi
+else
+    cat > "$RECEIVED"
+fi
 """,
         )
         self.env = {
@@ -55,8 +83,13 @@ cat > "$RECEIVED"
             "LOG": str(self.log),
             "PAYLOAD": str(self.payload),
             "RECEIVED": str(self.received),
+            "REQUEST_PAYLOAD": str(self.request_payload),
+            "READ_REQUEST": str(self.read_request),
         }
-        for key in ("BASH_ENV", "ENV", "BUILD_STATUS", "PRODUCER_STATUS"):
+        for key in (
+            "BASH_ENV", "ENV", "BUILD_STATUS", "PRODUCER_STATUS", "DESKTOP_STATUS",
+            "KEEP_PRODUCER_BUSY", "CLOSE_WITHOUT_SEND",
+        ):
             self.env.pop(key, None)
 
     def stub(self, path, body):
@@ -67,16 +100,28 @@ cat > "$RECEIVED"
     def invoke(self, *args, **extra_env):
         self.log.unlink(missing_ok=True)
         self.received.unlink(missing_ok=True)
-        result = subprocess.run(
+        self.read_request.unlink(missing_ok=True)
+        process = subprocess.Popen(
             [BASH, str(LAUNCHER), *args],
             cwd=self.root,
             env={**self.env, **extra_env},
-            capture_output=True,
-            timeout=5,
-            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
         )
-        self.assertEqual(list(self.tmp.iterdir()), [], "temporary report was left behind")
-        return result
+        try:
+            stdout, stderr = process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            # Kill the launcher's whole test process group: a broken FIFO
+            # handshake can leave both children waiting after the shell dies.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+            raise
+        self.assertEqual(list(self.tmp.iterdir()), [], "temporary transport was left behind")
+        return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
     def calls(self):
         if not self.log.exists():
@@ -132,12 +177,54 @@ cat > "$RECEIVED"
             ("--offline", "--offline"),
             ("--headless", "--headless"),
             ("--no-build", "--no-build"),
+            ("--interactive", "--interactive"),
+            ("--interactive", "--help"),
             ("--help", "--headless"),
             ("--headless", "--help"),
         ):
             with self.subTest(args=args):
                 self.assertEqual(self.invoke(*args).returncode, 2)
                 self.assertEqual(self.calls(), [])
+
+    def test_interactive_headless_builds_and_exchanges_exact_bytes(self):
+        result = self.invoke("--interactive", "--headless", "--offline")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        self.assertEqual(calls[:2], self.build_calls(offline=True))
+        # The two processes can log in either order after the FIFO opens.
+        self.assertCountEqual(
+            calls[2:],
+            ["example --request-wire", "desktop --interactive-scripted-engine-fixture --headless"],
+        )
+        self.assertEqual(self.read_request.read_bytes(), REQUEST)
+        self.assertEqual(self.received.read_bytes(), REPORT)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(result.stderr, b"native fixture reply\n")
+
+    def test_interactive_close_without_send_writes_no_request_or_report(self):
+        result = self.invoke("--interactive", "--no-build", CLOSE_WITHOUT_SEND="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(
+            self.calls(), ["example --request-wire", "desktop --interactive-scripted-engine-fixture"],
+        )
+        self.assertFalse(self.read_request.exists())
+        self.assertFalse(self.received.exists())
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(result.stderr, b"")
+
+    def test_interactive_producer_failure_after_response_is_propagated(self):
+        result = self.invoke("--interactive", "--no-build", PRODUCER_STATUS="7")
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertEqual(self.read_request.read_bytes(), REQUEST)
+        self.assertEqual(self.received.read_bytes(), REPORT)
+
+    def test_interactive_desktop_failure_reaps_busy_producer(self):
+        result = self.invoke(
+            "--interactive", "--no-build", DESKTOP_STATUS="9", KEEP_PRODUCER_BUSY="1",
+        )
+        self.assertEqual(result.returncode, 9, result.stderr)
+        self.assertEqual(self.read_request.read_bytes(), REQUEST)
+        self.assertFalse(self.received.exists())
 
     def test_relative_targets_are_not_accepted(self):
         for name in ("CARGO_TARGET_DIR", "T3_DESKTOP_TARGET_DIR"):

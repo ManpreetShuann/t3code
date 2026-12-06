@@ -1180,3 +1180,13 @@ performance, or live provider validation was performed.
   reports the post-dispatch count.
 - The disposable root thread and ready fake session are still seeded. This
   has not been wired into native project Send or to a live provider.
+
+
+### Trigger a scripted Send from the native preview
+
+- The optional `--interactive` launcher opens an explicit Send sample view.
+  It sends one bounded generated request over private pipes; the engine
+  does not start a fixture or create SQLite state before that request.
+- The headless mode exercises the same Rust request and result exchange
+  without opening GPUI. Regular native project chat is unchanged, and the
+  reported Stop remains a separate scripted check.

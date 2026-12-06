@@ -246,6 +246,19 @@ Add `--headless` on a machine without a graphical session. The launcher
 passes one bounded report to the native Rust client on stdin. It does not
 start a listener or use the normal project, composer, or Stop transports.
 
+For a one-shot interactive sample, run:
+
+```sh
+bash tools/run_native_engine_fixture.sh --interactive --offline
+```
+
+Select **Send sample** to start the fixed “Say hello” fixture. The engine
+waits for the request before creating temporary SQLite data, and closing
+before sending does not run it. With `--headless`, the same desktop exchange
+submits automatically. The app uses private local pipes, not a network
+listener. This is separate from the project composer; Stop is still a
+separate scripted check, not an interactive control.
+
 ## Verification
 
 With the development prerequisites installed, `bash tools/check_port.sh`

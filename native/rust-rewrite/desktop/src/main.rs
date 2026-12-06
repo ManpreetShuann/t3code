@@ -4131,28 +4131,50 @@ fn appearance_name(mode: Appearance) -> &'static str {
 }
 
 const SCRIPTED_ENGINE_FIXTURE_FLAG: &str = "--scripted-engine-fixture";
+const INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG: &str = "--interactive-scripted-engine-fixture";
 
-/// The fixture mode has its own fixed grammar. Do not pass it through normal
-/// argument handling, which also accepts server addresses and workspace modes.
-fn parse_scripted_engine_fixture(args: &[std::ffi::OsString]) -> Result<Option<bool>, ()> {
-    let Some(first) = args
-        .iter()
-        .position(|arg| arg == SCRIPTED_ENGINE_FIXTURE_FLAG)
-    else {
+#[derive(Debug, PartialEq, Eq)]
+enum ScriptedEngineLaunch {
+    ReadOnly { headless: bool },
+    Interactive { headless: bool },
+}
+
+/// Both fixture modes have fixed grammars. Never fall through to the normal
+/// address, workspace, or provider options when one was requested.
+fn parse_scripted_engine_fixture(
+    args: &[std::ffi::OsString],
+) -> Result<Option<ScriptedEngineLaunch>, ()> {
+    let Some(index) = args.iter().position(|arg| {
+        arg == SCRIPTED_ENGINE_FIXTURE_FLAG || arg == INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG
+    }) else {
         return Ok(None);
     };
-    match (first, args) {
-        (0, [_]) => Ok(Some(false)),
-        (0, [_, flag]) if flag == "--headless" => Ok(Some(true)),
-        _ => Err(()),
-    }
+    let headless = match (index, args) {
+        (0, [_]) => false,
+        (0, [_, flag]) if flag == "--headless" => true,
+        _ => return Err(()),
+    };
+    Ok(Some(
+        if args[0] == INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG {
+            ScriptedEngineLaunch::Interactive { headless }
+        } else {
+            ScriptedEngineLaunch::ReadOnly { headless }
+        },
+    ))
 }
 
 fn main() {
     let args = std::env::args_os().collect::<Vec<_>>();
     match parse_scripted_engine_fixture(args.get(1..).unwrap_or_default()) {
-        Ok(Some(headless)) => {
-            let status = scripted_engine_fixture::run(headless);
+        Ok(Some(launch)) => {
+            let status = match launch {
+                ScriptedEngineLaunch::ReadOnly { headless } => {
+                    scripted_engine_fixture::run(headless)
+                }
+                ScriptedEngineLaunch::Interactive { headless } => {
+                    scripted_engine_fixture::run_interactive(headless)
+                }
+            };
             std::process::exit(if status == std::process::ExitCode::SUCCESS {
                 0
             } else if status == std::process::ExitCode::from(2) {
@@ -4163,7 +4185,7 @@ fn main() {
         }
         Ok(None) => {}
         Err(()) => {
-            eprintln!("Use --scripted-engine-fixture with optional --headless only.");
+            eprintln!("Use one scripted engine fixture mode with optional --headless only.");
             std::process::exit(2);
         }
     }
@@ -5011,10 +5033,33 @@ mod scripted_engine_mode_tests {
         };
         assert_eq!(parse(&[]), Ok(None));
         assert_eq!(parse(&["--native-projects"]), Ok(None));
-        assert_eq!(parse(&[SCRIPTED_ENGINE_FIXTURE_FLAG]), Ok(Some(false)));
+        assert_eq!(
+            parse(&[SCRIPTED_ENGINE_FIXTURE_FLAG]),
+            Ok(Some(ScriptedEngineLaunch::ReadOnly { headless: false }))
+        );
         assert_eq!(
             parse(&[SCRIPTED_ENGINE_FIXTURE_FLAG, "--headless"]),
-            Ok(Some(true))
+            Ok(Some(ScriptedEngineLaunch::ReadOnly { headless: true }))
+        );
+        assert_eq!(
+            parse(&[INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG, "--headless"]),
+            Ok(Some(ScriptedEngineLaunch::Interactive { headless: true }))
+        );
+        assert!(
+            parse(&[
+                INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG,
+                SCRIPTED_ENGINE_FIXTURE_FLAG
+            ])
+            .is_err()
+        );
+        assert!(parse(&[INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG, "--app"]).is_err());
+        assert!(
+            parse(&[
+                "--server",
+                "127.0.0.1:43831",
+                INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG
+            ])
+            .is_err()
         );
         assert!(parse(&[SCRIPTED_ENGINE_FIXTURE_FLAG, "--server", "127.0.0.1:1"]).is_err());
         assert!(parse(&["--native-projects", SCRIPTED_ENGINE_FIXTURE_FLAG]).is_err());
