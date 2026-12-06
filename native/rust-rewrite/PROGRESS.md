@@ -802,3 +802,20 @@ real T3 user state are not changed by these passes.
   reject writes. Nothing is sent to or configured on a live provider.
   These API preferences are separate from the current composer chooser
   until the native chooser is connected to them.
+
+### Wire the durable native chooser and add explicit unsent draft storage
+
+- The native synthetic composer now reads and saves its existing
+  per-thread model/profile options. Only explicit chooser changes save
+  them. Thread/attempt guards prevent old reads or writes from taking
+  over a newly selected thread, failures have Retry, and active chat
+  captures the exact options separately. No real provider is enabled.
+- The Preview server now accepts explicit save/read/clear of unsent
+  per-thread drafts. It uses an exact revision to prevent stale writes,
+  preserves literal text across restart and archive/restore, and never
+  sends or clears a message as a side effect of storage. The chooser
+  above is live in native UI; draft storage is API-only in this slice.
+- An exact offline workspace unlink can remove a saved association even
+  after the linked folder is gone. It verifies project and stored path,
+  does not open or delete files, and does not change project metadata
+  sequence or chat history.

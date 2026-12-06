@@ -357,6 +357,7 @@ mod tests {
         let (dir, store, thread) = setup();
         let old = store.snapshot_with_dates().unwrap();
         let conn = store.connect(true).unwrap();
+        super::super::composer_draft::remove_table_for_migration_test(&conn).unwrap();
         super::super::composer_preferences::remove_table_for_migration_test(&conn).unwrap();
         super::super::appearance_preference::remove_table_for_migration_test(&conn).unwrap();
         super::super::project_workspace::remove_table_for_migration_test(&conn).unwrap();

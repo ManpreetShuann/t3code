@@ -1,4 +1,4 @@
-"""Verify the offline native project workspace link with generated state only."""
+"""Verify offline native project workspace link/unlink with generated state only."""
 
 import argparse
 import os
@@ -12,8 +12,10 @@ from smoke_local_workspace import clean_env
 from smoke_native_project_chat import CATALOG, DISPATCH, command, expect, launch, login, path, send
 
 LINK = "--link-native-project-workspace"
+UNLINK = "--unlink-native-project-workspace"
 WORKSPACE = "--native-project-workspace-path"
 OK = "Linked the existing native project to a local workspace."
+UNLINKED = "Removed the native project's workspace link."
 
 
 def verify_snapshot(state_server, state, before):
@@ -81,23 +83,29 @@ def check(binary):
             assert not any(value in payload for value in output_private), "Workspace data leaked."
             assert not SECRET_SHAPE.search(payload), "A secret-shaped value leaked."
 
-        def execute(args, should_link=False):
+        def execute(args, success_message=None):
             code, stdout, stderr = run([binary, *args], env)
             no_leak(stdout + stderr)
-            if should_link:
-                assert code == 0 and stdout.splitlines() == [OK] and not stderr, (
-                    "Expected the offline workspace link to succeed."
+            if success_message:
+                assert code == 0 and stdout.splitlines() == [success_message] and not stderr, (
+                    "Expected the offline workspace operation to succeed."
                 )
             else:
                 assert code != 0 and not stdout and stderr, (
-                    "Invalid workspace link did not fail closed."
+                    "Invalid workspace operation did not fail closed."
                 )
-            assert "Listening on" not in stdout + stderr, "Offline linking opened a server."
+            assert "Listening on" not in stdout + stderr, "Offline operation opened a server."
+
+        def update(flag, project, workspace, catalog_state, success_message):
+            execute([
+                flag, project, WORKSPACE, os.fspath(workspace), "--state-dir", catalog_state,
+            ], success_message)
 
         def bind(project, workspace, catalog_state=state, success=False):
-            execute([
-                LINK, project, WORKSPACE, os.fspath(workspace), "--state-dir", catalog_state,
-            ], should_link=success)
+            update(LINK, project, workspace, catalog_state, OK if success else None)
+
+        def unlink(project, workspace, catalog_state=state, success=False):
+            update(UNLINK, project, workspace, catalog_state, UNLINKED if success else None)
 
         first, second = projects
         bind(first, alpha, empty_state)
@@ -139,9 +147,50 @@ def check(binary):
         for file, contents in generated.items():
             assert file.read_text(encoding="utf-8") == contents
 
+        unlink(first, alpha, empty_state)
+        assert not list(empty_state.iterdir()), "Unlink initialized an unseeded catalog."
+        execute([UNLINK, first, "--state-dir", state])
+        execute([UNLINK, first, WORKSPACE, alpha, LINK, second, "--state-dir", state])
+        unlink(missing_id, alpha)
+        unlink(threads[0], alpha)
+        unlink(first, beta)
+        unlink(first, f"{alpha}/")
+        unlink(first, f"{root}/./{alpha.name}")
+        unlink(second, alias)
+        bind(second, alpha)
+        bind(first, beta)
+
+        # Relocating the generated directory invalidates filesystem resolution,
+        # not the exact stored path required by the offline unlink command.
+        moved = root / "relocated generated workspace"
+        output_private.extend([str(moved), moved.name])
+        alpha.rename(moved)
+        assert not alpha.exists()
+        unlink(first, alpha, success=True)
+        unlink(first, alpha, success=True)
+        assert not alpha.exists(), "Unlink recreated a missing workspace."
+        unlink(first, beta, success=True)
+        bind(first, beta)  # the same path still belongs to second
+        verify_snapshot(binary, state, before)
+
+        unlink(second, beta, success=True)
+        alpha.mkdir(mode=0o700)
+        bind(second, alpha, success=True)
+        unlink(second, beta)  # a stale expected root cannot remove this new binding
+        unlink(first, alpha, success=True)
+        bind(first, alpha)  # idempotent unlink did not touch the other project's binding
+        bind(second, alpha, success=True)
+        verify_snapshot(binary, state, before)
+
+        assert not list(alpha.iterdir()), "Unlink/rebind wrote workspace files."
+        assert alias.is_symlink() and alias.resolve() == beta
+        for file, contents in generated.items():
+            actual = (moved / file.name) if file.parent == alpha else file
+            assert actual.read_text(encoding="utf-8") == contents
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
     check(parser.parse_args().server)
-    print("Native workspace linking verified exact identity, restart, no disclosure and no file writes.")
+    print("Native workspace linking and unlinking verified exact identity, restart, no disclosure and no file writes.")

@@ -23,6 +23,11 @@ use t3_native_server::{
 
 #[derive(Parser)]
 #[command(version, about = "Experimental loopback-only T3 Rust server")]
+#[command(group(
+    clap::ArgGroup::new("workspace_binding")
+        .args(["link_native_project_workspace", "unlink_native_project_workspace"])
+        .multiple(false)
+))]
 struct Args {
     #[arg(long, default_value = "127.0.0.1:43831", value_parser = parse_loopback)]
     listen: SocketAddr,
@@ -88,11 +93,14 @@ struct Args {
     /// Link one existing catalog project to local workspace metadata and exit.
     #[arg(long, value_name = "PROJECT_UUID", requires_all = ["state_dir", "native_project_workspace_path"], conflicts_with_all = ["native_project_metadata", "workspace_root", "test_thread_fixture", "test_turn_submit", "test_acp_drafts", "test_web_startup", "readiness_secret", "probe_generated_git_status", "probe_generated_git_diff", "probe_codex_app_server", "probe_mock_codex_turn", "probe_mock_codex_interrupt", "probe_acp_agent"])]
     link_native_project_workspace: Option<String>,
+    /// Remove a catalog binding only if the saved path exactly matches.
+    #[arg(long, value_name = "PROJECT_UUID", requires_all = ["state_dir", "native_project_workspace_path"], conflicts_with_all = ["native_project_metadata", "workspace_root", "test_thread_fixture", "test_turn_submit", "test_acp_drafts", "test_web_startup", "readiness_secret", "probe_generated_git_status", "probe_generated_git_diff", "probe_codex_app_server", "probe_mock_codex_turn", "probe_mock_codex_interrupt", "probe_acp_agent"])]
+    unlink_native_project_workspace: Option<String>,
     /// An existing canonical directory. Linking never grants file or Git access.
     #[arg(
         long,
         value_name = "ABSOLUTE_CANONICAL_DIRECTORY",
-        requires = "link_native_project_workspace"
+        requires = "workspace_binding"
     )]
     native_project_workspace_path: Option<PathBuf>,
     /// Start isolated Linux workspace mode with an explicit approved root.
@@ -137,25 +145,45 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
-    if let Some(project_id) = &args.link_native_project_workspace {
+    if let Some(project_id) = args
+        .link_native_project_workspace
+        .as_ref()
+        .or(args.unlink_native_project_workspace.as_ref())
+    {
         let workspace = args
             .native_project_workspace_path
             .as_deref()
             .ok_or("Specify the canonical workspace directory.")?;
-        ProjectStore::validate_workspace_link_inputs(project_id, workspace)
-            .map_err(|_| "Specify an existing canonical directory and a valid project UUID.")?;
+        let removing = args.unlink_native_project_workspace.is_some();
+        if removing {
+            ProjectStore::validate_workspace_unlink_inputs(project_id, workspace)
+                .map_err(|_| "Specify the exact stored workspace path and a valid project UUID.")?;
+        } else {
+            ProjectStore::validate_workspace_link_inputs(project_id, workspace)
+                .map_err(|_| "Specify an existing canonical directory and a valid project UUID.")?;
+        }
         let root = project_state_dir(
             args.state_dir
                 .as_deref()
                 .ok_or("Specify the dedicated existing native project catalog directory.")?,
         )?;
         if !root.join(STORE_FILE).is_file() {
-            return Err("Linking requires an existing native project catalog.".into());
+            return Err(
+                "Workspace binding changes require an existing native project catalog.".into(),
+            );
         }
-        ProjectStore::open(&root)?
-            .link_project_workspace(project_id, workspace)
-            .map_err(|_| "Could not link the native project to this workspace.")?;
-        println!("Linked the existing native project to a local workspace.");
+        let store = ProjectStore::open(&root)?;
+        if removing {
+            store
+                .unlink_project_workspace(project_id, workspace)
+                .map_err(|_| "Could not remove the workspace link for this native project.")?;
+            println!("Removed the native project's workspace link.");
+        } else {
+            store
+                .link_project_workspace(project_id, workspace)
+                .map_err(|_| "Could not link the native project to this workspace.")?;
+            println!("Linked the existing native project to a local workspace.");
+        }
         return Ok(());
     }
     if args.probe_generated_git_diff {

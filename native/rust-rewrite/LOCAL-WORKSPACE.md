@@ -152,7 +152,7 @@ cargo run --locked -p t3-native-server -- \
 This records which existing local directory the project belongs to. It
 does not enumerate or read files, run Git, or share that path through the
 current catalog API. The Files manifest and its separate authorization
-still apply. Links are immutable in this slice; an exact retry is safe.
+still apply. Linking never replaces a different saved path; an exact retry is safe.
 
 ### Read the Git index of a linked Linux project
 
@@ -188,3 +188,16 @@ The answer compares literal bytes only. Line endings and clean filters
 can produce a different result from Git status. Missing, unsupported or
 corrupt indices are not treated as matching. Nothing is enabled without
 the explicit launcher option.
+
+If the directory moved or you want to revoke that association, close the
+preview and run:
+
+```sh
+cargo run --locked -p t3-native-server -- \
+  --unlink-native-project-workspace PROJECT_UUID \
+  --native-project-workspace-path /exact/saved/project/path \
+  --state-dir /absolute/private/catalog
+```
+
+The supplied path must match the stored path. The directory need not
+exist. Unlinking removes metadata only and never deletes files or chat.

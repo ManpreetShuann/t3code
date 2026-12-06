@@ -7,12 +7,15 @@ from pathlib import Path
 import tempfile
 from uuid import uuid4
 
+from smoke_approved_files_chat import SECRET_SHAPE, run
+from smoke_local_workspace import clean_env
 from smoke_native_project_chat import CATALOG, DISPATCH, command, expect, launch, login, path, send
 from smoke_native_project_runs import routes, snapshot, wait
 
 DEFAULT = {"profile": "current-new", "model": "alternate"}
 LEGACY = {"profile": "legacy-load", "model": "baseline"}
 RESUME = {"profile": "current-resume", "model": "alternate"}
+DESKTOP_OK = "Loaded saved Preview composer preferences."
 
 
 def preferences(thread):
@@ -41,7 +44,17 @@ def raw_rejected(address, route, cookie, body):
         assert response.getheader("Cache-Control") == "private, no-store"
 
 
-def smoke(server, state):
+def check_desktop(server, desktop, state, thread):
+    with launch(server, state, True) as (_, nonce, address):
+        result, out, err = run([
+            desktop, "--server", address, "--check-native-projects",
+            "--check-native-project-composer-preferences", thread,
+        ], {**clean_env(), "T3_NATIVE_DESKTOP_BOOTSTRAP": nonce, "TMPDIR": str(state.parent)})
+        assert result == 0 and out.splitlines() == [DESKTOP_OK] and not err
+        assert not SECRET_SHAPE.search(out) and thread not in out and str(state) not in out
+
+
+def smoke(server, state, desktop=None):
     project, first, second, missing = (str(uuid4()) for _ in range(4))
     left, right = preferences(first), preferences(second)
     with launch(server, state, False) as (request, nonce, _):
@@ -119,6 +132,10 @@ def smoke(server, state):
         read(request, right, cookie, RESUME)
         assert expect(request("GET", path(second), headers=cookie), 200) == other_history
 
+    if desktop is not None:
+        check_desktop(server, desktop, state, first)
+        check_desktop(server, desktop, state, second)
+
     with launch(server, state, False) as (request, nonce, _):
         cookie = login(request, nonce, False)
         expect(request("GET", left, headers=cookie), 404)
@@ -155,9 +172,10 @@ def smoke(server, state):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
+    parser.add_argument("--desktop", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="t3-native-composer-preferences-smoke-") as temp:
         state = Path(temp).resolve() / "catalog"
         state.mkdir(mode=0o700)
-        smoke(args.server.resolve(), state)
+        smoke(args.server.resolve(), state, args.desktop.resolve() if args.desktop else None)
     print("Native composer selections verified across thread isolation, stop, archive and restart.")

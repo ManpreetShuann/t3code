@@ -138,6 +138,56 @@ impl ProjectStore {
         Ok(())
     }
 
+    /// Pure offline preflight. An exact syntactically canonical path is
+    /// required; the workspace is deliberately not stat'ed or resolved.
+    pub fn validate_workspace_unlink_inputs(
+        project_id: &str,
+        expected_root: &Path,
+    ) -> Result<(), StoreError> {
+        if !valid_id(project_id) {
+            return Err(StoreError::Invalid);
+        }
+        unlink_path_text(expected_root).map(|_| ())
+    }
+
+    /// Remove only the project's exact expected metadata association. A
+    /// missing association on an existing project is already unlinked, but a
+    /// different root is a conflict. No access to the named directory occurs.
+    pub fn unlink_project_workspace(
+        &self,
+        project_id: &str,
+        expected_root: &Path,
+    ) -> Result<(), StoreError> {
+        if !valid_id(project_id) {
+            return Err(StoreError::Invalid);
+        }
+        let expected = unlink_path_text(expected_root)?;
+        let mut conn = self.connect(true)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        require_project(&tx, project_id)?;
+        // Match both columns in one write; a path bound to another project
+        // cannot be removed by this request even after an idempotent retry.
+        match tx.execute(
+            "DELETE FROM native_project_workspaces WHERE project_id = ?1 AND workspace_root = ?2",
+            params![project_id, expected],
+        )? {
+            1 => (),
+            0 => {
+                let has_binding: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM native_project_workspaces WHERE project_id = ?1)",
+                    [project_id],
+                    |row| row.get(0),
+                )?;
+                if has_binding {
+                    return Err(StoreError::Conflict);
+                }
+            }
+            _ => return Err(StoreError::Storage),
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Return one explicit stored root to the separately gated local reader.
     /// Does not resolve/stat the workspace or return any unrelated project data.
     #[cfg(target_os = "linux")]
@@ -295,6 +345,18 @@ fn path_text(path: &Path) -> Result<&str, StoreError> {
     Ok(text)
 }
 
+fn unlink_path_text(path: &Path) -> Result<&str, StoreError> {
+    let text = path_text(path)?;
+    // Path's component iterator can hide repeated separators, trailing
+    // separators and an interior ".". Rejoin those components and compare
+    // OS strings, not Paths (Path equality normalizes these aliases too).
+    let rebuilt = path.components().collect::<PathBuf>();
+    if rebuilt.as_os_str() != path.as_os_str() {
+        return Err(StoreError::Invalid);
+    }
+    Ok(text)
+}
+
 fn decode_time(value: Option<i64>) -> Result<OffsetDateTime, StoreError> {
     let value = value.ok_or(StoreError::Conflict)?;
     OffsetDateTime::from_unix_timestamp_nanos(i128::from(value) * 1_000_000)
@@ -445,6 +507,80 @@ mod tests {
     }
 
     #[test]
+    fn offline_unlink_matches_one_exact_root_without_touching_files_or_catalog() {
+        let temporary = tempfile::tempdir().unwrap();
+        let state = make_dir(temporary.path(), "state");
+        let workspace = make_dir(temporary.path(), "workspace");
+        let other = make_dir(temporary.path(), "other");
+        let sentinel = other.join("untouched.txt");
+        fs::write(&sentinel, "generated").unwrap();
+
+        let store = ProjectStore::open(&state).unwrap();
+        let a = create_project(&store, "First");
+        let b = create_project(&store, "Second");
+        let before = store.snapshot_with_dates().unwrap();
+        store.link_project_workspace(&a, &workspace).unwrap();
+        store.link_project_workspace(&b, &other).unwrap();
+        assert_eq!(
+            store.unlink_project_workspace(&a, &other),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(
+            store.unlink_project_workspace(&Uuid::new_v4().to_string(), &workspace),
+            Err(StoreError::NotFound)
+        );
+        for invalid in [
+            PathBuf::from("relative"),
+            workspace.join("..").join("workspace"),
+            workspace.parent().unwrap().join(".").join("workspace"),
+            workspace.join(""),
+        ] {
+            assert_eq!(
+                ProjectStore::validate_workspace_unlink_inputs(&a, &invalid),
+                Err(StoreError::Invalid)
+            );
+            assert_eq!(
+                store.unlink_project_workspace(&a, &invalid),
+                Err(StoreError::Invalid)
+            );
+        }
+        assert_eq!(store.project_shell(&a).unwrap().workspace_root, workspace);
+        assert_eq!(store.project_shell(&b).unwrap().workspace_root, other);
+
+        fs::remove_dir(&workspace).unwrap();
+        assert_eq!(
+            ProjectStore::validate_workspace_unlink_inputs(&a, &workspace),
+            Ok(())
+        );
+        store.unlink_project_workspace(&a, &workspace).unwrap();
+        assert!(!workspace.exists());
+        store.unlink_project_workspace(&a, &workspace).unwrap();
+        store.unlink_project_workspace(&a, &other).unwrap();
+        assert!(matches!(store.project_shell(&a), Err(StoreError::NotFound)));
+        assert_eq!(store.project_shell(&b).unwrap().workspace_root, other);
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "generated");
+        assert_eq!(store.snapshot_with_dates().unwrap(), before);
+
+        // Stale operations cannot remove a new binding, and the exact path
+        // can be reassigned only after its old owner's row was removed.
+        fs::create_dir(&workspace).unwrap();
+        store.unlink_project_workspace(&b, &other).unwrap();
+        store.link_project_workspace(&b, &workspace).unwrap();
+        assert_eq!(
+            store.unlink_project_workspace(&b, &other),
+            Err(StoreError::Conflict)
+        );
+        store.unlink_project_workspace(&a, &workspace).unwrap();
+        assert_eq!(store.project_shell(&b).unwrap().workspace_root, workspace);
+        assert_eq!(
+            store.link_project_workspace(&a, &workspace),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "generated");
+        assert_eq!(store.snapshot_with_dates().unwrap(), before);
+    }
+
+    #[test]
     fn v6_migration_does_not_infer_paths_or_backfill_legacy_times() {
         let temporary = tempfile::tempdir().unwrap();
         let state = make_dir(temporary.path(), "state");
@@ -457,6 +593,7 @@ mod tests {
             [],
         )
         .unwrap();
+        super::super::composer_draft::remove_table_for_migration_test(&conn).unwrap();
         super::super::composer_preferences::remove_table_for_migration_test(&conn).unwrap();
         super::super::appearance_preference::remove_table_for_migration_test(&conn).unwrap();
         remove_table_for_migration_test(&conn).unwrap();

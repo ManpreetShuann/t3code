@@ -21,7 +21,7 @@ use crate::{
     },
     project_data::{self, Command, Snapshot},
     project_picker::{self, ResultRow, Target},
-    thread::{LocalWorkspace, Session},
+    thread::{ComposerPreferences, LocalWorkspace, Session},
     thread_find,
     transcript_actions::CopyFeedback,
 };
@@ -162,7 +162,7 @@ fn phase_rank(phase: RunPhase) -> u8 {
     }
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct AcpChoice {
     profile: ProjectAcpProfile,
     model: ProjectAcpModel,
@@ -185,6 +185,109 @@ impl AcpChoice {
             model_label(self.model)
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ChoiceRead {
+    #[default]
+    Idle,
+    Loading(u64),
+    Ready,
+    Failed(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ChoiceWrite {
+    generation: u64,
+    choice: AcpChoice,
+}
+
+#[derive(Default)]
+struct ChoicePersistence {
+    generation: u64,
+    read: ChoiceRead,
+    active: Option<ChoiceWrite>,
+    queued: Option<AcpChoice>,
+    error: Option<&'static str>,
+}
+
+impl ChoicePersistence {
+    fn advance(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    fn begin_read(&mut self) -> Option<u64> {
+        if !matches!(self.read, ChoiceRead::Idle | ChoiceRead::Failed(_)) {
+            return None;
+        }
+        let generation = self.advance();
+        self.read = ChoiceRead::Loading(generation);
+        Some(generation)
+    }
+
+    fn finish_read(
+        &mut self,
+        generation: u64,
+        reply: Result<AcpChoice, &'static str>,
+    ) -> Option<AcpChoice> {
+        if self.read != ChoiceRead::Loading(generation) || self.generation != generation {
+            return None;
+        }
+        self.read = match reply {
+            Ok(_) => ChoiceRead::Ready,
+            Err(error) => ChoiceRead::Failed(error),
+        };
+        reply.ok()
+    }
+
+    fn invalidate(&mut self) {
+        self.advance();
+        self.read = ChoiceRead::Idle;
+        self.active = None;
+        self.queued = None;
+        self.error = None;
+    }
+
+    fn begin_write(&mut self, choice: AcpChoice) -> Option<ChoiceWrite> {
+        if self.read != ChoiceRead::Ready {
+            return None;
+        }
+        self.error = None;
+        if let Some(active) = self.active {
+            self.queued = (active.choice != choice).then_some(choice);
+            return None;
+        }
+        let key = ChoiceWrite {
+            generation: self.advance(),
+            choice,
+        };
+        self.active = Some(key);
+        Some(key)
+    }
+
+    fn finish_write(
+        &mut self,
+        key: ChoiceWrite,
+        result: Result<(), &'static str>,
+    ) -> Option<ChoiceWrite> {
+        if self.active != Some(key) {
+            return None;
+        }
+        self.active = None;
+        if let Some(next) = self.queued.take() {
+            self.begin_write(next)
+        } else {
+            self.error = result.err();
+            None
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ChoiceThread {
+    id: String,
+    epoch: u64,
 }
 
 fn profile_label(profile: ProjectAcpProfile) -> &'static str {
@@ -340,6 +443,7 @@ impl PendingPermission {
 struct ProjectChat {
     thread_id: Option<String>,
     choice: AcpChoice,
+    preference: ChoicePersistence,
     epoch: u64,
     turns: Vec<ChatTurn>,
     before: Option<u64>,
@@ -511,7 +615,7 @@ struct ProjectView {
     picker_close_focus: FocusHandle,
     chat: ProjectChat,
     chat_drafts: BTreeMap<String, String>,
-    chat_choices: BTreeMap<String, AcpChoice>,
+    chat_preference_retry_focus: FocusHandle,
     chat_send_focus: FocusHandle,
     chat_history_focus: FocusHandle,
     chat_reload_focus: FocusHandle,
@@ -592,6 +696,7 @@ impl ProjectView {
             || self.edit.is_some()
             || self.pending.is_some()
             || self.chat.writing
+            || self.chat.preference.active.is_some()
             || self.chat.pending.is_some()
         {
             return;
@@ -627,6 +732,7 @@ impl ProjectView {
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
+            && self.chat.preference.active.is_none()
             && self.chat.pending.is_none()
     }
 
@@ -833,14 +939,19 @@ impl ProjectView {
             .then(|| self.selected_thread().map(|thread| thread.id.clone()))
             .flatten();
         if next == self.chat.thread_id {
+            if self.chat.thread_id.is_some() {
+                if self
+                    .selected_thread()
+                    .is_some_and(|thread| thread.archived_sequence.is_some())
+                {
+                    self.chat.preference.invalidate();
+                } else if self.chat.preference.read == ChoiceRead::Idle {
+                    self.load_chat_preferences(cx);
+                }
+            }
             return;
         }
         if let Some(previous) = self.chat.thread_id.take() {
-            if self.chat.choice == AcpChoice::default() {
-                self.chat_choices.remove(&previous);
-            } else {
-                self.chat_choices.insert(previous.clone(), self.chat.choice);
-            }
             let draft = self.chat_input.read(cx).draft();
             if draft.is_empty() {
                 self.chat_drafts.remove(&previous);
@@ -866,16 +977,114 @@ impl ProjectView {
         self.find_input
             .update(cx, |input, cx| input.set_draft("", cx));
         self.chat = ProjectChat {
-            choice: next
-                .as_ref()
-                .and_then(|id| self.chat_choices.get(id))
-                .copied()
-                .unwrap_or_default(),
             thread_id: next,
             epoch: self.chat.epoch.wrapping_add(1),
             ..ProjectChat::default()
         };
         self.load_chat(false, cx);
+        self.load_chat_preferences(cx);
+    }
+
+    fn preference_thread(&self) -> Option<ChoiceThread> {
+        let id = self.chat.thread_id.as_ref()?;
+        self.selected_thread()
+            .filter(|thread| thread.id == *id && thread.archived_sequence.is_none())
+            .map(|_| ChoiceThread {
+                id: id.clone(),
+                epoch: self.chat.epoch,
+            })
+    }
+
+    fn matches_preference_thread(&self, key: &ChoiceThread) -> bool {
+        !self.chat.writing
+            && self.chat.pending.is_none()
+            && self.chat.epoch == key.epoch
+            && self.chat.thread_id.as_deref() == Some(key.id.as_str())
+            && self
+                .selected_thread()
+                .is_some_and(|thread| thread.id == key.id && thread.archived_sequence.is_none())
+    }
+
+    fn load_chat_preferences(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.preference_thread() else {
+            return;
+        };
+        if !self.matches_preference_thread(&key) {
+            return;
+        }
+        let Some(generation) = self.chat.preference.begin_read() else {
+            return;
+        };
+        let id = key.id.clone();
+        let session = self.session.clone();
+        let task = cx.background_executor().spawn(async move {
+            session
+                .project_composer_preferences(&id)
+                .map(|value| AcpChoice {
+                    profile: value.profile,
+                    model: value.model,
+                })
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |view, cx| {
+                if !view.matches_preference_thread(&key) {
+                    return;
+                }
+                if let Some(choice) = view.chat.preference.finish_read(generation, result) {
+                    view.chat.choice = choice;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn choose_chat_preference(&mut self, epoch: u64, choice: AcpChoice, cx: &mut Context<Self>) {
+        if self.chat.epoch != epoch || !self.can_configure_chat(cx) {
+            return;
+        }
+        let Some(thread) = self.preference_thread() else {
+            return;
+        };
+        self.chat.choice = choice;
+        if let Some(write) = self.chat.preference.begin_write(choice) {
+            self.persist_chat_preference(thread, write, cx);
+        }
+        cx.notify();
+    }
+
+    fn persist_chat_preference(
+        &mut self,
+        thread: ChoiceThread,
+        request: ChoiceWrite,
+        cx: &mut Context<Self>,
+    ) {
+        let id = thread.id.clone();
+        let session = self.session.clone();
+        let task = cx.background_executor().spawn(async move {
+            session.save_project_composer_preferences(
+                &id,
+                ComposerPreferences {
+                    profile: request.choice.profile,
+                    model: request.choice.model,
+                },
+            )
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |view, cx| {
+                if !view.matches_preference_thread(&thread) {
+                    return;
+                }
+                if let Some(next) = view.chat.preference.finish_write(request, result) {
+                    view.persist_chat_preference(thread, next, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn load_chat(&mut self, older: bool, cx: &mut Context<Self>) {
@@ -943,6 +1152,8 @@ impl ProjectView {
             || !self.chat.initialized
             || self.chat.loading
             || self.chat.writing
+            || self.chat.preference.read != ChoiceRead::Ready
+            || self.chat.preference.active.is_some()
             || !self
                 .selected_thread()
                 .is_some_and(|thread| thread.archived_sequence.is_none())
@@ -1346,6 +1557,7 @@ impl ProjectView {
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
+            && self.chat.preference.read == ChoiceRead::Ready
             && self.chat.pending.is_none()
             && !self.chat_input.read(cx).is_composing()
             && self
@@ -1355,6 +1567,7 @@ impl ProjectView {
 
     fn render_chat_choices(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let palette = appearance::current(cx);
+        let epoch = self.chat.epoch;
         let profile = self.chat.choice.profile;
         let model = self.chat.choice.model;
         let summary = div()
@@ -1364,7 +1577,65 @@ impl ProjectView {
                 "Synthetic session path · model: {}",
                 self.chat.choice.label()
             ));
-        let mut body = div().flex().flex_col().gap_1().child(summary);
+        let mut body = div().flex().flex_col().gap_1();
+        if self.chat.preference.read == ChoiceRead::Ready {
+            body = body.child(summary);
+        }
+        let notice = match self.chat.preference.read {
+            ChoiceRead::Loading(_) | ChoiceRead::Idle => {
+                Some(("Loading saved synthetic choices…", None))
+            }
+            ChoiceRead::Failed(error) => Some((error, Some(true))),
+            ChoiceRead::Ready if self.chat.preference.active.is_some() => {
+                Some(("Saving synthetic choices…", None))
+            }
+            ChoiceRead::Ready => self.chat.preference.error.map(|error| (error, Some(false))),
+        };
+        if let Some((notice, retry)) = notice {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(if retry.is_some() {
+                                palette.error
+                            } else {
+                                palette.muted
+                            }))
+                            .child(notice),
+                    )
+                    .children(retry.map(|loading| {
+                        control(
+                            palette,
+                            "project-chat-preference-retry",
+                            if loading {
+                                "Retry loading choices".into()
+                            } else {
+                                "Retry saving choices".into()
+                            },
+                            &self.chat_preference_retry_focus,
+                            window,
+                            cx,
+                            move |view, _, cx| {
+                                if view.chat.epoch != epoch {
+                                    return;
+                                }
+                                if loading
+                                    && matches!(view.chat.preference.read, ChoiceRead::Failed(_))
+                                {
+                                    view.load_chat_preferences(cx);
+                                } else if !loading && view.chat.preference.error.is_some() {
+                                    view.choose_chat_preference(epoch, view.chat.choice, cx);
+                                }
+                            },
+                        )
+                    })),
+            );
+        }
         if self.can_configure_chat(cx) {
             let profile_buttons = [
                 ProjectAcpProfile::CurrentNew,
@@ -1383,10 +1654,14 @@ impl ProjectView {
                     window,
                     cx,
                     move |view, _, cx| {
-                        if view.can_configure_chat(cx) {
-                            view.chat.choice.profile = target;
-                            cx.notify();
-                        }
+                        view.choose_chat_preference(
+                            epoch,
+                            AcpChoice {
+                                profile: target,
+                                ..view.chat.choice
+                            },
+                            cx,
+                        );
                     },
                 )
                 .bg(rgb(if active {
@@ -1414,10 +1689,14 @@ impl ProjectView {
                         window,
                         cx,
                         move |view, _, cx| {
-                            if view.can_configure_chat(cx) {
-                                view.chat.choice.model = target;
-                                cx.notify();
-                            }
+                            view.choose_chat_preference(
+                                epoch,
+                                AcpChoice {
+                                    model: target,
+                                    ..view.chat.choice
+                                },
+                                cx,
+                            );
                         },
                     )
                     .bg(rgb(if active {
@@ -1748,6 +2027,8 @@ impl ProjectView {
             && self.chat.initialized
             && !self.chat.loading
             && !self.chat.writing
+            && self.chat.preference.read == ChoiceRead::Ready
+            && self.chat.preference.active.is_none()
             && !self.busy;
         let send = (can_send && !pending).then(|| {
             control(
@@ -2022,6 +2303,7 @@ impl ProjectView {
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
+            && self.chat.preference.active.is_none()
             && self.chat.pending.is_none()
             && !self.chat_input.read(cx).is_composing()
     }
@@ -2079,6 +2361,7 @@ impl ProjectView {
             || self.edit.is_some()
             || self.pending.is_some()
             || self.chat.writing
+            || self.chat.preference.active.is_some()
             || self.chat.pending.is_some()
             || self.chat_input.read(cx).is_composing()
         {
@@ -2319,6 +2602,7 @@ impl ProjectView {
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
+            && self.chat.preference.active.is_none()
             && self.chat.pending.is_none()
             && !self.chat_input.read(cx).is_composing()
             && !self.picker.open
@@ -3373,7 +3657,7 @@ pub fn run(
                         picker_close_focus: cx.focus_handle(),
                         chat: ProjectChat::default(),
                         chat_drafts: BTreeMap::new(),
-                        chat_choices: BTreeMap::new(),
+                        chat_preference_retry_focus: cx.focus_handle(),
                         chat_send_focus: cx.focus_handle(),
                         chat_history_focus: cx.focus_handle(),
                         chat_reload_focus: cx.focus_handle(),
@@ -3694,6 +3978,37 @@ mod tests {
         assert_eq!(save.choose(Appearance::System), None);
         assert_eq!(save.done(Appearance::System, true), None);
         assert_eq!(save.failed, None);
+    }
+
+    #[test]
+    fn composer_choice_preference_fences_reads_and_serializes_newest_explicit_write() {
+        let fallback = AcpChoice::default();
+        let baseline = AcpChoice {
+            model: ProjectAcpModel::Baseline,
+            ..fallback
+        };
+        let resumed = AcpChoice {
+            profile: ProjectAcpProfile::CurrentResume,
+            ..baseline
+        };
+        let mut state = ChoicePersistence::default();
+        assert!(state.begin_write(baseline).is_none());
+        let stale = state.begin_read().unwrap();
+        state.invalidate();
+        let current = state.begin_read().unwrap();
+        assert_eq!(state.finish_read(stale, Ok(fallback)), None);
+        assert_eq!(state.finish_read(current, Ok(baseline)), Some(baseline));
+        let first = state.begin_write(fallback).unwrap();
+        assert!(state.begin_write(baseline).is_none());
+        assert!(state.begin_write(resumed).is_none());
+        assert_eq!(state.finish_read(current, Ok(fallback)), None);
+        let last = state.finish_write(first, Err("uncertain")).unwrap();
+        assert_eq!(last.choice, resumed);
+        assert!(state.error.is_none());
+        assert_eq!(state.finish_write(first, Err("late")), None);
+        assert_eq!(state.finish_write(last, Err("failed")), None);
+        assert_eq!(state.error, Some("failed"));
+        assert_eq!(state.begin_write(resumed).unwrap().choice, resumed);
     }
 
     #[test]

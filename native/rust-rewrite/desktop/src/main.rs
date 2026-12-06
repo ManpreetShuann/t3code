@@ -79,6 +79,9 @@ struct Args {
         ]
     )]
     check_native_project_appearance: bool,
+    /// Read a Preview thread's saved chooser settings without opening a window.
+    #[arg(long, value_name = "THREAD_UUID", value_parser = native_files_project_id, requires = "check_native_projects", conflicts_with_all = ["check_native_project_appearance", "check_native_project_chat", "check_native_project_acp_drafts", "check_native_project_git_index", "approved_files_server"])]
+    check_native_project_composer_preferences: Option<String>,
     /// Override the native theme for this launch without saving.
     #[arg(long, value_enum)]
     appearance: Option<Appearance>,
@@ -4147,7 +4150,10 @@ fn main() {
             if args.check_native_project_run {
                 project_run_check::check(&session)?;
             } else if args.check_native_projects {
-                if args.check_native_project_appearance {
+                if let Some(thread_id) = args.check_native_project_composer_preferences.as_deref() {
+                    session.project_composer_preferences(thread_id)?;
+                    println!("Loaded saved Preview composer preferences.");
+                } else if args.check_native_project_appearance {
                     let mode = resolve_project_appearance(args.appearance, || {
                         session.project_appearance()
                     })?;
