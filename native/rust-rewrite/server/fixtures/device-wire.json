@@ -1,0 +1,1137 @@
+{
+  "device.action": {
+    "payloads": [
+      {
+        "deviceId": "Pixel_7_API_34",
+        "hostId": "local",
+        "type": "setAppearance",
+        "value": "dark"
+      }
+    ],
+    "success": [
+      {
+        "deviceId": "Pixel_7_API_34",
+        "foregroundApp": {
+          "id": "com.example.app"
+        },
+        "hostId": "local",
+        "readAt": "2025-01-02T03:04:05.678Z",
+        "settings": {
+          "appearance": "light",
+          "networkEnabled": true,
+          "reduceMotion": false,
+          "textSize": "default"
+        }
+      }
+    ]
+  },
+  "device.close": {
+    "payloads": [
+      {
+        "deviceId": "Pixel_7_API_34",
+        "hostId": "local",
+        "shutdown": false,
+        "threadId": "thread-a"
+      }
+    ],
+    "success": [
+      null
+    ]
+  },
+  "device.configure": {
+    "payloads": [
+      {
+        "agentAccessEnabled": false,
+        "enabled": true,
+        "onboardingCompleted": true
+      }
+    ],
+    "success": [
+      {
+        "agentAccessEnabled": false,
+        "devices": [
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel 7 API 34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android 14"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel_7_API_34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Tablet_API_33",
+            "name": "Tablet_API_33",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          }
+        ],
+        "easHosts": [],
+        "hostStatus": "ready",
+        "hostStatuses": {
+          "local": {
+            "status": "ready"
+          }
+        },
+        "hosts": [
+          {
+            "agentDeviceInstalled": true,
+            "hubInstalled": true,
+            "id": "local",
+            "kind": "local",
+            "label": "This machine",
+            "platforms": [
+              {
+                "available": false,
+                "platform": "ios",
+                "reason": "iOS Simulators need macOS with Xcode."
+              },
+              {
+                "available": true,
+                "platform": "android"
+              }
+            ],
+            "tools": {
+              "agent": {
+                "installedVersions": [
+                  "0.21.41"
+                ],
+                "requiredVersion": "0.21.41",
+                "runningVersion": null
+              },
+              "hub": {
+                "installedVersions": [
+                  "0.26.1"
+                ],
+                "requiredVersion": "0.26.1",
+                "runningVersion": "0.26.1"
+              }
+            }
+          }
+        ],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": true,
+        "revision": 6,
+        "sessions": [],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      }
+    ]
+  },
+  "device.detail": {
+    "error": [
+      {
+        "_tag": "DeviceNotFoundError",
+        "deviceId": "Nexus_5",
+        "hostId": "local"
+      }
+    ],
+    "payloads": [
+      {
+        "deviceId": "Pixel_7_API_34",
+        "hostId": "local"
+      },
+      {
+        "deviceId": "Nexus_5",
+        "hostId": "local"
+      }
+    ],
+    "success": [
+      {
+        "deviceId": "Pixel_7_API_34",
+        "foregroundApp": {
+          "id": "com.example.app"
+        },
+        "hostId": "local",
+        "readAt": "2025-01-02T03:04:05.678Z",
+        "settings": {
+          "appearance": "light",
+          "networkEnabled": true,
+          "reduceMotion": false,
+          "textSize": "default"
+        }
+      }
+    ]
+  },
+  "device.easAccount": {
+    "error": [
+      {
+        "_tag": "DeviceEasAccountError",
+        "reason": "No Expo credential on the server: save an access token for this host, set EXPO_TOKEN, or run `eas login`."
+      }
+    ],
+    "payloads": [
+      {}
+    ]
+  },
+  "device.list": {
+    "payloads": [
+      {
+        "inspectOnly": true
+      },
+      {
+        "retryHostId": "local"
+      }
+    ],
+    "success": [
+      {
+        "agentAccessEnabled": false,
+        "devices": [],
+        "easHosts": [],
+        "hostStatus": "disabled",
+        "hostStatuses": {},
+        "hosts": [
+          {
+            "agentDeviceInstalled": true,
+            "hubInstalled": true,
+            "id": "local",
+            "kind": "local",
+            "label": "This machine",
+            "platforms": [
+              {
+                "available": false,
+                "platform": "ios",
+                "reason": "iOS Simulators need macOS with Xcode."
+              },
+              {
+                "available": true,
+                "platform": "android"
+              }
+            ],
+            "tools": {
+              "agent": {
+                "installedVersions": [
+                  "0.21.41"
+                ],
+                "requiredVersion": "0.21.41",
+                "runningVersion": null
+              },
+              "hub": {
+                "installedVersions": [
+                  "0.26.1"
+                ],
+                "requiredVersion": "0.26.1",
+                "runningVersion": null
+              }
+            }
+          }
+        ],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": false,
+        "revision": 2,
+        "sessions": [],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      },
+      {
+        "agentAccessEnabled": false,
+        "devices": [
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel 7 API 34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android 14"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel_7_API_34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Tablet_API_33",
+            "name": "Tablet_API_33",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          }
+        ],
+        "easHosts": [],
+        "hostStatus": "ready",
+        "hostStatuses": {
+          "local": {
+            "status": "ready"
+          }
+        },
+        "hosts": [
+          {
+            "agentDeviceInstalled": true,
+            "hubInstalled": true,
+            "id": "local",
+            "kind": "local",
+            "label": "This machine",
+            "platforms": [
+              {
+                "available": false,
+                "platform": "ios",
+                "reason": "iOS Simulators need macOS with Xcode."
+              },
+              {
+                "available": true,
+                "platform": "android"
+              }
+            ],
+            "tools": {
+              "agent": {
+                "installedVersions": [
+                  "0.21.41"
+                ],
+                "requiredVersion": "0.21.41",
+                "runningVersion": null
+              },
+              "hub": {
+                "installedVersions": [
+                  "0.26.1"
+                ],
+                "requiredVersion": "0.26.1",
+                "runningVersion": "0.26.1"
+              }
+            }
+          }
+        ],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": true,
+        "revision": 8,
+        "sessions": [],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      }
+    ]
+  },
+  "device.open": {
+    "error": [
+      {
+        "_tag": "DeviceHostUnavailableError",
+        "hostId": "nowhere",
+        "reason": "Unknown host."
+      }
+    ],
+    "payloads": [
+      {
+        "boot": true,
+        "deviceId": "Pixel_7_API_34",
+        "hostId": "local",
+        "platform": "android",
+        "threadId": "thread-a"
+      },
+      {
+        "deviceId": "Pixel_7_API_34",
+        "hostId": "nowhere",
+        "platform": "android",
+        "threadId": "thread-a"
+      }
+    ],
+    "success": [
+      {
+        "deviceId": "Pixel_7_API_34",
+        "hostId": "local",
+        "openedAt": "2025-01-02T03:04:05.678Z",
+        "platform": "android",
+        "threadId": "thread-a"
+      }
+    ]
+  },
+  "device.shutdown": {
+    "payloads": [
+      {
+        "deviceId": "Pixel_7_API_34",
+        "hostId": "local",
+        "platform": "android"
+      }
+    ],
+    "success": [
+      null
+    ]
+  },
+  "device.simlockIdentity": {
+    "error": [
+      {
+        "_tag": "DeviceSimlockIdentityError",
+        "reason": "No agent token for this gateway on this machine."
+      }
+    ],
+    "payloads": [
+      {
+        "gatewayUrl": "http://127.0.0.1:1/"
+      },
+      {
+        "gatewayUrl": "http://127.0.0.1:7722",
+        "hostId": "lab"
+      }
+    ],
+    "success": [
+      {
+        "gatewayUrl": "http://127.0.0.1:7722",
+        "signedInAs": "lab-agent",
+        "tokenSource": "settings"
+      }
+    ]
+  },
+  "device.testHost": {
+    "payloads": [
+      {
+        "id": "studio",
+        "kind": "ssh",
+        "label": "Studio Mac",
+        "port": 22,
+        "target": "mac.local"
+      }
+    ],
+    "success": [
+      {
+        "agentDeviceInstalled": false,
+        "hubInstalled": true,
+        "id": "studio",
+        "kind": "ssh",
+        "label": "Studio Mac",
+        "platforms": [
+          {
+            "available": false,
+            "platform": "ios",
+            "reason": "iOS Simulators need macOS with Xcode."
+          },
+          {
+            "available": true,
+            "platform": "android"
+          }
+        ],
+        "tools": {
+          "agent": {
+            "installedVersions": [],
+            "requiredVersion": "8.8.8",
+            "runningVersion": null
+          },
+          "hub": {
+            "installedVersions": [
+              "9.9.9"
+            ],
+            "requiredVersion": "9.9.9",
+            "runningVersion": null
+          }
+        }
+      }
+    ]
+  },
+  "subscribeDeviceState": {
+    "payloads": [
+      {}
+    ],
+    "success": [
+      {
+        "agentAccessEnabled": false,
+        "devices": [],
+        "easHosts": [],
+        "hostStatus": "disabled",
+        "hostStatuses": {},
+        "hosts": [],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": false,
+        "revision": 0,
+        "sessions": [],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      },
+      {
+        "agentAccessEnabled": false,
+        "devices": [],
+        "easHosts": [],
+        "hostStatus": "disabled",
+        "hostStatuses": {},
+        "hosts": [
+          {
+            "agentDeviceInstalled": true,
+            "hubInstalled": true,
+            "id": "local",
+            "kind": "local",
+            "label": "This machine",
+            "platforms": [
+              {
+                "available": false,
+                "platform": "ios",
+                "reason": "iOS Simulators need macOS with Xcode."
+              },
+              {
+                "available": true,
+                "platform": "android"
+              }
+            ],
+            "tools": {
+              "agent": {
+                "installedVersions": [
+                  "0.21.41"
+                ],
+                "requiredVersion": "0.21.41",
+                "runningVersion": null
+              },
+              "hub": {
+                "installedVersions": [
+                  "0.26.1"
+                ],
+                "requiredVersion": "0.26.1",
+                "runningVersion": null
+              }
+            }
+          }
+        ],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": false,
+        "revision": 1,
+        "sessions": [],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      },
+      {
+        "agentAccessEnabled": false,
+        "devices": [],
+        "easHosts": [],
+        "hostStatus": "idle",
+        "hostStatuses": {},
+        "hosts": [
+          {
+            "agentDeviceInstalled": true,
+            "hubInstalled": true,
+            "id": "local",
+            "kind": "local",
+            "label": "This machine",
+            "platforms": [
+              {
+                "available": false,
+                "platform": "ios",
+                "reason": "iOS Simulators need macOS with Xcode."
+              },
+              {
+                "available": true,
+                "platform": "android"
+              }
+            ],
+            "tools": {
+              "agent": {
+                "installedVersions": [
+                  "0.21.41"
+                ],
+                "requiredVersion": "0.21.41",
+                "runningVersion": null
+              },
+              "hub": {
+                "installedVersions": [
+                  "0.26.1"
+                ],
+                "requiredVersion": "0.26.1",
+                "runningVersion": null
+              }
+            }
+          }
+        ],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": true,
+        "revision": 3,
+        "sessions": [],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      },
+      {
+        "agentAccessEnabled": false,
+        "devices": [],
+        "easHosts": [],
+        "hostStatus": "starting",
+        "hostStatuses": {
+          "local": {
+            "status": "starting"
+          }
+        },
+        "hosts": [
+          {
+            "agentDeviceInstalled": true,
+            "hubInstalled": true,
+            "id": "local",
+            "kind": "local",
+            "label": "This machine",
+            "platforms": [
+              {
+                "available": false,
+                "platform": "ios",
+                "reason": "iOS Simulators need macOS with Xcode."
+              },
+              {
+                "available": true,
+                "platform": "android"
+              }
+            ],
+            "tools": {
+              "agent": {
+                "installedVersions": [
+                  "0.21.41"
+                ],
+                "requiredVersion": "0.21.41",
+                "runningVersion": null
+              },
+              "hub": {
+                "installedVersions": [
+                  "0.26.1"
+                ],
+                "requiredVersion": "0.26.1",
+                "runningVersion": null
+              }
+            }
+          }
+        ],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": true,
+        "revision": 4,
+        "sessions": [],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      },
+      {
+        "agentAccessEnabled": false,
+        "devices": [],
+        "easHosts": [],
+        "hostStatus": "ready",
+        "hostStatuses": {
+          "local": {
+            "status": "ready"
+          }
+        },
+        "hosts": [
+          {
+            "agentDeviceInstalled": true,
+            "hubInstalled": true,
+            "id": "local",
+            "kind": "local",
+            "label": "This machine",
+            "platforms": [
+              {
+                "available": false,
+                "platform": "ios",
+                "reason": "iOS Simulators need macOS with Xcode."
+              },
+              {
+                "available": true,
+                "platform": "android"
+              }
+            ],
+            "tools": {
+              "agent": {
+                "installedVersions": [
+                  "0.21.41"
+                ],
+                "requiredVersion": "0.21.41",
+                "runningVersion": null
+              },
+              "hub": {
+                "installedVersions": [
+                  "0.26.1"
+                ],
+                "requiredVersion": "0.26.1",
+                "runningVersion": null
+              }
+            }
+          }
+        ],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": true,
+        "revision": 5,
+        "sessions": [],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      },
+      {
+        "agentAccessEnabled": false,
+        "devices": [
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel 7 API 34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android 14"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel_7_API_34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Tablet_API_33",
+            "name": "Tablet_API_33",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          }
+        ],
+        "easHosts": [],
+        "hostStatus": "ready",
+        "hostStatuses": {
+          "local": {
+            "status": "ready"
+          }
+        },
+        "hosts": [
+          {
+            "agentDeviceInstalled": true,
+            "hubInstalled": true,
+            "id": "local",
+            "kind": "local",
+            "label": "This machine",
+            "platforms": [
+              {
+                "available": false,
+                "platform": "ios",
+                "reason": "iOS Simulators need macOS with Xcode."
+              },
+              {
+                "available": true,
+                "platform": "android"
+              }
+            ],
+            "tools": {
+              "agent": {
+                "installedVersions": [
+                  "0.21.41"
+                ],
+                "requiredVersion": "0.21.41",
+                "runningVersion": null
+              },
+              "hub": {
+                "installedVersions": [
+                  "0.26.1"
+                ],
+                "requiredVersion": "0.26.1",
+                "runningVersion": "0.26.1"
+              }
+            }
+          }
+        ],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": true,
+        "revision": 6,
+        "sessions": [],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      },
+      {
+        "agentAccessEnabled": false,
+        "bootingDevices": [
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel 7 API 34",
+            "physical": false,
+            "platform": "android",
+            "threadId": "thread-a",
+            "version": "Android 14"
+          }
+        ],
+        "devices": [
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel 7 API 34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android 14"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel_7_API_34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Tablet_API_33",
+            "name": "Tablet_API_33",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          }
+        ],
+        "easHosts": [],
+        "hostStatus": "ready",
+        "hostStatuses": {
+          "local": {
+            "status": "ready"
+          }
+        },
+        "hosts": [
+          {
+            "agentDeviceInstalled": true,
+            "hubInstalled": true,
+            "id": "local",
+            "kind": "local",
+            "label": "This machine",
+            "platforms": [
+              {
+                "available": false,
+                "platform": "ios",
+                "reason": "iOS Simulators need macOS with Xcode."
+              },
+              {
+                "available": true,
+                "platform": "android"
+              }
+            ],
+            "tools": {
+              "agent": {
+                "installedVersions": [
+                  "0.21.41"
+                ],
+                "requiredVersion": "0.21.41",
+                "runningVersion": null
+              },
+              "hub": {
+                "installedVersions": [
+                  "0.26.1"
+                ],
+                "requiredVersion": "0.26.1",
+                "runningVersion": "0.26.1"
+              }
+            }
+          }
+        ],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": true,
+        "revision": 11,
+        "sessions": [],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      },
+      {
+        "agentAccessEnabled": false,
+        "devices": [
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel 7 API 34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android 14"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel_7_API_34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Tablet_API_33",
+            "name": "Tablet_API_33",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          }
+        ],
+        "easHosts": [],
+        "hostStatus": "ready",
+        "hostStatuses": {
+          "local": {
+            "status": "ready"
+          }
+        },
+        "hosts": [
+          {
+            "agentDeviceInstalled": true,
+            "hubInstalled": true,
+            "id": "local",
+            "kind": "local",
+            "label": "This machine",
+            "platforms": [
+              {
+                "available": false,
+                "platform": "ios",
+                "reason": "iOS Simulators need macOS with Xcode."
+              },
+              {
+                "available": true,
+                "platform": "android"
+              }
+            ],
+            "tools": {
+              "agent": {
+                "installedVersions": [
+                  "0.21.41"
+                ],
+                "requiredVersion": "0.21.41",
+                "runningVersion": null
+              },
+              "hub": {
+                "installedVersions": [
+                  "0.26.1"
+                ],
+                "requiredVersion": "0.26.1",
+                "runningVersion": "0.26.1"
+              }
+            }
+          }
+        ],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": true,
+        "revision": 12,
+        "sessions": [],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      },
+      {
+        "agentAccessEnabled": false,
+        "devices": [
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel 7 API 34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android 14"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel_7_API_34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Tablet_API_33",
+            "name": "Tablet_API_33",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          }
+        ],
+        "easHosts": [],
+        "hostStatus": "ready",
+        "hostStatuses": {
+          "local": {
+            "status": "ready"
+          }
+        },
+        "hosts": [
+          {
+            "agentDeviceInstalled": true,
+            "hubInstalled": true,
+            "id": "local",
+            "kind": "local",
+            "label": "This machine",
+            "platforms": [
+              {
+                "available": false,
+                "platform": "ios",
+                "reason": "iOS Simulators need macOS with Xcode."
+              },
+              {
+                "available": true,
+                "platform": "android"
+              }
+            ],
+            "tools": {
+              "agent": {
+                "installedVersions": [
+                  "0.21.41"
+                ],
+                "requiredVersion": "0.21.41",
+                "runningVersion": null
+              },
+              "hub": {
+                "installedVersions": [
+                  "0.26.1"
+                ],
+                "requiredVersion": "0.26.1",
+                "runningVersion": "0.26.1"
+              }
+            }
+          }
+        ],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": true,
+        "revision": 14,
+        "sessions": [
+          {
+            "deviceId": "Pixel_7_API_34",
+            "hostId": "local",
+            "openedAt": "2025-01-02T03:04:05.678Z",
+            "platform": "android",
+            "threadId": "thread-a"
+          }
+        ],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      },
+      {
+        "agentAccessEnabled": false,
+        "devices": [
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel 7 API 34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android 14"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Pixel_7_API_34",
+            "name": "Pixel_7_API_34",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          },
+          {
+            "booted": false,
+            "hostId": "local",
+            "id": "Tablet_API_33",
+            "name": "Tablet_API_33",
+            "physical": false,
+            "platform": "android",
+            "version": "Android"
+          }
+        ],
+        "easHosts": [],
+        "hostStatus": "ready",
+        "hostStatuses": {
+          "local": {
+            "status": "ready"
+          }
+        },
+        "hosts": [
+          {
+            "agentDeviceInstalled": true,
+            "hubInstalled": true,
+            "id": "local",
+            "kind": "local",
+            "label": "This machine",
+            "platforms": [
+              {
+                "available": false,
+                "platform": "ios",
+                "reason": "iOS Simulators need macOS with Xcode."
+              },
+              {
+                "available": true,
+                "platform": "android"
+              }
+            ],
+            "tools": {
+              "agent": {
+                "installedVersions": [
+                  "0.21.41"
+                ],
+                "requiredVersion": "0.21.41",
+                "runningVersion": null
+              },
+              "hub": {
+                "installedVersions": [
+                  "0.26.1"
+                ],
+                "requiredVersion": "0.26.1",
+                "runningVersion": "0.26.1"
+              }
+            }
+          }
+        ],
+        "hubBasePath": "/api/device-hub",
+        "onboardingCompleted": true,
+        "revision": 17,
+        "sessions": [],
+        "simlockHosts": [],
+        "supportsEasHosts": true,
+        "supportsHostRetry": true,
+        "supportsSimlockHosts": true,
+        "supportsToolInspection": true,
+        "supportsToolUpdate": true
+      }
+    ]
+  }
+}

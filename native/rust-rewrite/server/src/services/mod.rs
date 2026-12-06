@@ -4,6 +4,7 @@
 //! returns `None` for a tag it does not own, so the RPC connection can try
 //! families in turn without a central method table that every family edits.
 
+pub mod device;
 pub mod files;
 pub mod preview;
 pub mod pull_requests;
@@ -157,6 +158,9 @@ pub async fn route(
         return Some(reply);
     }
     if let Some(reply) = server_misc::dispatch_for_viewer(ctx, viewer, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = device::dispatch(ctx, tag, payload).await {
         return Some(reply);
     }
     scheduled::dispatch(ctx, tag, payload).await
