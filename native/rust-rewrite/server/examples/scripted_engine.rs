@@ -1,7 +1,11 @@
 //! Explicit developer demo. Runs canned scenarios only, with a separate
-//! disposable SQLite store per scenario and no transport or live providers.
+//! disposable SQLite store per scenario and no network or live providers.
 
-use std::{process::ExitCode, time::Duration};
+use std::{ffi::OsStr, io::Write, process::ExitCode, time::Duration};
+
+use t3_native_protocol::scripted_engine_fixture::{
+    SCRIPTED_ENGINE_REPORT_FORMAT, ScriptedEngineReport,
+};
 
 #[path = "../tests/support/scripted_engine.rs"]
 mod scripted_engine;
@@ -11,10 +15,15 @@ mod scripted_engine_stop;
 const SCENARIO_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn main() -> ExitCode {
-    if std::env::args_os().nth(1).is_some() {
-        eprintln!("The scripted engine demo takes no arguments.");
-        return ExitCode::from(2);
-    }
+    let mut args = std::env::args_os().skip(1);
+    let wire_report = match args.next().as_deref() {
+        None => false,
+        Some(flag) if flag == OsStr::new("--wire-report") && args.next().is_none() => true,
+        _ => {
+            eprintln!("The scripted engine demo accepts only --wire-report or no arguments.");
+            return ExitCode::from(2);
+        }
+    };
 
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -25,13 +34,17 @@ fn main() -> ExitCode {
     };
 
     runtime.block_on(async {
-        let Ok(replayed_events) =
-            tokio::time::timeout(SCENARIO_TIMEOUT, scripted_engine::run()).await
+        let Ok(completed) = tokio::time::timeout(SCENARIO_TIMEOUT, scripted_engine::run()).await
         else {
             eprintln!("Scripted completion timed out.");
             return ExitCode::FAILURE;
         };
-        println!("Scripted completion: {replayed_events} events replayed after SQLite reopen.");
+        if !wire_report {
+            println!(
+                "Scripted completion: {} events replayed after SQLite reopen.",
+                completed.replayed_events
+            );
+        }
 
         if tokio::time::timeout(SCENARIO_TIMEOUT, scripted_engine_stop::run())
             .await
@@ -40,8 +53,25 @@ fn main() -> ExitCode {
             eprintln!("Scripted Stop timed out.");
             return ExitCode::FAILURE;
         }
-        println!("Scripted Stop: interruption preserved after SQLite reopen.");
-        println!("Generated fixtures only. No live providers or desktop integration.");
+        if wire_report {
+            let report = ScriptedEngineReport {
+                format: SCRIPTED_ENGINE_REPORT_FORMAT.into(),
+                replayed_events: completed.replayed_events,
+                reply: completed.reply,
+                stop_persisted: true,
+            };
+            let line = report
+                .validate()
+                .then(|| serde_json::to_string(&report).ok())
+                .flatten();
+            if !line.is_some_and(|line| writeln!(std::io::stdout().lock(), "{line}").is_ok()) {
+                eprintln!("Could not emit the scripted engine report.");
+                return ExitCode::FAILURE;
+            }
+        } else {
+            println!("Scripted Stop: interruption preserved after SQLite reopen.");
+            println!("Generated fixtures only. No live providers or desktop integration.");
+        }
         ExitCode::SUCCESS
     })
 }

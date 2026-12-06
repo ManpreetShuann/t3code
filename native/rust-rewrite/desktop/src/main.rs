@@ -14,6 +14,7 @@ mod project_run_check;
 mod provider_ui;
 mod quick_switch;
 mod rpc;
+mod scripted_engine_fixture;
 mod sidebar;
 mod thread;
 mod thread_find;
@@ -4129,8 +4130,44 @@ fn appearance_name(mode: Appearance) -> &'static str {
     }
 }
 
+const SCRIPTED_ENGINE_FIXTURE_FLAG: &str = "--scripted-engine-fixture";
+
+/// The fixture mode has its own fixed grammar. Do not pass it through normal
+/// argument handling, which also accepts server addresses and workspace modes.
+fn parse_scripted_engine_fixture(args: &[std::ffi::OsString]) -> Result<Option<bool>, ()> {
+    let Some(first) = args
+        .iter()
+        .position(|arg| arg == SCRIPTED_ENGINE_FIXTURE_FLAG)
+    else {
+        return Ok(None);
+    };
+    match (first, args) {
+        (0, [_]) => Ok(Some(false)),
+        (0, [_, flag]) if flag == "--headless" => Ok(Some(true)),
+        _ => Err(()),
+    }
+}
+
 fn main() {
-    let args = Args::parse();
+    let args = std::env::args_os().collect::<Vec<_>>();
+    match parse_scripted_engine_fixture(args.get(1..).unwrap_or_default()) {
+        Ok(Some(headless)) => {
+            let status = scripted_engine_fixture::run(headless);
+            std::process::exit(if status == std::process::ExitCode::SUCCESS {
+                0
+            } else if status == std::process::ExitCode::from(2) {
+                2
+            } else {
+                1
+            });
+        }
+        Ok(None) => {}
+        Err(()) => {
+            eprintln!("Use --scripted-engine-fixture with optional --headless only.");
+            std::process::exit(2);
+        }
+    }
+    let args = Args::parse_from(args);
     let legacy_appearance = args.appearance.unwrap_or_default();
     if args.app {
         let screen = args
@@ -4955,5 +4992,32 @@ mod sidebar_toggle_tests {
         assert!(!check("ctrl-b", false));
         #[cfg(not(target_os = "macos"))]
         assert!(!check("cmd-b", false));
+    }
+}
+
+#[cfg(test)]
+mod scripted_engine_mode_tests {
+    use super::*;
+
+    #[test]
+    fn fixture_mode_does_not_accept_other_desktop_arguments() {
+        let parse = |args: &[&str]| {
+            parse_scripted_engine_fixture(
+                &args
+                    .iter()
+                    .map(std::ffi::OsString::from)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(parse(&[]), Ok(None));
+        assert_eq!(parse(&["--native-projects"]), Ok(None));
+        assert_eq!(parse(&[SCRIPTED_ENGINE_FIXTURE_FLAG]), Ok(Some(false)));
+        assert_eq!(
+            parse(&[SCRIPTED_ENGINE_FIXTURE_FLAG, "--headless"]),
+            Ok(Some(true))
+        );
+        assert!(parse(&[SCRIPTED_ENGINE_FIXTURE_FLAG, "--server", "127.0.0.1:1"]).is_err());
+        assert!(parse(&["--native-projects", SCRIPTED_ENGINE_FIXTURE_FLAG]).is_err());
+        assert!(parse(&[SCRIPTED_ENGINE_FIXTURE_FLAG, "--headless", "--headless"]).is_err());
     }
 }

@@ -388,7 +388,12 @@ fn seed_starting(tx: &Transaction<'_>, state: &ThreadState, session: &Value) {
     .unwrap();
 }
 
-pub async fn run() -> usize {
+pub struct CompletionReport {
+    pub replayed_events: usize,
+    pub reply: String,
+}
+
+pub async fn run() -> CompletionReport {
     let ids = FixtureIds::new();
     let app = app_thread();
     let waiting = pre_start_provider_thread();
@@ -944,5 +949,8 @@ pub async fn run() -> usize {
         })
     );
     assert_eq!(calls.names(), ["open_session", "start_turn"]);
-    replayed_count
+    CompletionReport {
+        replayed_events: replayed_count,
+        reply: message["text"].as_str().unwrap().to_owned(),
+    }
 }

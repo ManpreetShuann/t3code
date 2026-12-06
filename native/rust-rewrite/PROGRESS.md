@@ -1159,3 +1159,11 @@ performance, or live provider validation was performed.
   the selected project or thread. A collapsed project's disclosure is used
   when its selected thread is hidden. The global shortcut does not steal
   focus from the composer.
+
+### Open the new engine's generated result in the native client
+
+- The explicit native fixture launcher passes a bounded, versioned report
+  from the Rust engine example to the Rust desktop over stdin. The reply is
+  read back from SQLite and Stop comes from a separate verified scenario.
+- The read-only view does not open a server, app state, or live provider.
+  This is not yet native project Send/Stop on the new engine.

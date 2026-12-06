@@ -1,3 +1,5 @@
+pub mod scripted_engine_fixture;
+
 use serde::{Deserialize, Serialize};
 
 pub const ENVIRONMENT_PATH: &str = "/.well-known/t3/environment";

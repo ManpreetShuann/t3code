@@ -236,6 +236,16 @@ without a second adapter call. The demo uses only generated data and an
 in-process fake adapter. It does not open existing app state, start a live
 provider, or exercise the native desktop transport.
 
+To open a read-only native window with those generated results, run:
+
+```sh
+bash tools/run_native_engine_fixture.sh --offline
+```
+
+Add `--headless` on a machine without a graphical session. The launcher
+passes one bounded report to the native Rust client on stdin. It does not
+start a listener or use the normal project, composer, or Stop transports.
+
 ## Verification
 
 With the development prerequisites installed, `bash tools/check_port.sh`
