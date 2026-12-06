@@ -1,0 +1,26 @@
+{
+  "comments": [
+    {
+      "author": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": null
+      },
+      "body": "First",
+      "createdAt": "2026-01-01T00:00:00Z",
+      "id": "IC_0",
+      "reactions": [
+        {
+          "actors": [
+            "bo"
+          ],
+          "content": "eyes",
+          "count": 1,
+          "viewerHasReacted": false
+        }
+      ],
+      "url": "https://github.com/owner/repo/issues/12#c0"
+    }
+  ],
+  "nextCursor": "c0"
+}

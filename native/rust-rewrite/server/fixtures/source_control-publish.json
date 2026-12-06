@@ -1,0 +1,12 @@
+{
+  "branch": "main",
+  "remoteName": "origin",
+  "remoteUrl": "/fixture/forge/published.git",
+  "repository": {
+    "nameWithOwner": "owner/published",
+    "provider": "github",
+    "sshUrl": "git@github.com:owner/published.git",
+    "url": "/fixture/forge/published.git"
+  },
+  "status": "pushed"
+}

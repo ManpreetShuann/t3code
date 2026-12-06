@@ -1,0 +1,45 @@
+[
+  {
+    "error": {
+      "_tag": "SourceControlRepositoryError",
+      "detail": "No repository named owner/secret that this account can see. Check the name, or sign in to an account that can see it.",
+      "operation": "lookupRepository",
+      "provider": "github"
+    },
+    "tag": "sourceControl.lookupRepository"
+  },
+  {
+    "error": {
+      "_tag": "SourceControlSignInError",
+      "detail": "This server is not set up to sign in with T3 Code for GitHub.",
+      "host": "github.com",
+      "provider": "github",
+      "reason": "unsupported"
+    },
+    "tag": "sourceControl.signInStart"
+  },
+  {
+    "error": {
+      "_tag": "IssueUnavailableError",
+      "reason": "tracker-unsupported"
+    },
+    "tag": "issues.linkedThreads"
+  },
+  {
+    "error": {
+      "_tag": "IssueOperationError",
+      "detail": "A GitHub issue has no \"Icebox\" state.",
+      "operation": "setState"
+    },
+    "tag": "issues.setState"
+  },
+  {
+    "error": {
+      "_tag": "IssueTrackerConnectionError",
+      "detail": "Linear rejected the API key.",
+      "reason": "rejected",
+      "tracker": "linear"
+    },
+    "tag": "issueTrackers.connect"
+  }
+]

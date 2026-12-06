@@ -1,0 +1,220 @@
+[
+  {
+    "payload": {},
+    "tag": "server.discoverSourceControl"
+  },
+  {
+    "payload": {
+      "provider": "github",
+      "repository": "owner/repo"
+    },
+    "tag": "sourceControl.lookupRepository"
+  },
+  {
+    "payload": {
+      "destinationPath": "/fixture/forge/clone",
+      "protocol": "https",
+      "remoteUrl": "https://github.com/owner/repo.git"
+    },
+    "tag": "sourceControl.cloneRepository"
+  },
+  {
+    "payload": {
+      "cwd": "/fixture/forge/checkout",
+      "protocol": "https",
+      "provider": "github",
+      "repository": "published",
+      "visibility": "private"
+    },
+    "tag": "sourceControl.publishRepository"
+  },
+  {
+    "payload": {
+      "host": "github.com",
+      "provider": "github"
+    },
+    "tag": "sourceControl.signInStart"
+  },
+  {
+    "payload": {
+      "host": "github.com",
+      "provider": "github"
+    },
+    "tag": "sourceControl.signInWait"
+  },
+  {
+    "payload": {
+      "host": "github.com",
+      "provider": "github"
+    },
+    "tag": "sourceControl.signInCancel"
+  },
+  {
+    "payload": {
+      "host": "github.com",
+      "provider": "github",
+      "repository": "owner/repo"
+    },
+    "tag": "sourceControl.appAccess"
+  },
+  {
+    "payload": {
+      "host": "github.com",
+      "provider": "github",
+      "repository": "owner/repo"
+    },
+    "tag": "sourceControl.starred"
+  },
+  {
+    "payload": {
+      "host": "github.com",
+      "provider": "github",
+      "repository": "owner/repo"
+    },
+    "tag": "sourceControl.star"
+  },
+  {
+    "payload": {},
+    "tag": "issueTrackers.list"
+  },
+  {
+    "payload": {
+      "token": "not-a-real-key",
+      "tracker": "linear"
+    },
+    "tag": "issueTrackers.connect"
+  },
+  {
+    "payload": {
+      "binding": {
+        "additionalScopes": [
+          "OPS"
+        ],
+        "scope": "ENG",
+        "tracker": "linear"
+      },
+      "projectId": "p1"
+    },
+    "tag": "issueTrackers.bindProject"
+  },
+  {
+    "payload": {
+      "involvement": "all",
+      "projectId": "p1",
+      "state": "open"
+    },
+    "tag": "issues.list"
+  },
+  {
+    "payload": {
+      "host": "github.com",
+      "key": "12",
+      "projectId": "p1",
+      "scope": "owner/repo",
+      "tracker": "github"
+    },
+    "tag": "issues.detail"
+  },
+  {
+    "payload": {
+      "cursor": "c1",
+      "host": "github.com",
+      "key": "12",
+      "projectId": "p1",
+      "scope": "owner/repo",
+      "tracker": "github"
+    },
+    "tag": "issues.comments"
+  },
+  {
+    "payload": {
+      "host": "github.com",
+      "projectId": "p1",
+      "scope": "owner/repo",
+      "tracker": "github"
+    },
+    "tag": "issues.templates"
+  },
+  {
+    "payload": {
+      "host": "github.com",
+      "projectId": "p1",
+      "scope": "owner/repo",
+      "tracker": "github"
+    },
+    "tag": "issues.candidates"
+  },
+  {
+    "payload": {
+      "host": "github.com",
+      "key": "12",
+      "scope": "owner/repo",
+      "tracker": "github"
+    },
+    "tag": "issues.linkedThreads"
+  },
+  {
+    "payload": {
+      "assignees": [
+        "ada"
+      ],
+      "body": "Steps to reproduce",
+      "host": "github.com",
+      "labels": [
+        "bug"
+      ],
+      "projectId": "p1",
+      "scope": "owner/repo",
+      "title": "It breaks",
+      "tracker": "github"
+    },
+    "tag": "issues.create"
+  },
+  {
+    "payload": {
+      "body": "Looking into it",
+      "host": "github.com",
+      "key": "12",
+      "projectId": "p1",
+      "scope": "owner/repo",
+      "tracker": "github"
+    },
+    "tag": "issues.comment"
+  },
+  {
+    "payload": {
+      "host": "github.com",
+      "key": "12",
+      "labels": [
+        "bug"
+      ],
+      "projectId": "p1",
+      "scope": "owner/repo",
+      "tracker": "github"
+    },
+    "tag": "issues.update"
+  },
+  {
+    "payload": {
+      "host": "github.com",
+      "key": "12",
+      "projectId": "p1",
+      "scope": "owner/repo",
+      "state": "Not planned",
+      "tracker": "github"
+    },
+    "tag": "issues.setState"
+  },
+  {
+    "payload": {
+      "content": "thumbs-up",
+      "host": "github.com",
+      "key": "12",
+      "projectId": "p1",
+      "reacted": true,
+      "scope": "owner/repo",
+      "tracker": "github"
+    },
+    "tag": "issues.react"
+  }
+]

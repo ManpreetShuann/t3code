@@ -1,0 +1,69 @@
+{
+  "entries": [
+    {
+      "assignees": [],
+      "author": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": "Ada"
+      },
+      "closedAt": null,
+      "commentCount": 2,
+      "createdAt": "2026-01-01T00:00:00Z",
+      "displayKey": "#12",
+      "host": "github.com",
+      "key": "12",
+      "labels": [
+        {
+          "color": "ff0000",
+          "name": "bug"
+        }
+      ],
+      "projectId": "p1",
+      "projectTitle": "workspace",
+      "scope": "owner/repo",
+      "state": {
+        "category": "open",
+        "name": "Open"
+      },
+      "title": "A bug",
+      "tracker": "github",
+      "updatedAt": "2026-01-02T00:00:00Z",
+      "url": "https://github.com/owner/repo/issues/12"
+    }
+  ],
+  "errors": [],
+  "nextCursors": {
+    "github.com owner/repo": "Y3Vyc29y"
+  },
+  "scopes": [
+    {
+      "host": "github.com",
+      "projectId": "p1",
+      "scope": "owner/repo",
+      "tracker": "github"
+    }
+  ],
+  "trackers": [
+    {
+      "capabilities": {
+        "assignees": true,
+        "comment": true,
+        "create": true,
+        "edit": true,
+        "events": true,
+        "labels": true,
+        "linkedPullRequests": true,
+        "reactions": true,
+        "search": true,
+        "templates": true
+      },
+      "configured": true,
+      "detail": null,
+      "host": "github.com",
+      "projectCount": 1,
+      "tracker": "github"
+    }
+  ],
+  "viewers": {}
+}

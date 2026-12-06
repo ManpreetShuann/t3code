@@ -1,0 +1,18 @@
+{
+  "assignees": [
+    {
+      "avatarUrl": null,
+      "id": "ada",
+      "login": "ada",
+      "name": "Ada"
+    }
+  ],
+  "labels": [
+    {
+      "color": "ff0000",
+      "description": "Broken",
+      "name": "bug"
+    }
+  ],
+  "truncated": false
+}

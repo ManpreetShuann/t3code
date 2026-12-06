@@ -1,0 +1,47 @@
+{
+  "accountBindings": {},
+  "accounts": [],
+  "bindings": {},
+  "trackers": [
+    {
+      "account": null,
+      "connected": false,
+      "credential": {
+        "helpUrl": "https://linear.app/settings/account/security",
+        "label": "Personal API key"
+      },
+      "detail": null,
+      "displayName": "Linear",
+      "host": "linear.app",
+      "scopeNoun": "team",
+      "scopes": [],
+      "tracker": "linear"
+    },
+    {
+      "account": null,
+      "connected": false,
+      "credential": {
+        "fields": [
+          {
+            "key": "site",
+            "label": "Site",
+            "placeholder": "yourteam.atlassian.net"
+          },
+          {
+            "key": "email",
+            "label": "Account email",
+            "placeholder": "you@example.com"
+          }
+        ],
+        "helpUrl": "https://id.atlassian.com/manage-profile/security/api-tokens",
+        "label": "API token"
+      },
+      "detail": null,
+      "displayName": "Jira",
+      "host": "atlassian.net",
+      "scopeNoun": "project",
+      "scopes": [],
+      "tracker": "jira"
+    }
+  ]
+}
