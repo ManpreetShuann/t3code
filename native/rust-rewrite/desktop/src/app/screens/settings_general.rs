@@ -18,7 +18,10 @@
 //! - A select shows its chosen option but opens no menu; the original's reset
 //!   buttons and inheritance markers are not drawn.
 
-use gpui::{AnyElement, Context, IntoElement, Render, Window, div, prelude::*, px, rgba};
+use gpui::{
+    AnyElement, Context, FocusHandle, IntoElement, KeyDownEvent, Render, Window, div, prelude::*,
+    px, rgba,
+};
 use serde_json::json;
 
 use crate::app::{
@@ -72,6 +75,7 @@ impl Default for DeviceSettings {
 
 /// Which switch a click flips. The original addresses each row by the same id.
 #[derive(Clone, Copy)]
+#[repr(usize)]
 enum Toggle {
     InAppNotifications,
     ProjectGrouping,
@@ -88,37 +92,56 @@ enum Environment {
     Unavailable(String),
 }
 
+const SWITCH_COUNT: usize = Toggle::ConfirmTerminalClose as usize + 1;
+
+impl Environment {
+    fn allows_changes(&self) -> bool {
+        matches!(self, Self::Ready)
+    }
+}
+
 pub(crate) struct View {
     settings: DeviceSettings,
     environment: Environment,
+    switch_focus: [FocusHandle; SWITCH_COUNT],
 }
 
-impl View {
+impl DeviceSettings {
     fn value(&self, toggle: Toggle) -> bool {
         match toggle {
-            Toggle::InAppNotifications => self.settings.in_app_notifications,
-            Toggle::ProjectGrouping => self.settings.project_grouping,
-            Toggle::WorkingShelf => self.settings.working_shelf,
-            Toggle::ConfirmUnpin => self.settings.confirm_unpin,
-            Toggle::ConfirmArchive => self.settings.confirm_archive,
-            Toggle::ConfirmDelete => self.settings.confirm_delete,
-            Toggle::ConfirmTerminalClose => self.settings.confirm_terminal_close,
+            Toggle::InAppNotifications => self.in_app_notifications,
+            Toggle::ProjectGrouping => self.project_grouping,
+            Toggle::WorkingShelf => self.working_shelf,
+            Toggle::ConfirmUnpin => self.confirm_unpin,
+            Toggle::ConfirmArchive => self.confirm_archive,
+            Toggle::ConfirmDelete => self.confirm_delete,
+            Toggle::ConfirmTerminalClose => self.confirm_terminal_close,
         }
     }
 
-    fn flip(&mut self, toggle: Toggle) {
+    fn flip(&mut self, toggle: Toggle, environment: &Environment) -> bool {
+        if !environment.allows_changes() {
+            return false;
+        }
         let field = match toggle {
-            Toggle::InAppNotifications => &mut self.settings.in_app_notifications,
-            Toggle::ProjectGrouping => &mut self.settings.project_grouping,
-            Toggle::WorkingShelf => &mut self.settings.working_shelf,
-            Toggle::ConfirmUnpin => &mut self.settings.confirm_unpin,
-            Toggle::ConfirmArchive => &mut self.settings.confirm_archive,
-            Toggle::ConfirmDelete => &mut self.settings.confirm_delete,
-            Toggle::ConfirmTerminalClose => &mut self.settings.confirm_terminal_close,
+            Toggle::InAppNotifications => &mut self.in_app_notifications,
+            Toggle::ProjectGrouping => &mut self.project_grouping,
+            Toggle::WorkingShelf => &mut self.working_shelf,
+            Toggle::ConfirmUnpin => &mut self.confirm_unpin,
+            Toggle::ConfirmArchive => &mut self.confirm_archive,
+            Toggle::ConfirmDelete => &mut self.confirm_delete,
+            Toggle::ConfirmTerminalClose => &mut self.confirm_terminal_close,
         };
         *field = !*field;
+        true
     }
+}
 
+fn activation_key(key: &str, held: bool, modified: bool) -> bool {
+    !held && !modified && matches!(key, "enter" | "space")
+}
+
+impl View {
     fn switch_row(
         &self,
         theme: Theme,
@@ -126,16 +149,48 @@ impl View {
         title: &str,
         description: &str,
         toggle: Toggle,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let checked = self.value(toggle);
+        let checked = self.settings.value(toggle);
+        let focus = &self.switch_focus[toggle as usize];
+        let click_focus = focus.clone();
+        let enabled = self.environment.allows_changes();
         let control = div()
             .id(id)
-            .cursor_pointer()
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.flip(toggle);
-                cx.notify();
-            }))
+            .rounded_full()
+            .when(enabled && focus.is_focused(window), |control| {
+                control.shadow(vec![gpui::BoxShadow {
+                    color: rgba(theme.ring).into(),
+                    spread_radius: px(2.),
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                }])
+            })
+            .when(!enabled, |control| control.opacity(0.64))
+            .when(enabled, |control| {
+                control
+                    .track_focus(focus)
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if view.settings.flip(toggle, &view.environment) {
+                            window.focus(&click_focus);
+                            cx.notify();
+                        }
+                    }))
+                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                        if activation_key(
+                            &event.keystroke.key,
+                            event.is_held,
+                            event.keystroke.modifiers.number_of_modifiers() != 0,
+                        ) && view.settings.flip(toggle, &view.environment)
+                        {
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    }))
+            })
             .child(widgets::switch(theme, checked));
         widgets::settings_row(theme, title, description, control)
     }
@@ -167,10 +222,12 @@ impl Screen for View {
     const TITLE: &'static str = "General";
 
     fn open(app: &AppState, _: &mut Window, cx: &mut Context<Self>) -> Self {
+        let switch_focus = std::array::from_fn(|_| cx.focus_handle());
         let Some(client) = app.client.clone() else {
             return Self {
                 settings: DeviceSettings::default(),
                 environment: Environment::Unavailable("The server is not connected.".into()),
+                switch_focus,
             };
         };
         let call = client.request("server.getSettings", json!({}));
@@ -188,12 +245,13 @@ impl Screen for View {
         Self {
             settings: DeviceSettings::default(),
             environment: Environment::Reading,
+            switch_focus,
         }
     }
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::current(cx);
         let settings = &self.settings;
         let notifications = widgets::settings_section(
@@ -212,6 +270,7 @@ impl Render for View {
                     "In-app notifications",
                     "Show a toast when another thread finishes, fails, or needs input or approval while this app has focus.",
                     Toggle::InAppNotifications,
+                    window,
                     cx,
                 ),
             ],
@@ -227,6 +286,7 @@ impl Render for View {
                     "Project grouping",
                     "Combine matching repositories across environments.",
                     Toggle::ProjectGrouping,
+                    window,
                     cx,
                 ),
                 widgets::settings_row(
@@ -241,6 +301,7 @@ impl Render for View {
                     "Working section",
                     "Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you. The boring sidebar in Labs has no Working section.",
                     Toggle::WorkingShelf,
+                    window,
                     cx,
                 ),
             ],
@@ -256,6 +317,7 @@ impl Render for View {
                     "Unpin confirmation",
                     "Ask before unpinning a thread from the pinned section.",
                     Toggle::ConfirmUnpin,
+                    window,
                     cx,
                 ),
                 self.switch_row(
@@ -264,6 +326,7 @@ impl Render for View {
                     "Archive confirmation",
                     "Require a second click on the inline archive action before a thread is archived.",
                     Toggle::ConfirmArchive,
+                    window,
                     cx,
                 ),
                 self.switch_row(
@@ -272,6 +335,7 @@ impl Render for View {
                     "Delete confirmation",
                     "Ask before deleting a thread and its chat history.",
                     Toggle::ConfirmDelete,
+                    window,
                     cx,
                 ),
                 self.switch_row(
@@ -280,6 +344,7 @@ impl Render for View {
                     "Terminal close confirmation",
                     "Ask before closing terminals and stopping their running processes.",
                     Toggle::ConfirmTerminalClose,
+                    window,
                     cx,
                 ),
                 // The original shows this row in the desktop app only, which
@@ -327,10 +392,7 @@ mod tests {
 
     #[test]
     fn every_switch_starts_at_the_contracts_default_and_flips_on_its_own() {
-        let mut view = View {
-            settings: DeviceSettings::default(),
-            environment: Environment::Ready,
-        };
+        let mut settings = DeviceSettings::default();
         let defaults = [
             (Toggle::InAppNotifications, false),
             (Toggle::ProjectGrouping, true),
@@ -341,14 +403,41 @@ mod tests {
             (Toggle::ConfirmTerminalClose, true),
         ];
         for (toggle, expected) in defaults {
-            assert_eq!(view.value(toggle), expected);
+            assert_eq!(settings.value(toggle), expected);
         }
-        view.flip(Toggle::ConfirmDelete);
-        assert!(!view.value(Toggle::ConfirmDelete));
+        assert!(settings.flip(Toggle::ConfirmDelete, &Environment::Ready));
+        assert!(!settings.value(Toggle::ConfirmDelete));
         for (toggle, expected) in defaults {
             if !matches!(toggle, Toggle::ConfirmDelete) {
-                assert_eq!(view.value(toggle), expected, "one flip moved another row");
+                assert_eq!(
+                    settings.value(toggle),
+                    expected,
+                    "one flip moved another row"
+                );
             }
         }
+    }
+
+    #[test]
+    fn read_only_settings_reject_switch_mutation() {
+        let mut settings = DeviceSettings::default();
+        for environment in [
+            Environment::Reading,
+            Environment::Unavailable("offline".into()),
+        ] {
+            assert!(!settings.flip(Toggle::ConfirmDelete, &environment));
+            assert!(settings.value(Toggle::ConfirmDelete));
+        }
+    }
+
+    #[test]
+    fn only_unmodified_nonrepeating_activation_keys_toggle() {
+        for key in ["space", "enter"] {
+            assert!(activation_key(key, false, false));
+            assert!(!activation_key(key, true, false));
+            assert!(!activation_key(key, false, true));
+        }
+        assert!(!activation_key("tab", false, false));
+        assert!(!activation_key("escape", false, false));
     }
 }
