@@ -146,8 +146,11 @@ fn seed(tx: &Transaction<'_>, state: &ThreadState) {
           (attempt_id,thread_id,run_id,attempt_ordinal,root_node_id,provider,provider_instance_id,
            provider_thread_id,provider_turn_id,status,payload_json)
          VALUES ('attempt-1','thread-1','run-1',1,'node-1','acp-fixture','acp-fixture',
-                 'provider-thread-1','provider-turn-1','running',?1)",
-        [state.attempts[0].to_string()],
+                 'provider-thread-1',?1,'running',?2)",
+        params![
+            state.attempts[0]["providerTurnId"].as_str(),
+            state.attempts[0].to_string()
+        ],
     )
     .unwrap();
     tx.execute(
@@ -155,8 +158,12 @@ fn seed(tx: &Transaction<'_>, state: &ThreadState) {
           (node_id,thread_id,run_id,root_node_id,kind,status,provider_thread_id,provider_turn_id,
            started_at,payload_json)
          VALUES ('node-1','thread-1','run-1','node-1','root_turn','running','provider-thread-1',
-                 'provider-turn-1',?1,?2)",
-        params![START, state.nodes[0].to_string()],
+                 ?1,?2,?3)",
+        params![
+            state.nodes[0]["providerTurnId"].as_str(),
+            START,
+            state.nodes[0].to_string()
+        ],
     )
     .unwrap();
     tx.execute(
@@ -166,6 +173,15 @@ fn seed(tx: &Transaction<'_>, state: &ThreadState) {
          VALUES ('provider-thread-1','thread-1','node-1','acp-fixture','acp','acp-fixture',
                  'session-1','active',1,1,?1,?2)",
         params![START, state.provider_threads[0].to_string()],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO orchestration_v2_projection_provider_turns
+          (provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,
+           ordinal,status,started_at,completed_at,payload_json)
+         VALUES ('provider-turn-1','thread-1','provider-thread-1','node-1','attempt-1',
+                 1,'completed',?1,?2,?3)",
+        params![START, END, state.provider_turns[0].to_string()],
     )
     .unwrap();
 }
@@ -352,4 +368,98 @@ async fn fenced_writer_reopens_four_projections_events_and_only_pending_checkpoi
     assert_eq!(pending[0].request.to_wire(), plan.checkpoint.request);
     assert_eq!(pending[0].status, EffectStatus::Pending);
     assert_eq!(pending[0].attempt_count, 0);
+}
+
+#[test]
+fn exact_completed_turn_allows_independent_null_backreferences_without_rewriting_them() {
+    let fixture = snapshot();
+    for (attempt_null, node_null) in [(true, true), (true, false), (false, true)] {
+        let mut batch = events(&fixture);
+        let mut state = fixture.clone();
+        if attempt_null {
+            state.attempts[0]["providerTurnId"] = Value::Null;
+            batch[0].event.payload["providerTurnId"] = Value::Null;
+        }
+        if node_null {
+            state.nodes[0]["providerTurnId"] = Value::Null;
+            batch[2].event.payload["providerTurnId"] = Value::Null;
+        }
+        let db = Store::open_memory().unwrap();
+        let tx = db.connection().unchecked_transaction().unwrap();
+        seed(&tx, &state);
+        with_scope(|scope| project_completed_root_run(&tx, scope, &batch)).unwrap();
+        for (table, is_null) in [
+            ("orchestration_v2_projection_run_attempts", attempt_null),
+            ("orchestration_v2_projection_nodes", node_null),
+        ] {
+            let link: Option<String> = tx
+                .query_row(&format!("SELECT provider_turn_id FROM {table}"), [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(
+                link.as_deref(),
+                if is_null {
+                    None
+                } else {
+                    Some("provider-turn-1")
+                }
+            );
+            assert_eq!(
+                read_payload(&tx, table)["providerTurnId"].is_null(),
+                is_null
+            );
+        }
+        assert_eq!(
+            read_payload(&tx, "orchestration_v2_projection_provider_turns"),
+            state.provider_turns[0]
+        );
+    }
+}
+
+#[test]
+fn rejects_link_changes_missing_values_and_retargeted_completed_turn_rows() {
+    let state = snapshot();
+    let batch = events(&state);
+    let changes = [
+        "DELETE FROM orchestration_v2_projection_provider_turns",
+        "UPDATE orchestration_v2_projection_provider_turns SET node_id='foreign'",
+        "UPDATE orchestration_v2_projection_provider_turns SET payload_json=json_set(payload_json,'$.runAttemptId','other')",
+        "UPDATE orchestration_v2_projection_run_attempts SET provider_turn_id=NULL",
+        "UPDATE orchestration_v2_projection_nodes SET payload_json=json_remove(payload_json,'$.providerTurnId')",
+        "UPDATE orchestration_v2_projection_nodes SET payload_json=json_set(payload_json,'$.providerTurnId',NULL)",
+    ];
+    for change in changes {
+        let db = Store::open_memory().unwrap();
+        let tx = db.connection().unchecked_transaction().unwrap();
+        seed(&tx, &state);
+        tx.execute(change, []).unwrap();
+        assert!(
+            with_scope(|scope| project_completed_root_run(&tx, scope, &batch)).is_err(),
+            "{change}"
+        );
+        assert_eq!(
+            read_payload(&tx, "orchestration_v2_projection_runs")["status"],
+            "running"
+        );
+    }
+    let db = Store::open_memory().unwrap();
+    let tx = db.connection().unchecked_transaction().unwrap();
+    seed(&tx, &state);
+    let mut altered = batch.clone();
+    altered[0].event.payload["providerTurnId"] = Value::Null;
+    assert!(with_scope(|scope| project_completed_root_run(&tx, scope, &altered)).is_err());
+    altered[0].event.payload["providerTurnId"] = json!("other-turn");
+    assert!(with_scope(|scope| project_completed_root_run(&tx, scope, &altered)).is_err());
+    altered[0]
+        .event
+        .payload
+        .as_object_mut()
+        .unwrap()
+        .remove("providerTurnId");
+    assert!(with_scope(|scope| project_completed_root_run(&tx, scope, &altered)).is_err());
+    assert_eq!(
+        read_payload(&tx, "orchestration_v2_projection_runs")["status"],
+        "running"
+    );
 }

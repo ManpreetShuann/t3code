@@ -115,7 +115,13 @@ fn ensure_running_root(tx: &Transaction<'_>, binding: &TextBinding<'_>) -> Store
            AND nodes.status='running' AND nodes.completed_at IS NULL
            AND (?5 IS NULL OR (threads.active_provider_thread_id=?5
                              AND runs.provider_thread_id=?5 AND nodes.provider_thread_id=?5))
-           AND (?6 IS NULL OR nodes.provider_turn_id=?6)
+           AND (?6 IS NULL OR (nodes.provider_turn_id IS NULL OR nodes.provider_turn_id=?6))
+           AND (?6 IS NULL OR CASE WHEN typeof(nodes.payload_json)='text'
+                   AND octet_length(nodes.payload_json)<=?7 AND json_valid(nodes.payload_json) THEN
+                (SELECT COUNT(*) FROM json_each(nodes.payload_json) WHERE key='providerTurnId')=1
+                AND ((nodes.provider_turn_id IS NULL AND json_type(nodes.payload_json,'$.providerTurnId')='null')
+                     OR (nodes.provider_turn_id=?6 AND json_extract(nodes.payload_json,'$.providerTurnId')=?6))
+               ELSE 0 END)
            AND CASE WHEN typeof(threads.payload_json)='text' AND octet_length(threads.payload_json)<=?7
                         AND json_valid(threads.payload_json) THEN
                    json_extract(threads.payload_json,'$.id')=?1
@@ -136,6 +142,27 @@ fn ensure_running_root(tx: &Transaction<'_>, binding: &TextBinding<'_>) -> Store
                    AND json_extract(runs.payload_json,'$.rootNodeId')=?3
                    AND json_extract(runs.payload_json,'$.providerInstanceId')=?4
                    AND json_extract(runs.payload_json,'$.status')='running'
+                   AND (?6 IS NULL OR (
+                       (SELECT COUNT(*) FROM json_each(runs.payload_json) WHERE key='activeAttemptId')=1
+                       AND json_type(runs.payload_json,'$.activeAttemptId')='text'
+                       AND EXISTS (
+                           SELECT 1 FROM orchestration_v2_projection_provider_turns AS turns
+                           WHERE turns.provider_turn_id=?6 AND turns.thread_id=?1
+                             AND turns.provider_thread_id=?5 AND turns.node_id=?3
+                             AND turns.status='running' AND turns.completed_at IS NULL
+                             AND length(turns.run_attempt_id)>0
+                             AND turns.run_attempt_id=json_extract(runs.payload_json,'$.activeAttemptId')
+                             AND CASE WHEN typeof(turns.payload_json)='text'
+                                   AND octet_length(turns.payload_json)<=?7 AND json_valid(turns.payload_json) THEN
+                                  json_extract(turns.payload_json,'$.id')=?6
+                                  AND json_extract(turns.payload_json,'$.providerThreadId')=?5
+                                  AND json_extract(turns.payload_json,'$.nodeId')=?3
+                                  AND json_extract(turns.payload_json,'$.runAttemptId')=turns.run_attempt_id
+                                  AND json_extract(turns.payload_json,'$.status')='running'
+                                  AND json_type(turns.payload_json,'$.completedAt')='null'
+                                 ELSE 0 END
+                       )
+                   ))
                ELSE 0 END",
         params![
             binding.thread.as_str(), binding.run.as_str(), binding.node.as_str(),

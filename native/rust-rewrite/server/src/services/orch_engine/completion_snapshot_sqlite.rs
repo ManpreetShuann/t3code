@@ -139,7 +139,10 @@ pub fn load_ordinary_completion_snapshot(
         "orchestration_v2_projection_run_attempts", "attempt_id",
         "thread_id=?1 OR run_id=?2 OR attempt_id=?3 OR root_node_id=?4 OR provider_thread_id=?5 OR provider_turn_id=?6",
         "attempt_id=?3 AND run_id=?2 AND thread_id=?1 AND root_node_id=?4 AND provider_instance_id=?8
-         AND provider_thread_id=?5 AND provider_turn_id=?6 AND attempt_ordinal=1 AND status='running'",
+         AND provider_thread_id=?5 AND (provider_turn_id IS NULL OR provider_turn_id=?6)
+         AND provider_turn_id IS CASE WHEN json_valid(payload_json)
+             THEN json_extract(payload_json, '$.providerTurnId') END
+         AND attempt_ordinal=1 AND status='running'",
     )?;
     fields(
         &root_attempt,
@@ -148,20 +151,26 @@ pub fn load_ordinary_completion_snapshot(
             ("runId", run),
             ("rootNodeId", node),
             ("providerThreadId", provider_thread),
-            ("providerTurnId", turn),
             ("providerInstanceId", instance),
             ("reason", "initial"),
             ("status", "running"),
         ],
     )?;
-    if root_attempt["attemptOrdinal"].as_i64() != Some(1) {
+    // Pinned ordinary starts keep this back-reference null even after the
+    // provider-turn row exists. Accept only explicit null or the exact turn.
+    if root_attempt["attemptOrdinal"].as_i64() != Some(1)
+        || !bound_or_null(&root_attempt, "providerTurnId", turn)
+    {
         return Err(refused());
     }
     let root_node = reader.one(
         "orchestration_v2_projection_nodes", "node_id",
         "thread_id=?1 OR run_id=?2 OR node_id=?4 OR root_node_id=?4 OR provider_thread_id=?5 OR provider_turn_id=?6",
         "node_id=?4 AND root_node_id=?4 AND thread_id=?1 AND run_id=?2 AND kind='root_turn'
-         AND provider_thread_id=?5 AND provider_turn_id=?6 AND status='running'
+         AND provider_thread_id=?5 AND (provider_turn_id IS NULL OR provider_turn_id=?6)
+         AND provider_turn_id IS CASE WHEN json_valid(payload_json)
+             THEN json_extract(payload_json, '$.providerTurnId') END
+         AND status='running'
          AND parent_node_id IS NULL AND runtime_request_id IS NULL AND completed_at IS NULL",
     )?;
     fields(
@@ -172,7 +181,6 @@ pub fn load_ordinary_completion_snapshot(
             ("threadId", thread),
             ("runId", run),
             ("providerThreadId", provider_thread),
-            ("providerTurnId", turn),
             ("kind", "root_turn"),
             ("status", "running"),
         ],
@@ -180,6 +188,7 @@ pub fn load_ordinary_completion_snapshot(
     if ![&root_run, &root_attempt, &root_node]
         .into_iter()
         .all(|v| null(v, "completedAt"))
+        || !bound_or_null(&root_node, "providerTurnId", turn)
         || !null(&root_node, "runtimeRequestId")
         || !null(&root_node, "parentNodeId")
     {
@@ -422,6 +431,10 @@ fn fields(value: &Value, expected: &[(&str, &str)]) -> Stored<()> {
 
 fn null(value: &Value, key: &str) -> bool {
     value.get(key) == Some(&Value::Null)
+}
+
+fn bound_or_null(value: &Value, key: &str, expected: &str) -> bool {
+    null(value, key) || str_field(value, key) == Some(expected)
 }
 
 fn entity(value: &str) -> bool {

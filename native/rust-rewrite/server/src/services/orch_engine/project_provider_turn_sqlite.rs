@@ -7,6 +7,7 @@
 //! any refusal. No runtime or checkpoint operation occurs here.
 
 use rusqlite::{OptionalExtension, Transaction, params};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::services::orch_engine::{
@@ -181,8 +182,9 @@ fn current_app_activity(
     binding: &TextBinding<'_>,
     attempt: &RunAttemptId,
 ) -> Stored<jiff::Timestamp> {
-    let activity = tx.query_row(
-        "SELECT threads.updated_at
+    let (activity, node_link, node_payload, attempt_link, attempt_payload) = tx.query_row(
+        "SELECT threads.updated_at,nodes.provider_turn_id,nodes.payload_json,
+                attempts.provider_turn_id,attempts.payload_json
          FROM orchestration_v2_projection_threads AS threads
          JOIN orchestration_v2_projection_runs AS runs ON runs.thread_id=threads.thread_id
          JOIN orchestration_v2_projection_nodes AS nodes
@@ -197,9 +199,13 @@ fn current_app_activity(
            AND threads.provider_instance_id=?7 AND runs.provider_instance_id=?7
            AND runs.provider_thread_id=?5 AND nodes.provider_thread_id=?5
            AND nodes.kind='root_turn' AND nodes.root_node_id=?3 AND nodes.parent_node_id IS NULL
-           AND nodes.status='running' AND nodes.completed_at IS NULL AND nodes.provider_turn_id=?6
+           AND nodes.status='running' AND nodes.completed_at IS NULL
+           AND (nodes.provider_turn_id IS NULL OR nodes.provider_turn_id=?6)
+           AND typeof(nodes.payload_json)='text' AND octet_length(nodes.payload_json)<=?9
            AND attempts.root_node_id=?3 AND attempts.provider_instance_id=?7
-           AND attempts.provider_thread_id=?5 AND attempts.provider_turn_id=?6
+           AND attempts.provider_thread_id=?5
+           AND (attempts.provider_turn_id IS NULL OR attempts.provider_turn_id=?6)
+           AND typeof(attempts.payload_json)='text' AND octet_length(attempts.payload_json)<=?9
            AND attempts.status='running' AND attempts.attempt_ordinal=1
            AND (native.owner_node_id IS NULL OR native.owner_node_id=?3)
            AND native.provider_instance_id=?7 AND native.driver=?8 AND native.status='active'
@@ -221,9 +227,35 @@ fn current_app_activity(
             binding.provider_thread.map(|id|id.as_str()),binding.provider_turn.map(|id|id.as_str()),
             binding.instance.as_str(),binding.driver,MAX_JSON_BYTES
         ],
-        |row| row.get::<_,String>(0),
+        |row| Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, String>(4)?,
+        )),
     ).optional()?.ok_or_else(conflict)?;
+    // The initial provider-turn fact does not backfill either record. Null
+    // is a legitimate ordinary ACP state; the separate turn row still has
+    // to match the thread, root node and run attempt exactly.
+    check_turn_backref(&node_payload, node_link.as_deref())?;
+    check_turn_backref(&attempt_payload, attempt_link.as_deref())?;
     date(&activity).map_err(|_| conflict())
+}
+
+fn check_turn_backref(payload: &str, indexed: Option<&str>) -> Stored<()> {
+    #[derive(Deserialize)]
+    struct Backref {
+        // Required even when null; a duplicate key is also rejected.
+        #[serde(rename = "providerTurnId")]
+        link: Value,
+    }
+    let Backref { link } = serde_json::from_str(payload).map_err(|_| conflict())?;
+    match (indexed, &link) {
+        (None, Value::Null) => Ok(()),
+        (Some(expected), Value::String(actual)) if expected == actual => Ok(()),
+        _ => Err(conflict()),
+    }
 }
 
 fn turn_fields<'a>(value: &'a Value, driver: &str) -> Stored<&'a Map<String, Value>> {

@@ -258,6 +258,73 @@ fn refuses_missing_foreign_stale_or_unsupported_rows_without_an_upsert() {
 }
 
 #[test]
+fn completes_exact_acp_turn_without_backfilling_null_backrefs() {
+    let db = Store::open_memory().unwrap();
+    let tx = db.connection().unchecked_transaction().unwrap();
+    let state = snapshot();
+    seed(&tx, &state);
+    for table in [
+        "orchestration_v2_projection_run_attempts",
+        "orchestration_v2_projection_nodes",
+    ] {
+        tx.execute(
+            &format!(
+                "UPDATE {table} SET provider_turn_id=NULL,
+                payload_json=json_set(payload_json,'$.providerTurnId',NULL)"
+            ),
+            [],
+        )
+        .unwrap();
+    }
+    project(&tx, &[terminal(&state)]).unwrap();
+    let state: String = tx
+        .query_row(
+            "SELECT status FROM orchestration_v2_projection_provider_turns",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "completed");
+    for table in [
+        "orchestration_v2_projection_run_attempts",
+        "orchestration_v2_projection_nodes",
+    ] {
+        let result: (Option<String>, String) = tx.query_row(
+            &format!("SELECT provider_turn_id,json_type(payload_json,'$.providerTurnId') FROM {table}"),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(result, (None, "null".into()));
+    }
+}
+
+#[test]
+fn refuses_missing_foreign_and_index_payload_mismatched_backrefs() {
+    for table in [
+        "orchestration_v2_projection_run_attempts",
+        "orchestration_v2_projection_nodes",
+    ] {
+        for set in [
+            "provider_turn_id=NULL",
+            "payload_json=json_set(payload_json,'$.providerTurnId',NULL)",
+            "provider_turn_id=NULL,payload_json=json_remove(payload_json,'$.providerTurnId')",
+            "provider_turn_id=NULL,payload_json=json_set(payload_json,'$.providerTurnId',0)",
+            "provider_turn_id='other',payload_json=json_set(payload_json,'$.providerTurnId','other')",
+        ] {
+            let db = Store::open_memory().unwrap();
+            let tx = db.connection().unchecked_transaction().unwrap();
+            let state = snapshot();
+            seed(&tx, &state);
+            tx.execute(&format!("UPDATE {table} SET {set}"), [])
+                .unwrap();
+            let before = tx.total_changes();
+            assert!(project(&tx, &[terminal(&state)]).is_err(), "{table}: {set}");
+            assert_eq!(tx.total_changes(), before);
+        }
+    }
+}
+
+#[test]
 fn rejects_wrong_event_metadata_and_rolls_back_caller_transaction() {
     let db = Store::open_memory().unwrap();
     let state = snapshot();

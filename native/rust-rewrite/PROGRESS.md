@@ -1099,3 +1099,16 @@ graphical interactions, screenshot similarity and performance are not verified.
 
 The development app still uses generated ACP for chat. No graphical parity,
 performance, or live provider validation was performed.
+
+### Persist the first ACP turn and replay it through completion
+
+- A disposable Rust integration test plans and commits startup before calling
+  a scripted adapter. It records the running turn, projects streamed text,
+  and settles completion through the registered SQLite writers.
+- After a database reopen the replay contains 13 ordered events. The attempt
+  and root keep the original ACP null turn back-references; the provider-turn
+  row itself proves ownership. Repeating completion is rejected without
+  allocating IDs or appending events.
+- Startup still uses a generated ready-session fixture. This does not wire the
+  new workflow to desktop transport or exercise live ACP providers, real
+  checkpoint capture, or graphical parity.

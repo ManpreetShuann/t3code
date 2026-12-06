@@ -95,8 +95,11 @@ fn seed(tx: &Transaction<'_>, state: &ThreadState) {
           (attempt_id,thread_id,run_id,attempt_ordinal,root_node_id,provider,provider_instance_id,
            provider_thread_id,provider_turn_id,status,payload_json)
          VALUES ('attempt-1','thread-1','run-1',1,'node-1','acp-fixture','acp-fixture',
-                 'provider-thread-1','provider-turn-1','running',?1)",
-        [state.attempts[0].to_string()],
+                 'provider-thread-1',?1,'running',?2)",
+        params![
+            state.attempts[0]["providerTurnId"].as_str(),
+            state.attempts[0].to_string()
+        ],
     )
     .unwrap();
     tx.execute(
@@ -104,8 +107,12 @@ fn seed(tx: &Transaction<'_>, state: &ThreadState) {
           (node_id,thread_id,run_id,root_node_id,kind,status,provider_thread_id,provider_turn_id,
            started_at,payload_json)
          VALUES ('node-1','thread-1','run-1','node-1','root_turn','running','provider-thread-1',
-                 'provider-turn-1',?1,?2)",
-        params![START, state.nodes[0].to_string()],
+                 ?1,?2,?3)",
+        params![
+            state.nodes[0]["providerTurnId"].as_str(),
+            START,
+            state.nodes[0].to_string()
+        ],
     )
     .unwrap();
     tx.execute(
@@ -175,6 +182,60 @@ fn reads_complete_exact_fixture_from_one_transaction_and_plans_ordinary_completi
         .unwrap();
         assert_eq!(plan.events.len(), 4);
     });
+}
+
+#[test]
+fn completed_provider_turn_owns_the_scope_even_with_nullable_back_references() {
+    for (attempt, node) in [(true, true), (true, false), (false, true)] {
+        let db = Store::open_memory().unwrap();
+        let tx = db.connection().unchecked_transaction().unwrap();
+        let mut expected = snapshot();
+        expected.updated_at = Timestamp::new(START);
+        if attempt {
+            expected.attempts[0]["providerTurnId"] = serde_json::Value::Null;
+        }
+        if node {
+            expected.nodes[0]["providerTurnId"] = serde_json::Value::Null;
+        }
+        seed(&tx, &expected);
+        let actual = with_scope(|scope| load_ordinary_completion_snapshot(&tx, scope)).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.provider_turns[0]["nodeId"], "node-1");
+        assert_eq!(actual.provider_turns[0]["runAttemptId"], "attempt-1");
+
+        // Nullable back-references do not permit a missing or foreign turn.
+        tx.execute(
+            "UPDATE orchestration_v2_projection_provider_turns SET run_attempt_id='other-attempt'",
+            [],
+        )
+        .unwrap();
+        assert!(with_scope(|scope| load_ordinary_completion_snapshot(&tx, scope)).is_err());
+    }
+}
+
+#[test]
+fn rejects_back_reference_index_mismatches_foreign_links_and_missing_json_keys() {
+    for table in [
+        "orchestration_v2_projection_run_attempts",
+        "orchestration_v2_projection_nodes",
+    ] {
+        for change in [
+            "provider_turn_id=NULL",
+            "payload_json=json_set(payload_json,'$.providerTurnId',NULL)",
+            "provider_turn_id='other-turn',payload_json=json_set(payload_json,'$.providerTurnId','other-turn')",
+            "provider_turn_id=NULL,payload_json=json_remove(payload_json,'$.providerTurnId')",
+        ] {
+            let db = Store::open_memory().unwrap();
+            let tx = db.connection().unchecked_transaction().unwrap();
+            seed(&tx, &snapshot());
+            tx.execute(&format!("UPDATE {table} SET {change}"), [])
+                .unwrap();
+            assert!(
+                with_scope(|scope| load_ordinary_completion_snapshot(&tx, scope)).is_err(),
+                "{table}: {change}"
+            );
+        }
+    }
 }
 
 #[test]

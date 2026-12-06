@@ -146,11 +146,14 @@ pub fn plan_completed_root_run(
             ("rootNodeId", node_id),
             ("providerInstanceId", instance),
             ("providerThreadId", provider_thread_id),
-            ("providerTurnId", provider_turn_id),
             ("status", "running"),
             ("reason", "initial"),
         ],
     ) || number(attempt, "attemptOrdinal") != Some(1)
+        // The original ordinary ACP root keeps these optional backrefs null;
+        // ownership is established by the scoped provider-turn row below.
+        || !(has_null(attempt, "providerTurnId") || field(attempt, "providerTurnId") == Some(provider_turn_id))
+        || !(has_null(node, "providerTurnId") || field(node, "providerTurnId") == Some(provider_turn_id))
         || !has_null(attempt, "completedAt")
         || !field(attempt, "startedAt").is_some_and(timestamp)
         || !matches_fields(
@@ -160,8 +163,7 @@ pub fn plan_completed_root_run(
                 ("runId", run_id),
                 ("rootNodeId", node_id),
                 ("providerThreadId", provider_thread_id),
-                ("providerTurnId", provider_turn_id),
-                ("kind", "root_turn"),
+                    ("kind", "root_turn"),
                 ("status", "running"),
             ],
         )

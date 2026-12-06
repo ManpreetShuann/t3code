@@ -47,14 +47,23 @@ fn seed(tx: &Transaction<'_>) {
          VALUES ('run-1','thread-1',1,'instance-acp','instance-acp','provider-thread-1','running',?1,?2)",
         params![START,json!({
             "id":"run-1","threadId":"thread-1","rootNodeId":"node-1",
-            "providerInstanceId":"instance-acp","status":"running"
+            "providerInstanceId":"instance-acp","status":"running","activeAttemptId":"attempt-1"
         }).to_string()],
     ).unwrap();
     tx.execute(
         "INSERT INTO orchestration_v2_projection_nodes
           (node_id,thread_id,run_id,root_node_id,kind,status,provider_thread_id,provider_turn_id,started_at,payload_json)
-         VALUES ('node-1','thread-1','run-1','node-1','root_turn','running','provider-thread-1','provider-turn-1',?1,'{}')",
-        [START],
+         VALUES ('node-1','thread-1','run-1','node-1','root_turn','running','provider-thread-1',NULL,?1,?2)",
+        params![START, json!({"providerTurnId":null}).to_string()],
+    ).unwrap();
+    tx.execute(
+        "INSERT INTO orchestration_v2_projection_provider_turns
+          (provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,ordinal,status,started_at,payload_json)
+         VALUES ('provider-turn-1','thread-1','provider-thread-1','node-1','attempt-1',1,'running',?1,?2)",
+        params![START,json!({
+            "id":"provider-turn-1","providerThreadId":"provider-thread-1","nodeId":"node-1",
+            "runAttemptId":"attempt-1","status":"running","completedAt":null
+        }).to_string()],
     ).unwrap();
 }
 
@@ -225,4 +234,47 @@ fn participates_in_caller_rollback_including_fts_and_thread_touch() {
         )
         .unwrap();
     assert_eq!(updated, START);
+}
+
+#[test]
+fn bound_turn_must_own_current_attempt_even_when_node_backref_is_null() {
+    for corrupt in [
+        "UPDATE orchestration_v2_projection_provider_turns SET run_attempt_id='old-attempt',
+          payload_json=json_set(payload_json,'$.runAttemptId','old-attempt')",
+        "UPDATE orchestration_v2_projection_provider_turns SET thread_id='other-thread'",
+        "UPDATE orchestration_v2_projection_provider_turns SET provider_thread_id='other-provider-thread'",
+        "UPDATE orchestration_v2_projection_provider_turns SET node_id='other-node'",
+        "UPDATE orchestration_v2_projection_provider_turns SET status='completed'",
+        "DELETE FROM orchestration_v2_projection_provider_turns",
+        "UPDATE orchestration_v2_projection_nodes SET provider_turn_id='foreign-turn',
+          payload_json=json_set(payload_json,'$.providerTurnId','foreign-turn')",
+        "UPDATE orchestration_v2_projection_nodes SET payload_json='{}'",
+        "UPDATE orchestration_v2_projection_nodes SET
+          payload_json=json_set(payload_json,'$.providerTurnId','provider-turn-1')",
+    ] {
+        let db = Store::open_memory().unwrap();
+        let tx = db.connection().unchecked_transaction().unwrap();
+        seed(&tx);
+        tx.execute(corrupt, []).unwrap();
+        assert!(
+            project(&tx, &[frame(1, "Not admitted", false, END)]).is_err(),
+            "{corrupt}"
+        );
+        assert_eq!(fts(&tx, "admitted"), 0);
+    }
+}
+
+#[test]
+fn bound_turn_allows_same_node_backref_when_index_and_payload_agree() {
+    let db = Store::open_memory().unwrap();
+    let tx = db.connection().unchecked_transaction().unwrap();
+    seed(&tx);
+    tx.execute(
+        "UPDATE orchestration_v2_projection_nodes SET provider_turn_id='provider-turn-1',
+        payload_json=json_set(payload_json,'$.providerTurnId','provider-turn-1')",
+        [],
+    )
+    .unwrap();
+    project(&tx, &[frame(1, "Allowedtext", false, END)]).unwrap();
+    assert_eq!(fts(&tx, "Allowedtext"), 1);
 }

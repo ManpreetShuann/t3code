@@ -46,6 +46,7 @@ pub mod plan;
 pub mod project_provider_turn_sqlite;
 pub mod project_run_completion_sqlite;
 pub mod project_run_start_sqlite;
+pub mod project_running_provider_turn_sqlite;
 pub mod project_session_binding_sqlite;
 pub mod project_text_sqlite;
 pub mod project_thread_lifecycle_sqlite;

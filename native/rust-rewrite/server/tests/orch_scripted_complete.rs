@@ -4,9 +4,8 @@
 //! effect worker, real provider process, checkpoint capture, or Git command.
 //! The starting projection and resolved ready session are fixture input.
 //! Startup commits and its delivery covenant passes before FakeSession start.
-//! The fake's running-provider-turn observation is installed by a test-only
-//! bootstrap (the running-turn writer is not ported here); the completed fact
-//! and root settlement use registered Rust writers. Assistant text is checked
+//! Running and completed provider observations and root settlement use
+//! registered Rust writers. Assistant text is checked
 //! by SQLite projection and event-log replay, not a live UI.
 
 use rusqlite::{Transaction, params};
@@ -25,14 +24,14 @@ use t3_native_server::services::{
         ingest::{
             PendingNativeInputCounts, ProviderTurnEventStamp, ProviderTurnUpdateScope, TextBinding,
             normalize_assistant_text, normalize_completed_provider_turn,
-            normalize_completed_root_terminal,
+            normalize_completed_root_terminal, normalize_running_provider_turn,
         },
         outbox::Outbox,
         outbox_sqlite::SqliteOutbox,
         project_text_sqlite::project_plain_assistant_messages,
         projector,
         provider::{AdapterEvent, OpenSessionInput, ProviderAdapter},
-        provider_turn_sqlite::persist_completed_provider_turn,
+        provider_turn_sqlite::{persist_completed_provider_turn, persist_running_provider_turn},
         run_completion::RootCompletionScope,
         run_completion_sqlite::settle_ordinary_root_completion,
         run_start::{ResolvedRootStart, RootStartScope},
@@ -384,43 +383,6 @@ fn seed_starting(tx: &Transaction<'_>, state: &ThreadState, session: &Value) {
     .unwrap();
 }
 
-// Temporary fixture bridge for the running provider update: no registered
-// writer yet projects the first provider_turn.updated or binds its ID to
-// the attempt/root. Install only the exact observation emitted by FakeSession
-// and those two missing links, after the independent startup delivery gate.
-// Do not seed the app run's running status or the provider's completed status.
-fn record_fake_running_observation(db: &Store, observation: AdapterEvent) {
-    assert_eq!(observation, provider_update(false));
-    let running = observation.field("providerTurn").unwrap();
-    let tx = db.connection().unchecked_transaction().unwrap();
-    tx.execute(
-        "INSERT INTO orchestration_v2_projection_provider_turns
-         (provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,ordinal,status,started_at,completed_at,payload_json)
-         VALUES (?1,?2,?3,?4,?5,1,'running',?6,NULL,?7)",
-        params![PROVIDER_TURN, THREAD, PROVIDER_THREAD, ROOT, ATTEMPT, START, running.to_string()],
-    ).unwrap();
-    for (sql, id) in [
-        (
-            "UPDATE orchestration_v2_projection_run_attempts SET provider_turn_id=?1,
-          payload_json=json_set(payload_json,'$.providerTurnId',?1)
-          WHERE attempt_id=?2 AND thread_id=?3 AND status='running' AND provider_turn_id IS NULL",
-            ATTEMPT,
-        ),
-        (
-            "UPDATE orchestration_v2_projection_nodes SET provider_turn_id=?1,
-          payload_json=json_set(payload_json,'$.providerTurnId',?1)
-          WHERE node_id=?2 AND thread_id=?3 AND status='running' AND provider_turn_id IS NULL",
-            ROOT,
-        ),
-    ] {
-        assert_eq!(
-            tx.execute(sql, params![PROVIDER_TURN, id, THREAD]).unwrap(),
-            1
-        );
-    }
-    tx.commit().unwrap();
-}
-
 #[tokio::test]
 async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing_checkpoint() {
     let ids = FixtureIds::new();
@@ -544,7 +506,38 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     let mut frames = session.subscribe();
     session.start_turn(turn).await.unwrap();
     assert_eq!(calls.names(), ["open_session", "start_turn"]);
-    record_fake_running_observation(&db, frames.try_recv().unwrap());
+    let running_frame = frames.try_recv().unwrap();
+    assert_eq!(running_frame, provider_update(false));
+    let running_fact = normalize_running_provider_turn(
+        ids.text_binding(),
+        &ids.provider,
+        &running_frame,
+        ProviderTurnUpdateScope {
+            attempt: &ids.attempt,
+            ordinal: 1,
+            native_turn_id: Some("fixture-native-turn"),
+            native_thread_id: Some("fixture-only"),
+            pending: PendingNativeInputCounts {
+                requests: 0,
+                nodes: 0,
+                turn_items: 0,
+            },
+        },
+        ProviderTurnEventStamp {
+            event_id: EventId::new("fixture-provider-turn-running"),
+            raw_event_id: Some(RawEventId::new("fixture-raw-provider-running")),
+            occurred_at: Timestamp::new(START),
+        },
+    )
+    .unwrap();
+    let running_stored = persist_running_provider_turn(
+        &db,
+        &ids.start_target(),
+        &ids.provider_turn,
+        "fixture-only",
+        &running_fact,
+    )
+    .unwrap();
 
     let text_events = ["part", "final"]
         .into_iter()
@@ -687,7 +680,7 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     let replay = EventStore::new(&db)
         .read_agent_events(&ReadQuery {
             thread_id: Some(THREAD.into()),
-            limit: Some(13),
+            limit: Some(14),
             ..ReadQuery::default()
         })
         .unwrap()
@@ -695,11 +688,12 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         .map(decode_stored_event)
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(replay.len(), 12);
+    assert_eq!(replay.len(), 13);
     assert_eq!(&replay[..5], startup.as_slice());
-    assert_eq!(&replay[5..7], text_commit.result.stored_events.as_slice());
-    assert_eq!(replay[7], provider_stored);
-    assert_eq!(&replay[8..], persisted.as_slice());
+    assert_eq!(replay[5], running_stored);
+    assert_eq!(&replay[6..8], text_commit.result.stored_events.as_slice());
+    assert_eq!(replay[8], provider_stored);
+    assert_eq!(&replay[9..], persisted.as_slice());
     let provider_row: (String, String) = db
         .connection()
         .query_row(
@@ -720,13 +714,13 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
             .all(|pair| pair[0].sequence < pair[1].sequence)
     );
     assert!(
-        replay[..5]
+        replay[..6]
             .iter()
-            .chain(&replay[7..])
+            .chain(&replay[8..])
             .all(|event| event.command_id.is_none())
     );
     let expected_text = [("Hello", true), ("Hello, fixture.", false)];
-    for (event, (text, streaming)) in replay[5..7].iter().zip(expected_text) {
+    for (event, (text, streaming)) in replay[6..8].iter().zip(expected_text) {
         assert_eq!(event.event.payload["text"], text);
         assert_eq!(event.event.payload["streaming"], streaming);
     }
@@ -757,6 +751,24 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
             serde_json::from_str::<Value>(&payload).unwrap(),
             stored.event.payload
         );
+    }
+    for (table, index) in [
+        ("orchestration_v2_projection_run_attempts", 0),
+        ("orchestration_v2_projection_nodes", 2),
+    ] {
+        assert_eq!(
+            persisted[index].event.payload.get("providerTurnId"),
+            Some(&Value::Null)
+        );
+        let link: Option<String> = db
+            .connection()
+            .query_row(
+                &format!("SELECT provider_turn_id FROM {table}"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(link.is_none());
     }
     assert_eq!(persisted[1].event.payload["checkpointId"], Value::Null);
     let mut retry_ids = IdAllocator::seeded(["never-allocated"]);

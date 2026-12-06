@@ -110,7 +110,6 @@ pub fn project_completed_root_run(
             ("runId", run_id),
             ("rootNodeId", root),
             ("providerThreadId", native),
-            ("providerTurnId", turn),
             ("providerInstanceId", instance),
             ("reason", "initial"),
             ("status", "completed"),
@@ -125,7 +124,6 @@ pub fn project_completed_root_run(
             ("runId", run_id),
             ("rootNodeId", root),
             ("providerThreadId", native),
-            ("providerTurnId", turn),
             ("kind", "root_turn"),
             ("checkpointScopeId", checkpoint),
             ("status", "completed"),
@@ -157,6 +155,13 @@ pub fn project_completed_root_run(
     {
         return Err(invalid());
     }
+    // Fresh starts can legitimately leave either backreference null. The
+    // actual owned provider-turn row, not a preexisting reverse link, proves
+    // the completed turn. Never add, clear, or replace either backreference.
+    let attempt_turn = provider_turn_link(attempt_next, turn)?;
+    let node_turn = provider_turn_link(node_next, turn)?;
+    require_completed_provider_turn(tx, scope, time)?;
+
     let owner = match provider_next.get("ownerNodeId") {
         Some(Value::Null) => None,
         Some(Value::String(value)) if value == root => Some(root),
@@ -197,7 +202,7 @@ pub fn project_completed_root_run(
         "SELECT payload_json FROM orchestration_v2_projection_run_attempts
          WHERE attempt_id = ?1 AND thread_id = ?2 AND run_id = ?3 AND root_node_id = ?4
            AND provider = ?5 AND provider_instance_id = ?5 AND provider_thread_id = ?6
-           AND provider_turn_id = ?7 AND attempt_ordinal = 1 AND status = 'running'
+           AND provider_turn_id IS ?7 AND attempt_ordinal = 1 AND status = 'running'
            AND typeof(payload_json)='text' AND octet_length(payload_json)<=?8",
         params![
             attempt_id,
@@ -206,7 +211,7 @@ pub fn project_completed_root_run(
             root,
             instance,
             native,
-            turn,
+            attempt_turn,
             MAX_PAYLOAD
         ],
     )?;
@@ -214,11 +219,19 @@ pub fn project_completed_root_run(
         tx,
         "SELECT payload_json FROM orchestration_v2_projection_nodes
          WHERE node_id = ?1 AND thread_id = ?2 AND run_id = ?3 AND root_node_id = ?1
-           AND provider_thread_id = ?4 AND provider_turn_id = ?5 AND kind = 'root_turn'
+           AND provider_thread_id = ?4 AND provider_turn_id IS ?5 AND kind = 'root_turn'
            AND parent_node_id IS NULL AND runtime_request_id IS NULL
            AND status = 'running' AND completed_at IS NULL AND started_at = ?6
            AND typeof(payload_json)='text' AND octet_length(payload_json)<=?7",
-        params![root, thread, run_id, native, turn, started, MAX_PAYLOAD],
+        params![
+            root,
+            thread,
+            run_id,
+            native,
+            node_turn,
+            started,
+            MAX_PAYLOAD
+        ],
     )?;
     let mut old_provider = load(
         tx,
@@ -347,6 +360,86 @@ pub fn project_completed_root_run(
          SET updated_at=?1, payload_json=json_set(payload_json, '$.updatedAt', ?1) WHERE thread_id=?2",
         params![now, thread],
     )?;
+    Ok(())
+}
+
+fn provider_turn_link<'a>(value: &Value, bound_turn: &'a str) -> Stored<Option<&'a str>> {
+    match value.get("providerTurnId") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if id == bound_turn => Ok(Some(bound_turn)),
+        _ => Err(invalid()),
+    }
+}
+
+fn require_completed_provider_turn(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    completed: jiff::Timestamp,
+) -> Stored<()> {
+    let turn = scope.provider_turn.as_str();
+    let provider_thread = scope.provider_thread.as_str();
+    let node = scope.root_node.as_str();
+    let attempt = scope.attempt.as_str();
+    let row = tx
+        .query_row(
+            "SELECT started_at,completed_at,ordinal,payload_json
+         FROM orchestration_v2_projection_provider_turns
+         WHERE provider_turn_id=?1 AND thread_id=?2 AND provider_thread_id=?3
+           AND node_id=?4 AND run_attempt_id=?5 AND status='completed'
+           AND started_at IS NOT NULL AND completed_at IS NOT NULL
+           AND typeof(payload_json)='text' AND octet_length(payload_json)<=?6",
+            params![
+                turn,
+                scope.thread.as_str(),
+                provider_thread,
+                node,
+                attempt,
+                MAX_PAYLOAD
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(conflict)?;
+    let (start_at, end_at, ordinal, payload) = row;
+    let value: Value = serde_json::from_str(&payload).map_err(|_| conflict())?;
+    let started = start_at
+        .parse::<jiff::Timestamp>()
+        .map_err(|_| conflict())?;
+    let stopped = end_at.parse::<jiff::Timestamp>().map_err(|_| conflict())?;
+    if require_fields(
+        &value,
+        &[
+            ("id", turn),
+            ("providerThreadId", provider_thread),
+            ("nodeId", node),
+            ("runAttemptId", attempt),
+            ("status", "completed"),
+        ],
+    )
+    .is_err()
+        || value.get("promptDropped").is_some()
+        || !(1..=9_007_199_254_740_991).contains(&ordinal)
+        || value["ordinal"].as_i64() != Some(ordinal)
+        || ![("startedAt", started), ("completedAt", stopped)]
+            .into_iter()
+            .all(|(key, expected)| {
+                value[key]
+                    .as_str()
+                    .and_then(|text| text.parse::<jiff::Timestamp>().ok())
+                    == Some(expected)
+            })
+        || started > stopped
+        || stopped > completed
+    {
+        return Err(conflict());
+    }
     Ok(())
 }
 
