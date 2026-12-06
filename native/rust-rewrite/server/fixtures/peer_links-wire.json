@@ -1,0 +1,185 @@
+{
+  "answer_request": {
+    "kind": "success",
+    "method": "peerLinks.answerRequest",
+    "reply": null
+  },
+  "answer_request_error": {
+    "kind": "error",
+    "method": "peerLinks.answerRequest",
+    "reply": {
+      "_tag": "PeerLinkRequestError",
+      "reason": "already_answered"
+    }
+  },
+  "authorization_error": {
+    "kind": "error",
+    "method": "peerLinks.list",
+    "reply": {
+      "_tag": "EnvironmentAuthorizationError",
+      "message": "The authenticated token is missing required scope: access:read.",
+      "requiredPermission": "access:read",
+      "requiredScope": "access:read"
+    }
+  },
+  "invalid_payload": {
+    "kind": "error",
+    "method": "peerLinks.link",
+    "reply": {
+      "_tag": "RpcInvalidPayload",
+      "message": "url: expected a non-blank string",
+      "method": "peerLinks.link",
+      "reason": "InvalidPayload"
+    }
+  },
+  "link": {
+    "kind": "success",
+    "method": "peerLinks.link",
+    "reply": {
+      "access": "full-access",
+      "environmentId": "env:attic",
+      "expiresAt": "2026-12-06T12:00:00.000Z",
+      "label": "Attic",
+      "lastError": null,
+      "lastReachedAt": "2026-12-06T12:00:00.000Z",
+      "linkedAt": "2026-12-06T12:00:00.000Z",
+      "urls": [
+        "https://attic.tail1.ts.net"
+      ]
+    }
+  },
+  "list": {
+    "kind": "success",
+    "method": "peerLinks.list",
+    "reply": {
+      "links": [
+        {
+          "access": "full-access",
+          "environmentId": "env:attic",
+          "expiresAt": "2026-12-06T12:00:00.000Z",
+          "label": "Attic",
+          "lastError": null,
+          "lastReachedAt": "2026-12-06T12:00:00.000Z",
+          "linkedAt": "2026-12-06T12:00:00.000Z",
+          "status": "reachable",
+          "urls": [
+            "https://attic.tail1.ts.net"
+          ]
+        },
+        {
+          "access": "full-access",
+          "environmentId": "env:studio",
+          "expiresAt": "2026-12-06T12:00:00.000Z",
+          "label": "Studio",
+          "lastError": null,
+          "lastReachedAt": null,
+          "linkedAt": "2026-12-06T12:00:00.000Z",
+          "status": "expired",
+          "urls": [
+            "https://studio.tail1.ts.net"
+          ]
+        }
+      ]
+    }
+  },
+  "names": {
+    "kind": "success",
+    "method": "peerLinks.names",
+    "reply": {
+      "links": [
+        {
+          "environmentId": "env:attic",
+          "label": "Attic"
+        }
+      ]
+    }
+  },
+  "pair_client_credential": {
+    "kind": "success",
+    "method": "peerLinks.pairClient",
+    "reply": {
+      "credential": "minted-pairing-credential",
+      "environmentId": "env:attic",
+      "expiresAt": "2026-12-06T12:00:00.000Z",
+      "label": "Attic",
+      "type": "credential",
+      "urls": [
+        "https://attic.tail1.ts.net"
+      ]
+    }
+  },
+  "pair_link_unsupported": {
+    "kind": "success",
+    "method": "peerLinks.pairLink",
+    "reply": {
+      "environmentId": "env:attic",
+      "label": "Attic",
+      "reason": "version",
+      "type": "unsupported",
+      "urls": [
+        "https://attic.tail1.ts.net"
+      ]
+    }
+  },
+  "peer_link_error": {
+    "kind": "error",
+    "method": "peerLinks.link",
+    "reply": {
+      "_tag": "PeerLinkError",
+      "message": "http://peer.example.com is plain http, which would send the link's credentials unencrypted. Use its https address, or its Tailscale address.",
+      "reason": "unreachable"
+    }
+  },
+  "peer_link_error_answered_as": {
+    "kind": "error",
+    "method": "peerLinks.link",
+    "reply": {
+      "_tag": "PeerLinkError",
+      "answeredAs": "Attic",
+      "message": "This environment could not reach Attic: https://attic.tail1.ts.net answered as another environment, Attic.",
+      "reason": "unreachable"
+    }
+  },
+  "subscribe_thread_item": {
+    "kind": "success",
+    "method": "peerLinks.subscribeThread",
+    "reply": {
+      "kind": "synchronized"
+    }
+  },
+  "thread_history_page": {
+    "kind": "success",
+    "method": "peerLinks.threadHistoryPage",
+    "reply": {
+      "hasMoreHistory": true,
+      "items": [],
+      "nextCursor": "cursor:older",
+      "snapshotSequence": 12
+    }
+  },
+  "thread_item": {
+    "kind": "success",
+    "method": "peerLinks.threadItem",
+    "reply": {
+      "item": null
+    }
+  },
+  "thread_read_error": {
+    "kind": "error",
+    "method": "peerLinks.threadItem",
+    "reply": {
+      "_tag": "PeerLinkThreadReadError",
+      "label": null,
+      "message": "This environment is no longer linked to the one this thread is on.",
+      "reason": "unknown_link"
+    }
+  },
+  "unlink": {
+    "kind": "success",
+    "method": "peerLinks.unlink",
+    "reply": {
+      "endedThere": true,
+      "removed": true
+    }
+  }
+}
