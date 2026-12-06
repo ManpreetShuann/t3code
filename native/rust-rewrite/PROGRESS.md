@@ -1136,3 +1136,11 @@ performance, or live provider validation was performed.
   before adapter startup and checks the saved command receipt after reopening.
   These are headless checks, not a graphical comparison or a transport
   integration for the new engine.
+
+### Fence startup planning with the durable start claim
+
+- The scripted engine checks the exact claim generation in the transaction
+  that plans and persists startup. A stale claim allocates no IDs, appends
+  no events, and never reaches the adapter.
+- The fixture checks again just before starting the fake turn and atomically
+  with its first observation. This still does not enable live adapter calls.

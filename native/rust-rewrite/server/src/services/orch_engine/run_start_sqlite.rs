@@ -15,6 +15,7 @@ use super::ids::{
 use super::project_run_start_sqlite::project_started_root_run;
 use super::run_fence_sqlite::{require_current_running_attempt, require_current_starting_attempt};
 use super::run_start::{ResolvedRootStart, RootStartScope, plan_started_root_run};
+use super::start_claim_delivery_sqlite::{StartDeliveryClaim, require_current_start_claim};
 use super::start_snapshot_sqlite::load_ordinary_start_snapshot;
 use super::store_sqlite::agent_event;
 
@@ -42,6 +43,30 @@ pub fn prepare_and_persist_ordinary_root_start(
     started_at: &Timestamp,
     ids: &mut IdAllocator,
 ) -> Stored<Vec<StoredEvent>> {
+    prepare_and_persist(store, None, scope, resolved, started_at, ids)
+}
+
+/// Load, plan and apply startup under the same transaction as the durable
+/// claim check. The adapter caller still rechecks the lease before delivery.
+pub fn prepare_and_persist_claimed_ordinary_root_start(
+    store: &Store,
+    claim: &StartDeliveryClaim<'_>,
+    scope: RootStartScope<'_>,
+    resolved: ResolvedRootStart<'_>,
+    started_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
+    prepare_and_persist(store, Some(claim), scope, resolved, started_at, ids)
+}
+
+fn prepare_and_persist(
+    store: &Store,
+    claim: Option<&StartDeliveryClaim<'_>>,
+    scope: RootStartScope<'_>,
+    resolved: ResolvedRootStart<'_>,
+    started_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
     let target = RunStartTarget {
         thread: scope.thread,
         run: scope.run,
@@ -53,6 +78,9 @@ pub fn prepare_and_persist_ordinary_root_start(
         driver: scope.driver,
     };
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    if let Some(claim) = claim {
+        require_current_start_claim(&tx, claim, &target)?;
+    }
     require_current_starting_attempt(&tx, target.thread, target.run, target.attempt)?;
     let snapshot = load_ordinary_start_snapshot(&tx, &target, scope.checkpoint_scope)?;
     let events = plan_started_root_run(&snapshot, scope, resolved, started_at, ids)

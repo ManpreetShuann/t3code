@@ -44,6 +44,17 @@ pub fn require_claimed_ordinary_start_delivery(
     claim: &StartDeliveryClaim<'_>,
     target: &RunStartTarget<'_>,
 ) -> Stored<()> {
+    require_current_start_claim(tx, claim, target)?;
+    require_ordinary_start_delivery(tx, target)
+}
+
+/// Verify only durable ownership. The caller owns the projection-phase check
+/// in this transaction; a preparing run is not yet eligible for delivery.
+pub(super) fn require_current_start_claim(
+    tx: &Transaction<'_>,
+    claim: &StartDeliveryClaim<'_>,
+    target: &RunStartTarget<'_>,
+) -> Stored<()> {
     if ![
         claim.effect.as_str(),
         claim.worker_id,
@@ -83,7 +94,7 @@ pub fn require_claimed_ordinary_start_delivery(
     if request.kind != "provider-turn.start" || request.run_id != target.run.as_str() {
         return Err(conflict());
     }
-    require_ordinary_start_delivery(tx, target)
+    Ok(())
 }
 
 fn entity(s: &str) -> bool {

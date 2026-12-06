@@ -38,7 +38,7 @@ use t3_native_server::services::{
         run_completion::RootCompletionScope,
         run_completion_sqlite::settle_ordinary_root_completion,
         run_start::{ResolvedRootStart, RootStartScope},
-        run_start_sqlite::{RunStartTarget, prepare_and_persist_ordinary_root_start},
+        run_start_sqlite::{RunStartTarget, prepare_and_persist_claimed_ordinary_root_start},
         start_claim_delivery_sqlite::{
             StartDeliveryClaim, require_claimed_ordinary_start_delivery,
         },
@@ -470,6 +470,32 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         provider_session: &session_record,
         loaded_provider_thread: &waiting,
     };
+    let wrong_generation = StartDeliveryClaim {
+        effect: claim.effect,
+        worker_id: claim.worker_id,
+        claim_attempt_count: claim.claim_attempt_count + 1,
+    };
+    let mut wrong_start_ids = IdAllocator::seeded(["never-appended"]);
+    let attempted_start = prepare_and_persist_claimed_ordinary_root_start(
+        &db,
+        &wrong_generation,
+        ids.start_scope(),
+        resolved(),
+        &Timestamp::new(START),
+        &mut wrong_start_ids,
+    );
+    assert!(
+        matches!(attempted_start, Err(error) if error.0 == "ordinary root start claim delivery fence conflict")
+    );
+    assert_eq!(wrong_start_ids.issued(), 0);
+    assert_eq!(
+        EventStore::new(&db)
+            .latest_agent_sequence(Some(THREAD))
+            .unwrap(),
+        0
+    );
+    assert!(calls.names().is_empty());
+
     let mut start_ids = IdAllocator::seeded([
         "fixture-session-ready",
         "fixture-thread-active",
@@ -478,8 +504,9 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         "fixture-root-running",
     ]);
     assert!(calls.names().is_empty());
-    let startup = prepare_and_persist_ordinary_root_start(
+    let startup = prepare_and_persist_claimed_ordinary_root_start(
         &db,
+        &claim,
         ids.start_scope(),
         resolved(),
         &Timestamp::new(START),
@@ -490,8 +517,9 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     assert_eq!(start_ids.issued(), 5);
     assert!(startup.iter().all(|event| event.command_id.is_none()));
     let mut stale_start_ids = IdAllocator::seeded(["never-appended"]);
-    let stale_start = prepare_and_persist_ordinary_root_start(
+    let stale_start = prepare_and_persist_claimed_ordinary_root_start(
         &db,
+        &claim,
         ids.start_scope(),
         resolved(),
         &Timestamp::new(START),
@@ -556,6 +584,10 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     )
     .unwrap();
     assert_eq!(turn.provider_thread, startup[1].event.payload);
+    let tx = db.connection().unchecked_transaction().unwrap();
+    require_claimed_ordinary_start_delivery(&tx, &claim, &ids.start_target()).unwrap();
+    tx.rollback().unwrap();
+    assert_eq!(calls.names(), ["open_session"]);
     let mut frames = session.subscribe();
     session.start_turn(turn).await.unwrap();
     assert_eq!(calls.names(), ["open_session", "start_turn"]);
@@ -583,11 +615,6 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         },
     )
     .unwrap();
-    let wrong_generation = StartDeliveryClaim {
-        effect: claim.effect,
-        worker_id: claim.worker_id,
-        claim_attempt_count: claim.claim_attempt_count + 1,
-    };
     let rejected = persist_claimed_running_provider_turn(
         &db,
         &wrong_generation,
