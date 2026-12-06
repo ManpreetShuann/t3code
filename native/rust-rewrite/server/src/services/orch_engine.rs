@@ -44,6 +44,8 @@ pub mod projector;
 pub mod provider;
 pub mod provider_registry;
 pub mod reactor;
+pub mod run_completion;
+pub mod run_fence_sqlite;
 pub mod state;
 pub mod store;
 pub mod store_lifecycle_read_sqlite;
