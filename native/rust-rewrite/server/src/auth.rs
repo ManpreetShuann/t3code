@@ -82,6 +82,7 @@ pub struct BrowserAuth {
     project_acp_drafts: Option<Arc<crate::acp_instance_store::AcpInstanceStore>>,
     synthetic_project_chat: bool,
     test_acp_chat: Option<Arc<acp_chat::Turns>>,
+    workspace_services: Option<Arc<crate::services::Lane>>,
 }
 
 struct Shared {
@@ -112,10 +113,20 @@ struct Session {
     project_metadata_write: bool,
     project_acp_drafts: bool,
     synthetic_project_chat: bool,
+    workspace_services: bool,
 }
 
 impl Session {
     fn response(&self) -> BrowserSession {
+        if self.workspace_services {
+            return BrowserSession {
+                authenticated: true,
+                scopes: crate::services::OWNER_LEGACY_SCOPES,
+                permissions: crate::services::OWNER_PERMISSIONS,
+                session_method: COOKIE_METHOD,
+                expires_at: self.expires_at.clone(),
+            };
+        }
         let scopes = if self.project_acp_drafts {
             if self.synthetic_project_chat {
                 PROJECT_CHAT_AND_ACP_DRAFTS_SCOPES
@@ -191,6 +202,7 @@ impl BrowserAuth {
             project_acp_drafts: None,
             synthetic_project_chat: false,
             test_acp_chat: None,
+            workspace_services: None,
             shared: Arc::new(Shared {
                 authority: address.to_string(),
                 origin: format!("http://{address}"),
@@ -465,6 +477,30 @@ impl BrowserAuth {
         Ok(self)
     }
 
+    /// Serve the real service families to the one bootstrap session, which
+    /// then holds the original local owner's permissions.
+    pub fn with_workspace_services(mut self, lane: crate::services::Lane) -> io::Result<Self> {
+        let can_bootstrap = self
+            .shared
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("Could not check workspace service authentication"))?
+            .bootstrap
+            .is_some();
+        if !can_bootstrap
+            || self.test_thread.is_some()
+            || self.project_metadata.is_some()
+            || self.test_dormant_projection.is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Workspace services need a bootstrap credential and no fixture or project lane.",
+            ));
+        }
+        self.workspace_services = Some(Arc::new(lane));
+        Ok(self)
+    }
+
     pub fn with_test_web_startup(mut self) -> io::Result<Self> {
         let read_only = self
             .test_thread
@@ -679,6 +715,7 @@ async fn create_session(
         project_metadata_write: auth.project_metadata.is_some(),
         project_acp_drafts: auth.project_acp_drafts.is_some(),
         synthetic_project_chat: auth.synthetic_project_chat,
+        workspace_services: auth.workspace_services.is_some(),
     };
     let response = session.response();
     // Check and consume under the same lock so two requests cannot use one nonce.
@@ -838,6 +875,7 @@ mod tests {
             project_metadata_write: false,
             project_acp_drafts: false,
             synthetic_project_chat: false,
+            workspace_services: false,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:1234"));

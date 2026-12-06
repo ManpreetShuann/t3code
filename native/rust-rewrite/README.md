@@ -61,6 +61,28 @@ original TypeScript schema. This verifies payload compatibility, not full
 client startup. `subscribeServerConfig` has an initial snapshot and
 cancellation, but no live change notifications yet.
 
+## Workspace services
+
+`--workspace-services /absolute/dir` serves the real terminal, project files,
+Git/review, settings/diagnostics and scheduled-task/workflow RPC families
+(`server/src/services/`) for that directory. It needs a fresh
+`T3_NATIVE_DESKTOP_BOOTSTRAP` credential; the one bootstrap session then holds
+the original local owner's permissions and reaches the families over a
+ticketed `/ws` socket. Use a disposable state directory: terminals, worktrees
+and `settings.json` are written there. Methods outside these families fail as
+a defect. Each family's gaps are in `tasks/RUST-SWARM-*.md`.
+
+Check it end to end against the original schemas (needs the original
+workspace dependencies):
+
+```sh
+cargo build --locked -p t3-native-server
+cd ../../packages/contracts
+node --experimental-strip-types --no-warnings \
+  ../../native/rust-rewrite/tools/smoke_workspace_services.mjs \
+  ../../native/rust-rewrite/target/debug/t3-native-server
+```
+
 ## Synthetic thread for local testing
 
 With `--test-thread-fixture`, the authenticated `orchestration.subscribeThread`

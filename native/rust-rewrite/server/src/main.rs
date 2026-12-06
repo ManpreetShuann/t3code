@@ -144,6 +144,24 @@ struct Args {
         ]
     )]
     workspace_root: Option<PathBuf>,
+    /// Serve the real terminal, files, Git, settings and scheduled-task RPC
+    /// families for this directory to the bootstrap session. Needs a fresh
+    /// T3_NATIVE_DESKTOP_BOOTSTRAP credential and a disposable state directory.
+    #[arg(
+        long,
+        value_name = "ABSOLUTE_DIRECTORY",
+        requires = "state_dir",
+        conflicts_with_all = [
+            "native_project_metadata",
+            "workspace_root",
+            "test_thread_fixture",
+            "test_turn_submit",
+            "test_acp_drafts",
+            "test_web_startup",
+            "readiness_secret",
+        ]
+    )]
+    workspace_services: Option<PathBuf>,
     /// Approve one relative source file. Repeat for each allowed file.
     #[arg(long, value_name = "RELATIVE_SOURCE_FILE", requires = "workspace_root")]
     workspace_file: Vec<String>,
@@ -367,13 +385,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
     } else {
         auth
     };
+    let auth = match &args.workspace_services {
+        Some(root) if root.is_absolute() && root.is_dir() => {
+            auth.with_workspace_services(t3_native_server::services::Lane {
+                state_dir: state_dir.clone(),
+                workspace_root: root.canonicalize()?,
+            })?
+        }
+        Some(_) => return Err("--workspace-services needs an absolute existing directory.".into()),
+        None => auth,
+    };
     eprintln!(
         "Listening on http://{} (Rust preview, loopback only)",
         listener.local_addr()?
     );
+    let services = args.workspace_services.is_some();
     axum::serve(listener, router(state).merge(auth_routes(auth)))
         .with_graceful_shutdown(shutdown())
         .await?;
+    if services {
+        t3_native_server::services::terminal::shutdown(&state_dir);
+    }
     Ok(())
 }
 

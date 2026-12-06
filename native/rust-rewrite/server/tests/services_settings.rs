@@ -199,7 +199,7 @@ async fn update_settings_needs_the_scopes_its_patch_touches() {
     assert_eq!(denied["requiredScope"], "orchestration:operate");
     let reference = json!({"patch": {"cloudSpeechCredentials": {"openai": {"provider": "vault", "reference": "k"}}}});
     let denied = failure(&settings_only, "server.updateSettings", reference).await;
-    assert_eq!(denied["requiredScope"], "providers:manage");
+    assert_eq!(denied["requiredPermission"], "providers:manage");
     assert!(!state.join("settings.json").exists());
 
     let operate = context(&state, &["settings:write", "orchestration:operate"]);
@@ -210,7 +210,7 @@ async fn update_settings_needs_the_scopes_its_patch_touches() {
         json!({"patch": {}}),
     )
     .await;
-    assert_eq!(denied["requiredScope"], "settings:write");
+    assert_eq!(denied["requiredPermission"], "settings:write");
 }
 
 #[tokio::test]
@@ -452,7 +452,7 @@ async fn keybinding_writes_keep_unknown_entries_and_refuse_bad_input() {
         json!({"key": "mod+k", "command": "terminal.toggle"}),
     )
     .await;
-    assert_eq!(denied["requiredScope"], "settings:write");
+    assert_eq!(denied["requiredPermission"], "settings:write");
 
     fs::write(&path, "{\"not\": \"an array\"}").unwrap();
     let error = failure(
@@ -586,7 +586,7 @@ async fn process_diagnostics_list_and_signal_only_a_spawned_child() {
         json!({"pid": pid, "startTimeMs": started, "signal": "SIGINT"}),
     )
     .await;
-    assert_eq!(denied["requiredScope"], "environment:maintain");
+    assert_eq!(denied["requiredPermission"], "environment:maintain");
     let invalid = failure(
         &ctx,
         "server.signalProcess",
@@ -747,7 +747,7 @@ async fn storage_cleanup_removes_expired_files_and_publishes_the_report() {
         json!({}),
     )
     .await;
-    assert_eq!(denied["requiredScope"], "settings:write");
+    assert_eq!(denied["requiredPermission"], "settings:write");
 }
 
 #[tokio::test]

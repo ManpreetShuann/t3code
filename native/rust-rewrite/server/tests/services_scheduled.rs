@@ -355,7 +355,13 @@ async fn scopes_are_checked_after_the_payload_decodes() {
     let denied = |scope: &str| {
         json!({
             "_tag": "EnvironmentAuthorizationError",
-            "requiredScope": scope,
+            // Older clients decode only the original enum: the legacy parent.
+            "requiredScope": match scope {
+                "filesystem:read" | "diagnostics:read" => "orchestration:read",
+                "terminal:read" => "terminal:operate",
+                "orchestration:read" | "orchestration:operate" | "terminal:operate" => scope,
+                _ => "orchestration:operate",
+            },
             "requiredPermission": scope,
             "message": format!("The authenticated token is missing required scope: {scope}."),
         })

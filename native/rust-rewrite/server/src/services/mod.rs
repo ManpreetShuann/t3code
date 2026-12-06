@@ -15,6 +15,25 @@ use std::path::PathBuf;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+/// Where a server with `--workspace-services` serves its families from.
+pub struct Lane {
+    pub state_dir: PathBuf,
+    pub workspace_root: PathBuf,
+}
+
+impl Lane {
+    pub fn context(&self, granted_scopes: &[&str]) -> ServiceContext {
+        ServiceContext {
+            state_dir: self.state_dir.clone(),
+            workspace_root: self.workspace_root.clone(),
+            granted_scopes: granted_scopes
+                .iter()
+                .map(|scope| scope.to_string())
+                .collect(),
+        }
+    }
+}
+
 /// Scopes use the original names, such as `orchestration:read`.
 pub struct ServiceContext {
     pub state_dir: PathBuf,
@@ -41,12 +60,84 @@ pub enum Dispatch {
     },
 }
 
+/// Every scope a local owner session holds in the original.
+pub const OWNER_PERMISSIONS: &[&str] = &[
+    "orchestration:read",
+    "orchestration:operate",
+    "settings:write",
+    "providers:manage",
+    "environment:maintain",
+    "preview:operate",
+    "diagnostics:read",
+    "terminal:read",
+    "terminal:operate",
+    "filesystem:read",
+    "filesystem:write",
+    "source-control:write",
+    "access:read",
+    "access:write",
+    "relay:read",
+    "relay:write",
+    "relay:configure",
+];
+
+/// The subset of [`OWNER_PERMISSIONS`] that older clients know as `scopes`.
+pub const OWNER_LEGACY_SCOPES: &[&str] = &[
+    "orchestration:read",
+    "orchestration:operate",
+    "terminal:operate",
+    "access:read",
+    "access:write",
+    "relay:read",
+    "relay:write",
+];
+
+/// Older clients only decode the original scope enum, so a denial names the
+/// legacy parent in `requiredScope` (contracts `authScopeRequiredResponse`).
+fn legacy_parent(permission: &str) -> &str {
+    match permission {
+        "filesystem:read" | "diagnostics:read" => "orchestration:read",
+        "settings:write"
+        | "providers:manage"
+        | "environment:maintain"
+        | "preview:operate"
+        | "source-control:write"
+        | "filesystem:write" => "orchestration:operate",
+        "terminal:read" => "terminal:operate",
+        "relay:configure" => "relay:write",
+        other => other,
+    }
+}
+
 /// The original authorization error for a missing scope.
 pub fn missing_scope(scope: &str) -> Dispatch {
     Dispatch::Failure(serde_json::json!({
         "_tag": "EnvironmentAuthorizationError",
-        "requiredScope": scope,
+        "requiredScope": legacy_parent(scope),
         "requiredPermission": scope,
         "message": format!("The authenticated token is missing required scope: {scope}."),
     }))
+}
+
+/// Try each family in turn. `viewer` identifies the connection, which the
+/// terminal family uses to keep per-viewer grid size and paste state.
+pub async fn route(
+    ctx: &ServiceContext,
+    viewer: &str,
+    tag: &str,
+    payload: &Value,
+) -> Option<Dispatch> {
+    if let Some(reply) = terminal::dispatch_for_viewer(ctx, viewer, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = files::dispatch(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = vcs::dispatch(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = settings::dispatch(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    scheduled::dispatch(ctx, tag, payload).await
 }

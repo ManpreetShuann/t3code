@@ -4,6 +4,8 @@ pub(super) mod dormant_projection;
 pub(super) mod native_metadata;
 #[path = "rpc/native_shell.rs"]
 pub(super) mod native_shell;
+#[path = "rpc/service_lane.rs"]
+mod service_lane;
 
 use axum::{
     Json, Router,
@@ -39,6 +41,8 @@ use crate::{
 const TICKET_TTL: Duration = Duration::from_secs(30);
 const MAX_PENDING_TICKETS: usize = 32;
 const MAX_MESSAGE_BYTES: usize = 4096;
+/// File writes and terminal pastes travel in one frame on the services lane.
+const MAX_SERVICE_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LIFECYCLE_SUBSCRIPTIONS: usize = 8;
 
 pub(super) struct Ticket {
@@ -341,6 +345,7 @@ async fn upgrade(
         can_read,
         metadata_compat,
         dormant_projection,
+        services,
     ) = {
         let Ok(mut state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
@@ -375,6 +380,12 @@ async fn upgrade(
         let expiry = session.deadline;
         let fixture_operate = ticket_digest.is_some() && session.fixture_operate;
         let can_read = session.response().scopes.contains(&"orchestration:read");
+        // Real services answer only over a ticketed socket from the owner session.
+        let services = match (&auth.workspace_services, ticket_digest.is_some()) {
+            (Some(lane), true) => Some(Arc::new(lane.context(session.response().permissions))),
+            (Some(_), false) => return denied(),
+            (None, _) => None,
+        };
         let dormant_projection = if let Some(lane) = auth.test_dormant_projection.as_ref() {
             if ticket_digest.is_none() || !can_read {
                 return denied();
@@ -410,13 +421,19 @@ async fn upgrade(
             can_read,
             metadata_compat,
             dormant_projection,
+            services,
         )
     };
     let test_thread = auth.test_thread;
+    let message_limit = if services.is_some() {
+        MAX_SERVICE_MESSAGE_BYTES
+    } else {
+        MAX_MESSAGE_BYTES
+    };
     no_store(
         socket
-            .max_frame_size(MAX_MESSAGE_BYTES)
-            .max_message_size(MAX_MESSAGE_BYTES)
+            .max_frame_size(message_limit)
+            .max_message_size(message_limit)
             .on_upgrade(move |mut socket| async move {
                 let close = tokio::time::timeout_at(
                     expiry.into(),
@@ -431,6 +448,7 @@ async fn upgrade(
                             fixture_catalog,
                             metadata_compat,
                             dormant_projection,
+                            services,
                             ..Default::default()
                         },
                     ),
@@ -581,6 +599,7 @@ struct Connection {
     fixture_catalog: bool,
     metadata_compat: Option<native_metadata::ConnectionLane>,
     dormant_projection: Option<Arc<dormant_projection::DormantLane>>,
+    services: Option<Arc<crate::services::ServiceContext>>,
 }
 
 struct Subscription {
@@ -600,6 +619,7 @@ async fn serve(socket: &mut WebSocket, mut connection: Connection) -> Option<&'s
         .test_thread
         .as_ref()
         .map(|store| store.watch_updates());
+    let mut service_calls = service_lane::Calls::new(connection.services.clone());
     loop {
         let poll_live = connection
             .thread_subscription
@@ -611,6 +631,10 @@ async fn serve(socket: &mut WebSocket, mut connection: Connection) -> Option<&'s
             .is_some_and(|sub| !sub.awaiting_ack && !sub.finish_after_ack);
         let frame = tokio::select! {
             frame = socket.recv() => frame,
+            Some(reply) = service_calls.next_reply() => {
+                socket.send(Message::Text(reply.to_string().into())).await.ok()?;
+                continue;
+            }
             changed = async {
                 shell_updates.as_mut().expect("fixture shell has a watcher").changed().await
             }, if poll_shell => {
@@ -647,6 +671,17 @@ async fn serve(socket: &mut WebSocket, mut connection: Connection) -> Option<&'s
         };
         let message = match frame {
             Message::Text(text) => {
+                match service_calls.handle(text.as_str()) {
+                    service_lane::Handled::Reply(reply) => {
+                        socket
+                            .send(Message::Text(reply.to_string().into()))
+                            .await
+                            .ok()?;
+                        continue;
+                    }
+                    service_lane::Handled::Pending => continue,
+                    service_lane::Handled::NotMine => {}
+                }
                 let metadata_reply = if let Some(lane) = &connection.metadata_compat {
                     lane.handle(text.as_str()).await
                 } else {
@@ -1016,6 +1051,7 @@ mod tests {
                 project_metadata_write: false,
                 project_acp_drafts: false,
                 synthetic_project_chat: false,
+                workspace_services: false,
             }),
             bootstrap: None,
             tickets: vec![],

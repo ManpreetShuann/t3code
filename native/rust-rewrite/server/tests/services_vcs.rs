@@ -162,12 +162,12 @@ async fn each_method_requires_its_scope() {
     for (tag, scope) in cases {
         let error = fixture.fail(tag, json!({"cwd": "."})).await;
         assert_eq!(error["_tag"], "EnvironmentAuthorizationError", "{tag}");
-        assert_eq!(error["requiredScope"], scope, "{tag}");
+        assert_eq!(error["requiredPermission"], scope, "{tag}");
     }
     // A read scope does not grant writes.
     let reader = Fixture::with_scopes(&["orchestration:read", "filesystem:read"]);
     let error = reader.fail("vcs.pull", json!({"cwd": "."})).await;
-    assert_eq!(error["requiredScope"], "source-control:write");
+    assert_eq!(error["requiredPermission"], "source-control:write");
 }
 
 #[tokio::test]

@@ -414,7 +414,7 @@ async fn missing_scopes_are_denied_before_any_work() {
                 .await
                 .unwrap(),
         );
-        assert_eq!(error["requiredScope"], "terminal:read", "{tag}");
+        assert_eq!(error["requiredPermission"], "terminal:read", "{tag}");
     }
     // Nothing was started by the denied open.
     let (initial, _updates) = stream(fixture.call("subscribeTerminalMetadata", json!({})).await);
