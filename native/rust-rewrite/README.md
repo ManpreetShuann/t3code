@@ -230,8 +230,8 @@ bash tools/run_scripted_engine.sh --offline
 
 Use the command without `--offline` if Cargo still needs to fetch locked
 build dependencies. Each scenario uses its own disposable SQLite store and
-reopens that store to verify the result. Completion replays 13 committed
-events; the separate Stop scenario demonstrates durable acknowledgement
+reopens that store to verify the result. Completion verifies seven dispatch events and the 13 post-dispatch events
+reported by the demo. The separate Stop scenario demonstrates durable acknowledgement
 without a second adapter call. The demo uses only generated data and an
 in-process fake adapter. It does not open existing app state, start a live
 provider, or exercise the native desktop transport.

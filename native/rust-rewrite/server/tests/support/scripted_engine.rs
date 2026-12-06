@@ -2,7 +2,7 @@
 //!
 //! This test drives the steps explicitly. It does not start an RPC handler,
 //! effect worker, real provider process, checkpoint capture, or Git command.
-//! The starting projection and resolved ready session are fixture input.
+//! Only the dormant thread and resolved ready session are fixture input.
 //! Startup commits and the durable delivery claim passes before FakeSession start.
 //! Running and completed provider observations and root settlement use
 //! registered Rust writers. Assistant text is checked
@@ -12,10 +12,13 @@ use rusqlite::{Transaction, params};
 use serde_json::{Map, Value, json};
 use t3_native_server::services::{
     orch_engine::{
+        assistant_text_sqlite::persist_plain_assistant_text,
         command::ServerCommand,
         command_replay_sqlite::read_early_thread_replay,
-        effect::{EffectRequest, EffectStatus, PendingEffect},
+        effect::EffectStatus,
         fake::FakeAdapter,
+        first_send::FirstSendIds,
+        first_send_sqlite::{FirstSendRequest, persist_first_send},
         ids::{
             CheckpointScopeId, CommandId, EffectId, EventId, IdAllocator, MessageId, NodeId,
             ProviderInstanceId, ProviderSessionId, ProviderThreadId, ProviderTurnId, RawEventId,
@@ -26,10 +29,8 @@ use t3_native_server::services::{
             normalize_assistant_text, normalize_completed_provider_turn,
             normalize_completed_root_terminal, normalize_running_provider_turn,
         },
-        ordinary_text_dispatch::bind_ordinary_text_dispatch,
         outbox::{ClaimRequest, Outbox},
         outbox_sqlite::SqliteOutbox,
-        project_text_sqlite::project_plain_assistant_messages,
         projector,
         provider::{AdapterEvent, OpenSessionInput, ProviderAdapter},
         provider_turn_sqlite::{
@@ -42,10 +43,7 @@ use t3_native_server::services::{
         start_claim_delivery_sqlite::{
             StartDeliveryClaim, require_claimed_ordinary_start_delivery,
         },
-        state::ThreadState,
-        store::CommitInput,
         store_read_sqlite::{decode_stored_event, read_command_events},
-        store_sqlite::commit_single_thread,
         turn_start::{BoundTextTurn, TextTurnRequest, prepare_bound_text_turn},
     },
     orchestration::{
@@ -253,142 +251,24 @@ fn ready_session() -> Value {
     })
 }
 
-fn starting_snapshot(
-    app: Value,
-    mut reserved: Value,
-    prompt: Value,
-    model: &Map<String, Value>,
-) -> ThreadState {
-    reserved["status"] = json!("not_loaded");
-    reserved["providerSessionId"] = Value::Null;
-    reserved["nativeThreadRef"] = Value::Null;
-    reserved["firstRunOrdinal"] = json!(1);
-    reserved["lastRunOrdinal"] = json!(1);
-    ThreadState {
-        thread: Some(app),
-        runs: vec![json!({
-            "id":RUN,"threadId":THREAD,"ordinal":1,"providerInstanceId":PROVIDER,"modelSelection":model,
-            "providerThreadId":PROVIDER_THREAD,"userMessageId":"fixture-prompt","rootNodeId":ROOT,
-            "activeAttemptId":ATTEMPT,"status":"starting","requestedAt":START,"startedAt":null,
-            "completedAt":null,"checkpointId":null,"contextHandoffId":null,"queuePosition":null
-        })],
-        attempts: vec![json!({
-            "id":ATTEMPT,"runId":RUN,"attemptOrdinal":1,"rootNodeId":ROOT,"providerInstanceId":PROVIDER,
-            "providerThreadId":PROVIDER_THREAD,"providerTurnId":null,"reason":"initial","status":"pending",
-            "startedAt":null,"completedAt":null
-        })],
-        nodes: vec![json!({
-            "id":ROOT,"threadId":THREAD,"runId":RUN,"parentNodeId":null,"rootNodeId":ROOT,"kind":"root_turn",
-            "status":"pending","countsForRun":true,"providerThreadId":PROVIDER_THREAD,"providerTurnId":null,
-            "nativeItemRef":null,"runtimeRequestId":null,"checkpointScopeId":CHECKPOINT_SCOPE,
-            "startedAt":null,"completedAt":null
-        })],
-        messages: vec![prompt],
-        turn_items: vec![json!({
-            "id":"turn-item:message:fixture-prompt","threadId":THREAD,"runId":RUN,"nodeId":ROOT,
-            "providerThreadId":PROVIDER_THREAD,"providerTurnId":null,"nativeItemRef":null,"parentItemId":null,
-            "ordinal":100,"status":"completed","title":null,"startedAt":START,"completedAt":START,"updatedAt":START,
-            "type":"user_message","messageId":"fixture-prompt","inputIntent":"turn_start","text":"Say hello",
-            "attachments":[],"createdBy":"user","creationSource":"web"
-        })],
-        provider_threads: vec![reserved],
-        checkpoint_scopes: vec![json!({
-            "id":CHECKPOINT_SCOPE,"threadId":THREAD,"runId":RUN,"nodeId":ROOT,"parentScopeId":null,
-            "providerThreadId":PROVIDER_THREAD,"kind":"root_run","ordinalWithinParent":0,
-            "advancesAppRunCount":true,"cwd":"/fixture-not-executed","createdAt":START
-        })],
-        ..ThreadState::default()
-    }
-}
-
-fn seed_starting(tx: &Transaction<'_>, state: &ThreadState, session: &Value) {
+fn seed_dormant(tx: &Transaction<'_>, app: &Value, session: &Value) {
     tx.execute(
         "INSERT INTO orchestration_v2_projection_threads
          (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,
           updated_at,payload_json,provider_instance_id)
          VALUES (?1,'fixture-project','Fixture root turn',?2,'approval-required','default',?3,?3,?4,?2)",
-        params![THREAD, PROVIDER, START, state.thread.as_ref().unwrap().to_string()],
+        params![THREAD, PROVIDER, START, app.to_string()],
     ).unwrap();
-    tx.execute(
-        "INSERT INTO orchestration_v2_projection_runs
-         (run_id,thread_id,ordinal,provider,provider_instance_id,provider_thread_id,status,requested_at,payload_json)
-         VALUES (?1,?2,1,?3,?3,?4,'starting',?5,?6)",
-        params![RUN, THREAD, PROVIDER, PROVIDER_THREAD, START, state.runs[0].to_string()],
-    ).unwrap();
-    tx.execute(
-        "INSERT INTO orchestration_v2_projection_run_attempts
-         (attempt_id,thread_id,run_id,attempt_ordinal,root_node_id,provider,provider_instance_id,
-          provider_thread_id,status,payload_json)
-         VALUES (?1,?2,?3,1,?4,?5,?5,?6,'pending',?7)",
-        params![
-            ATTEMPT,
-            THREAD,
-            RUN,
-            ROOT,
-            PROVIDER,
-            PROVIDER_THREAD,
-            state.attempts[0].to_string()
-        ],
-    )
-    .unwrap();
-    tx.execute(
-        "INSERT INTO orchestration_v2_projection_nodes
-         (node_id,thread_id,run_id,root_node_id,kind,status,provider_thread_id,checkpoint_scope_id,payload_json)
-         VALUES (?1,?2,?3,?1,'root_turn','pending',?4,?5,?6)",
-        params![ROOT, THREAD, RUN, PROVIDER_THREAD, CHECKPOINT_SCOPE, state.nodes[0].to_string()],
-    ).unwrap();
-    tx.execute(
-        "INSERT INTO orchestration_v2_projection_provider_threads
-         (provider_thread_id,thread_id,owner_node_id,provider,driver,provider_instance_id,
-          status,first_run_ordinal,last_run_ordinal,updated_at,payload_json)
-         VALUES (?1,?2,NULL,?3,'acp',?3,'not_loaded',1,1,?4,?5)",
-        params![
-            PROVIDER_THREAD,
-            THREAD,
-            PROVIDER,
-            START,
-            state.provider_threads[0].to_string()
-        ],
-    )
-    .unwrap();
     tx.execute(
         "INSERT INTO orchestration_v2_projection_provider_sessions
          (provider_session_id,thread_id,provider,provider_instance_id,driver,status,updated_at,payload_json)
          VALUES (?1,?2,?3,?3,'acp','ready',?4,?5)",
         params![SESSION, THREAD, PROVIDER, START, session.to_string()],
     ).unwrap();
-    tx.execute(
-        "INSERT INTO orchestration_v2_projection_messages
-         (message_id,thread_id,run_id,node_id,role,streaming,created_at,updated_at,payload_json)
-         VALUES ('fixture-prompt',?1,?2,?3,'user',0,?4,?4,?5)",
-        params![THREAD, RUN, ROOT, START, state.messages[0].to_string()],
-    )
-    .unwrap();
-    tx.execute(
-        "INSERT INTO orchestration_v2_projection_turn_items
-         (turn_item_id,thread_id,run_id,node_id,provider_thread_id,ordinal,type,status,updated_at,payload_json)
-         VALUES ('turn-item:message:fixture-prompt',?1,?2,?3,?4,100,'user_message','completed',?5,?6)",
-        params![THREAD, RUN, ROOT, PROVIDER_THREAD, START, state.turn_items[0].to_string()],
-    ).unwrap();
-    tx.execute(
-        "INSERT INTO orchestration_v2_projection_checkpoint_scopes
-         (scope_id,thread_id,run_id,node_id,provider_thread_id,kind,ordinal_within_parent,
-          advances_app_run_count,created_at,payload_json)
-         VALUES (?1,?2,?3,?4,?5,'root_run',0,1,?6,?7)",
-        params![
-            CHECKPOINT_SCOPE,
-            THREAD,
-            RUN,
-            ROOT,
-            PROVIDER_THREAD,
-            START,
-            state.checkpoint_scopes[0].to_string()
-        ],
-    )
-    .unwrap();
 }
 
 pub struct CompletionReport {
+    pub dispatch_events: usize,
     pub replayed_events: usize,
     pub reply: String,
 }
@@ -406,14 +286,6 @@ pub async fn run() -> CompletionReport {
         "text":"Say hello","createdBy":"user","creationSource":"web","attachments":[],
         "dispatchMode":{"type":"start_immediately"}
     })).unwrap();
-    let admitted =
-        bind_ordinary_text_dispatch(&send, &ids.thread, &MessageId::new("fixture-prompt")).unwrap();
-    let prompt = json!({
-        "id":admitted.message_id().as_str(),"threadId":admitted.thread_id().as_str(),"runId":RUN,
-        "nodeId":ROOT,"role":"user","text":admitted.text(),"attachments":[],"streaming":false,
-        "createdBy":"user","creationSource":admitted.source().as_str(),
-        "createdAt":START,"updatedAt":START
-    });
     let adapter = FakeAdapter::new(PROVIDER, "acp").with_script(vec![
         provider_update(false),
         assistant("Hello", true),
@@ -426,28 +298,102 @@ pub async fn run() -> CompletionReport {
     let dir = tempfile::tempdir().unwrap();
     let db = Store::open(dir.path()).unwrap();
     assert!(read_early_thread_replay(&db, &send).unwrap().is_none());
-    let starting = starting_snapshot(app.clone(), waiting.clone(), prompt.clone(), &model);
     let tx = db.connection().unchecked_transaction().unwrap();
-    seed_starting(&tx, &starting, &session_record);
+    seed_dormant(&tx, &app, &session_record);
     tx.commit().unwrap();
+    let message_id = MessageId::new("fixture-prompt");
+    let now = Timestamp::new(START);
+    let request = || FirstSendRequest {
+        thread: &ids.thread,
+        message: &message_id,
+        target: FirstSendIds {
+            run: &ids.run,
+            attempt: &ids.attempt,
+            root: &ids.root,
+            provider_thread: &ids.provider_thread,
+            checkpoint_scope: &ids.checkpoint_scope,
+            instance: &ids.provider,
+        },
+        provider_template: &waiting,
+        model: &model,
+        accepted_at: &now,
+    };
+    let intake = persist_first_send(
+        &db,
+        &send,
+        request(),
+        &mut IdAllocator::seeded([
+            "fixture-intake-provider-thread",
+            "fixture-intake-run",
+            "fixture-intake-attempt",
+            "fixture-intake-root",
+            "fixture-intake-scope",
+            "fixture-intake-prompt",
+            "fixture-intake-user-item",
+        ]),
+    )
+    .unwrap()
+    .result;
+    assert!(intake.committed);
+    assert_eq!(intake.stored_events.len(), 7);
+    assert!(
+        intake
+            .stored_events
+            .iter()
+            .all(|row| row.command_id.as_ref() == Some(send.command_id()))
+    );
+    let prompt = intake.stored_events[5].event.payload.clone();
+    let mut retry_ids = IdAllocator::seeded(["not-used-on-replay"]);
+    let first_replay = persist_first_send(&db, &send, request(), &mut retry_ids)
+        .unwrap()
+        .result;
+    assert!(!first_replay.committed);
+    assert_eq!(first_replay.sequence, intake.sequence);
+    assert_eq!(retry_ids.issued(), 0);
+    let changed = ServerCommand::decode_client(&json!({
+        "type":"message.dispatch","commandId":"fixture-send","threadId":THREAD,"messageId":"fixture-prompt",
+        "text":"Not the same message","createdBy":"user","creationSource":"web","attachments":[],
+        "dispatchMode":{"type":"start_immediately"}
+    })).unwrap();
+    assert!(persist_first_send(&db, &changed, request(), &mut IdAllocator::random()).is_err());
+    let occupied = ServerCommand::decode_client(&json!({
+        "type":"message.dispatch","commandId":"fixture-other-send","threadId":THREAD,"messageId":"fixture-prompt",
+        "text":"Say hello","createdBy":"user","creationSource":"web","attachments":[],
+        "dispatchMode":{"type":"start_immediately"}
+    })).unwrap();
+    assert!(persist_first_send(&db, &occupied, request(), &mut IdAllocator::random()).is_err());
+    assert!(read_early_thread_replay(&db, &occupied).unwrap().is_none());
+    assert_eq!(
+        EventStore::new(&db)
+            .latest_agent_sequence(Some(THREAD))
+            .unwrap() as u64,
+        intake.sequence,
+    );
+    assert!(calls.names().is_empty());
 
     let worker = "fixture-worker";
-    let start_command = admitted.command_id().clone();
-    let start_effect = PendingEffect {
-        id: EffectId::new(format!("effect:{start_command}:provider-turn.start:{RUN}")),
-        command_id: start_command,
-        thread_id: ids.thread.clone(),
-        request: EffectRequest::decode(&json!({"type":"provider-turn.start","runId":RUN})).unwrap(),
-        available_at: Some(Timestamp::new(START)),
-    };
+    let start_effect = EffectId::new(format!(
+        "effect:{}:provider-turn.start:{RUN}",
+        send.command_id()
+    ));
     let start_outbox = SqliteOutbox::with_clock(
         rusqlite::Connection::open(dir.path().join(DATABASE_FILE)).unwrap(),
         || START.parse().unwrap(),
     );
-    start_outbox
-        .enqueue(std::slice::from_ref(&start_effect))
+    let pending_start = start_outbox
+        .list_by_command_id(send.command_id())
         .await
         .unwrap();
+    assert_eq!(pending_start.len(), 1);
+    assert_eq!(pending_start[0].id, start_effect);
+    assert_eq!(pending_start[0].status, EffectStatus::Pending);
+    assert!(
+        start_outbox
+            .list_by_command_id(occupied.command_id())
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let claimed = start_outbox
         .claim_next(&ClaimRequest {
             worker_id: worker.into(),
@@ -457,15 +403,18 @@ pub async fn run() -> CompletionReport {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(claimed.id, start_effect.id);
-    assert_eq!(claimed.command_id, start_effect.command_id);
+    assert_eq!(claimed.id, start_effect);
+    assert_eq!(&claimed.command_id, send.command_id());
     assert_eq!(claimed.thread_id, ids.thread);
-    assert_eq!(claimed.request.to_wire(), start_effect.request.to_wire());
+    assert_eq!(
+        claimed.request.to_wire(),
+        json!({"type":"provider-turn.start","runId":RUN})
+    );
     assert_eq!(claimed.status, EffectStatus::Running);
     assert_eq!(claimed.attempt_count, 1);
     assert_eq!(claimed.lease_owner.as_deref(), Some(worker));
     let claim = StartDeliveryClaim {
-        effect: &start_effect.id,
+        effect: &start_effect,
         worker_id: worker,
         claim_attempt_count: claimed.attempt_count,
     };
@@ -495,8 +444,8 @@ pub async fn run() -> CompletionReport {
     assert_eq!(
         EventStore::new(&db)
             .latest_agent_sequence(Some(THREAD))
-            .unwrap(),
-        0
+            .unwrap() as u64,
+        intake.sequence
     );
     assert!(calls.names().is_empty());
 
@@ -727,19 +676,8 @@ pub async fn run() -> CompletionReport {
         .is_empty()
     );
 
-    let text_commit = commit_single_thread(
-        &db,
-        CommitInput {
-            command: &send,
-            accepted_at: Timestamp::new(START),
-            events: &text_events,
-            effects: &[],
-            cancel_unsettled: None,
-        },
-        |tx, events| project_plain_assistant_messages(tx, &ids.text_binding(), events),
-    )
-    .unwrap();
-    assert!(text_commit.result.committed);
+    let text_stored =
+        persist_plain_assistant_text(&db, &ids.text_binding(), &ids.attempt, &text_events).unwrap();
     let provider_stored =
         persist_completed_provider_turn(&db, &ids.text_binding(), &ids.attempt, &provider_fact)
             .unwrap();
@@ -783,13 +721,13 @@ pub async fn run() -> CompletionReport {
     let db = Store::open(dir.path()).unwrap();
     assert_eq!(
         read_command_events(&EventStore::new(&db), send.command_id()).unwrap(),
-        text_commit.result.stored_events,
+        intake.stored_events,
     );
     let calls_before_retry = calls.names();
     let early = read_early_thread_replay(&db, &send).unwrap().unwrap();
     assert!(early.replayed);
     assert_eq!(calls.names(), calls_before_retry);
-    assert_eq!(early.stored_events, text_commit.result.stored_events);
+    assert_eq!(early.stored_events, intake.stored_events);
     let message: String = db
         .connection()
         .query_row(
@@ -805,7 +743,7 @@ pub async fn run() -> CompletionReport {
     let replay = EventStore::new(&db)
         .read_agent_events(&ReadQuery {
             thread_id: Some(THREAD.into()),
-            limit: Some(14),
+            limit: Some(21),
             ..ReadQuery::default()
         })
         .unwrap()
@@ -813,13 +751,16 @@ pub async fn run() -> CompletionReport {
         .map(decode_stored_event)
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    let replayed_count = replay.len();
+    assert_eq!(replay.len(), 20);
+    assert_eq!(&replay[..7], intake.stored_events.as_slice());
+    let post_dispatch = &replay[7..];
+    let replayed_count = post_dispatch.len();
     assert_eq!(replayed_count, 13);
-    assert_eq!(&replay[..5], startup.as_slice());
-    assert_eq!(replay[5], running_stored);
-    assert_eq!(&replay[6..8], text_commit.result.stored_events.as_slice());
-    assert_eq!(replay[8], provider_stored);
-    assert_eq!(&replay[9..], persisted.as_slice());
+    assert_eq!(&post_dispatch[..5], startup.as_slice());
+    assert_eq!(post_dispatch[5], running_stored);
+    assert_eq!(&post_dispatch[6..8], text_stored.as_slice());
+    assert_eq!(post_dispatch[8], provider_stored);
+    assert_eq!(&post_dispatch[9..], persisted.as_slice());
     let provider_row: (String, String) = db
         .connection()
         .query_row(
@@ -839,21 +780,21 @@ pub async fn run() -> CompletionReport {
             .windows(2)
             .all(|pair| pair[0].sequence < pair[1].sequence)
     );
-    assert!(
-        replay[..6]
-            .iter()
-            .chain(&replay[8..])
-            .all(|event| event.command_id.is_none())
-    );
+    assert!(post_dispatch.iter().all(|event| event.command_id.is_none()));
     let expected_text = [("Hello", true), ("Hello, fixture.", false)];
-    for (event, (text, streaming)) in replay[6..8].iter().zip(expected_text) {
+    for (event, (text, streaming)) in post_dispatch[6..8].iter().zip(expected_text) {
         assert_eq!(event.event.payload["text"], text);
         assert_eq!(event.event.payload["streaming"], streaming);
     }
     let folded = projector::fold(replay);
-    assert_eq!(folded.messages.len(), 1);
-    assert_eq!(folded.messages[0]["text"], expected_text[1].0);
-    assert_eq!(folded.messages[0]["streaming"], false);
+    assert_eq!(folded.messages.len(), 2);
+    let assistant = folded
+        .messages
+        .iter()
+        .find(|row| row["role"] == "assistant")
+        .unwrap();
+    assert_eq!(assistant["text"], expected_text[1].0);
+    assert_eq!(assistant["streaming"], false);
 
     for (table, stored) in [
         "orchestration_v2_projection_run_attempts",
@@ -926,7 +867,7 @@ pub async fn run() -> CompletionReport {
     assert_eq!(captured, 0);
     let outbox =
         SqliteOutbox::new(rusqlite::Connection::open(dir.path().join(DATABASE_FILE)).unwrap());
-    let settled_start = outbox.get(&start_effect.id).await.unwrap().unwrap();
+    let settled_start = outbox.get(&start_effect).await.unwrap().unwrap();
     assert_eq!(settled_start.status, EffectStatus::Succeeded);
     assert_eq!(settled_start.attempt_count, 1);
     let pending = outbox
@@ -950,6 +891,7 @@ pub async fn run() -> CompletionReport {
     );
     assert_eq!(calls.names(), ["open_session", "start_turn"]);
     CompletionReport {
+        dispatch_events: intake.stored_events.len(),
         replayed_events: replayed_count,
         reply: message["text"].as_str().unwrap().to_owned(),
     }

@@ -27,6 +27,7 @@
 //! `OWNED_TAGS`, and a command slice by filling in its own `OWNED_COMMANDS`.
 //! Nothing outside that worker's files changes, including this one.
 
+pub mod assistant_text_sqlite;
 pub mod checkpoint_intent;
 pub mod command;
 pub mod command_replay_sqlite;
@@ -38,11 +39,16 @@ pub mod effect;
 pub mod errors;
 pub mod event;
 pub mod fake;
+pub mod first_send;
+pub mod first_send_pristine_sqlite;
+pub mod first_send_sqlite;
 pub mod ids;
 pub mod ordinary_text_dispatch;
 pub mod outbox;
 pub mod outbox_sqlite;
 pub mod plan;
+mod project_first_send_prompt_sqlite;
+mod project_first_send_root_sqlite;
 pub mod project_provider_turn_sqlite;
 pub mod project_run_completion_sqlite;
 pub mod project_run_start_sqlite;

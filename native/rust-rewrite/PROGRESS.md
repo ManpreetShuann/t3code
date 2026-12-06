@@ -1167,3 +1167,16 @@ performance, or live provider validation was performed.
   read back from SQLite and Stop comes from a separate verified scenario.
 - The read-only view does not open a server, app state, or live provider.
   This is not yet native project Send/Stop on the new engine.
+
+### Start the scripted engine from a persisted text command
+
+- The generated first-send command commits its seven starting events, receipt,
+  projections and one start effect atomically. Reusing the command with
+  different content is refused. A second send into the occupied fixture
+  leaves no receipt, event or effect.
+- Assistant text now commits as provider facts rather than as the user's
+  command receipt. The fixture reopens SQLite and verifies both the seven
+  dispatch events and the subsequent 13 events. The v1 native demo still
+  reports the post-dispatch count.
+- The disposable root thread and ready fake session are still seeded. This
+  has not been wired into native project Send or to a live provider.

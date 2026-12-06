@@ -41,8 +41,8 @@ fn main() -> ExitCode {
         };
         if !wire_report {
             println!(
-                "Scripted completion: {} events replayed after SQLite reopen.",
-                completed.replayed_events
+                "Scripted completion: {} dispatch events and {} post-dispatch events replayed after SQLite reopen.",
+                completed.dispatch_events, completed.replayed_events
             );
         }
 

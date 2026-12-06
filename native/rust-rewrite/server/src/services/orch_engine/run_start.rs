@@ -272,7 +272,7 @@ pub fn plan_started_root_run(
         ],
     ) || field(prompt_item, "creationSource") != field(message, "creationSource")
         || field(prompt_item, "text") != field(message, "text")
-        || integer(prompt_item, "ordinal") != Some(100)
+        || !matches!(integer(prompt_item, "ordinal"), Some(1 | 100))
         || !["providerTurnId", "nativeItemRef", "parentItemId", "title"]
             .into_iter()
             .all(|key| null(prompt_item, key))

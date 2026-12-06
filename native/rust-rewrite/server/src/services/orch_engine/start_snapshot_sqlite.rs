@@ -407,7 +407,8 @@ pub fn load_ordinary_start_snapshot(
         "thread_id=?1 OR run_id=?2 OR node_id=?4 OR provider_thread_id=?5
          OR turn_item_id=?11 OR parent_item_id=?11",
         "turn_item_id=?11 AND thread_id=?1 AND run_id=?2 AND node_id=?4 AND provider_thread_id=?5
-         AND provider_turn_id IS NULL AND parent_item_id IS NULL AND ordinal=100
+         AND provider_turn_id IS NULL AND parent_item_id IS NULL AND ordinal IN (1, 100)
+         AND json_extract(payload_json, '$.ordinal')=ordinal
          AND type='user_message' AND status='completed' AND inline_work_output=0
          AND json_extract(payload_json, '$.updatedAt')=updated_at",
     )?;
@@ -428,7 +429,7 @@ pub fn load_ordinary_start_snapshot(
             ("text", text),
         ],
     )?;
-    if item["ordinal"].as_u64() != Some(100)
+    if !matches!(item["ordinal"].as_u64(), Some(1 | 100))
         || !["startedAt", "completedAt", "updatedAt"]
             .into_iter()
             .all(|key| field(&item, key).is_some_and(utc))
@@ -453,8 +454,12 @@ pub fn load_ordinary_start_snapshot(
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM orchestration_v2_turn_item_positions
          WHERE (thread_id=?1 OR turn_item_id=?2)
-         AND NOT (thread_id=?1 AND turn_item_id=?2 AND ordinal=100))",
-            params![thread, item_id],
+         AND NOT (thread_id=?1 AND turn_item_id=?2 AND ordinal=?3))",
+            params![
+                thread,
+                item_id,
+                item["ordinal"].as_u64().ok_or_else(refused)?
+            ],
             |row| row.get(0),
         )
         .map_err(|_| refused())?;
