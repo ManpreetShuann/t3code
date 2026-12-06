@@ -1144,3 +1144,11 @@ performance, or live provider validation was performed.
   no events, and never reaches the adapter.
 - The fixture checks again just before starting the fake turn and atomically
   with its first observation. This still does not enable live adapter calls.
+
+### Run the scripted Rust engine from the command line
+
+- `bash tools/run_scripted_engine.sh --offline` runs generated completion and
+  Stop scenarios through the shared integration fixtures. Each scenario
+  reopens its own disposable SQLite store to verify the outcome.
+- The existing native launcher and production server do not use the example.
+  The desktop still needs its own integration with the new engine.

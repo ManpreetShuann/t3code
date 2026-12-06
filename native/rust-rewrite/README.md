@@ -219,6 +219,23 @@ maps the pinned web and mobile boot prerequisites that are still missing.
 - **Parity:** migrate provider settings and integrations, history and database migrations, Git/worktrees and source control, terminal/PTY, attachments/previews, jobs/MCP, remote/relay and native update, packaging and signing. Keep the existing web/mobile wire contracts and test them against the Rust server before switching.
 - **Cutover:** compare release builds on the same hardware and data: cold launch to first usable window, steady idle aggregate process RSS, long-thread scrolling/frame times, and p95 request-to-render latency with a deterministic provider. Measure real-provider latency separately. No performance gain is claimed from this preview.
 
+## Scripted chat-engine demo
+
+Run the new engine's canned completion and Stop scenarios without launching
+the desktop or a server:
+
+```sh
+bash tools/run_scripted_engine.sh --offline
+```
+
+Use the command without `--offline` if Cargo still needs to fetch locked
+build dependencies. Each scenario uses its own disposable SQLite store and
+reopens that store to verify the result. Completion replays 13 committed
+events; the separate Stop scenario demonstrates durable acknowledgement
+without a second adapter call. The demo uses only generated data and an
+in-process fake adapter. It does not open existing app state, start a live
+provider, or exercise the native desktop transport.
+
 ## Verification
 
 With the development prerequisites installed, `bash tools/check_port.sh`
