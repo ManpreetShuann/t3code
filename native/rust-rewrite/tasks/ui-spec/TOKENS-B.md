@@ -174,3 +174,94 @@ focus ring 2px inset `--ring`.
 `SidebarFooter` column, gap 8, px 8, pt 4, pb 8.
 
 `Kbd` renders a single key cap; used for the `/` hint in the settings search row.
+
+## Dialog chrome (`components/ui/dialog.tsx`, `dialog-styles.ts`)
+
+```
+DialogBackdrop   fixed, z 50, class `dialog-backdrop`, 200ms opacity in/out
+DialogViewport   fixed inset 0, z 50, grid-rows [1fr auto 1fr], padding 16,
+                 popup in row 2 (vertically centred)
+DialogPopup      class `dialog-glass`, radius 16 (`rounded-2xl`), 1px border,
+                 width 100% of the viewport box, max-h 100%, max-w 512
+                 (`max-w-lg`) unless the caller overrides it,
+                 enter/exit: scale 0.98 → 1 with opacity, 200ms ease-in-out
+├ DialogHeader   column, gap 8, padding 24 (bottom 12 when a panel follows)
+│  ├ DialogTitle        text-xl (20/28) font-semibold
+│  └ DialogDescription  text-sm --muted-foreground
+├ DialogPanel    scroll area with top/bottom fade; padding 24, top 4 under a
+│                header, 24px between children (`space-y-4` = 16px gaps for
+│                siblings, 24px padding)
+└ DialogFooter   px 24, py 16, 1px top border, `--muted` at 72%,
+                 bottom radius 15; row, wrapped, right-aligned, gap 8
+                 (reversed column below `sm`)
+Close button     `icon` ghost in the top-right inset 8/8, hidden when
+                 `showCloseButton` is false
+```
+
+Nested dialogs: each open child lifts the parent by 20px, scales it 0.9 and
+fades it 10% (`--nested-dialogs`). Below `sm` a dialog becomes a bottom sheet:
+full width, no radius, top border only, viewport `grid-rows [1fr auto]` with
+48px of top padding.
+
+`Dialog disablePointerDismissal` keeps a click outside from closing it; Escape
+and the explicit Cancel/Close still do.
+
+## More control primitives
+
+`Badge` (`components/ui/badge.tsx`) — `rounded-sm` 4px, 1px transparent border,
+`font-medium`, icon 14 (`sm:` 12) at 80% opacity. Sizes: `default` h 22 (18)
+min-w 22 (18) px 3 text-sm (xs); `sm` h 20 (16) radius 4 text-xs (10px);
+`lg` h 26 (22) px 5; `control` h 28 (24) px 7 radius `--control-radius`.
+Variants: `default` `--primary` fill; `secondary` `--secondary`;
+`destructive` `--destructive` fill with white text; `error`/`info`/`success`/
+`warning` the matching token at 8% fill (dark 16%) with its
+`-foreground` text; `outline` `--input` border on `--background`
+(dark `--input/32`); `label` mixes the thread label colour.
+
+`Toggle` + `ToggleGroup` (`components/ui/toggle.tsx`, `toggle-group.tsx`) —
+toggle radius 8, 1px border, `font-medium`, text-base (`sm:` text-sm), icon
+18 (16). Sizes: `default` h 36 (32) min-w 36 (32) px 7; `sm` h 32 (28) px 5;
+`xs` h 28 (24) px 3 radius 6; `compact` h 28 px 3 radius 6 text-xs;
+`segmented` h 24 px 10 radius 6 text-xs. Pressed: `--input` at 64% with
+`--accent-foreground`; hover `--accent`; disabled opacity 64%.
+Variants: `default` transparent border; `outline` `--input` border on
+`--background` with `shadow-xs/5`; `segmented` transparent, text
+`--muted-foreground`, pressed `--background` with `shadow-xs/10`;
+`pill` `rounded-full` px 12 `font-normal`; `ghost` no shadow.
+Group: `default` and `outline` lay children out with 2px gaps (outline merges
+adjacent borders by dropping the inner edge); `segmented` wraps them in a
+`rounded-lg` `--input/40` strip with 2px padding and 2px gaps.
+
+`Input` (`components/ui/input.tsx`) — wrapper `rounded-lg` 8px, 1px `--input`
+border on `--background` (dark `--input/32`), `shadow-xs/5`, inner 1px top
+highlight; focus 3px inset `--ring` ring and `--ring` border; `aria-invalid`
+`--destructive` border at 36% (64% with focus); disabled opacity 64%. Field
+box: h 34 (`sm:` 30), px 11, text-base (`sm:` text-sm), placeholder
+`--placeholder`. Sizes `sm` h 30 (26) px 9; `compact` h 28 px 9 radius 6
+text-xs; `lg` h 38 (34). `type="number"` hides the spinners.
+
+`Textarea` (`components/ui/textarea.tsx`) — same wrapper; field grows with its
+content (`field-sizing-content`), min-h 70 (82 below `sm`), max-h 256, px 11,
+py 5, wraps anywhere.
+
+`Menu` (`components/ui/menu.tsx`) — popup `dropdown-glass`, radius 8,
+`0 16px 40px -18px rgb(0 0 0 / 55%)` shadow (dark 80% at 44px). `MenuItem`
+min-h 32 (28), radius 4, px 8, py 4, gap 8, text-base (`sm:` text-sm),
+icon 18 (16) at 80% in `--muted-foreground`; highlighted `--accent` with
+`--accent-foreground`; `variant="destructive"` paints the label and its icon
+`--destructive-foreground`; disabled opacity 64%. A checkbox item adds a 16px
+indicator column, a switch item a `[1fr auto]` grid with 16px gap.
+
+`Combobox` (`components/ui/combobox.tsx`) — trigger is a `Button`; popup is a
+`dropdown-glass` card holding a search input, an empty line and a scrolling
+list whose height the caller caps (`max-h-72` = 288px in the scheduled-task
+destination picker).
+
+`Empty` (`components/ui/empty.tsx`) — centred column, `max-w-sm` = 384px,
+`EmptyMedia` 24px below itself and, in the `icon` variant, draws two tilted
+copies of the tile behind the real one (±10°, scale 0.84); `EmptyTitle`
+text-xl font-semibold; `EmptyDescription` `--muted-foreground`.
+
+`Skeleton` (`components/ui/skeleton.tsx`) — `--muted-foreground` at 15% with
+the `skeleton` keyframe animation (skipped under reduced motion); shapes
+`block` radius 4, `card` radius 8, `pill` `rounded-full`.
