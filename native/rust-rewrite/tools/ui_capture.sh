@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Run a desktop command on a private headless X display and save a screenshot.
+# Usage: bash tools/ui_capture.sh OUT.png [--wait SECONDS] [--size WxH] -- COMMAND...
+# Needs Xvfb, openbox, xdotool, ImageMagick `import`/`convert` and Mesa's lavapipe Vulkan.
+# Exits non-zero when the command dies before the shot, when no window appears,
+# or when the shot is a single flat colour (a GPUI window that never painted).
+# Never point COMMAND at real T3 data.
+set -euo pipefail
+out=$1; shift
+wait_s=12; size=1280x800
+while [[ $# -gt 0 && $1 != -- ]]; do
+    case $1 in
+        --wait) wait_s=$2; shift 2 ;;
+        --size) size=$2; shift 2 ;;
+        *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+done
+[[ ${1:-} == -- ]] && shift
+[[ $# -gt 0 ]] || { echo 'missing command after --' >&2; exit 2; }
+for tool in Xvfb openbox xdotool import convert xdpyinfo; do
+    command -v "$tool" >/dev/null || { echo "ui_capture needs $tool on PATH" >&2; exit 2; }
+done
+
+display=":$(( 90 + RANDOM % 400 ))"
+Xvfb "$display" -screen 0 "${size}x24" -nolisten tcp >/dev/null 2>&1 &
+xvfb=$!
+app=
+wm=
+raw=
+cleanup() {
+    [[ -n $app ]] && kill "$app" 2>/dev/null
+    [[ -n $wm ]] && kill "$wm" 2>/dev/null
+    kill "$xvfb" 2>/dev/null
+    [[ -n $raw ]] && rm -f "$raw"
+    true
+}
+trap cleanup EXIT
+export DISPLAY=$display
+# Xvfb needs a moment before a client may connect.
+for _ in $(seq 1 50); do
+    xdpyinfo >/dev/null 2>&1 && break
+    sleep 0.2
+done
+xdpyinfo >/dev/null 2>&1 || { echo "Xvfb never came up on $display" >&2; exit 1; }
+# GPUI keeps its window black without a window manager.
+openbox >/dev/null 2>&1 &
+wm=$!
+# Mesa's software Vulkan driver. GPUI will not open a window without one.
+export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+export LIBGL_ALWAYS_SOFTWARE=1
+"$@" &
+app=$!
+
+window=
+deadline=$(( $(date +%s) + wait_s ))
+while [[ $(date +%s) -lt $deadline ]]; do
+    if ! kill -0 "$app" 2>/dev/null; then
+        status=0
+        wait "$app" 2>/dev/null || status=$?
+        app=
+        echo "the command exited with status $status before a window appeared" >&2
+        exit 1
+    fi
+    window=$(xdotool search --onlyvisible --pid "$app" 2>/dev/null | tail -1 || true)
+    [[ -n $window ]] && break
+    sleep 0.5
+done
+# A window the pid search misses still shows on the display; take the last one.
+[[ -n $window ]] || window=$(xdotool search --onlyvisible --name '.' 2>/dev/null | tail -1 || true)
+[[ -n $window ]] || { echo "no window appeared within ${wait_s}s" >&2; exit 1; }
+# Let the first frame and any startup request settle.
+sleep 2
+
+raw=$(mktemp --suffix=.png)
+import -window "$window" -silent "$raw"
+# ImageMagick 6's `import` has no -alpha flag, so flatten in a second pass.
+convert "$raw" -alpha off -strip "$out"
+
+stats=$(convert "$out" -format '%[fx:mean] %[fx:standard_deviation]' info:)
+mean=${stats% *}
+sd=${stats#* }
+if awk -v s="$sd" 'BEGIN { exit !(s < 0.0005) }'; then
+    echo "the shot is one flat colour (mean $mean); the window never painted" >&2
+    exit 1
+fi
+echo "saved $out (window $window, mean $mean, sd $sd)"
