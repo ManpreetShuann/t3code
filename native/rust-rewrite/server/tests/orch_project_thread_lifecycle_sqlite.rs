@@ -3,8 +3,12 @@ use services::orch_engine::{
     command::ServerCommand,
     event::{DomainEvent, EventBase, EventKind, StoredEvent},
     ids::{EventId, ThreadId, Timestamp},
-    project_thread_lifecycle_sqlite::project_existing_thread_lifecycle,
+    project_thread_lifecycle_sqlite::{
+        project_existing_thread_lifecycle, project_existing_thread_lifecycle_if_current,
+    },
     store::CommitInput,
+    store_lifecycle_read_sqlite::load_lifecycle_snapshot,
+    store_read_sqlite::read_command_events,
     store_sqlite::commit_single_thread,
 };
 use services::orchestration::{db::Store, events::EventStore, receipts::ReceiptStore};
@@ -32,7 +36,11 @@ fn seed(store: &Store) {
              created_at, updated_at, archived_at, payload_json, fork_run_ids_json)
          VALUES ('thread-1', 'project-1', 'Before', 'acp-1', 'full-access', 'default',
                  ?1, ?1, NULL, ?2, '[\"prior-run\"]')",
-            rusqlite::params![FIRST, json!({"id":"thread-1","title":"Before"}).to_string()],
+            rusqlite::params![
+                FIRST,
+                json!({"id":"thread-1","title":"Before","archivedAt":null,"deletedAt":null})
+                    .to_string()
+            ],
         )
         .unwrap();
 }
@@ -222,8 +230,16 @@ fn production_projection_event_and_receipt_commit_together_and_survive_reopen() 
         effects: &[],
         cancel_unsettled: None,
     };
+    let previous = load_lifecycle_snapshot(store.connection(), command.thread_id())
+        .unwrap()
+        .unwrap();
     let committed = commit_single_thread(&store, commit_input(), |tx, events| {
-        project_existing_thread_lifecycle(tx, command.thread_id(), events)
+        project_existing_thread_lifecycle_if_current(
+            tx,
+            command.thread_id(),
+            previous.raw_payload(),
+            events,
+        )
     })
     .unwrap();
     assert!(committed.result.committed);
@@ -247,11 +263,8 @@ fn production_projection_event_and_receipt_commit_together_and_survive_reopen() 
         u64::try_from(receipt.result_sequence).unwrap(),
         committed.result.sequence
     );
-    let persisted = EventStore::new(&store)
-        .read_by_command_id("archive-1")
-        .unwrap();
-    assert_eq!(persisted.len(), 1);
-    assert_eq!(persisted[0].sequence, receipt.result_sequence);
+    let persisted = read_command_events(&EventStore::new(&store), command.command_id()).unwrap();
+    assert_eq!(persisted, committed.result.stored_events);
     assert!(
         !commit_single_thread(&store, commit_input(), |_, _| panic!(
             "replay never projects"
@@ -259,5 +272,136 @@ fn production_projection_event_and_receipt_commit_together_and_survive_reopen() 
         .unwrap()
         .result
         .committed
+    );
+}
+
+fn read_payload(store: &Store) -> String {
+    store.connection().query_row(
+        "SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = 'thread-1'",
+        [],
+        |row| row.get(0),
+    ).unwrap()
+}
+
+#[test]
+fn stale_archive_rolls_back_event_and_receipt_after_same_timestamp_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    seed(&store);
+    let command = ServerCommand::decode_client(&json!({
+        "type": "thread.archive", "commandId": "stale-archive", "threadId": "thread-1",
+    }))
+    .unwrap();
+    let previous = load_lifecycle_snapshot(store.connection(), command.thread_id())
+        .unwrap()
+        .unwrap();
+    let competing_writer = Store::open(dir.path()).unwrap();
+    let new_payload = json!({"id": "thread-1", "title": "Competing title", "archivedAt": null, "deletedAt": null}).to_string();
+    competing_writer
+        .connection()
+        .execute(
+            "UPDATE orchestration_v2_projection_threads SET title = 'Competing title',
+            payload_json = ?1 WHERE thread_id = 'thread-1'",
+            [&new_payload],
+        )
+        .unwrap();
+
+    let archive = event("thread.archived", "thread-1", "thread-1", json!(SECOND));
+    let result = commit_single_thread(
+        &store,
+        CommitInput {
+            command: &command,
+            accepted_at: Timestamp::new(SECOND),
+            events: std::slice::from_ref(&archive.event),
+            effects: &[],
+            cancel_unsettled: None,
+        },
+        |tx, events| {
+            project_existing_thread_lifecycle_if_current(
+                tx,
+                command.thread_id(),
+                previous.raw_payload(),
+                events,
+            )
+        },
+    );
+    assert!(matches!(result, Err(err) if err.0 == "thread lifecycle projection conflict"));
+    assert!(
+        ReceiptStore::new(&store)
+            .get("stale-archive")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        EventStore::new(&store)
+            .read_by_command_id("stale-archive")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(read_payload(&store), new_payload);
+    let row: (String, String, Option<String>) = store
+        .connection()
+        .query_row(
+            "SELECT title, updated_at, archived_at FROM orchestration_v2_projection_threads
+         WHERE thread_id = 'thread-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("Competing title".into(), FIRST.into(), None));
+}
+
+#[test]
+fn snapshot_guard_requires_exact_bytes_and_one_event_and_conceals_missing_row() {
+    let store = Store::open_memory().unwrap();
+    let thread = ThreadId::new("thread-1");
+    {
+        let tx = store.connection().unchecked_transaction().unwrap();
+        let archive = event("thread.archived", "thread-1", "thread-1", json!(SECOND));
+        assert_eq!(
+            project_existing_thread_lifecycle_if_current(&tx, &thread, "{}", &[archive])
+                .unwrap_err()
+                .0,
+            "thread lifecycle projection conflict",
+        );
+    }
+    seed(&store);
+    let previous_payload = read_payload(&store);
+    let tx = store.connection().unchecked_transaction().unwrap();
+    let archive = event("thread.archived", "thread-1", "thread-1", json!(SECOND));
+    assert_eq!(
+        project_existing_thread_lifecycle_if_current(
+            &tx,
+            &thread,
+            &format!(" {previous_payload}"),
+            std::slice::from_ref(&archive),
+        )
+        .unwrap_err()
+        .0,
+        "thread lifecycle projection conflict",
+    );
+    for invalid_events in [vec![], vec![archive.clone(), archive]] {
+        assert!(
+            project_existing_thread_lifecycle_if_current(
+                &tx,
+                &thread,
+                &previous_payload,
+                &invalid_events
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(read_payload(&store), previous_payload);
+    tx.execute(
+        "UPDATE orchestration_v2_projection_threads SET payload_json = CAST(payload_json AS BLOB)",
+        [],
+    )
+    .unwrap();
+    let archive = event("thread.archived", "thread-1", "thread-1", json!(SECOND));
+    assert_eq!(
+        project_existing_thread_lifecycle_if_current(&tx, &thread, &previous_payload, &[archive])
+            .unwrap_err()
+            .0,
+        "thread lifecycle projection conflict",
     );
 }

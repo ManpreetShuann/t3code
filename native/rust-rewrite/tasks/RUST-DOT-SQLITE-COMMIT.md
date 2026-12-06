@@ -7,8 +7,8 @@ composes the command receipt, events, required projection callback, queued
 effects, and effect cancellations in one transaction on the original schema.
 
 This helper is **not wired** to an RPC, the engine Store, or an effect worker.
-Its tests use disposable state directories and a projection probe, not the
-production projection writer. Notifications are explicitly after-commit work.
+The original transaction unit tests use disposable state directories and a
+projection probe. Notifications are explicitly after-commit work.
 Fork/merge-back and cross-thread plans are outside this helper's scope; the
 full engine also needs normalization and the original projection semantics.
 
@@ -16,3 +16,10 @@ This pass separately adds the ordinary queued-run cancellation decision. It
 updates the queued run and its linked attempt/root-node records. Guest,
 delegated, and notification deliveries stay out of this slice. No runtime
 provider or desktop behavior is claimed by these backend changes.
+
+The lifecycle projection test now uses the validated raw SQLite snapshot to
+guard against an intervening edit, even when its timestamp did not change.
+The accepted event, receipt, and original-schema projection survive reopen
+and decode through bounded command replay. These helpers remain disconnected
+from RPC and the generic engine Store. The replay adapter caps event count
+but does not cap individual payload sizes in the older EventStore reader.

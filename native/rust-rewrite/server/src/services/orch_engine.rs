@@ -46,6 +46,8 @@ pub mod provider_registry;
 pub mod reactor;
 pub mod state;
 pub mod store;
+pub mod store_lifecycle_read_sqlite;
+pub mod store_read_sqlite;
 pub mod store_sqlite;
 pub mod turn_item;
 pub mod worker;

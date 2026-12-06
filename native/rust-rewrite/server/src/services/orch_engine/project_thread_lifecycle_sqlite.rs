@@ -5,8 +5,8 @@
 //! the update half of that upsert: a lifecycle event must not create a thread.
 //! It assumes normalized domain events from the engine. It does not run the
 //! full AppThread wire codec, cascade to other threads, apply run changes, or
-//! consume effects. The caller must guard snapshot freshness: this is not a
-//! compare-and-swap. The caller owns the transaction and must roll it back on error.
+//! consume effects. The single-event snapshot wrapper guards the exact raw
+//! prior payload. The caller owns the transaction and must roll back on error.
 
 use rusqlite::{Transaction, params};
 use serde_json::Value;
@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::services::orch_engine::{event::StoredEvent, ids::ThreadId};
 use crate::services::orchestration::db::{StoreError, Stored};
 
+/// Unguarded batch helper. The caller must separately establish snapshot freshness.
 pub fn project_existing_thread_lifecycle(
     transaction: &Transaction<'_>,
     expected_thread: &ThreadId,
@@ -24,34 +25,72 @@ pub fn project_existing_thread_lifecycle(
         .map(|event| LifecycleRow::from_event(expected_thread, event))
         .collect::<Stored<Vec<_>>>()?;
     for row in rows {
-        let changed = transaction.execute(
-            "UPDATE orchestration_v2_projection_threads SET
-                project_id = ?1, title = ?2, default_provider = ?3,
-                provider_instance_id = ?3, runtime_mode = ?4, interaction_mode = ?5,
-                active_provider_thread_id = ?6, created_at = ?7, updated_at = ?8,
-                archived_at = ?9, payload_json = ?10
-             WHERE thread_id = ?11 AND deleted_at IS NULL",
-            params![
-                row.project,
-                row.title,
-                row.provider,
-                row.runtime,
-                row.interaction,
-                row.active_provider_thread,
-                row.created,
-                row.updated,
-                row.archived,
-                row.payload_json,
-                expected_thread.as_str(),
-            ],
-        )?;
-        if changed != 1 {
+        if !apply_row(transaction, expected_thread, row, None)? {
             return Err(StoreError(
                 "existing non-deleted thread projection not found".into(),
             ));
         }
     }
     Ok(())
+}
+
+/// Compare and swap exactly one lifecycle projection against a raw payload
+/// read from storage before planning. Compare bytes, not a re-encoded JSON
+/// value or updated_at: some original edits intentionally preserve that clock.
+pub fn project_existing_thread_lifecycle_if_current(
+    transaction: &Transaction<'_>,
+    expected_thread: &ThreadId,
+    previous_payload_json: &str,
+    events: &[StoredEvent],
+) -> Stored<()> {
+    let [event] = events else {
+        return Err(StoreError(
+            "expected exactly one thread lifecycle projection event".into(),
+        ));
+    };
+    let row = LifecycleRow::from_event(expected_thread, event)?;
+    if !apply_row(
+        transaction,
+        expected_thread,
+        row,
+        Some(previous_payload_json),
+    )? {
+        return Err(StoreError("thread lifecycle projection conflict".into()));
+    }
+    Ok(())
+}
+
+fn apply_row(
+    transaction: &Transaction<'_>,
+    expected_thread: &ThreadId,
+    row: LifecycleRow<'_>,
+    previous_payload_json: Option<&str>,
+) -> Stored<bool> {
+    let changed = transaction.execute(
+        "UPDATE orchestration_v2_projection_threads SET
+            project_id = ?1, title = ?2, default_provider = ?3,
+            provider_instance_id = ?3, runtime_mode = ?4, interaction_mode = ?5,
+            active_provider_thread_id = ?6, created_at = ?7, updated_at = ?8,
+            archived_at = ?9, payload_json = ?10
+         WHERE thread_id = ?11 AND deleted_at IS NULL
+           AND (?12 IS NULL OR (typeof(payload_json) = 'text'
+                  AND CAST(payload_json AS BLOB) = CAST(?12 AS BLOB)))",
+        params![
+            row.project,
+            row.title,
+            row.provider,
+            row.runtime,
+            row.interaction,
+            row.active_provider_thread,
+            row.created,
+            row.updated,
+            row.archived,
+            row.payload_json,
+            expected_thread.as_str(),
+            previous_payload_json,
+        ],
+    )?;
+    Ok(changed == 1)
 }
 
 struct LifecycleRow<'a> {

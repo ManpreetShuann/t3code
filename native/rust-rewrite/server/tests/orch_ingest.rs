@@ -1,0 +1,174 @@
+use serde_json::{Value, json};
+use t3_native_server::services::orch_engine::{
+    command::ServerCommand,
+    event::DomainEvent,
+    ids::{
+        NodeId, ProviderInstanceId, ProviderThreadId, ProviderTurnId, RunId, ThreadId, Timestamp,
+    },
+    ingest::{TextBinding, normalize_assistant_text},
+    provider::AdapterEvent,
+    store::CommitInput,
+    store_read_sqlite::read_command_events,
+    store_sqlite::commit_single_thread,
+};
+use t3_native_server::services::orchestration::{db::Store, events::EventStore};
+
+const T: &str = "2026-12-06T19:00:00.000Z";
+
+fn message() -> Value {
+    json!({
+        "type": "message.updated", "driver":"acp",
+        "message": {"id":"msg-1","threadId":"thread-1","runId":"run-1","nodeId":"node-1",
+                    "role":"assistant","text":"Test text","attachments":[],
+                    "createdAt":T,"updatedAt":T,"streaming":true}
+    })
+}
+
+fn item() -> Value {
+    json!({
+        "type": "turn_item.updated", "driver":"acp",
+        "turnItem": {
+            "id":"item-1","threadId":"thread-1","runId":"run-1","nodeId":"node-1",
+            "providerThreadId":"native-thread","providerTurnId":"native-turn","nativeItemRef":null,
+            "parentItemId":null,"ordinal":3,"status":"completed","title":null,
+            "startedAt":T,"completedAt":T,"updatedAt":T,"type":"assistant_message","phase":"final_answer",
+            "messageId":"msg-1","text":"Test text","streaming":false
+        }
+    })
+}
+
+fn normalize(wire: &Value, source: &str, raw: bool) -> Result<DomainEvent, String> {
+    let event = AdapterEvent::decode(wire).map_err(|err| err.0)?;
+    normalize_assistant_text(
+        TextBinding {
+            thread: &ThreadId::new("thread-1"),
+            run: &RunId::new("run-1"),
+            node: &NodeId::new("node-1"),
+            driver: "acp",
+            instance: &ProviderInstanceId::new("acp-fixture"),
+            provider_thread: Some(&ProviderThreadId::new("native-thread")),
+            provider_turn: Some(&ProviderTurnId::new("native-turn")),
+        },
+        &source.into(),
+        &event,
+        "event-1".into(),
+        raw.then(|| "raw-1".into()),
+        Timestamp::new(T),
+    )
+    .map_err(|err| err.0)
+}
+
+#[test]
+fn plain_message_and_item_normalize_to_pinned_event_envelopes() {
+    for (adapter, key, kind, raw) in [
+        (message(), "message", "message.updated", true),
+        (item(), "turnItem", "turn-item.updated", false),
+    ] {
+        let output = normalize(&adapter, "acp-fixture", raw).unwrap();
+        let mut expected = json!({
+            "id":"event-1","type":kind,"threadId":"thread-1","runId":"run-1","nodeId":"node-1",
+            "driver":"acp","providerInstanceId":"acp-fixture","occurredAt":T,"payload":adapter[key]
+        });
+        if raw {
+            expected["rawEventId"] = json!("raw-1");
+        }
+        assert_eq!(output.to_wire(), expected);
+        assert_eq!(DomainEvent::decode(&expected).unwrap(), output);
+    }
+}
+
+#[test]
+fn wrong_bindings_and_extended_adapter_body_are_refused() {
+    assert!(normalize(&message(), "different-instance", true).is_err());
+    let mut wrong_driver = message();
+    wrong_driver["driver"] = json!("different-driver");
+    assert!(normalize(&wrong_driver, "acp-fixture", true).is_err());
+    for (field, wrong) in [
+        ("threadId", json!("other-thread")),
+        ("runId", json!("other-run")),
+        ("nodeId", json!("other-node")),
+        ("providerThreadId", json!("other-provider-thread")),
+        ("providerTurnId", json!("other-provider-turn")),
+        ("runId", Value::Null),
+    ] {
+        let mut wrong_item = item();
+        wrong_item["turnItem"][field] = wrong;
+        assert!(
+            normalize(&wrong_item, "acp-fixture", true).is_err(),
+            "{field}"
+        );
+    }
+    let mut extra = message();
+    extra["providerInstanceId"] = json!("spoofed");
+    assert!(normalize(&extra, "acp-fixture", true).is_err());
+}
+
+#[test]
+fn rejects_non_text_special_cases_and_malformed_contract_fields() {
+    for (field, wrong) in [
+        ("role", json!("user")),
+        ("streaming", json!("yes")),
+        ("attachments", json!([{"type":"image"}])),
+        ("updatedAt", json!("yesterday")),
+        ("workflowScript", json!(true)),
+    ] {
+        let mut wrong_message = message();
+        wrong_message["message"][field] = wrong;
+        assert!(
+            normalize(&wrong_message, "acp-fixture", false).is_err(),
+            "{field}"
+        );
+    }
+    for (field, wrong) in [
+        ("type", json!("file_change")),
+        ("nativeItemRef", json!({"kind":"fake"})),
+        ("textOmitted", json!(true)),
+        ("phase", json!("other")),
+        ("ordinal", json!(9_007_199_254_740_992u64)),
+        ("status", json!("other")),
+    ] {
+        let mut wrong_item = item();
+        wrong_item["turnItem"][field] = wrong;
+        assert!(
+            normalize(&wrong_item, "acp-fixture", false).is_err(),
+            "{field}"
+        );
+    }
+    let unsupported = json!({"type":"command_output.delta","driver":"acp","threadId":"thread-1","itemId":"item-1","chunk":"output"});
+    assert!(normalize(&unsupported, "acp-fixture", true).is_err());
+}
+
+#[test]
+fn normalized_text_and_provider_binding_survive_append_and_bounded_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let output = normalize(&message(), "acp-fixture", true).unwrap();
+    // This supplies a valid command envelope for the commit seam, not a
+    // dispatched command or an assertion about a real provider session.
+    let command = ServerCommand::decode_client(&json!({
+        "type": "message.dispatch", "commandId": "fixture-command", "threadId": "thread-1",
+        "messageId": "user-msg-1", "text": "Test prompt", "createdBy": "user",
+        "creationSource": "app", "attachments": [], "dispatchMode": {"type":"start_immediately"}
+    }))
+    .unwrap();
+    let result = commit_single_thread(
+        &db,
+        CommitInput {
+            command: &command,
+            accepted_at: Timestamp::new(T),
+            events: std::slice::from_ref(&output),
+            effects: &[],
+            cancel_unsettled: None,
+        },
+        |_, _| Ok(()),
+    )
+    .unwrap();
+    assert!(result.result.committed);
+    drop(db);
+
+    let db = Store::open(dir.path()).unwrap();
+    let replay = read_command_events(&EventStore::new(&db), command.command_id()).unwrap();
+    assert_eq!(replay, result.result.stored_events);
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].event, output);
+}
