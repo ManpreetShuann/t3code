@@ -72,7 +72,8 @@ named constants, not as inlined numbers.
 | `--workspace-titlebar-control-size` | 28px (1.75rem) | 32px under `max-sm` |
 | `--workspace-titlebar-control-gap` | 12px | |
 | `--workspace-titlebar-scroll-fade-height` | 24px | |
-| `--chat-content-max-width` | 736px (46rem) | the chat column |
+| `--chat-content-max-width` | 736px (46rem) default; **1152px (72rem) at `:root[data-chat-width=wide]`, `100%` at `data-chat-width=full`** | the chat column |
+| `--html-preview-max-width` | same as above by default; own overrides `72rem` / `100%` at `:root[data-html-preview-width=…]` | the HTML preview lane |
 | `--thread-details-panel-width` | 280px (17.5rem) | |
 | `--workspace-gutter` | 12px, **20px** at `sm` and up | plus `env(safe-area-inset-*)` |
 | `--z-sheet` | 46 | |
