@@ -1,0 +1,242 @@
+[
+  {
+    "kind": "chunk",
+    "method": "subscribeTerminalMetadata",
+    "value": {
+      "managerId": "manager",
+      "terminals": [],
+      "type": "snapshot"
+    }
+  },
+  {
+    "kind": "success",
+    "method": "terminal.open",
+    "value": {
+      "cols": 120,
+      "cwd": "/workspace",
+      "exitCode": null,
+      "exitSignal": null,
+      "history": "",
+      "label": "Terminal 1",
+      "pid": 4242,
+      "rows": 30,
+      "sequence": 1,
+      "status": "running",
+      "supportsConditionalWrites": true,
+      "terminalId": "term-1",
+      "threadId": "thread-w",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "worktreePath": "/workspace"
+    }
+  },
+  {
+    "kind": "chunk",
+    "method": "subscribeTerminalMetadata",
+    "value": {
+      "terminal": {
+        "cwd": "/workspace",
+        "exitCode": null,
+        "exitSignal": null,
+        "hasRunningSubprocess": false,
+        "label": "Terminal 1",
+        "pid": 4242,
+        "status": "running",
+        "terminalId": "term-1",
+        "threadId": "thread-w",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "worktreePath": "/workspace"
+      },
+      "type": "upsert"
+    }
+  },
+  {
+    "kind": "chunk",
+    "method": "terminal.attach",
+    "value": {
+      "snapshot": {
+        "cols": 120,
+        "cwd": "/workspace",
+        "exitCode": null,
+        "exitSignal": null,
+        "history": "",
+        "label": "Terminal 1",
+        "pid": 4242,
+        "rows": 30,
+        "sequence": 1,
+        "status": "running",
+        "supportsConditionalWrites": true,
+        "terminalId": "term-1",
+        "threadId": "thread-w",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "worktreePath": "/workspace"
+      },
+      "type": "snapshot"
+    }
+  },
+  {
+    "kind": "chunk",
+    "method": "terminal.observe",
+    "value": {
+      "snapshot": {
+        "cols": 120,
+        "cwd": "/workspace",
+        "exitCode": null,
+        "exitSignal": null,
+        "history": "",
+        "label": "Terminal 1",
+        "pid": 4242,
+        "rows": 30,
+        "sequence": 1,
+        "status": "running",
+        "supportsConditionalWrites": true,
+        "terminalId": "term-1",
+        "threadId": "thread-w",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "worktreePath": "/workspace"
+      },
+      "type": "snapshot"
+    }
+  },
+  {
+    "kind": "success",
+    "method": "terminal.resize",
+    "value": null
+  },
+  {
+    "kind": "success",
+    "method": "terminal.write",
+    "value": null
+  },
+  {
+    "kind": "success",
+    "method": "terminal.clear",
+    "value": null
+  },
+  {
+    "kind": "success",
+    "method": "terminal.close",
+    "value": null
+  },
+  {
+    "kind": "chunk",
+    "method": "terminal.attach",
+    "value": {
+      "data": "output",
+      "sequence": 1,
+      "terminalId": "term-1",
+      "threadId": "thread-w",
+      "type": "output"
+    }
+  },
+  {
+    "kind": "chunk",
+    "method": "terminal.attach",
+    "value": {
+      "cols": 100,
+      "hasRunningSubprocess": false,
+      "label": "Terminal 1",
+      "rows": 40,
+      "sequence": 1,
+      "terminalId": "term-1",
+      "threadId": "thread-w",
+      "type": "activity"
+    }
+  },
+  {
+    "kind": "chunk",
+    "method": "terminal.attach",
+    "value": {
+      "sequence": 1,
+      "terminalId": "term-1",
+      "threadId": "thread-w",
+      "type": "cleared"
+    }
+  },
+  {
+    "kind": "chunk",
+    "method": "terminal.attach",
+    "value": {
+      "exitCode": 7,
+      "exitSignal": 0,
+      "sequence": 1,
+      "terminalId": "term-1",
+      "threadId": "thread-w",
+      "type": "exited"
+    }
+  },
+  {
+    "kind": "chunk",
+    "method": "terminal.attach",
+    "value": {
+      "sequence": 1,
+      "terminalId": "term-1",
+      "threadId": "thread-w",
+      "type": "closed"
+    }
+  },
+  {
+    "kind": "chunk",
+    "method": "subscribeTerminalMetadata",
+    "value": {
+      "terminalId": "term-1",
+      "threadId": "thread-w",
+      "type": "remove"
+    }
+  },
+  {
+    "kind": "failure",
+    "method": "terminal.observe",
+    "value": {
+      "_tag": "TerminalSessionLookupError",
+      "terminalId": "term-1",
+      "threadId": "thread-w"
+    }
+  },
+  {
+    "kind": "failure",
+    "method": "terminal.open",
+    "value": {
+      "_tag": "TerminalCwdNotFoundError",
+      "cwd": "/workspace"
+    }
+  },
+  {
+    "kind": "failure",
+    "method": "terminal.attach",
+    "value": {
+      "_tag": "TerminalProviderInstanceNotFoundError",
+      "providerInstanceId": "codex"
+    }
+  },
+  {
+    "kind": "failure",
+    "method": "terminal.write",
+    "value": {
+      "_tag": "TerminalProcessChangedError"
+    }
+  },
+  {
+    "kind": "failure",
+    "method": "terminal.write",
+    "value": {
+      "_tag": "TerminalWriteError",
+      "cause": {
+        "message": "Split terminal write is no longer active",
+        "name": "Error"
+      },
+      "terminalId": "term-1",
+      "terminalPid": 4242,
+      "threadId": "thread-w"
+    }
+  },
+  {
+    "kind": "failure",
+    "method": "terminal.close",
+    "value": {
+      "_tag": "EnvironmentAuthorizationError",
+      "message": "The authenticated token is missing required scope: terminal:operate.",
+      "requiredPermission": "terminal:operate",
+      "requiredScope": "terminal:operate"
+    }
+  }
+]
