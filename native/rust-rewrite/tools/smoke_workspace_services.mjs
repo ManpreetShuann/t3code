@@ -170,7 +170,9 @@ try {
   }
   await call("terminal.close", { threadId: "smoke", terminalId: "term-1" });
 
-  const unknown = open("pullRequests.list", {});
+  await call("preview.list", { threadId: "smoke" });
+
+  const unknown = open("smoke.notAMethod", {});
   const unknownExit = await unknown.entry.done;
   check("an unported method fails as a defect, not a hang", unknownExit.cause?.[0]?._tag === "Die");
   socket.close();

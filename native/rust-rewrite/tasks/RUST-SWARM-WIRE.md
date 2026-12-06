@@ -36,3 +36,13 @@
 - The lane does not yet answer `subscribeServerConfig` live updates after a
   settings or keybinding change.
 - No desktop or web UI has been pointed at this lane yet.
+
+## Wave 2 integration (Dec 6)
+
+- Merged swarm2/{pr,forge,preview,workspace,server}: `pull_requests` (38 methods),
+  `source_control` (24), `preview` (12), `workspace` (16), `server_misc` (22).
+  `route` now also tries these; preview and server_misc get the connection id.
+- Checks: fmt and clippy -D warnings clean; `cargo test --locked -p
+  t3-native-server` 889 passed, 2 ignored; the five family schema checks pass;
+  live smoke passes with `preview.list` added and a fake tag for the defect case.
+- Each family's gaps: tasks/RUST-SWARM-{PR,FORGE,PREVIEW,WORKSPACE,SERVER}.md.
