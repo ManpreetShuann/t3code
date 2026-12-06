@@ -3,10 +3,12 @@ use t3_native_server::services::orch_engine::{
     command::ServerCommand,
     event::DomainEvent,
     ids::{
-        NodeId, ProviderInstanceId, ProviderThreadId, ProviderTurnId, RunId, ThreadId, Timestamp,
+        NodeId, ProviderInstanceId, ProviderThreadId, ProviderTurnId, RunAttemptId, RunId,
+        ThreadId, Timestamp,
     },
     ingest::{
-        PendingNativeInputCounts, TextBinding, normalize_assistant_text,
+        PendingNativeInputCounts, ProviderTurnEventStamp, ProviderTurnUpdateScope, TextBinding,
+        normalize_assistant_text, normalize_completed_provider_turn,
         normalize_completed_root_terminal,
     },
     provider::AdapterEvent,
@@ -259,4 +261,160 @@ fn rejects_wrong_root_terminals_and_terminal_paths_needing_other_processing() {
             "{pending:?}"
         );
     }
+}
+
+const COMPLETED: &str = "2026-12-06T19:00:01.000Z";
+
+fn provider_turn_update() -> Value {
+    json!({
+        "type":"provider_turn.updated","driver":"acp","threadId":"thread-1",
+        "providerTurn":{
+            "id":"native-turn","providerThreadId":"native-thread","nodeId":"node-1",
+            "runAttemptId":"attempt-1","nativeTurnRef":null,"ordinal":1,
+            "status":"completed","startedAt":T,"completedAt":COMPLETED
+        }
+    })
+}
+
+fn provider_turn_event(
+    wire: &Value,
+    source: &str,
+    native: (Option<&str>, Option<&str>),
+    pending: (usize, usize, usize),
+    observed_at: &str,
+) -> Result<DomainEvent, String> {
+    let adapter = AdapterEvent::decode(wire).map_err(|err| err.0)?;
+    normalize_completed_provider_turn(
+        TextBinding {
+            thread: &ThreadId::new("thread-1"),
+            run: &RunId::new("run-1"),
+            node: &NodeId::new("node-1"),
+            driver: "acp",
+            instance: &ProviderInstanceId::new("acp-fixture"),
+            provider_thread: Some(&ProviderThreadId::new("native-thread")),
+            provider_turn: Some(&ProviderTurnId::new("native-turn")),
+        },
+        &source.into(),
+        &adapter,
+        ProviderTurnUpdateScope {
+            attempt: &RunAttemptId::new("attempt-1"),
+            ordinal: 1,
+            native_turn_id: native.0,
+            native_thread_id: native.1,
+            pending: PendingNativeInputCounts {
+                requests: pending.0,
+                nodes: pending.1,
+                turn_items: pending.2,
+            },
+        },
+        ProviderTurnEventStamp {
+            event_id: "provider-turn-event-1".into(),
+            raw_event_id: Some("provider-turn-raw-1".into()),
+            occurred_at: Timestamp::new(observed_at),
+        },
+    )
+    .map_err(|err| err.0)
+}
+
+#[test]
+fn completed_provider_turn_preserves_the_pinned_envelope_and_explicit_native_binding() {
+    let mut legacy = provider_turn_update();
+    legacy.as_object_mut().unwrap().remove("threadId");
+    for (adapter, native) in [
+        (legacy, (None, None)),
+        (
+            {
+                let mut turn = provider_turn_update();
+                turn["retainedRuntimeRequestIds"] = json!([]);
+                turn["providerTurn"]["nativeTurnRef"] =
+                    json!({"driver":"acp","nativeId":"provider-turn-ref","strength":"strong"});
+                turn["providerTurn"]["nativeThreadRef"] =
+                    json!({"driver":"acp","nativeId":"provider-thread-ref","strength":"strong"});
+                turn
+            },
+            (Some("provider-turn-ref"), Some("provider-thread-ref")),
+        ),
+    ] {
+        let event =
+            provider_turn_event(&adapter, "acp-fixture", native, (0, 0, 0), COMPLETED).unwrap();
+        let expected = json!({
+            "id":"provider-turn-event-1","type":"provider-turn.updated","threadId":"thread-1",
+            "runId":"run-1","nodeId":"node-1","driver":"acp","providerInstanceId":"acp-fixture",
+            "rawEventId":"provider-turn-raw-1","occurredAt":COMPLETED,"payload":adapter["providerTurn"]
+        });
+        assert_eq!(event.to_wire(), expected);
+        assert_eq!(DomainEvent::decode(&expected).unwrap(), event);
+    }
+}
+
+#[test]
+fn provider_turn_update_rejects_other_attempts_scope_and_terminal_shapes() {
+    let event = provider_turn_update();
+    assert!(
+        provider_turn_event(&event, "other-instance", (None, None), (0, 0, 0), COMPLETED).is_err()
+    );
+    assert!(
+        provider_turn_event(
+            &terminal(),
+            "acp-fixture",
+            (None, None),
+            (0, 0, 0),
+            COMPLETED
+        )
+        .is_err()
+    );
+    for (key, bad) in [
+        ("driver", json!("other-driver")),
+        ("threadId", json!("other-thread")),
+        ("threadId", Value::Null),
+        ("retainedRuntimeRequestIds", json!(["child-request"])),
+    ] {
+        let mut wire = event.clone();
+        wire[key] = bad;
+        assert!(
+            provider_turn_event(&wire, "acp-fixture", (None, None), (0, 0, 0), COMPLETED).is_err(),
+            "{key}"
+        );
+    }
+    for (key, bad) in [
+        ("id", json!("child-turn")),
+        ("providerThreadId", json!("other-provider-thread")),
+        ("nodeId", json!("child-node")),
+        ("runAttemptId", json!("stale-attempt")),
+        ("runAttemptId", Value::Null),
+        ("ordinal", json!(2)),
+        ("status", json!("running")),
+        (
+            "nativeTurnRef",
+            json!({"driver":"acp","nativeId":"unbound","strength":"strong"}),
+        ),
+        ("nativeThreadRef", Value::Null),
+        ("startedAt", Value::Null),
+        ("completedAt", json!("2026-12-06T18:00:00Z")),
+        ("promptDropped", json!(true)),
+    ] {
+        let mut wire = event.clone();
+        wire["providerTurn"][key] = bad;
+        assert!(
+            provider_turn_event(&wire, "acp-fixture", (None, None), (0, 0, 0), COMPLETED).is_err(),
+            "{key}"
+        );
+    }
+
+    for pending in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+        assert!(
+            provider_turn_event(&event, "acp-fixture", (None, None), pending, COMPLETED).is_err()
+        );
+    }
+    assert!(provider_turn_event(&event, "acp-fixture", (None, None), (0, 0, 0), T).is_err());
+    assert!(
+        provider_turn_event(
+            &event,
+            "acp-fixture",
+            (Some("expected-native-turn"), None),
+            (0, 0, 0),
+            COMPLETED
+        )
+        .is_err()
+    );
 }

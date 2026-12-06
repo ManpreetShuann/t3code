@@ -2,7 +2,7 @@
 //!
 //! This test drives the steps explicitly. It does not start an RPC handler,
 //! effect worker, real provider process, checkpoint capture, or Git command.
-//! The running projection and completed provider-turn snapshot are seeded;
+//! The running projection is seeded; the completed provider fact is ingested.
 //! message visibility is checked by SQLite projection and event-log replay,
 //! not a live UI.
 
@@ -20,7 +20,8 @@ use t3_native_server::services::{
             RunAttemptId, RunId, ThreadId, Timestamp,
         },
         ingest::{
-            PendingNativeInputCounts, TextBinding, normalize_assistant_text,
+            PendingNativeInputCounts, ProviderTurnEventStamp, ProviderTurnUpdateScope, TextBinding,
+            normalize_assistant_text, normalize_completed_provider_turn,
             normalize_completed_root_terminal,
         },
         outbox::Outbox,
@@ -28,6 +29,7 @@ use t3_native_server::services::{
         project_text_sqlite::project_plain_assistant_messages,
         projector,
         provider::{AdapterEvent, OpenSessionInput, ProviderAdapter},
+        provider_turn_sqlite::persist_completed_provider_turn,
         run_completion::RootCompletionScope,
         run_completion_sqlite::settle_ordinary_root_completion,
         state::ThreadState,
@@ -131,6 +133,25 @@ fn assistant(text: &str, streaming: bool) -> AdapterEvent {
     }))
     .unwrap()
 }
+fn provider_turn_record(completed: bool) -> Value {
+    json!({
+        "id":PROVIDER_TURN,"providerThreadId":PROVIDER_THREAD,"nodeId":ROOT,
+        "runAttemptId":ATTEMPT,"ordinal":1,"startedAt":START,
+        "nativeTurnRef":{"driver":"acp","nativeId":"fixture-native-turn","strength":"strong"},
+        "nativeThreadRef":{"driver":"acp","nativeId":"fixture-only","strength":"strong"},
+        "status":if completed {"completed"} else {"running"},
+        "completedAt":if completed {json!(END)} else {Value::Null},
+    })
+}
+
+fn completed_provider_update() -> AdapterEvent {
+    AdapterEvent::decode(&json!({
+        "type":"provider_turn.updated","driver":"acp","threadId":THREAD,
+        "providerTurn":provider_turn_record(true),
+    }))
+    .unwrap()
+}
+
 fn completed_terminal() -> AdapterEvent {
     AdapterEvent::decode(&json!({
         "type":"turn.terminal","driver":"acp","providerThreadId":PROVIDER_THREAD,
@@ -159,10 +180,7 @@ fn running_snapshot(app: Value, provider: Value, model: &Map<String, Value>) -> 
             "nativeItemRef":null,"runtimeRequestId":null,"checkpointScopeId":null,"startedAt":START,"completedAt":null
         })],
         provider_threads: vec![provider],
-        provider_turns: vec![json!({
-            "id":PROVIDER_TURN,"providerThreadId":PROVIDER_THREAD,"nodeId":ROOT,"runAttemptId":ATTEMPT,
-            "nativeTurnRef":null,"ordinal":1,"status":"completed","startedAt":START,"completedAt":END
-        })],
+        provider_turns: vec![provider_turn_record(false)],
         checkpoint_scopes: vec![json!({
             "id":CHECKPOINT_SCOPE,"threadId":THREAD,"runId":RUN,"nodeId":ROOT,"parentScopeId":null,
             "providerThreadId":PROVIDER_THREAD,"kind":"root_run","ordinalWithinParent":0,
@@ -226,8 +244,8 @@ fn seed(tx: &Transaction<'_>, snapshot: &ThreadState) {
     tx.execute(
         "INSERT INTO orchestration_v2_projection_provider_turns
          (provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,ordinal,status,started_at,completed_at,payload_json)
-         VALUES (?1,?2,?3,?4,?5,1,'completed',?6,?7,?8)",
-        params![PROVIDER_TURN, THREAD, PROVIDER_THREAD, ROOT, ATTEMPT, START, END, snapshot.provider_turns[0].to_string()],
+         VALUES (?1,?2,?3,?4,?5,1,'running',?6,NULL,?7)",
+        params![PROVIDER_TURN, THREAD, PROVIDER_THREAD, ROOT, ATTEMPT, START, snapshot.provider_turns[0].to_string()],
     ).unwrap();
     tx.execute(
         "INSERT INTO orchestration_v2_projection_checkpoint_scopes
@@ -263,6 +281,7 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     let adapter = FakeAdapter::new(PROVIDER, "acp").with_script(vec![
         assistant("Hello", true),
         assistant("Hello, fixture.", false),
+        completed_provider_update(),
         completed_terminal(),
     ]);
     let calls = adapter.calls();
@@ -319,6 +338,30 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
             .unwrap()
         })
         .collect::<Vec<_>>();
+    let provider_update = frames.try_recv().unwrap();
+    assert_eq!(provider_update, completed_provider_update());
+    let provider_fact = normalize_completed_provider_turn(
+        ids.text_binding(),
+        &ids.provider,
+        &provider_update,
+        ProviderTurnUpdateScope {
+            attempt: &ids.attempt,
+            ordinal: 1,
+            native_turn_id: Some("fixture-native-turn"),
+            native_thread_id: Some("fixture-only"),
+            pending: PendingNativeInputCounts {
+                requests: 0,
+                nodes: 0,
+                turn_items: 0,
+            },
+        },
+        ProviderTurnEventStamp {
+            event_id: EventId::new("fixture-provider-turn-completed"),
+            raw_event_id: Some(RawEventId::new("fixture-raw-provider-turn")),
+            occurred_at: Timestamp::new(END),
+        },
+    )
+    .unwrap();
     let terminal = frames.try_recv().unwrap();
     assert_eq!(terminal, completed_terminal());
     assert!(matches!(
@@ -366,6 +409,28 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     )
     .unwrap();
     assert!(text_commit.result.committed);
+    let provider_stored =
+        persist_completed_provider_turn(&db, &ids.text_binding(), &ids.attempt, &provider_fact)
+            .unwrap();
+    let mut late_provider_fact = provider_fact.clone();
+    late_provider_fact.base.id = EventId::new("fixture-late-provider-turn-completed");
+    assert!(
+        persist_completed_provider_turn(
+            &db,
+            &ids.text_binding(),
+            &ids.attempt,
+            &late_provider_fact,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        EventStore::new(&db)
+            .latest_agent_sequence(Some(THREAD))
+            .unwrap() as u64,
+        provider_stored.sequence,
+        "a second completion with a distinct event ID must roll back its append",
+    );
+
     let persisted = settle_ordinary_root_completion(
         &db,
         &ids.completion_scope(),
@@ -406,7 +471,7 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     let replay = EventStore::new(&db)
         .read_agent_events(&ReadQuery {
             thread_id: Some(THREAD.into()),
-            limit: Some(7),
+            limit: Some(8),
             ..ReadQuery::default()
         })
         .unwrap()
@@ -414,9 +479,24 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         .map(decode_stored_event)
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(replay.len(), 6);
+    assert_eq!(replay.len(), 7);
     assert_eq!(&replay[..2], text_commit.result.stored_events.as_slice());
-    assert_eq!(&replay[2..], persisted.as_slice());
+    assert_eq!(replay[2], provider_stored);
+    assert_eq!(&replay[3..], persisted.as_slice());
+    let provider_row: (String, String) = db
+        .connection()
+        .query_row(
+            "SELECT status,payload_json FROM orchestration_v2_projection_provider_turns
+         WHERE provider_turn_id=?1 AND thread_id=?2",
+            (PROVIDER_TURN, THREAD),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(provider_row.0, "completed");
+    assert_eq!(
+        serde_json::from_str::<Value>(&provider_row.1).unwrap(),
+        provider_turn_record(true)
+    );
     assert!(
         replay
             .windows(2)

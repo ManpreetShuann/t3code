@@ -11,8 +11,8 @@ use serde_json::{Map, Value};
 use super::errors::{Decoded, Invalid};
 use super::event::{DomainEvent, EventBase, EventKind};
 use super::ids::{
-    EventId, NodeId, ProviderInstanceId, ProviderThreadId, ProviderTurnId, RawEventId, RunId,
-    ThreadId, Timestamp,
+    EventId, NodeId, ProviderInstanceId, ProviderThreadId, ProviderTurnId, RawEventId,
+    RunAttemptId, RunId, ThreadId, Timestamp,
 };
 use super::provider::AdapterEvent;
 
@@ -113,6 +113,160 @@ pub struct PendingNativeInputCounts {
     pub requests: usize,
     pub nodes: usize,
     pub turn_items: usize,
+}
+
+/// Expected root attempt and provider-native references, resolved from trusted
+/// state. Absent native IDs require null native-turn ref / omitted native-thread
+/// ref, rather than accepting whatever a fixture happens to send.
+pub struct ProviderTurnUpdateScope<'a> {
+    pub attempt: &'a RunAttemptId,
+    pub ordinal: i64,
+    pub native_turn_id: Option<&'a str>,
+    pub native_thread_id: Option<&'a str>,
+    pub pending: PendingNativeInputCounts,
+}
+
+pub struct ProviderTurnEventStamp {
+    pub event_id: EventId,
+    pub raw_event_id: Option<RawEventId>,
+    pub occurred_at: Timestamp,
+}
+
+/// The pinned ProviderEventIngestor preserves the provider-turn record as the
+/// payload of a provider-turn.updated domain event. A completed provider turn
+/// with pending native input needs preceding dismissal events; this narrow
+/// lane rejects it. This is distinct from the no-op completed turn.terminal
+/// notification and does not settle the app run, write, or assert a SQL CAS.
+/// The caller establishes root/current-attempt ownership and the pending counts.
+pub fn normalize_completed_provider_turn(
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    scope: ProviderTurnUpdateScope<'_>,
+    stamp: ProviderTurnEventStamp,
+) -> Decoded<DomainEvent> {
+    const ALLOWED_BODY: &[&str] = &[
+        "driver",
+        "threadId",
+        "providerTurn",
+        "retainedRuntimeRequestIds",
+    ];
+    const ALLOWED_TURN: &[&str] = &[
+        "id",
+        "providerThreadId",
+        "nodeId",
+        "runAttemptId",
+        "nativeTurnRef",
+        "nativeThreadRef",
+        "ordinal",
+        "status",
+        "startedAt",
+        "completedAt",
+    ];
+    let provider_thread = binding.provider_thread.map(|id| id.as_str());
+    let provider_turn = binding.provider_turn.map(|id| id.as_str());
+    if source != binding.instance
+        || event.str_field("driver") != Some(binding.driver)
+        || !slug(binding.driver)
+        || !slug(source.as_str())
+        || ![
+            binding.thread.as_str(),
+            binding.run.as_str(),
+            binding.node.as_str(),
+            scope.attempt.as_str(),
+            stamp.event_id.as_str(),
+        ]
+        .into_iter()
+        .all(entity)
+        || !provider_thread.is_some_and(entity)
+        || !provider_turn.is_some_and(entity)
+        || stamp
+            .raw_event_id
+            .as_ref()
+            .is_some_and(|id| !entity(id.as_str()))
+        || !(1..=9_007_199_254_740_991).contains(&scope.ordinal)
+    {
+        return Err(invalid(
+            "provider turn update is outside the bound root attempt",
+        ));
+    }
+    if event.kind.as_str() != "provider_turn.updated"
+        || !fields_allowed(&event.body, ALLOWED_BODY)
+        || event
+            .body
+            .get("threadId")
+            .is_some_and(|value| value.as_str() != Some(binding.thread.as_str()))
+        || event
+            .body
+            .get("retainedRuntimeRequestIds")
+            .is_some_and(|value| !empty_array(value))
+    {
+        return Err(invalid("unsupported provider-turn adapter update"));
+    }
+    let record = event
+        .field("providerTurn")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid("provider turn update lacks a record"))?;
+    if !fields_allowed(record, ALLOWED_TURN)
+        || string(record, "id") != provider_turn
+        || string(record, "providerThreadId") != provider_thread
+        || string(record, "nodeId") != Some(binding.node.as_str())
+        || string(record, "runAttemptId") != Some(scope.attempt.as_str())
+        || record.get("ordinal").and_then(Value::as_i64) != Some(scope.ordinal)
+        || string(record, "status") != Some("completed")
+        || !match scope.native_turn_id {
+            Some(id) => matches_native_ref(record.get("nativeTurnRef"), binding.driver, id),
+            None => record.get("nativeTurnRef").is_some_and(Value::is_null),
+        }
+        || !match scope.native_thread_id {
+            Some(id) => matches_native_ref(record.get("nativeThreadRef"), binding.driver, id),
+            None => !record.contains_key("nativeThreadRef"),
+        }
+    {
+        return Err(invalid(
+            "malformed or unscoped completed provider-turn record",
+        ));
+    }
+    let utc = |value: &str| {
+        value
+            .ends_with('Z')
+            .then(|| value.parse::<jiff::Timestamp>().ok())
+            .flatten()
+    };
+    let times = string(record, "startedAt")
+        .and_then(utc)
+        .zip(string(record, "completedAt").and_then(utc))
+        .zip(utc(stamp.occurred_at.as_str()));
+    if !times.is_some_and(|((started, completed), occurred)| {
+        started <= completed && completed <= occurred
+    }) {
+        return Err(invalid(
+            "completed provider-turn timestamps are malformed or out of order",
+        ));
+    }
+    if scope.pending.requests != 0 || scope.pending.nodes != 0 || scope.pending.turn_items != 0 {
+        return Err(invalid(
+            "completed provider turn needs native-input dismissal",
+        ));
+    }
+    let kind = EventKind::parse("provider-turn.updated")
+        .ok_or_else(|| invalid("provider-turn output event kind is not registered"))?;
+    let mut base = EventBase::server(stamp.event_id, binding.thread.clone(), stamp.occurred_at)
+        .with_run(binding.run.clone())
+        .with_node(binding.node.clone())
+        .with_provider(binding.driver, source.clone());
+    base.raw_event_id = stamp.raw_event_id;
+    Ok(DomainEvent::new(base, kind, Value::Object(record.clone())))
+}
+
+fn matches_native_ref(value: Option<&Value>, driver: &str, expected_id: &str) -> bool {
+    entity(expected_id)
+        && value.and_then(Value::as_object).is_some_and(|native| {
+            native.len() == 3
+                && string(native, "driver") == Some(driver)
+                && string(native, "nativeId") == Some(expected_id)
+                && string(native, "strength") == Some("strong")
+        })
 }
 
 /// Validate the ordinary successful root-terminal branch of the pinned
