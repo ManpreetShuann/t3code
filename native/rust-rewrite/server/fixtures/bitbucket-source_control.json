@@ -30,19 +30,17 @@
         {
           "auth": {
             "account": {
-              "_tag": "Some",
-              "value": "ManpreetShuann"
+              "_tag": "None"
             },
             "accounts": [],
             "detail": {
               "_tag": "Some",
-              "value": "Using GITHUB_TOKEN from the server environment; it overrides the account chosen in Settings."
+              "value": "Run `gh auth login` to authenticate GitHub CLI with an active account."
             },
             "host": {
-              "_tag": "Some",
-              "value": "github.com"
+              "_tag": "None"
             },
-            "status": "authenticated"
+            "status": "unauthenticated"
           },
           "detail": {
             "_tag": "None"

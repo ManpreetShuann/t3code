@@ -1,9 +1,8 @@
-//! Behavior tests for the two Bitbucket drivers. Nothing here touches the network or a real
-//! credential: `curl` is a stub script on PATH that answers from rules the test writes, the
-//! credential is a made-up token in a temp state directory, and every project is a temp dir.
+//! Behavior tests for the two Bitbucket drivers. PATH exposes only fixture executables;
+//! `curl` answers from test-written rules, `git` returns a fixed version, and `gh` reports a
+//! fixed version and no sign-in. Credentials and project directories used here are synthetic.
 
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
@@ -19,11 +18,9 @@ const ALL_SCOPES: [&str; 3] = [
 /// PATH and the `T3CODE_BITBUCKET_*` variables belong to the whole process, so only one test at
 /// a time may hold them.
 static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-static REAL_PATH: LazyLock<String> =
-    LazyLock::new(|| std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()));
-
-const STUB: &str = r#"#!/bin/sh
-dir=$(dirname "$0")
+const CURL_STUB: &str = r#"#!/bin/sh
+PATH=/usr/bin:/bin
+dir=${0%/*}
 body=$(cat)
 printf '%s\n' "$* $body" >> "$dir/calls.log"
 for rule in "$dir"/rules/*; do
@@ -38,6 +35,21 @@ for rule in "$dir"/rules/*; do
 done
 printf 'HTTP/1.1 599 No Stub\r\n\r\n{"error":{"message":"no stub rule"}}\n'
 exit 0
+"#;
+
+const GIT_STUB: &str = r#"#!/bin/sh
+case "$*" in
+  --version) printf '%s\n' 'git version 2.43.0' ;;
+  *) exit 2 ;;
+esac
+"#;
+
+const GH_STUB: &str = r#"#!/bin/sh
+case "$*" in
+  --version) printf '%s\n' 'gh version 2.89.0 (2026-03-26)' ;;
+  'auth status --json hosts') printf '%s\n' '{"hosts":{}}' ;;
+  *) exit 2 ;;
+esac
 "#;
 
 struct Fixture {
@@ -55,21 +67,21 @@ impl Fixture {
         std::fs::create_dir_all(&workspace).expect("workspace");
         let stub = root.join("bin");
         std::fs::create_dir_all(stub.join("rules")).expect("stub dir");
-        let path = stub.join("curl");
-        std::fs::write(&path, STUB).expect("write stub");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                .expect("stub is executable");
+        for (name, script) in [("curl", CURL_STUB), ("git", GIT_STUB), ("gh", GH_STUB)] {
+            let path = stub.join(name);
+            std::fs::write(&path, script).expect("write stub");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("stub is executable");
+            }
         }
         // SAFETY: the caller holds GATE, so no other test of this binary reads or writes the
         // environment meanwhile.
         unsafe {
-            std::env::set_var(
-                "PATH",
-                format!("{}:{}", stub.to_string_lossy(), REAL_PATH.as_str()),
-            );
+            // Discovery must not fall through to any other host forge executable.
+            std::env::set_var("PATH", &stub);
             for name in [
                 "T3CODE_BITBUCKET_ACCESS_TOKEN",
                 "T3CODE_BITBUCKET_EMAIL",
@@ -79,7 +91,26 @@ impl Fixture {
                 "T3CODE_BITBUCKET_SERVER_TOKEN",
                 "T3CODE_FEATURE_FLAGS",
                 "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "GH_ENTERPRISE_TOKEN",
+                "GITHUB_ENTERPRISE_TOKEN",
                 "GH_HOST",
+                "GH_CONFIG_DIR",
+                "GLAB_TOKEN",
+                "GITLAB_TOKEN",
+                "GITLAB_ACCESS_TOKEN",
+                "OAUTH_TOKEN",
+                "GITLAB_HOST",
+                "CAFE_TOKEN",
+                "SRC_TOKEN",
+                "GIT_CONFIG",
+                "GIT_CONFIG_SYSTEM",
+                "GIT_CONFIG_GLOBAL",
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_PARAMETERS",
+                "GIT_ASKPASS",
+                "SSH_ASKPASS",
+                "CURL_HOME",
             ] {
                 std::env::remove_var(name);
             }
