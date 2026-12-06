@@ -3,7 +3,7 @@
 //! This test drives the steps explicitly. It does not start an RPC handler,
 //! effect worker, real provider process, checkpoint capture, or Git command.
 //! The starting projection and resolved ready session are fixture input.
-//! Startup commits and its delivery covenant passes before FakeSession start.
+//! Startup commits and the durable delivery claim passes before FakeSession start.
 //! Running and completed provider observations and root settlement use
 //! registered Rust writers. Assistant text is checked
 //! by SQLite projection and event-log replay, not a live UI.
@@ -14,7 +14,7 @@ use t3_native_server::services::{
     orch_engine::{
         command::ServerCommand,
         command_replay_sqlite::read_early_thread_replay,
-        effect::EffectStatus,
+        effect::{EffectRequest, EffectStatus, PendingEffect},
         fake::FakeAdapter,
         ids::{
             CheckpointScopeId, CommandId, EffectId, EventId, IdAllocator, NodeId,
@@ -26,17 +26,21 @@ use t3_native_server::services::{
             normalize_assistant_text, normalize_completed_provider_turn,
             normalize_completed_root_terminal, normalize_running_provider_turn,
         },
-        outbox::Outbox,
+        outbox::{ClaimRequest, Outbox},
         outbox_sqlite::SqliteOutbox,
         project_text_sqlite::project_plain_assistant_messages,
         projector,
         provider::{AdapterEvent, OpenSessionInput, ProviderAdapter},
-        provider_turn_sqlite::{persist_completed_provider_turn, persist_running_provider_turn},
+        provider_turn_sqlite::{
+            persist_claimed_running_provider_turn, persist_completed_provider_turn,
+        },
         run_completion::RootCompletionScope,
         run_completion_sqlite::settle_ordinary_root_completion,
         run_start::{ResolvedRootStart, RootStartScope},
         run_start_sqlite::{RunStartTarget, prepare_and_persist_ordinary_root_start},
-        start_delivery_sqlite::require_ordinary_start_delivery,
+        start_claim_delivery_sqlite::{
+            StartDeliveryClaim, require_claimed_ordinary_start_delivery,
+        },
         state::ThreadState,
         store::CommitInput,
         store_read_sqlite::{decode_stored_event, read_command_events},
@@ -413,6 +417,45 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     seed_starting(&tx, &starting, &session_record);
     tx.commit().unwrap();
 
+    let worker = "fixture-worker";
+    let start_command = CommandId::new("fixture-send");
+    let start_effect = PendingEffect {
+        id: EffectId::new(format!("effect:{start_command}:provider-turn.start:{RUN}")),
+        command_id: start_command,
+        thread_id: ids.thread.clone(),
+        request: EffectRequest::decode(&json!({"type":"provider-turn.start","runId":RUN})).unwrap(),
+        available_at: Some(Timestamp::new(START)),
+    };
+    let start_outbox = SqliteOutbox::with_clock(
+        rusqlite::Connection::open(dir.path().join(DATABASE_FILE)).unwrap(),
+        || START.parse().unwrap(),
+    );
+    start_outbox
+        .enqueue(std::slice::from_ref(&start_effect))
+        .await
+        .unwrap();
+    let claimed = start_outbox
+        .claim_next(&ClaimRequest {
+            worker_id: worker.into(),
+            exclude_restart_continuations: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.id, start_effect.id);
+    assert_eq!(claimed.command_id, start_effect.command_id);
+    assert_eq!(claimed.thread_id, ids.thread);
+    assert_eq!(claimed.request.to_wire(), start_effect.request.to_wire());
+    assert_eq!(claimed.status, EffectStatus::Running);
+    assert_eq!(claimed.attempt_count, 1);
+    assert_eq!(claimed.lease_owner.as_deref(), Some(worker));
+    let claim = StartDeliveryClaim {
+        effect: &start_effect.id,
+        worker_id: worker,
+        claim_attempt_count: claimed.attempt_count,
+    };
+
     let resolved = || ResolvedRootStart {
         provider_session: &session_record,
         loaded_provider_thread: &waiting,
@@ -456,7 +499,7 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         startup.last().unwrap().sequence,
     );
     let tx = db.connection().unchecked_transaction().unwrap();
-    require_ordinary_start_delivery(&tx, &ids.start_target()).unwrap();
+    require_claimed_ordinary_start_delivery(&tx, &claim, &ids.start_target()).unwrap();
     let active_app: String = tx
         .query_row(
             "SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id=?1",
@@ -530,14 +573,57 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         },
     )
     .unwrap();
-    let running_stored = persist_running_provider_turn(
+    let wrong_generation = StartDeliveryClaim {
+        effect: claim.effect,
+        worker_id: claim.worker_id,
+        claim_attempt_count: claim.claim_attempt_count + 1,
+    };
+    let rejected = persist_claimed_running_provider_turn(
         &db,
+        &wrong_generation,
+        &ids.start_target(),
+        &ids.provider_turn,
+        "fixture-only",
+        &running_fact,
+    );
+    assert!(
+        matches!(rejected, Err(error) if error.0 == "ordinary root start claim delivery fence conflict")
+    );
+    assert_eq!(
+        u64::try_from(
+            EventStore::new(&db)
+                .latest_agent_sequence(Some(THREAD))
+                .unwrap()
+        )
+        .unwrap(),
+        startup.last().unwrap().sequence,
+    );
+    let running_count: i64 = db
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM orchestration_v2_projection_provider_turns WHERE thread_id=?1",
+            [THREAD],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(running_count, 0);
+
+    let running_stored = persist_claimed_running_provider_turn(
+        &db,
+        &claim,
         &ids.start_target(),
         &ids.provider_turn,
         "fixture-only",
         &running_fact,
     )
     .unwrap();
+
+    assert!(
+        start_outbox
+            .succeed(claim.effect, claim.worker_id)
+            .await
+            .unwrap()
+    );
 
     let text_events = ["part", "final"]
         .into_iter()
@@ -655,6 +741,7 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     )
     .unwrap();
     assert_eq!(persisted.len(), 4);
+    drop(start_outbox);
     drop(db);
 
     let db = Store::open(dir.path()).unwrap();
@@ -800,6 +887,9 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     assert_eq!(captured, 0);
     let outbox =
         SqliteOutbox::new(rusqlite::Connection::open(dir.path().join(DATABASE_FILE)).unwrap());
+    let settled_start = outbox.get(&start_effect.id).await.unwrap().unwrap();
+    assert_eq!(settled_start.status, EffectStatus::Succeeded);
+    assert_eq!(settled_start.attempt_count, 1);
     let pending = outbox
         .list_by_command_id(&CommandId::new(format!(
             "command:effect:checkpoint.capture:{RUN}"

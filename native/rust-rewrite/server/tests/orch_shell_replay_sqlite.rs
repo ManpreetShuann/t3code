@@ -1,10 +1,15 @@
 use rusqlite::{Connection, params};
+use serde_json::{Value, json};
 use t3_native_server::services::{
     orch_engine::{
         shell_replay_sqlite::{ShellSourceEvidence, read_shell_replay},
+        store_read_sqlite::decode_stored_event,
         subscribe_shell::{SHELL_REPLAY_PAYLOAD_BUDGET_BYTES, ShellResumePlan},
     },
-    orchestration::db::Store,
+    orchestration::{
+        db::Store,
+        events::{AgentEvent, EventStore, ReadQuery},
+    },
 };
 
 fn event(sql: &Connection, seq: i64, kind: &str, version: i64, ty: &str, payload: &str) {
@@ -156,4 +161,190 @@ fn byte_budget_is_inclusive_and_bad_source_evidence_never_admits_replay() {
         "{}",
     );
     assert!(read_shell_replay(&tx, None, false).is_err());
+}
+
+#[test]
+fn persisted_completion_boundary_uses_one_snapshot_and_fresh_reconnect_refuses_pruned_history() {
+    const THREAD: &str = "fixture-thread";
+    const RUN: &str = "fixture-run";
+    const ATTEMPT: &str = "fixture-attempt";
+    const ROOT: &str = "fixture-root";
+    const INSTANCE: &str = "fixture-acp";
+    const THREAD_REF: &str = "fixture-provider-thread";
+    const TURN: &str = "fixture-provider-turn";
+    const BEFORE: &str = "2026-12-06T20:00:00.000Z";
+    const DONE: &str = "2026-12-06T20:00:01.000Z";
+
+    let dir = tempfile::tempdir().unwrap();
+    let writer = Store::open(dir.path()).unwrap();
+    let persisted = EventStore::new(&writer);
+    let agent = |id: &str, kind: &str, at: &str, payload: Value, from_provider: bool| AgentEvent {
+        id: format!("fixture-event-{id}"),
+        thread_id: THREAD.into(),
+        event_type: kind.into(),
+        occurred_at: at.into(),
+        payload,
+        run_id: Some(RUN.into()),
+        node_id: Some(ROOT.into()),
+        driver: from_provider.then(|| "acp".into()),
+        provider_instance_id: Some(INSTANCE.into()),
+        raw_event_id: from_provider.then(|| format!("fixture-native-{id}")),
+    };
+    let baseline = persisted
+        .append(
+            None,
+            &[agent(
+                "running",
+                "run.updated",
+                BEFORE,
+                json!({"id":RUN,"threadId":THREAD,"activeAttemptId":ATTEMPT,"status":"running"}),
+                false,
+            )],
+        )
+        .unwrap();
+    let after = u64::try_from(baseline[0].sequence).unwrap();
+    let mut idle_provider_thread = agent(
+        "provider-thread",
+        "provider-thread.updated",
+        DONE,
+        json!({"id":THREAD_REF,"appThreadId":THREAD,"providerInstanceId":INSTANCE,
+            "driver":"acp","status":"idle","updatedAt":DONE}),
+        false,
+    );
+    // The completion planner emits this event at app-thread scope.
+    idle_provider_thread.run_id = None;
+    idle_provider_thread.node_id = None;
+    let completed = [
+        agent(
+            "turn",
+            "provider-turn.updated",
+            DONE,
+            json!({"id":TURN,"providerThreadId":THREAD_REF,"nodeId":ROOT,"runAttemptId":ATTEMPT,
+                "ordinal":1,"startedAt":BEFORE,"completedAt":DONE,"status":"completed","nativeTurnRef":null}),
+            true,
+        ),
+        agent(
+            "attempt",
+            "run-attempt.updated",
+            DONE,
+            json!({"id":ATTEMPT,"runId":RUN,"rootNodeId":ROOT,"providerThreadId":THREAD_REF,
+                "providerTurnId":null,"status":"completed","completedAt":DONE}),
+            false,
+        ),
+        agent(
+            "run",
+            "run.updated",
+            DONE,
+            json!({"id":RUN,"threadId":THREAD,"activeAttemptId":ATTEMPT,"status":"completed","completedAt":DONE}),
+            false,
+        ),
+        agent(
+            "root",
+            "node.updated",
+            DONE,
+            json!({"id":ROOT,"threadId":THREAD,"runId":RUN,"providerThreadId":THREAD_REF,
+                "providerTurnId":null,"status":"completed","completedAt":DONE}),
+            false,
+        ),
+        idle_provider_thread,
+    ];
+    let committed = persisted.append(None, &completed).unwrap();
+    let through = u64::try_from(committed.last().unwrap().sequence).unwrap();
+    let bytes = completed
+        .iter()
+        .map(|event| serde_json::to_vec(&event.payload).unwrap().len() as u64)
+        .sum();
+    let reader = Store::open(dir.path()).unwrap();
+    let read_tx = reader.connection().unchecked_transaction().unwrap();
+    let admitted = read_shell_replay(&read_tx, Some(after), true).unwrap();
+    assert_eq!(admitted.application_head, through);
+    assert_eq!(
+        admitted.plan,
+        ShellResumePlan::Replay {
+            after_sequence: after,
+            through_sequence: through,
+        }
+    );
+    assert_eq!(
+        admitted.evidence,
+        Some(ShellSourceEvidence {
+            event_count: completed.len() as u64,
+            restored_payload_bytes: bytes,
+        })
+    );
+
+    // Separately read the source rows with the normal event reader.
+    // Shell admission itself never decodes or returns these records.
+    let typed = EventStore::new(&reader)
+        .read_agent_events(&ReadQuery {
+            after_sequence: i64::try_from(after).unwrap(),
+            through_sequence: Some(i64::try_from(through).unwrap()),
+            thread_id: Some(THREAD.into()),
+            ..ReadQuery::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(decode_stored_event)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(typed.len(), completed.len());
+    for (actual, original) in typed.iter().zip(&completed) {
+        assert_eq!(actual.event.payload, original.payload);
+        assert_eq!(
+            actual.event.base.run_id.as_ref().map(|id| id.as_str()),
+            original.run_id.as_deref(),
+        );
+        assert_eq!(
+            actual.event.base.node_id.as_ref().map(|id| id.as_str()),
+            original.node_id.as_deref(),
+        );
+        assert_eq!(
+            actual
+                .event
+                .base
+                .provider_instance_id
+                .as_ref()
+                .unwrap()
+                .as_str(),
+            INSTANCE
+        );
+        assert!(actual.command_id.is_none());
+    }
+    assert_eq!(typed[0].event.base.driver.as_deref(), Some("acp"));
+    assert_eq!(
+        typed[0].event.base.raw_event_id.as_ref().unwrap().as_str(),
+        "fixture-native-turn"
+    );
+    for index in [1, 3] {
+        assert_eq!(
+            typed[index].event.payload.get("providerTurnId"),
+            Some(&Value::Null)
+        );
+        assert!(typed[index].event.base.raw_event_id.is_none());
+    }
+
+    // Compact only the observed completion prefix from a separate WAL writer.
+    // An already pinned read snapshot remains coherent, not proof that a new
+    // streamer can resume at this older cursor after pruning.
+    let write_tx = writer.connection().unchecked_transaction().unwrap();
+    let removed = committed[0].sequence;
+    write_tx
+        .execute(
+            "DELETE FROM orchestration_events WHERE sequence<=?1",
+            [removed],
+        )
+        .unwrap();
+    prune(&write_tx, removed);
+    write_tx.commit().unwrap();
+    assert_eq!(
+        read_shell_replay(&read_tx, Some(after), true).unwrap(),
+        admitted
+    );
+    read_tx.rollback().unwrap();
+
+    let fresh = reader.connection().unchecked_transaction().unwrap();
+    let refused = read_shell_replay(&fresh, Some(after), true).unwrap();
+    assert_eq!(refused.application_head, through);
+    assert_eq!(refused.plan, ShellResumePlan::SnapshotRequired);
+    assert!(refused.evidence.is_none());
 }

@@ -1112,3 +1112,15 @@ performance, or live provider validation was performed.
 - Startup still uses a generated ready-session fixture. This does not wire the
   new workflow to desktop transport or exercise live ACP providers, real
   checkpoint capture, or graphical parity.
+
+### Check durable start ownership across adapter delivery
+
+- The scripted engine test now claims the start effect through SQLite before
+  invoking its fake adapter. The first running event and its projection
+  recheck the same durable claim generation in one write transaction.
+  A stale generation writes neither an event nor a provider turn.
+- A WAL reconnect test verifies bounded replay evidence against stored
+  completion facts, then requires a snapshot for a fresh reader after pruning.
+- The starting projection and prompt still originate from disposable test
+  data. The engine path is not connected to native chat transport, a live
+  provider, or a real checkpoint worker.
