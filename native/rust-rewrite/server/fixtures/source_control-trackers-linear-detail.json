@@ -1,0 +1,152 @@
+{
+  "assignees": [
+    {
+      "avatarUrl": null,
+      "login": "bo",
+      "name": "Bo"
+    }
+  ],
+  "author": {
+    "avatarUrl": null,
+    "login": "ada",
+    "name": "Ada"
+  },
+  "body": "It crashes on save.",
+  "capabilities": {
+    "assignees": true,
+    "comment": true,
+    "create": true,
+    "edit": true,
+    "events": true,
+    "labels": true,
+    "linkedPullRequests": true,
+    "reactions": true,
+    "search": true,
+    "templates": true
+  },
+  "closedAt": null,
+  "commentCount": 1,
+  "comments": [
+    {
+      "author": {
+        "avatarUrl": null,
+        "login": "bo",
+        "name": "Bo"
+      },
+      "body": "Looking into it.",
+      "createdAt": "2026-01-03T00:00:00.000Z",
+      "id": "c1",
+      "reactions": [
+        {
+          "actors": [],
+          "content": "thumbs-up",
+          "count": 1,
+          "viewerHasReacted": true
+        }
+      ],
+      "url": "https://linear.app/acme/issue/ENG-12#comment-c1"
+    }
+  ],
+  "commentsCursor": "cursor-1",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "displayKey": "ENG-12",
+  "events": [
+    {
+      "actor": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": "Ada"
+      },
+      "createdAt": "2026-01-02T00:00:00.000Z",
+      "detail": "In Progress",
+      "id": "h1:state",
+      "kind": "state-changed"
+    },
+    {
+      "actor": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": "Ada"
+      },
+      "createdAt": "2026-01-02T00:00:00.000Z",
+      "detail": "bug",
+      "id": "h1:label+l1",
+      "kind": "labeled"
+    },
+    {
+      "actor": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": "Ada"
+      },
+      "createdAt": "2026-01-02T00:00:00.000Z",
+      "detail": "bo",
+      "id": "h1:assigned",
+      "kind": "assigned"
+    }
+  ],
+  "host": "linear.app",
+  "key": "ENG-12",
+  "labels": [
+    {
+      "color": "#ff0000",
+      "name": "bug"
+    }
+  ],
+  "linkedPullRequests": [
+    {
+      "closesIssue": false,
+      "isDraft": false,
+      "number": 7,
+      "repository": "owner/repo",
+      "state": "merged",
+      "title": "Fix the crash",
+      "url": "https://github.com/owner/repo/pull/7"
+    }
+  ],
+  "projectId": "p1",
+  "projectTitle": "workspace",
+  "reactions": [
+    {
+      "actors": [
+        "bo"
+      ],
+      "content": "hooray",
+      "count": 1,
+      "viewerHasReacted": false
+    }
+  ],
+  "scope": "ENG",
+  "state": {
+    "category": "open",
+    "name": "In Progress"
+  },
+  "states": [
+    {
+      "category": "open",
+      "name": "Todo"
+    },
+    {
+      "category": "open",
+      "name": "In Progress"
+    },
+    {
+      "category": "closed",
+      "closeReason": "completed",
+      "name": "Done"
+    }
+  ],
+  "title": "A bug",
+  "tracker": "linear",
+  "updatedAt": "2026-01-02T00:00:00.000Z",
+  "url": "https://linear.app/acme/issue/ENG-12",
+  "viewer": "ada",
+  "viewerPermissions": {
+    "assignees": true,
+    "comment": true,
+    "edit": true,
+    "labels": true,
+    "setState": true
+  },
+  "writable": true
+}

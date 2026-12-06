@@ -15,6 +15,7 @@ hex = "0.4"
 hmac = "0.12"
 ignore = "0.4"
 jiff = "1"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 regex = "1"
 rusqlite = { version = "=0.37.0", features = ["bundled"] }
 serde.workspace = true
