@@ -39,6 +39,7 @@ pub mod ids;
 pub mod outbox;
 pub mod outbox_sqlite;
 pub mod plan;
+pub mod project_thread_lifecycle_sqlite;
 pub mod projector;
 pub mod provider;
 pub mod provider_registry;
