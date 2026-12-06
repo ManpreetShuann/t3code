@@ -609,11 +609,6 @@ fn the_family_does_not_answer_tags_a_later_wave_owns() {
     for tag in [
         "orchestration.dispatchCommand",
         "orchestration.launchThread",
-        "orchestration.searchThread",
-        "orchestration.searchThreads",
-        "orchestration.getTurnDiff",
-        "orchestration.getFullThreadDiff",
-        "orchestration.getNativeChildWork",
         "orchestration.subscribeShell",
         "orchestration.subscribeThread",
         "scheduledTasks.subscribe",
