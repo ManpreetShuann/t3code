@@ -62,3 +62,26 @@
 - Checks: fmt and clippy clean; `cargo test --locked -p t3-native-server
   --no-fail-fast` 1351 passed, 3 ignored; nine family schema checks pass; live
   smoke passes with `orchestration.getThreadTitles` added.
+
+## Wave 4 integration
+
+Base 4c0d3f7d. Six branches merged with no conflicts: swarm4/orch-core (1d15ea99),
+swarm4/orch-read2 (25667634), swarm4/routes (12ca7141), swarm4/ui-foundation (143b9b6c),
+swarm4/ui-spec-a (c9b43f7f), swarm4/ui-spec-b (59c23db3). A machine restart cut off five
+workers midway; fresh workers resumed from their uncommitted work.
+
+- Server: 5 more orchestration reads (searchThread, searchThreads, getTurnDiff,
+  getFullThreadDiff, getNativeChildWork); the chat engine's Stage A scaffold in
+  `services/orch_engine/**` (answers no tag yet, by design; its SHA gates Stage B);
+  signed-URL asset and upload HTTP routes plus MCP OAuth discovery under `--workspace-services`,
+  and `tools/http_route_inventory.py` (73 of 86 original HTTP routes still unserved).
+- Desktop: `--app` mode with a screen registry, a generic Effect-RPC client, the original's
+  design tokens, `home` and `settings-general`, and `tools/ui_shot.sh` for headless screenshots.
+  Contract for screen workers: tasks/UI-APP-CONTRACT.md.
+- UI specs: tasks/ui-spec/ (63 screen and panel specs read from the original source,
+  INDEX-A.md and INDEX-B.md).
+
+Checks on the merge: `cargo fmt --all --check` clean; server clippy clean; server tests 1474
+passed, 0 failed, 3 ignored; desktop clippy clean; desktop tests 250 passed; every
+`tools/verify-*.mjs` that reads a pinned fixture passed; `smoke_workspace_services.mjs`
+ALL CHECKS PASSED; `ui_shot.sh settings-general` rendered.
