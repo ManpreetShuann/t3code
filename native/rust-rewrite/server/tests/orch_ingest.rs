@@ -9,7 +9,7 @@ use t3_native_server::services::orch_engine::{
     ingest::{
         PendingNativeInputCounts, ProviderTurnEventStamp, ProviderTurnUpdateScope, TextBinding,
         normalize_assistant_text, normalize_completed_provider_turn,
-        normalize_completed_root_terminal,
+        normalize_completed_root_terminal, normalize_running_provider_turn,
     },
     provider::AdapterEvent,
     store::CommitInput,
@@ -417,4 +417,52 @@ fn provider_turn_update_rejects_other_attempts_scope_and_terminal_shapes() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn running_provider_turn_requires_first_ordinal_and_null_completion() {
+    let mut running = provider_turn_update();
+    running["providerTurn"]["status"] = json!("running");
+    running["providerTurn"]["completedAt"] = Value::Null;
+    let normalize = |wire: &Value, ordinal| {
+        normalize_running_provider_turn(
+            TextBinding {
+                thread: &ThreadId::new("thread-1"),
+                run: &RunId::new("run-1"),
+                node: &NodeId::new("node-1"),
+                driver: "acp",
+                instance: &ProviderInstanceId::new("acp-fixture"),
+                provider_thread: Some(&ProviderThreadId::new("native-thread")),
+                provider_turn: Some(&ProviderTurnId::new("native-turn")),
+            },
+            &ProviderInstanceId::new("acp-fixture"),
+            &AdapterEvent::decode(wire).unwrap(),
+            ProviderTurnUpdateScope {
+                attempt: &RunAttemptId::new("attempt-1"),
+                ordinal,
+                native_turn_id: None,
+                native_thread_id: None,
+                pending: PendingNativeInputCounts {
+                    requests: 0,
+                    nodes: 0,
+                    turn_items: 0,
+                },
+            },
+            ProviderTurnEventStamp {
+                event_id: "running-provider-turn".into(),
+                raw_event_id: None,
+                occurred_at: Timestamp::new(T),
+            },
+        )
+    };
+    let event = normalize(&running, 1).unwrap();
+    assert_eq!(event.kind.as_str(), "provider-turn.updated");
+    assert_eq!(event.payload, running["providerTurn"]);
+    let mut rejected = running.clone();
+    rejected["providerTurn"]["ordinal"] = json!(2);
+    assert!(normalize(&rejected, 2).is_err());
+    rejected = running.clone();
+    rejected["providerTurn"]["completedAt"] = json!(T);
+    assert!(normalize(&rejected, 1).is_err());
+    assert!(normalize(&provider_turn_update(), 1).is_err());
 }

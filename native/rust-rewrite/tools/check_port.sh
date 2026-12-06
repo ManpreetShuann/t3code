@@ -61,6 +61,8 @@ if (( fixture_only )); then
     cargo test --locked -p t3-native-server \
         --test orch_scripted_roundtrip --test orch_scripted_complete \
         --test orch_scripted_stop --test orch_project_run_completion_sqlite \
+        --test orch_start_snapshot_sqlite --test orch_start_delivery_sqlite \
+        --test orch_start_lease_guard --test orch_subscribe_shell \
         "${cargo_extra[@]}"
     cargo build --locked -p t3-native-server "${cargo_extra[@]}"
     python3 -m unittest discover -s tools -p 'test_preview_launcher.py'

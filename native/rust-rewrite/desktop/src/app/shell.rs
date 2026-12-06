@@ -21,16 +21,79 @@ use super::{
     widgets,
 };
 
-const APPEARANCE_SCREEN: &str = screens::settings_appearance::View::ID;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsPage {
+    General,
+    Appearance,
+}
+
+impl SettingsPage {
+    fn from_id(id: &str) -> Option<Self> {
+        [Self::General, Self::Appearance]
+            .into_iter()
+            .find(|page| page.screen_id() == id)
+    }
+
+    fn screen_id(self) -> &'static str {
+        match self {
+            Self::General => screens::settings_general::View::ID,
+            Self::Appearance => screens::settings_appearance::View::ID,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::General => "General Settings",
+            Self::Appearance => "Appearance",
+        }
+    }
+
+    fn button_id(self) -> &'static str {
+        match self {
+            Self::General => "sidebar-general-settings",
+            Self::Appearance => "sidebar-appearance",
+        }
+    }
+}
+
+/// The base route stays mounted while moving between settings pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Navigation {
+    settings: Option<SettingsPage>,
+    sample: bool,
+}
+
+impl Navigation {
+    fn initial(id: &str, fixture_preview: bool) -> (&str, Self) {
+        let settings = SettingsPage::from_id(id);
+        let sample = fixture_preview && id == SAMPLE_THREAD_SCREEN;
+        let primary = if settings.is_some() || sample {
+            DEFAULT_SCREEN
+        } else {
+            id
+        };
+        (primary, Self { settings, sample })
+    }
+
+    fn toggle_settings(&mut self, page: SettingsPage) {
+        self.settings = (self.settings != Some(page)).then_some(page);
+    }
+
+    fn toggle_sample(&mut self, sample_available: bool) {
+        self.sample = sample_available && (!self.sample || self.settings.is_some());
+        self.settings = None;
+    }
+}
 
 pub(crate) struct Shell {
     app: AppState,
+    navigation: Navigation,
     appearance_screen: Option<OpenScreen>,
-    showing_appearance: bool,
-    showing_sample: bool,
+    general_screen: Option<OpenScreen>,
     sample_screen: Option<OpenScreen>,
+    appearance_focus: FocusHandle,
+    general_focus: FocusHandle,
     sample_focus: FocusHandle,
-    settings_focus: FocusHandle,
     _appearance_observer: Subscription,
     screen: Option<OpenScreen>,
     unknown: Option<String>,
@@ -48,25 +111,23 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let sans = theme::family(cx, theme::SANS_STACK);
-        let showing_appearance = id == APPEARANCE_SCREEN;
-        let showing_sample = id == SAMPLE_THREAD_SCREEN && app.fixture_preview;
-        let primary_id = if showing_appearance || showing_sample {
-            DEFAULT_SCREEN
-        } else {
-            id
-        };
+        let (primary_id, navigation) = Navigation::initial(id, app.fixture_preview);
         let screen = screens::open(primary_id, app, window, cx);
         let unknown = screen.is_none().then(|| primary_id.to_owned());
-        let sample_screen = if showing_sample {
+        let sample_screen = if navigation.sample {
             screens::open(SAMPLE_THREAD_SCREEN, app, window, cx)
         } else {
             None
         };
-        let appearance_screen = if showing_appearance {
-            screens::open(APPEARANCE_SCREEN, app, window, cx)
-        } else {
-            None
-        };
+        let mut appearance_screen = None;
+        let mut general_screen = None;
+        if let Some(page) = navigation.settings {
+            let entry = screens::open(page.screen_id(), app, window, cx);
+            match page {
+                SettingsPage::Appearance => appearance_screen = entry,
+                SettingsPage::General => general_screen = entry,
+            }
+        }
         let observer = cx.observe_window_appearance(window, |_, window, cx| {
             if appearance::selected(cx) == Appearance::System {
                 theme::install(cx, Theme::of(Appearance::System, window.appearance()));
@@ -74,36 +135,52 @@ impl Shell {
                 cx.notify();
             }
         });
-        let settings_focus = cx.focus_handle();
+        let appearance_focus = cx.focus_handle();
+        let general_focus = cx.focus_handle();
         let sample_focus = cx.focus_handle();
-        window.focus(if showing_sample {
-            &sample_focus
-        } else {
-            &settings_focus
+        window.focus(match navigation.settings {
+            Some(SettingsPage::General) => &general_focus,
+            Some(SettingsPage::Appearance) => &appearance_focus,
+            None if navigation.sample => &sample_focus,
+            None => &appearance_focus,
         });
 
         Self {
             app: app.clone(),
             screen,
             unknown,
+            navigation,
             appearance_screen,
-            showing_appearance,
-            showing_sample,
+            general_screen,
             sample_screen,
+            appearance_focus,
+            general_focus,
             sample_focus,
-            settings_focus,
             _appearance_observer: observer,
             sans,
         }
     }
 
-    fn current(&self) -> Option<&OpenScreen> {
-        if self.showing_appearance {
-            self.appearance_screen.as_ref()
-        } else if self.showing_sample {
+    fn base(&self) -> Option<&OpenScreen> {
+        if self.navigation.sample {
             self.sample_screen.as_ref()
         } else {
             self.screen.as_ref()
+        }
+    }
+
+    fn current(&self) -> Option<&OpenScreen> {
+        match self.navigation.settings {
+            Some(SettingsPage::Appearance) => self.appearance_screen.as_ref(),
+            Some(SettingsPage::General) => self.general_screen.as_ref(),
+            None => self.base(),
+        }
+    }
+
+    fn settings_focus(&self, page: SettingsPage) -> &FocusHandle {
+        match page {
+            SettingsPage::Appearance => &self.appearance_focus,
+            SettingsPage::General => &self.general_focus,
         }
     }
 
@@ -114,20 +191,72 @@ impl Shell {
         if self.sample_screen.is_none() {
             self.sample_screen = screens::open(SAMPLE_THREAD_SCREEN, &self.app, window, cx);
         }
-        self.showing_sample =
-            self.sample_screen.is_some() && (!self.showing_sample || self.showing_appearance);
-        self.showing_appearance = false;
+        self.navigation.toggle_sample(self.sample_screen.is_some());
         window.focus(&self.sample_focus);
         cx.notify();
     }
 
-    fn toggle_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.appearance_screen.is_none() {
-            self.appearance_screen = screens::open(APPEARANCE_SCREEN, &self.app, window, cx);
+    fn toggle_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+        let entry = match page {
+            SettingsPage::Appearance => &mut self.appearance_screen,
+            SettingsPage::General => &mut self.general_screen,
+        };
+        if entry.is_none() {
+            *entry = screens::open(page.screen_id(), &self.app, window, cx);
         }
-        self.showing_appearance = !self.showing_appearance && self.appearance_screen.is_some();
-        window.focus(&self.settings_focus);
+        if entry.is_some() {
+            self.navigation.toggle_settings(page);
+        }
+        window.focus(self.settings_focus(page));
         cx.notify();
+    }
+
+    fn settings_button(
+        &self,
+        page: SettingsPage,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focus = self.settings_focus(page);
+        let label = if self.navigation.settings == Some(page) {
+            match self.base().map(|screen| screen.title) {
+                Some(screens::home::View::TITLE) => "Back to chat".to_owned(),
+                Some(title) => format!("Back to {title}"),
+                None => "Back".to_owned(),
+            }
+        } else {
+            page.label().to_owned()
+        };
+        div()
+            .id(page.button_id())
+            .track_focus(focus)
+            .tab_stop(true)
+            .flex()
+            .items_center()
+            .h(px(32.))
+            .px_2()
+            .rounded(px(METRICS.radius_md))
+            .border_1()
+            .border_color(rgba(if focus.is_focused(window) {
+                theme.ring
+            } else {
+                0
+            }))
+            .text_size(px(METRICS.text_sm))
+            .hover(|style| style.bg(rgba(theme.accent)))
+            .cursor_pointer()
+            .child(label)
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                shell.toggle_settings(page, window, cx);
+            }))
+            .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, window, cx| {
+                if key_intent(event) == Some(KeyIntent::Activate) {
+                    shell.toggle_settings(page, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .into_any_element()
     }
 
     fn sidebar(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -204,11 +333,13 @@ impl Shell {
                             .text_size(px(METRICS.text_sm))
                             .hover(|style| style.bg(rgba(theme.accent)))
                             .cursor_pointer()
-                            .child(if self.showing_sample && !self.showing_appearance {
-                                "Back from sample"
-                            } else {
-                                "Open sample thread"
-                            })
+                            .child(
+                                if self.navigation.sample && self.navigation.settings.is_none() {
+                                    "Back from sample"
+                                } else {
+                                    "Open sample thread"
+                                },
+                            )
                             .on_click(cx.listener(|shell, _, window, cx| {
                                 shell.toggle_sample(window, cx);
                             }))
@@ -234,49 +365,11 @@ impl Shell {
                     .p(px(LAYOUT.sidebar_inset))
                     .border_t_1()
                     .border_color(rgba(theme.sidebar_border))
-                    .child(
-                        div()
-                            .id("sidebar-appearance")
-                            .track_focus(&self.settings_focus)
-                            .tab_stop(true)
-                            .flex()
-                            .items_center()
-                            .h(px(32.))
-                            .px_2()
-                            .rounded(px(METRICS.radius_md))
-                            .border_1()
-                            .border_color(rgba(if self.settings_focus.is_focused(window) {
-                                theme.ring
-                            } else {
-                                0
-                            }))
-                            .text_size(px(METRICS.text_sm))
-                            .hover(|style| style.bg(rgba(theme.accent)))
-                            .cursor_pointer()
-                            .child(if self.showing_appearance {
-                                let back = if self.showing_sample {
-                                    self.sample_screen.as_ref()
-                                } else {
-                                    self.screen.as_ref()
-                                };
-                                match back.map(|screen| screen.title) {
-                                    Some(screens::home::View::TITLE) => "Back to chat".to_owned(),
-                                    Some(title) => format!("Back to {title}"),
-                                    None => "Back".to_owned(),
-                                }
-                            } else {
-                                "Appearance".to_owned()
-                            })
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.toggle_appearance(window, cx);
-                            }))
-                            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
-                                if key_intent(event) == Some(KeyIntent::Activate) {
-                                    shell.toggle_appearance(window, cx);
-                                    cx.stop_propagation();
-                                }
-                            })),
-                    ),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(self.settings_button(SettingsPage::General, theme, window, cx))
+                    .child(self.settings_button(SettingsPage::Appearance, theme, window, cx)),
             )
     }
 
@@ -373,6 +466,45 @@ fn key_intent(event: &KeyDownEvent) -> Option<KeyIntent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_switching_preserves_the_primary_route() {
+        let (primary, mut nav) = Navigation::initial("settings-providers", false);
+        assert_eq!(primary, "settings-providers");
+        assert_eq!(nav.settings, None);
+        nav.toggle_settings(SettingsPage::General);
+        assert_eq!(nav.settings, Some(SettingsPage::General));
+        nav.toggle_settings(SettingsPage::Appearance);
+        assert_eq!(nav.settings, Some(SettingsPage::Appearance));
+        nav.toggle_settings(SettingsPage::Appearance);
+        assert_eq!(nav.settings, None);
+        assert!(!nav.sample);
+    }
+
+    #[test]
+    fn direct_settings_launch_uses_home_but_fixture_sample_can_return() {
+        for page in [SettingsPage::General, SettingsPage::Appearance] {
+            let (primary, mut nav) = Navigation::initial(page.screen_id(), false);
+            assert_eq!(primary, DEFAULT_SCREEN);
+            assert_eq!(nav.settings, Some(page));
+            nav.toggle_settings(page);
+            assert_eq!(nav.settings, None);
+
+            let (primary, mut nav) = Navigation::initial(SAMPLE_THREAD_SCREEN, true);
+            assert_eq!(primary, DEFAULT_SCREEN);
+            assert!(nav.sample);
+            nav.toggle_settings(page);
+            nav.toggle_settings(page);
+            assert!(nav.sample);
+            nav.toggle_settings(page);
+            nav.toggle_sample(true);
+            assert_eq!(nav.settings, None);
+            assert!(nav.sample);
+            nav.toggle_sample(true);
+            assert!(!nav.sample);
+        }
+        assert!(!Navigation::initial(SAMPLE_THREAD_SCREEN, false).1.sample);
+    }
 
     #[test]
     fn keyboard_navigation_preserves_modified_shortcuts() {

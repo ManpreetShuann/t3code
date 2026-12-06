@@ -2,9 +2,12 @@
 //!
 //! This test drives the steps explicitly. It does not start an RPC handler,
 //! effect worker, real provider process, checkpoint capture, or Git command.
-//! The running projection is seeded; the completed provider fact is ingested.
-//! message visibility is checked by SQLite projection and event-log replay,
-//! not a live UI.
+//! The starting projection and resolved ready session are fixture input.
+//! Startup commits and its delivery covenant passes before FakeSession start.
+//! The fake's running-provider-turn observation is installed by a test-only
+//! bootstrap (the running-turn writer is not ported here); the completed fact
+//! and root settlement use registered Rust writers. Assistant text is checked
+//! by SQLite projection and event-log replay, not a live UI.
 
 use rusqlite::{Transaction, params};
 use serde_json::{Map, Value, json};
@@ -32,6 +35,9 @@ use t3_native_server::services::{
         provider_turn_sqlite::persist_completed_provider_turn,
         run_completion::RootCompletionScope,
         run_completion_sqlite::settle_ordinary_root_completion,
+        run_start::{ResolvedRootStart, RootStartScope},
+        run_start_sqlite::{RunStartTarget, prepare_and_persist_ordinary_root_start},
+        start_delivery_sqlite::require_ordinary_start_delivery,
         state::ThreadState,
         store::CommitInput,
         store_read_sqlite::{decode_stored_event, read_command_events},
@@ -81,6 +87,32 @@ impl FixtureIds {
             checkpoint_scope: CHECKPOINT_SCOPE.into(),
         }
     }
+    fn start_scope(&self) -> RootStartScope<'_> {
+        RootStartScope {
+            thread: &self.thread,
+            run: &self.run,
+            attempt: &self.attempt,
+            root_node: &self.root,
+            provider_thread: &self.provider_thread,
+            provider_session: &self.session,
+            checkpoint_scope: &self.checkpoint_scope,
+            instance: &self.provider,
+            driver: "acp",
+            native_thread_id: "fixture-only",
+        }
+    }
+    fn start_target(&self) -> RunStartTarget<'_> {
+        RunStartTarget {
+            thread: &self.thread,
+            run: &self.run,
+            attempt: &self.attempt,
+            root_node: &self.root,
+            provider_thread: &self.provider_thread,
+            provider_session: &self.session,
+            instance: &self.provider,
+            driver: "acp",
+        }
+    }
     fn completion_scope(&self) -> RootCompletionScope<'_> {
         RootCompletionScope {
             thread: &self.thread,
@@ -110,7 +142,7 @@ impl FixtureIds {
 fn app_thread() -> Value {
     json!({
         "id":THREAD,"projectId":"fixture-project","title":"Fixture root turn",
-        "activeProviderThreadId":PROVIDER_THREAD,"providerInstanceId":PROVIDER,"archivedAt":null,
+        "activeProviderThreadId":null,"providerInstanceId":PROVIDER,"archivedAt":null,
         "deletedAt":null,"worktreePath":null,"forkedFrom":null,"runtimeMode":"approval-required",
         "interactionMode":"default","createdAt":START,"updatedAt":START
     })
@@ -120,7 +152,7 @@ fn pre_start_provider_thread() -> Value {
         "id":PROVIDER_THREAD,"appThreadId":THREAD,"providerSessionId":SESSION,"providerInstanceId":PROVIDER,
         "driver":"acp","status":"idle","nativeThreadRef":{"driver":"acp","nativeId":"fixture-only","strength":"strong"},
         "ownerNodeId":null,"forkedFrom":null,"nativeConversationHeadRef":null,"firstRunOrdinal":null,
-        "lastRunOrdinal":null,"handoffIds":[],"pendingBackgroundTasks":[],"createdAt":START,"updatedAt":START
+        "lastRunOrdinal":null,"handoffIds":[],"pendingBackgroundTasks":[],"createdAt":START,"updatedAt":START,"contextUsage":null
     })
 }
 fn assistant(text: &str, streaming: bool) -> AdapterEvent {
@@ -144,10 +176,10 @@ fn provider_turn_record(completed: bool) -> Value {
     })
 }
 
-fn completed_provider_update() -> AdapterEvent {
+fn provider_update(completed: bool) -> AdapterEvent {
     AdapterEvent::decode(&json!({
         "type":"provider_turn.updated","driver":"acp","threadId":THREAD,
-        "providerTurn":provider_turn_record(true),
+        "providerTurn":provider_turn_record(completed),
     }))
     .unwrap()
 }
@@ -160,27 +192,102 @@ fn completed_terminal() -> AdapterEvent {
     }))
     .unwrap()
 }
-fn running_snapshot(app: Value, provider: Value, model: &Map<String, Value>) -> ThreadState {
+fn flags(names: &[&str]) -> Value {
+    Value::Object(Map::from_iter(
+        names.iter().map(|key| ((*key).into(), json!(false))),
+    ))
+}
+
+fn capabilities() -> Value {
+    let mut turns = flags(&[
+        "exposesNativeTurnId",
+        "emitsTurnStarted",
+        "emitsTurnCompleted",
+        "supportsInterrupt",
+        "supportsActiveSteering",
+        "supportsSteeringByInterruptRestart",
+        "supportsQueuedMessages",
+    ]);
+    turns["terminalStatusQuality"] = json!("strong");
+    let mut context = flags(&[
+        "acceptsSystemContext",
+        "acceptsDeveloperContext",
+        "acceptsSyntheticUserContext",
+        "canGenerateSummaries",
+        "canConsumeHandoffSummaries",
+        "supportsDeltaHandoff",
+        "supportsFullThreadHandoff",
+    ]);
+    context["maxRecommendedHandoffChars"] = Value::Null;
+    json!({
+        "sessions":flags(&["supportsMultipleProviderThreadsPerSession","supportsModelSwitchInSession",
+            "supportsProviderSwitchingViaHandoff","supportsRuntimeModeSwitchInSession","pendingRequestsSurviveRestart"]),
+        "threads":flags(&["canCreateEmptyThread","canReadThreadSnapshot","canRollbackThread","canForkThread",
+            "canForkFromTurn","canForkFromSubagentThread","exposesNativeThreadId"]),
+        "turns":turns,
+        "streaming":flags(&["streamsAssistantText","streamsReasoning","streamsToolOutput","streamsPlanText","emitsMessageCompleted"]),
+        "tools":flags(&["exposesToolItemIds","emitsToolStarted","emitsToolCompleted","emitsToolOutput",
+            "supportsMcpTools","supportsDynamicToolCallbacks"]),
+        "approvals":flags(&["supportsCommandApproval","supportsFileReadApproval","supportsFileChangeApproval",
+            "supportsApplyPatchApproval","approvalsHaveNativeRequestIds","approvalCallbacksAreLiveOnly","approvalsCanOriginateFromSubagents"]),
+        "planning":flags(&["emitsPlanUpdated","emitsTodoList","emitsProposedPlan","supportsStructuredQuestions","planDeltasHaveItemIds"]),
+        "subagents":flags(&["supportsSubagents","exposesSubagentThreadIds","emitsSubagentLifecycle",
+            "canWaitForSubagents","canCloseSubagents","canForkSubagentThread"]),
+        "context":context,
+        "checkpointing":flags(&["appCanCheckpointFilesystem","supportsNestedCheckpointScopes",
+            "providerCanRollbackConversation","providerRollbackReturnsSnapshot","providerCanReadConversationSnapshot"]),
+        "identity":{"nativeThreadIds":"strong","nativeTurnIds":"none","nativeItemIds":"none","nativeRequestIds":"none"},
+        "runtimePolicy":{"enforcement":"client-boundary"}
+    })
+}
+
+fn ready_session() -> Value {
+    json!({
+        "id":SESSION,"driver":"acp","providerInstanceId":PROVIDER,"status":"ready",
+        "cwd":"/fixture-not-executed","model":null,"capabilities":capabilities(),
+        "extensionStatuses":[],"createdAt":START,"updatedAt":START,"lastError":null
+    })
+}
+
+fn starting_snapshot(
+    app: Value,
+    mut reserved: Value,
+    prompt: Value,
+    model: &Map<String, Value>,
+) -> ThreadState {
+    reserved["status"] = json!("not_loaded");
+    reserved["providerSessionId"] = Value::Null;
+    reserved["nativeThreadRef"] = Value::Null;
+    reserved["firstRunOrdinal"] = json!(1);
+    reserved["lastRunOrdinal"] = json!(1);
     ThreadState {
         thread: Some(app),
         runs: vec![json!({
             "id":RUN,"threadId":THREAD,"ordinal":1,"providerInstanceId":PROVIDER,"modelSelection":model,
             "providerThreadId":PROVIDER_THREAD,"userMessageId":"fixture-prompt","rootNodeId":ROOT,
-            "activeAttemptId":ATTEMPT,"status":"running","requestedAt":START,"startedAt":START,
-            "completedAt":null,"checkpointId":null,"contextHandoffId":null
+            "activeAttemptId":ATTEMPT,"status":"starting","requestedAt":START,"startedAt":null,
+            "completedAt":null,"checkpointId":null,"contextHandoffId":null,"queuePosition":null
         })],
         attempts: vec![json!({
             "id":ATTEMPT,"runId":RUN,"attemptOrdinal":1,"rootNodeId":ROOT,"providerInstanceId":PROVIDER,
-            "providerThreadId":PROVIDER_THREAD,"providerTurnId":PROVIDER_TURN,"reason":"initial","status":"running",
-            "startedAt":START,"completedAt":null
+            "providerThreadId":PROVIDER_THREAD,"providerTurnId":null,"reason":"initial","status":"pending",
+            "startedAt":null,"completedAt":null
         })],
         nodes: vec![json!({
             "id":ROOT,"threadId":THREAD,"runId":RUN,"parentNodeId":null,"rootNodeId":ROOT,"kind":"root_turn",
-            "status":"running","countsForRun":true,"providerThreadId":PROVIDER_THREAD,"providerTurnId":PROVIDER_TURN,
-            "nativeItemRef":null,"runtimeRequestId":null,"checkpointScopeId":null,"startedAt":START,"completedAt":null
+            "status":"pending","countsForRun":true,"providerThreadId":PROVIDER_THREAD,"providerTurnId":null,
+            "nativeItemRef":null,"runtimeRequestId":null,"checkpointScopeId":CHECKPOINT_SCOPE,
+            "startedAt":null,"completedAt":null
         })],
-        provider_threads: vec![provider],
-        provider_turns: vec![provider_turn_record(false)],
+        messages: vec![prompt],
+        turn_items: vec![json!({
+            "id":"turn-item:message:fixture-prompt","threadId":THREAD,"runId":RUN,"nodeId":ROOT,
+            "providerThreadId":PROVIDER_THREAD,"providerTurnId":null,"nativeItemRef":null,"parentItemId":null,
+            "ordinal":100,"status":"completed","title":null,"startedAt":START,"completedAt":START,"updatedAt":START,
+            "type":"user_message","messageId":"fixture-prompt","inputIntent":"turn_start","text":"Say hello",
+            "attachments":[],"createdBy":"user","creationSource":"web"
+        })],
+        provider_threads: vec![reserved],
         checkpoint_scopes: vec![json!({
             "id":CHECKPOINT_SCOPE,"threadId":THREAD,"runId":RUN,"nodeId":ROOT,"parentScopeId":null,
             "providerThreadId":PROVIDER_THREAD,"kind":"root_run","ordinalWithinParent":0,
@@ -189,25 +296,26 @@ fn running_snapshot(app: Value, provider: Value, model: &Map<String, Value>) -> 
         ..ThreadState::default()
     }
 }
-fn seed(tx: &Transaction<'_>, snapshot: &ThreadState) {
+
+fn seed_starting(tx: &Transaction<'_>, state: &ThreadState, session: &Value) {
     tx.execute(
         "INSERT INTO orchestration_v2_projection_threads
-         (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,active_provider_thread_id,
-          created_at,updated_at,payload_json,provider_instance_id)
-         VALUES (?1,'fixture-project','Fixture root turn',?2,'approval-required','default',?3,?4,?4,?5,?2)",
-        params![THREAD, PROVIDER, PROVIDER_THREAD, START, snapshot.thread.as_ref().unwrap().to_string()],
+         (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,
+          updated_at,payload_json,provider_instance_id)
+         VALUES (?1,'fixture-project','Fixture root turn',?2,'approval-required','default',?3,?3,?4,?2)",
+        params![THREAD, PROVIDER, START, state.thread.as_ref().unwrap().to_string()],
     ).unwrap();
     tx.execute(
         "INSERT INTO orchestration_v2_projection_runs
          (run_id,thread_id,ordinal,provider,provider_instance_id,provider_thread_id,status,requested_at,payload_json)
-         VALUES (?1,?2,1,?3,?3,?4,'running',?5,?6)",
-        params![RUN, THREAD, PROVIDER, PROVIDER_THREAD, START, snapshot.runs[0].to_string()],
+         VALUES (?1,?2,1,?3,?3,?4,'starting',?5,?6)",
+        params![RUN, THREAD, PROVIDER, PROVIDER_THREAD, START, state.runs[0].to_string()],
     ).unwrap();
     tx.execute(
         "INSERT INTO orchestration_v2_projection_run_attempts
          (attempt_id,thread_id,run_id,attempt_ordinal,root_node_id,provider,provider_instance_id,
-          provider_thread_id,provider_turn_id,status,payload_json)
-         VALUES (?1,?2,?3,1,?4,?5,?5,?6,?7,'running',?8)",
+          provider_thread_id,status,payload_json)
+         VALUES (?1,?2,?3,1,?4,?5,?5,?6,'pending',?7)",
         params![
             ATTEMPT,
             THREAD,
@@ -215,37 +323,48 @@ fn seed(tx: &Transaction<'_>, snapshot: &ThreadState) {
             ROOT,
             PROVIDER,
             PROVIDER_THREAD,
-            PROVIDER_TURN,
-            snapshot.attempts[0].to_string()
+            state.attempts[0].to_string()
         ],
     )
     .unwrap();
     tx.execute(
         "INSERT INTO orchestration_v2_projection_nodes
-         (node_id,thread_id,run_id,root_node_id,kind,status,provider_thread_id,provider_turn_id,started_at,payload_json)
-         VALUES (?1,?2,?3,?1,'root_turn','running',?4,?5,?6,?7)",
-        params![ROOT, THREAD, RUN, PROVIDER_THREAD, PROVIDER_TURN, START, snapshot.nodes[0].to_string()],
+         (node_id,thread_id,run_id,root_node_id,kind,status,provider_thread_id,checkpoint_scope_id,payload_json)
+         VALUES (?1,?2,?3,?1,'root_turn','pending',?4,?5,?6)",
+        params![ROOT, THREAD, RUN, PROVIDER_THREAD, CHECKPOINT_SCOPE, state.nodes[0].to_string()],
     ).unwrap();
     tx.execute(
         "INSERT INTO orchestration_v2_projection_provider_threads
          (provider_thread_id,thread_id,owner_node_id,provider,driver,provider_instance_id,
-          provider_session_id,status,first_run_ordinal,last_run_ordinal,updated_at,payload_json)
-         VALUES (?1,?2,NULL,?3,'acp',?3,?4,'active',1,1,?5,?6)",
+          status,first_run_ordinal,last_run_ordinal,updated_at,payload_json)
+         VALUES (?1,?2,NULL,?3,'acp',?3,'not_loaded',1,1,?4,?5)",
         params![
             PROVIDER_THREAD,
             THREAD,
             PROVIDER,
-            SESSION,
             START,
-            snapshot.provider_threads[0].to_string()
+            state.provider_threads[0].to_string()
         ],
     )
     .unwrap();
     tx.execute(
-        "INSERT INTO orchestration_v2_projection_provider_turns
-         (provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,ordinal,status,started_at,completed_at,payload_json)
-         VALUES (?1,?2,?3,?4,?5,1,'running',?6,NULL,?7)",
-        params![PROVIDER_TURN, THREAD, PROVIDER_THREAD, ROOT, ATTEMPT, START, snapshot.provider_turns[0].to_string()],
+        "INSERT INTO orchestration_v2_projection_provider_sessions
+         (provider_session_id,thread_id,provider,provider_instance_id,driver,status,updated_at,payload_json)
+         VALUES (?1,?2,?3,?3,'acp','ready',?4,?5)",
+        params![SESSION, THREAD, PROVIDER, START, session.to_string()],
+    ).unwrap();
+    tx.execute(
+        "INSERT INTO orchestration_v2_projection_messages
+         (message_id,thread_id,run_id,node_id,role,streaming,created_at,updated_at,payload_json)
+         VALUES ('fixture-prompt',?1,?2,?3,'user',0,?4,?4,?5)",
+        params![THREAD, RUN, ROOT, START, state.messages[0].to_string()],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO orchestration_v2_projection_turn_items
+         (turn_item_id,thread_id,run_id,node_id,provider_thread_id,ordinal,type,status,updated_at,payload_json)
+         VALUES ('turn-item:message:fixture-prompt',?1,?2,?3,?4,100,'user_message','completed',?5,?6)",
+        params![THREAD, RUN, ROOT, PROVIDER_THREAD, START, state.turn_items[0].to_string()],
     ).unwrap();
     tx.execute(
         "INSERT INTO orchestration_v2_projection_checkpoint_scopes
@@ -259,10 +378,47 @@ fn seed(tx: &Transaction<'_>, snapshot: &ThreadState) {
             ROOT,
             PROVIDER_THREAD,
             START,
-            snapshot.checkpoint_scopes[0].to_string()
+            state.checkpoint_scopes[0].to_string()
         ],
     )
     .unwrap();
+}
+
+// Temporary fixture bridge for the running provider update: no registered
+// writer yet projects the first provider_turn.updated or binds its ID to
+// the attempt/root. Install only the exact observation emitted by FakeSession
+// and those two missing links, after the independent startup delivery gate.
+// Do not seed the app run's running status or the provider's completed status.
+fn record_fake_running_observation(db: &Store, observation: AdapterEvent) {
+    assert_eq!(observation, provider_update(false));
+    let running = observation.field("providerTurn").unwrap();
+    let tx = db.connection().unchecked_transaction().unwrap();
+    tx.execute(
+        "INSERT INTO orchestration_v2_projection_provider_turns
+         (provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,ordinal,status,started_at,completed_at,payload_json)
+         VALUES (?1,?2,?3,?4,?5,1,'running',?6,NULL,?7)",
+        params![PROVIDER_TURN, THREAD, PROVIDER_THREAD, ROOT, ATTEMPT, START, running.to_string()],
+    ).unwrap();
+    for (sql, id) in [
+        (
+            "UPDATE orchestration_v2_projection_run_attempts SET provider_turn_id=?1,
+          payload_json=json_set(payload_json,'$.providerTurnId',?1)
+          WHERE attempt_id=?2 AND thread_id=?3 AND status='running' AND provider_turn_id IS NULL",
+            ATTEMPT,
+        ),
+        (
+            "UPDATE orchestration_v2_projection_nodes SET provider_turn_id=?1,
+          payload_json=json_set(payload_json,'$.providerTurnId',?1)
+          WHERE node_id=?2 AND thread_id=?3 AND status='running' AND provider_turn_id IS NULL",
+            ROOT,
+        ),
+    ] {
+        assert_eq!(
+            tx.execute(sql, params![PROVIDER_TURN, id, THREAD]).unwrap(),
+            1
+        );
+    }
+    tx.commit().unwrap();
 }
 
 #[tokio::test]
@@ -276,15 +432,81 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     ]);
     let prompt = json!({
         "id":"fixture-prompt","threadId":THREAD,"runId":RUN,"nodeId":ROOT,"role":"user",
-        "text":"Say hello","attachments":[],"streaming":false,"createdBy":"user","creationSource":"web"
+        "text":"Say hello","attachments":[],"streaming":false,"createdBy":"user","creationSource":"web",
+        "createdAt":START,"updatedAt":START
     });
     let adapter = FakeAdapter::new(PROVIDER, "acp").with_script(vec![
+        provider_update(false),
         assistant("Hello", true),
         assistant("Hello, fixture.", false),
-        completed_provider_update(),
+        provider_update(true),
         completed_terminal(),
     ]);
     let calls = adapter.calls();
+    let session_record = ready_session();
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let starting = starting_snapshot(app.clone(), waiting.clone(), prompt.clone(), &model);
+    let tx = db.connection().unchecked_transaction().unwrap();
+    seed_starting(&tx, &starting, &session_record);
+    tx.commit().unwrap();
+
+    let resolved = || ResolvedRootStart {
+        provider_session: &session_record,
+        loaded_provider_thread: &waiting,
+    };
+    let mut start_ids = IdAllocator::seeded([
+        "fixture-session-ready",
+        "fixture-thread-active",
+        "fixture-run-running",
+        "fixture-attempt-running",
+        "fixture-root-running",
+    ]);
+    assert!(calls.names().is_empty());
+    let startup = prepare_and_persist_ordinary_root_start(
+        &db,
+        ids.start_scope(),
+        resolved(),
+        &Timestamp::new(START),
+        &mut start_ids,
+    )
+    .unwrap();
+    assert_eq!(startup.len(), 5);
+    assert_eq!(start_ids.issued(), 5);
+    assert!(startup.iter().all(|event| event.command_id.is_none()));
+    let mut stale_start_ids = IdAllocator::seeded(["never-appended"]);
+    let stale_start = prepare_and_persist_ordinary_root_start(
+        &db,
+        ids.start_scope(),
+        resolved(),
+        &Timestamp::new(START),
+        &mut stale_start_ids,
+    );
+    assert!(matches!(stale_start, Err(error) if error.0 == "run startup fence conflict"));
+    assert_eq!(stale_start_ids.issued(), 0);
+    assert_eq!(
+        u64::try_from(
+            EventStore::new(&db)
+                .latest_agent_sequence(Some(THREAD))
+                .unwrap()
+        )
+        .unwrap(),
+        startup.last().unwrap().sequence,
+    );
+    let tx = db.connection().unchecked_transaction().unwrap();
+    require_ordinary_start_delivery(&tx, &ids.start_target()).unwrap();
+    let active_app: String = tx
+        .query_row(
+            "SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id=?1",
+            [THREAD],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let active_app: Value = serde_json::from_str(&active_app).unwrap();
+    assert_eq!(active_app["activeProviderThreadId"], PROVIDER_THREAD);
+    tx.rollback().unwrap();
+    assert!(calls.names().is_empty());
+
     let session = adapter
         .open_session(OpenSessionInput {
             thread_id: ids.thread.clone(),
@@ -311,17 +533,18 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
             root_node: &ids.root,
             run_ordinal: 1,
             provider_turn_ordinal: 1,
-            app_thread: &app,
+            app_thread: &active_app,
             provider_thread: &waiting,
             message: &prompt,
             model_selection: &model,
         },
     )
     .unwrap();
-    let active = turn.provider_thread.clone();
+    assert_eq!(turn.provider_thread, startup[1].event.payload);
     let mut frames = session.subscribe();
     session.start_turn(turn).await.unwrap();
     assert_eq!(calls.names(), ["open_session", "start_turn"]);
+    record_fake_running_observation(&db, frames.try_recv().unwrap());
 
     let text_events = ["part", "final"]
         .into_iter()
@@ -338,12 +561,12 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
             .unwrap()
         })
         .collect::<Vec<_>>();
-    let provider_update = frames.try_recv().unwrap();
-    assert_eq!(provider_update, completed_provider_update());
+    let provider_frame = frames.try_recv().unwrap();
+    assert_eq!(provider_frame, provider_update(true));
     let provider_fact = normalize_completed_provider_turn(
         ids.text_binding(),
         &ids.provider,
-        &provider_update,
+        &provider_frame,
         ProviderTurnUpdateScope {
             attempt: &ids.attempt,
             ordinal: 1,
@@ -389,13 +612,6 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         "text":"Say hello","createdBy":"user","creationSource":"web","attachments":[],
         "dispatchMode":{"type":"start_immediately"}
     })).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let db = Store::open(dir.path()).unwrap();
-    let snapshot = running_snapshot(app, active, &model);
-    let tx = db.connection().unchecked_transaction().unwrap();
-    seed(&tx, &snapshot);
-    tx.commit().unwrap();
-
     let text_commit = commit_single_thread(
         &db,
         CommitInput {
@@ -471,7 +687,7 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     let replay = EventStore::new(&db)
         .read_agent_events(&ReadQuery {
             thread_id: Some(THREAD.into()),
-            limit: Some(8),
+            limit: Some(13),
             ..ReadQuery::default()
         })
         .unwrap()
@@ -479,10 +695,11 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         .map(decode_stored_event)
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(replay.len(), 7);
-    assert_eq!(&replay[..2], text_commit.result.stored_events.as_slice());
-    assert_eq!(replay[2], provider_stored);
-    assert_eq!(&replay[3..], persisted.as_slice());
+    assert_eq!(replay.len(), 12);
+    assert_eq!(&replay[..5], startup.as_slice());
+    assert_eq!(&replay[5..7], text_commit.result.stored_events.as_slice());
+    assert_eq!(replay[7], provider_stored);
+    assert_eq!(&replay[8..], persisted.as_slice());
     let provider_row: (String, String) = db
         .connection()
         .query_row(
@@ -502,9 +719,14 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
             .windows(2)
             .all(|pair| pair[0].sequence < pair[1].sequence)
     );
-    assert!(replay[2..].iter().all(|event| event.command_id.is_none()));
+    assert!(
+        replay[..5]
+            .iter()
+            .chain(&replay[7..])
+            .all(|event| event.command_id.is_none())
+    );
     let expected_text = [("Hello", true), ("Hello, fixture.", false)];
-    for (event, (text, streaming)) in replay[..2].iter().zip(expected_text) {
+    for (event, (text, streaming)) in replay[5..7].iter().zip(expected_text) {
         assert_eq!(event.event.payload["text"], text);
         assert_eq!(event.event.payload["streaming"], streaming);
     }

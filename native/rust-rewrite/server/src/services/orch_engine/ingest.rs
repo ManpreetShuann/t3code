@@ -145,6 +145,54 @@ pub fn normalize_completed_provider_turn(
     scope: ProviderTurnUpdateScope<'_>,
     stamp: ProviderTurnEventStamp,
 ) -> Decoded<DomainEvent> {
+    normalize_ordinary_provider_turn(
+        binding,
+        source,
+        event,
+        scope,
+        stamp,
+        ProviderTurnPhase::Completed,
+    )
+}
+
+/// Initial running provider fact for one ordinary first root turn. This
+/// preserves the adapter payload and does not create the attempt/node links
+/// (those come from separate adapter facts), claim a lease, or start a turn.
+pub fn normalize_running_provider_turn(
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    scope: ProviderTurnUpdateScope<'_>,
+    stamp: ProviderTurnEventStamp,
+) -> Decoded<DomainEvent> {
+    normalize_ordinary_provider_turn(
+        binding,
+        source,
+        event,
+        scope,
+        stamp,
+        ProviderTurnPhase::Running,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum ProviderTurnPhase {
+    Running,
+    Completed,
+}
+
+fn normalize_ordinary_provider_turn(
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    scope: ProviderTurnUpdateScope<'_>,
+    stamp: ProviderTurnEventStamp,
+    phase: ProviderTurnPhase,
+) -> Decoded<DomainEvent> {
+    let expected_status = match phase {
+        ProviderTurnPhase::Running => "running",
+        ProviderTurnPhase::Completed => "completed",
+    };
     const ALLOWED_BODY: &[&str] = &[
         "driver",
         "threadId",
@@ -185,6 +233,7 @@ pub fn normalize_completed_provider_turn(
             .as_ref()
             .is_some_and(|id| !entity(id.as_str()))
         || !(1..=9_007_199_254_740_991).contains(&scope.ordinal)
+        || (matches!(phase, ProviderTurnPhase::Running) && scope.ordinal != 1)
     {
         return Err(invalid(
             "provider turn update is outside the bound root attempt",
@@ -213,7 +262,7 @@ pub fn normalize_completed_provider_turn(
         || string(record, "nodeId") != Some(binding.node.as_str())
         || string(record, "runAttemptId") != Some(scope.attempt.as_str())
         || record.get("ordinal").and_then(Value::as_i64) != Some(scope.ordinal)
-        || string(record, "status") != Some("completed")
+        || string(record, "status") != Some(expected_status)
         || !match scope.native_turn_id {
             Some(id) => matches_native_ref(record.get("nativeTurnRef"), binding.driver, id),
             None => record.get("nativeTurnRef").is_some_and(Value::is_null),
@@ -223,9 +272,7 @@ pub fn normalize_completed_provider_turn(
             None => !record.contains_key("nativeThreadRef"),
         }
     {
-        return Err(invalid(
-            "malformed or unscoped completed provider-turn record",
-        ));
+        return Err(invalid("malformed or unscoped provider-turn record"));
     }
     let utc = |value: &str| {
         value
@@ -233,20 +280,26 @@ pub fn normalize_completed_provider_turn(
             .then(|| value.parse::<jiff::Timestamp>().ok())
             .flatten()
     };
-    let times = string(record, "startedAt")
-        .and_then(utc)
-        .zip(string(record, "completedAt").and_then(utc))
-        .zip(utc(stamp.occurred_at.as_str()));
-    if !times.is_some_and(|((started, completed), occurred)| {
-        started <= completed && completed <= occurred
-    }) {
+    let started_at = string(record, "startedAt").and_then(utc);
+    let occurred_at = utc(stamp.occurred_at.as_str());
+    let valid_times = started_at
+        .zip(occurred_at)
+        .is_some_and(|(started, occurred)| match phase {
+            ProviderTurnPhase::Running => {
+                started <= occurred && record.get("completedAt").is_some_and(Value::is_null)
+            }
+            ProviderTurnPhase::Completed => string(record, "completedAt")
+                .and_then(utc)
+                .is_some_and(|completed| started <= completed && completed <= occurred),
+        });
+    if !valid_times {
         return Err(invalid(
-            "completed provider-turn timestamps are malformed or out of order",
+            "provider-turn timestamps are malformed or out of order",
         ));
     }
     if scope.pending.requests != 0 || scope.pending.nodes != 0 || scope.pending.turn_items != 0 {
         return Err(invalid(
-            "completed provider turn needs native-input dismissal",
+            "provider turn with pending native input is outside the ordinary fixture",
         ));
     }
     let kind = EventKind::parse("provider-turn.updated")
