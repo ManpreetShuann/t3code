@@ -1,0 +1,164 @@
+{
+  "assignees": [
+    {
+      "avatarUrl": null,
+      "login": "Bo",
+      "name": "Bo"
+    }
+  ],
+  "attachments": [
+    {
+      "filename": "log.txt",
+      "id": "att1",
+      "mimeType": "text/plain",
+      "size": 120,
+      "url": "https://acme.atlassian.net/secure/attachment/att1/log.txt"
+    }
+  ],
+  "author": {
+    "avatarUrl": "https://acme.atlassian.net/a.png",
+    "login": "Ada",
+    "name": "Ada"
+  },
+  "body": "## What happens\n\nIt **crashes** on save.",
+  "capabilities": {
+    "assignees": true,
+    "comment": true,
+    "create": true,
+    "edit": true,
+    "events": true,
+    "internalComments": true,
+    "labels": true,
+    "linkedPullRequests": true,
+    "reactions": false,
+    "search": true,
+    "templates": true
+  },
+  "closedAt": null,
+  "commentAudiences": true,
+  "commentCount": 3,
+  "comments": [
+    {
+      "author": {
+        "avatarUrl": null,
+        "login": "Bo",
+        "name": "Bo"
+      },
+      "body": "Looking into it.",
+      "createdAt": "2026-01-03T00:00:00.000Z",
+      "id": "c1",
+      "internal": true,
+      "url": "https://acme.atlassian.net/browse/ENG-1?focusedCommentId=c1"
+    }
+  ],
+  "commentsCursor": "1",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "displayKey": "ENG-1",
+  "events": [
+    {
+      "actor": {
+        "avatarUrl": null,
+        "login": "Ada",
+        "name": "Ada"
+      },
+      "createdAt": "2026-01-02T00:00:00.000Z",
+      "detail": "In Progress",
+      "id": "100:status0",
+      "kind": "state-changed"
+    },
+    {
+      "actor": {
+        "avatarUrl": null,
+        "login": "Ada",
+        "name": "Ada"
+      },
+      "createdAt": "2026-01-02T00:00:00.000Z",
+      "detail": "bug",
+      "id": "100:label+bug",
+      "kind": "labeled"
+    }
+  ],
+  "host": "atlassian.net",
+  "issueType": "Bug",
+  "key": "ENG-1",
+  "labels": [
+    {
+      "color": null,
+      "name": "bug"
+    }
+  ],
+  "linkedIssues": [
+    {
+      "key": "ENG-3",
+      "relation": "blocks",
+      "state": {
+        "category": "open",
+        "name": "To Do"
+      },
+      "title": "Other",
+      "url": "https://acme.atlassian.net/browse/ENG-3"
+    }
+  ],
+  "linkedPullRequests": [
+    {
+      "closesIssue": false,
+      "isDraft": false,
+      "number": 7,
+      "repository": "owner/repo",
+      "state": "merged",
+      "title": "Fix the crash",
+      "url": "https://github.com/owner/repo/pull/7"
+    }
+  ],
+  "parent": {
+    "key": "ENG-9",
+    "state": {
+      "category": "open",
+      "name": "To Do"
+    },
+    "title": "The epic",
+    "url": "https://acme.atlassian.net/browse/ENG-9"
+  },
+  "priority": "High",
+  "projectId": "p1",
+  "projectTitle": "workspace",
+  "scope": "ENG",
+  "state": {
+    "category": "open",
+    "name": "In Progress"
+  },
+  "states": [
+    {
+      "category": "open",
+      "name": "In Progress"
+    },
+    {
+      "category": "closed",
+      "name": "Done"
+    }
+  ],
+  "subtasks": [
+    {
+      "key": "ENG-2",
+      "state": {
+        "category": "closed",
+        "name": "Done"
+      },
+      "title": "A subtask",
+      "url": "https://acme.atlassian.net/browse/ENG-2"
+    }
+  ],
+  "title": "Crash on save",
+  "tracker": "jira",
+  "updatedAt": "2026-01-02T00:00:00.000Z",
+  "url": "https://acme.atlassian.net/browse/ENG-1",
+  "viewer": "Ada",
+  "viewerPermissions": {
+    "assignees": true,
+    "comment": true,
+    "edit": false,
+    "labels": false,
+    "setState": true
+  },
+  "writable": true
+}

@@ -1,0 +1,17 @@
+{
+  "comments": [
+    {
+      "author": {
+        "avatarUrl": null,
+        "login": "Bo",
+        "name": "Bo"
+      },
+      "body": "Looking into it.",
+      "createdAt": "2026-01-03T00:00:00.000Z",
+      "id": "c1",
+      "internal": true,
+      "url": "https://acme.atlassian.net/browse/ENG-1?focusedCommentId=c1"
+    }
+  ],
+  "nextCursor": "2"
+}

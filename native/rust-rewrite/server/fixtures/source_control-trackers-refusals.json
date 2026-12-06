@@ -1,0 +1,27 @@
+[
+  {
+    "error": {
+      "_tag": "IssueOperationError",
+      "detail": "Issue does not exist or you do not have permission to see it.",
+      "operation": "detail",
+      "reason": "not-found"
+    },
+    "tag": "issues.detail"
+  },
+  {
+    "error": {
+      "_tag": "IssueUnavailableError",
+      "reason": "unauthenticated",
+      "tracker": "linear"
+    },
+    "tag": "issues.detail"
+  },
+  {
+    "error": {
+      "_tag": "IssueOperationError",
+      "detail": "This tracker does not support reactions.",
+      "operation": "react"
+    },
+    "tag": "issues.react"
+  }
+]

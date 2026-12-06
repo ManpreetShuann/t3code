@@ -324,7 +324,7 @@ async fn probe(account: &Account) -> Result<Probe, Refused> {
     }
 }
 
-fn linear_api_url() -> String {
+pub fn linear_api_url() -> String {
     std::env::var("T3CODE_LINEAR_API_URL")
         .ok()
         .map(|url| url.trim().to_owned())
@@ -452,7 +452,7 @@ pub fn site_origin(site: &str) -> Option<String> {
     Some(format!("https://{host}"))
 }
 
-fn basic_auth(email: &str, token: &str) -> String {
+pub fn basic_auth(email: &str, token: &str) -> String {
     format!("Basic {}", STANDARD.encode(format!("{email}:{token}")))
 }
 
@@ -910,6 +910,7 @@ fn bind_project(ctx: &ServiceContext, input: &BindInput) -> Dispatch {
 pub struct ProjectBinding {
     pub tracker: String,
     pub scopes: Vec<String>,
+    pub account_id: Option<String>,
 }
 
 pub fn project_binding(state_dir: &Path, project_id: &str) -> Option<ProjectBinding> {
@@ -920,6 +921,27 @@ pub fn project_binding(state_dir: &Path, project_id: &str) -> Option<ProjectBind
     Some(ProjectBinding {
         tracker: binding.tracker.clone(),
         scopes,
+        account_id: binding.account_id.clone(),
+    })
+}
+
+/// What a standalone tracker reads with.
+pub struct Credential {
+    pub token: String,
+    pub fields: BTreeMap<String, String>,
+}
+
+/// The account a binding names, else the tracker's first, which predates
+/// accounts and is what a binding without one meant.
+pub fn credential(state_dir: &Path, tracker: &str, account_id: Option<&str>) -> Option<Credential> {
+    let store = read_store(state_dir);
+    let account = store.accounts.iter().find(|account| {
+        account.tracker == tracker
+            && account_id.is_none_or(|wanted| account.account_id.as_deref() == Some(wanted))
+    })?;
+    Some(Credential {
+        token: account.token.clone(),
+        fields: account.fields.clone(),
     })
 }
 

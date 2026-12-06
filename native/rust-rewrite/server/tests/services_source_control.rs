@@ -1016,15 +1016,36 @@ async fn a_listing_reports_a_scope_it_could_not_read() {
 }
 
 #[tokio::test]
-async fn a_bound_standalone_tracker_is_named_as_unreadable() {
+async fn a_bound_standalone_tracker_is_read_through_its_own_driver() {
     let _gate = GATE.lock().await;
     let fixture = Fixture::new();
     // SAFETY: the test holds GATE.
     unsafe { std::env::set_var("T3CODE_LINEAR_API_URL", "https://linear.test/graphql") };
     fixture.http(
-        "linear.test/graphql",
+        "query T3Viewer",
         200,
         r#"{"data":{"viewer":{"id":"u1","displayName":"ada"},"organization":{"urlKey":"acme"},"teams":{"nodes":[{"id":"t1","key":"ENG","name":"Engineering"}]}}}"#,
+    );
+    fixture.http(
+        "query T3Issues(",
+        200,
+        r#"{"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}"#,
+    );
+    fixture.http(
+        "query T3Issue(",
+        200,
+        r#"{"data":{"issue":{
+          "id":"i1","identifier":"ENG-12","number":12,"title":"A bug",
+          "url":"https://linear.app/acme/issue/ENG-12",
+          "createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z",
+          "state":{"id":"s1","name":"Todo","type":"unstarted","position":1},
+          "team":{"key":"ENG","states":{"nodes":[
+            {"id":"s1","name":"Todo","type":"unstarted","position":1}]}},
+          "creator":{"id":"u1","name":"Ada","displayName":"ada"},
+          "description":null,
+          "comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}},
+          "reactions":[],"attachments":{"nodes":[]},"history":{"nodes":[]}
+        }}}"#,
     );
     fixture
         .ok(
@@ -1047,15 +1068,13 @@ async fn a_bound_standalone_tracker_is_named_as_unreadable() {
         .iter()
         .find(|tracker| tracker["tracker"] == "linear")
         .expect("linear row");
-    assert_eq!(linear["configured"], json!(false));
-    assert_eq!(linear["capabilities"], Value::Null);
-    assert_eq!(
-        linear["detail"],
-        "Issues cannot be browsed for this host yet."
-    );
-    // Reading its issues says the same, in the typed form.
-    let error = fixture
-        .fail(
+    assert_eq!(linear["configured"], json!(true));
+    assert_eq!(linear["detail"], Value::Null);
+    assert_eq!(linear["capabilities"]["reactions"], json!(true));
+    assert_eq!(listed["errors"], json!([]));
+    // Its issues are read through the tracker's own driver.
+    let detail = fixture
+        .ok(
             "issues.detail",
             json!({
                 "projectId": "p1",
@@ -1065,8 +1084,9 @@ async fn a_bound_standalone_tracker_is_named_as_unreadable() {
             }),
         )
         .await;
-    assert_eq!(error["_tag"], "IssueUnavailableError");
-    assert_eq!(error["reason"], "tracker-unsupported");
+    assert_eq!(detail["key"], "ENG-12");
+    assert_eq!(detail["tracker"], "linear");
+    assert_eq!(detail["viewer"], "ada");
 }
 
 const DETAIL_ANSWER: &str = r#"{"data":{

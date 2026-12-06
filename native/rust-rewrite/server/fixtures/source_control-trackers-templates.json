@@ -1,0 +1,25 @@
+{
+  "blankIssuesEnabled": true,
+  "externalTemplates": [
+    {
+      "about": "A form",
+      "name": "Bug report",
+      "url": "https://linear.app/team/ENG/new?template=tpl2"
+    }
+  ],
+  "templates": [
+    {
+      "about": "Routine work",
+      "assignees": [
+        "u2"
+      ],
+      "body": "## Steps",
+      "key": "tpl1",
+      "labels": [
+        "bug"
+      ],
+      "name": "Chore",
+      "title": "A chore"
+    }
+  ]
+}

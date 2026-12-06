@@ -1,0 +1,71 @@
+{
+  "entries": [
+    {
+      "assignees": [],
+      "author": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": "Ada"
+      },
+      "closedAt": null,
+      "commentCount": 0,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "displayKey": "ENG-12",
+      "host": "linear.app",
+      "key": "ENG-12",
+      "labels": [
+        {
+          "color": "#ff0000",
+          "name": "bug"
+        }
+      ],
+      "projectId": "p1",
+      "projectTitle": "workspace",
+      "scope": "ENG",
+      "state": {
+        "category": "open",
+        "name": "In Progress"
+      },
+      "title": "A bug",
+      "tracker": "linear",
+      "updatedAt": "2026-01-02T00:00:00.000Z",
+      "url": "https://linear.app/acme/issue/ENG-12"
+    }
+  ],
+  "errors": [],
+  "nextCursors": {
+    "linear.app eng": "page-2"
+  },
+  "scopes": [
+    {
+      "host": "linear.app",
+      "projectId": "p1",
+      "scope": "ENG",
+      "tracker": "linear"
+    }
+  ],
+  "trackers": [
+    {
+      "capabilities": {
+        "assignees": true,
+        "comment": true,
+        "create": true,
+        "edit": true,
+        "events": true,
+        "labels": true,
+        "linkedPullRequests": true,
+        "reactions": true,
+        "search": true,
+        "templates": true
+      },
+      "configured": true,
+      "detail": null,
+      "host": "linear.app",
+      "projectCount": 1,
+      "tracker": "linear"
+    }
+  ],
+  "viewers": {
+    "linear.app": "ada"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "assignees": [
+    {
+      "avatarUrl": null,
+      "id": "u1",
+      "login": "ada",
+      "name": "Ada"
+    },
+    {
+      "avatarUrl": null,
+      "id": "u2",
+      "login": "bo",
+      "name": "Bo"
+    }
+  ],
+  "labels": [
+    {
+      "color": "#ff0000",
+      "description": "Something broke",
+      "name": "bug"
+    },
+    {
+      "color": "#00ff00",
+      "description": null,
+      "name": "workspace"
+    }
+  ],
+  "truncated": true
+}

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::transport::{self, ToolFailure};
-use super::{Decoded, Payload, github, invalid_payload, issue_json, remotes, trackers};
+use super::{Decoded, Payload, github, invalid_payload, issue_json, remotes, standalone};
 use crate::services::{Dispatch, ServiceContext};
 
 pub const GITHUB: &str = "github";
@@ -98,10 +98,15 @@ fn from_tool_failure(operation: &str, failure: &ToolFailure) -> Dispatch {
 }
 
 pub async fn dispatch(ctx: &ServiceContext, tag: &str, payload: &Value) -> Dispatch {
+    // A standalone tracker (Linear, Jira) answers its own `issues.*` methods.
+    if let Some(answer) = standalone::dispatch(ctx, tag, payload).await {
+        return answer;
+    }
     match tag {
         "issues.list" => match list_input(tag, payload) {
             Err(message) => invalid_payload(tag, message),
-            Ok(input) => list(ctx, &input).await,
+            // A listing covers every tracker, so the bound one is merged in.
+            Ok(input) => standalone::merge(ctx, payload, list(ctx, &input).await).await,
         },
         "issues.templates" | "issues.candidates" | "issues.create" => {
             match scope_input(tag, payload) {
@@ -578,6 +583,7 @@ struct ListInput {
     query: Option<String>,
     labels: Vec<String>,
     assignee: Option<String>,
+    assignee_id: Option<String>,
     issue_types: Vec<String>,
     states: Vec<String>,
     sort: &'static str,
@@ -607,6 +613,7 @@ fn list_input(tag: &str, payload: &Value) -> Decoded<ListInput> {
         query: fields.optional_trimmed("query")?,
         labels: fields.trimmed_list("labels", 20, 200)?.unwrap_or_default(),
         assignee: fields.optional_trimmed("assignee")?,
+        assignee_id: fields.optional_trimmed("assigneeId")?,
         issue_types: fields
             .trimmed_list("issueTypes", 20, 200)?
             .unwrap_or_default(),
@@ -640,8 +647,13 @@ async fn list(ctx: &ServiceContext, input: &ListInput) -> Dispatch {
             "scopes": [],
         }));
     }
-    // Jira-only filters narrow a listing to a tracker this family cannot read.
-    let jira_only = !input.issue_types.is_empty() || !input.states.is_empty();
+    // Jira-only filters narrow a listing to a tracker this family does not read.
+    let jira_only = standalone::narrows_to_jira_fields(
+        &input.issue_types,
+        &input.states,
+        input.assignee_id.as_deref(),
+        input.involvement,
+    );
     let bindings = remotes::github_bindings(&project.workspace_root).await;
     let wanted_host = input.host.as_ref().map(|host| host.to_ascii_lowercase());
     let scopes: Vec<(String, String)> = if jira_only {
@@ -689,28 +701,6 @@ async fn list(ctx: &ServiceContext, input: &ListInput) -> Dispatch {
             "capabilities": capabilities(),
             "configured": true,
             "detail": null,
-        }));
-    }
-    // A standalone tracker bound in settings is named here, so the page can
-    // say it is unreadable rather than silently leaving it out.
-    let mut bound: Vec<Value> = Vec::new();
-    if let Some(binding) = trackers::project_binding(&ctx.state_dir, &project.id) {
-        let host = trackers_host(&binding.tracker);
-        trackers.push(json!({
-            "tracker": binding.tracker,
-            "host": host,
-            "projectCount": 1,
-            "capabilities": null,
-            "configured": false,
-            "detail": "Issues cannot be browsed for this host yet.",
-        }));
-        bound.extend(binding.scopes.iter().map(|scope| {
-            json!({
-                "projectId": project.id,
-                "tracker": binding.tracker,
-                "host": host,
-                "scope": scope,
-            })
         }));
     }
     let continuing = !input.cursors.is_empty();
@@ -788,18 +778,8 @@ async fn list(ctx: &ServiceContext, input: &ListInput) -> Dispatch {
                 "host": host,
                 "scope": scope,
             }))
-            .chain(bound)
             .collect::<Vec<_>>(),
     }))
-}
-
-/// The host a standalone tracker's issues carry, for a listing's tracker row.
-fn trackers_host(tracker: &str) -> &str {
-    match tracker {
-        trackers::LINEAR => "linear.app",
-        trackers::JIRA => "atlassian.net",
-        other => other,
-    }
 }
 
 /// The words a failure puts in a listing's `errors`, never a credential.
@@ -1392,6 +1372,7 @@ mod tests {
             limit: None,
             cursors: Vec::new(),
             query: Some("crash on \"save\"".to_owned()),
+            assignee_id: None,
             labels: vec!["needs triage".to_owned()],
             assignee: Some("ada".to_owned()),
             issue_types: Vec::new(),
@@ -1444,7 +1425,7 @@ assignee:\"ada\" sort:created-desc \"crash\" \"on\" \"\\\"save\\\"\""
     }
 
     #[tokio::test]
-    async fn refuses_a_tracker_it_cannot_read_and_linked_threads() {
+    async fn refuses_a_tracker_with_no_credential_and_linked_threads() {
         let dir = std::env::temp_dir();
         let ctx = ServiceContext {
             state_dir: dir.clone(),
@@ -1465,7 +1446,8 @@ assignee:\"ada\" sort:created-desc \"crash\" \"on\" \"\\\"save\\\"\""
         let Dispatch::Failure(error) = linear else {
             panic!("expected a refusal");
         };
-        assert_eq!(error["reason"], json!("tracker-unsupported"));
+        // Linear is read by the standalone seam, which needs a credential.
+        assert_eq!(error["reason"], json!("unauthenticated"));
         assert_eq!(error["tracker"], json!("linear"));
         let threads = dispatch(
             &ctx,

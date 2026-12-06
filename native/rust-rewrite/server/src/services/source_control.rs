@@ -19,12 +19,18 @@ mod hosts;
 mod issue_json;
 #[path = "source_control/issues.rs"]
 mod issues;
+#[path = "source_control/jira.rs"]
+mod jira;
+#[path = "source_control/linear.rs"]
+mod linear;
 #[path = "source_control/remotes.rs"]
 mod remotes;
 #[path = "source_control/repository.rs"]
 mod repository;
 #[path = "source_control/signin.rs"]
 mod signin;
+#[path = "source_control/standalone.rs"]
+mod standalone;
 #[path = "source_control/trackers.rs"]
 mod trackers;
 #[path = "source_control/transport.rs"]
