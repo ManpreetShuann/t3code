@@ -17,6 +17,14 @@ PENDING = {"running", "stopping", "committing"}
 TERMINAL = {"completed", "stopped", "failed"}
 EMPTY = {"turns": [], "before": None}
 DESKTOP_OK = "Native synthetic project streaming and Stop verified."
+FIXTURE_PLAN = {
+    "revision": 1,
+    "steps": [
+        {"text": "Review the preview request", "status": "completed"},
+        {"text": "Prepare the preview reply", "status": "running"},
+        {"text": "Finish the preview run", "status": "pending"},
+    ],
+}
 
 
 def routes(thread_id, command_id):
@@ -25,9 +33,16 @@ def routes(thread_id, command_id):
     return base, status, f"{status}/stop"
 
 
-def snapshot(result):
+def snapshot(result, *, plan_enabled=False):
     body = expect(result, 200)
-    assert set(body) == {"phase", "text", "turn"}, "Unexpected run snapshot shape."
+    fields = {"phase", "text", "turn"}
+    if "plan" in body:
+        assert plan_enabled and body["phase"] == "running", "Unexpected plan visibility."
+        assert body["plan"] == FIXTURE_PLAN, "Unexpected plan field or ordered steps."
+        assert type(body["plan"]["revision"]) is int
+        assert all(step["text"] not in body["text"] for step in FIXTURE_PLAN["steps"])
+        fields.add("plan")
+    assert set(body) == fields, "Unexpected run snapshot shape."
     assert body["phase"] in PENDING | TERMINAL, "Unrecognized run phase."
     assert isinstance(body["text"], str)
     if body["phase"] != "completed":
@@ -52,6 +67,101 @@ def check_desktop(desktop, address, nonce):
         env={**clean_env(), "T3_NATIVE_DESKTOP_BOOTSTRAP": nonce},
         capture_output=True, text=True, timeout=20, check=False,
     )
+
+
+def smoke_plan(binary):
+    """A generated ACP task plan is live-only, scoped, and separate from text."""
+    project, first, second, missing = [str(uuid4()) for _ in range(4)]
+    interrupted = send("Disposable current fixture plan")
+    committed = {**send("Disposable legacy fixture plan"), "profile": "legacy-load",
+                 "model": "baseline", "mode": "standard"}
+    left, left_status, left_stop = routes(first, interrupted["commandId"])
+    right, right_status, right_stop = routes(second, committed["commandId"])
+    _, cross_status, cross_stop = routes(first, committed["commandId"])
+    wrong, wrong_status, _ = routes(missing, committed["commandId"])
+    plan = "?plan=fixture"
+    reply = "ACP legacy load fixture: [Baseline] " + committed["text"]
+    saved = {"ordinal": 1, **committed, "reply": reply}
+    final = {"phase": "completed", "text": reply, "turn": saved}
+    history = {"turns": [saved], "before": None}
+
+    with tempfile.TemporaryDirectory(prefix="t3-project-plan-smoke-") as scratch:
+        state = Path(scratch).resolve() / "catalog"
+        state.mkdir(mode=0o700)
+        with launch(binary, state, False) as (request, nonce, _):
+            cookie = login(request, nonce, False)
+            expect(request("POST", DISPATCH, command(
+                "project.create", projectId=project, title="Generated plan project",
+            ), cookie), 200)
+            for thread_id in (first, second):
+                expect(request("POST", DISPATCH, command(
+                    "thread.create", projectId=project, threadId=thread_id,
+                    title="Generated plan thread",
+                ), cookie), 200)
+            expect(request("POST", left + plan, interrupted, cookie), 404)
+
+        with launch(binary, state, True) as (request, nonce, _):
+            expect(request("POST", left + plan, interrupted), 401)
+            expect(request("GET", left_status), 401)
+            cookie = login(request, nonce, True)
+            for invalid in ({"Origin": None}, {"Origin": "http://other.invalid"},
+                            {"Host": "other.invalid"}):
+                headers = {**cookie, **invalid}
+                expect(request("POST", left + plan, interrupted, headers), 403)
+                expect(request("GET", left_status, headers=headers), 403)
+            expect(request("POST", left + plan + "&permission=fixture", interrupted, cookie), 400)
+            expect(request("POST", left + "?plan=unknown", interrupted, cookie), 400)
+            expect(request("POST", wrong + plan, committed, cookie), 404)
+            expect(request("GET", wrong_status, headers=cookie), 404)
+
+            def observe_plan(start, status, payload, prefix):
+                initial = snapshot(request("POST", start + plan, payload, cookie))
+                assert initial["phase"] == "running"
+
+                def read():
+                    return snapshot(request("GET", status, headers=cookie), plan_enabled=True)
+
+                def visible(body):
+                    return "plan" in body and body["text"].startswith(prefix)
+
+                wait(read, visible)
+                assert snapshot(request("POST", start + plan, payload, cookie))["phase"] == "running"
+                expect(request("POST", start, payload, cookie), 409)
+                return read
+
+            read = observe_plan(left, left_status, interrupted, REPLY_PREFIX)
+            expect(request("GET", left_status), 401)
+            # A scoped denial uses a different thread and an unchanged command.
+            _, other_status, other_stop = routes(second, interrupted["commandId"])
+            expect(request("GET", other_status, headers=cookie), 404)
+            expect(request("POST", other_stop, headers=cookie), 404)
+            assert expect(request("GET", path(first), headers=cookie), 200) == EMPTY
+            stopping = snapshot(request("POST", left_stop, headers=cookie))
+            assert stopping["phase"] in {"stopping", "stopped"}
+            stopped = wait(read, lambda body: body["phase"] == "stopped")
+            assert "plan" not in stopped and stopped == snapshot(
+                request("POST", left + plan, interrupted, cookie)
+            )
+            assert expect(request("GET", path(first), headers=cookie), 200) == EMPTY
+
+            read = observe_plan(right, right_status, committed, "ACP legacy load fixture: [Baseline] ")
+            expect(request("GET", cross_status, headers=cookie), 404)
+            expect(request("POST", cross_stop, headers=cookie), 404)
+            assert wait(read, lambda body: body["phase"] == "completed") == final
+            assert snapshot(request("POST", right + plan, committed, cookie)) == final
+            assert snapshot(request("POST", right, committed, cookie)) == final
+            assert snapshot(request("POST", right_stop, headers=cookie)) == final
+            assert expect(request("GET", path(second), headers=cookie), 200) == history
+
+        with launch(binary, state, True) as (request, nonce, _):
+            cookie = login(request, nonce, True)
+            assert expect(request("GET", path(first), headers=cookie), 200) == EMPTY
+            assert expect(request("GET", path(second), headers=cookie), 200) == history
+            # Start with opt-in before status can materialize a reconstructed entry.
+            assert snapshot(request("POST", right + plan, committed, cookie)) == final
+            assert snapshot(request("POST", right + plan, committed, cookie)) == final
+            assert snapshot(request("GET", right_status, headers=cookie)) == final
+            assert expect(request("GET", path(second), headers=cookie), 200) == history
 
 
 def smoke(binary, desktop=None):
@@ -230,6 +340,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     smoke(args.server.resolve(), args.desktop.resolve() if args.desktop else None)
     print("Synthetic project runs verified: incremental reply, Stop, and durable ACP options.")
+    smoke_plan(args.server.resolve())
+    print("Synthetic ACP plan verified: gated live tasks, Stop, history isolation and durable replay.")
     smoke_permission(args.server.resolve())
     print("Synthetic ACP permission verified: allow once, denial, Stop, lease and restart.")
     if args.desktop is not None:

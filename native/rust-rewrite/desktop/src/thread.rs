@@ -50,6 +50,23 @@ use tungstenite::{
 const TIMEOUT: Duration = Duration::from_secs(3);
 // Includes the fixture deadline and two bounded SQLite operations.
 const PROJECT_CHAT_TIMEOUT: Duration = Duration::from_secs(8);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PreviewRunKind {
+    Standard,
+    Permission,
+    Plan,
+}
+
+impl PreviewRunKind {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Standard => "",
+            Self::Permission => "?permission=fixture",
+            Self::Plan => "?plan=fixture",
+        }
+    }
+}
+
 pub const MAX_DRAFT_BYTES: usize = 512;
 const SEND_ID: &str = "native-send";
 const THREAD_ID: &str = "launch-check-thread";
@@ -1029,7 +1046,7 @@ impl Session {
         thread_id: &str,
         request: &ChatRequest,
     ) -> PreviewResult<RunSnapshot> {
-        self.project_run_start_inner(thread_id, request, false)
+        self.project_run_start_inner(thread_id, request, PreviewRunKind::Standard)
     }
 
     pub fn project_permission_run_start(
@@ -1043,22 +1060,29 @@ impl Session {
         if request.mode != project_chat_data::ProjectAcpMode::Selected {
             return Err("The permission demo requires the Selected synthetic mode.");
         }
-        self.project_run_start_inner(thread_id, request, true)
+        self.project_run_start_inner(thread_id, request, PreviewRunKind::Permission)
+    }
+
+    /// Request the explicit generated Tasks scenario on this loopback session.
+    /// It does not change the saved chat request, open any plan file, or
+    /// combine the generated plan and permission fixtures.
+    pub fn project_plan_run_start(
+        &self,
+        thread_id: &str,
+        request: &ChatRequest,
+    ) -> PreviewResult<RunSnapshot> {
+        self.project_run_start_inner(thread_id, request, PreviewRunKind::Plan)
     }
 
     fn project_run_start_inner(
         &self,
         thread_id: &str,
         request: &ChatRequest,
-        permission_demo: bool,
+        kind: PreviewRunKind,
     ) -> PreviewResult<RunSnapshot> {
         let origin = self.project_chat_origin()?;
         let path = project_chat_data::thread_runs_path(thread_id)?;
-        let url = if permission_demo {
-            format!("{origin}{path}?permission=fixture")
-        } else {
-            format!("{origin}{path}")
-        };
+        let url = format!("{origin}{path}{}", kind.suffix());
         let body = request.encoded()?;
         let response = http_agent_with_timeout(PROJECT_CHAT_TIMEOUT)
             .post(url)
@@ -1068,7 +1092,9 @@ impl Session {
             .send(&body[..])
             .map_err(project_chat_http_error)?;
         let snapshot = decode_project_run(response, &request.command_id, Some(request))?;
-        if snapshot.permission.is_some() && !permission_demo {
+        if (snapshot.permission.is_some() && kind != PreviewRunKind::Permission)
+            || (snapshot.plan.is_some() && kind != PreviewRunKind::Plan)
+        {
             return Err(project_chat_data::INVALID_RUN);
         }
         Ok(snapshot)
@@ -1097,7 +1123,7 @@ impl Session {
                 _ => project_chat_http_error(error),
             })?;
         let snapshot = decode_project_run(response, command_id, None)?;
-        if snapshot.permission.is_some() {
+        if snapshot.permission.is_some() || snapshot.plan.is_some() {
             return Err(project_chat_data::INVALID_RUN);
         }
         Ok(snapshot)
@@ -2150,6 +2176,16 @@ impl Transcript {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn generated_run_queries_are_mutually_exclusive_and_ordinary_send_stays_unchanged() {
+        assert_eq!(super::PreviewRunKind::Standard.suffix(), "");
+        assert_eq!(
+            super::PreviewRunKind::Permission.suffix(),
+            "?permission=fixture"
+        );
+        assert_eq!(super::PreviewRunKind::Plan.suffix(), "?plan=fixture");
+    }
+
     use super::*;
 
     #[test]

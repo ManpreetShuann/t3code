@@ -145,8 +145,8 @@ Use Ctrl/Cmd+Z to undo a draft edit and Ctrl/Cmd+Shift+Z to redo it.
 This history is local to the current editor; loading a different draft or
 clearing after a confirmed send starts fresh.
 In the project chat composer, Shift+Enter inserts a new line and Enter
-sends. Titles and search fields remain single-line.
-Drag to select across visible chat lines, double-click a word, or
+sends. Long lines wrap visually without modifying the draft. Titles and
+search fields remain single-line. Drag to select across visible chat lines, double-click a word, or
 triple-click to select the hard line.
 
 Use Ctrl/Cmd+K to switch between existing projects or threads by title.
@@ -154,7 +154,8 @@ The picker highlights matching text in the result and its project name.
 Quick Switch accepts search words in any order within a title, or a
 quoted phrase for adjacent whole words.
 Use Ctrl/Cmd+B or **Toggle Sidebar** to hide or show the project list.
-Archived threads are excluded unless you check **Include archived**.
+Each project's disclosure arrow folds its thread rows without closing the
+open chat. Archived threads are excluded unless you check **Include archived**.
 Use Ctrl/Cmd+Shift+[ or Ctrl/Cmd+Shift+] to move to the previous or next
 active thread in sidebar order, including pinned threads. These shortcuts
 do not wrap at the ends or navigate away from an in-flight send.
@@ -168,6 +169,11 @@ in-memory peer for one generated message. Choose **Allow once** to show it
 or **Deny** to show a denial. Ordinary **Send** does not request permission.
 **Stop**, closing the window, or letting the prompt expire never approves
 the request. This does not run a tool or grant any actual permissions.
+
+**Send with Preview Tasks** exercises a separate generated ACP scenario.
+While the reply is running, **Tasks** shows progress and can expand to all
+steps. The list disappears when the run stops or finishes and is never
+saved as a chat message. Ordinary **Send** is unchanged.
 
 To test those paths without a window, pass `--headless --synthetic-chat`
 without `--state-dir`. That writes only generated test rows into disposable

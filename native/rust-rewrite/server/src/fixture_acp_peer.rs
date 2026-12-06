@@ -15,7 +15,7 @@ use crate::{
     acp_option_update::{LegacyBooleanSupport, OptionValue, prepare_option_update},
     acp_text_session::{AcpTextSession, TextOptionOutcome, TextSessionError, TextTurnOutcome},
     acp_transport::{
-        AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, Frame, PromptStopReason,
+        AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, Frame, PlanObserver, PromptStopReason,
         ProtocolGeneration, ReplayAuthor, RequestId, RestoreMode, SessionConfigValue, SessionSetup,
         TransportError, session_setup,
     },
@@ -231,9 +231,37 @@ pub async fn run_project_fixture_turn(
         text,
         cancel,
         on_chunk,
-        None,
+        FixtureExtra::None,
     )
     .await
+}
+
+/// Drive the generated plan path without enabling any ACP callbacks.
+pub(crate) async fn run_project_fixture_plan_turn(
+    profile: FixtureProfile,
+    model: FixtureModel,
+    mode: FixtureMode,
+    text: &str,
+    cancel: impl Future<Output = ()> + Send,
+    on_chunk: impl FnMut(&str) + Send,
+    on_plan: PlanObserver<'_>,
+) -> Result<PromptStopReason, TransportError> {
+    run_fixture_model_with_pause(
+        profile,
+        (model, mode),
+        PROJECT_CHUNK_PAUSE,
+        text,
+        cancel,
+        on_chunk,
+        FixtureExtra::Plan(on_plan),
+    )
+    .await
+}
+
+enum FixtureExtra<'a> {
+    None,
+    Permission(PendingFixturePermission<'a>),
+    Plan(PlanObserver<'a>),
 }
 
 pub(crate) async fn run_project_fixture_permission_turn(
@@ -254,7 +282,7 @@ pub(crate) async fn run_project_fixture_permission_turn(
         text,
         cancel,
         on_chunk,
-        Some(std::pin::pin!(decision)),
+        FixtureExtra::Permission(std::pin::pin!(decision)),
     )
     .await
 }
@@ -304,7 +332,7 @@ pub(crate) async fn run_fixture_choice(
         text,
         cancel,
         on_chunk,
-        None,
+        FixtureExtra::None,
     )
     .await
 }
@@ -316,10 +344,11 @@ async fn run_fixture_model_with_pause(
     text: &str,
     cancel: impl Future<Output = ()> + Send,
     mut on_chunk: impl FnMut(&str) + Send,
-    permission: Option<PendingFixturePermission<'_>>,
+    extra: FixtureExtra<'_>,
 ) -> Result<PromptStopReason, TransportError> {
     let (model, mode) = choice;
-    let asks_permission = permission.is_some();
+    let asks_permission = matches!(&extra, FixtureExtra::Permission(_));
+    let shows_plan = matches!(&extra, FixtureExtra::Plan(_));
     let (client, peer) = duplex(4096);
     let (read, write) = split(client);
     let mut client = AcpTransport::new(BufReader::new(read), write);
@@ -369,8 +398,8 @@ async fn run_fixture_model_with_pause(
             }
         };
         let on_chunk = |chunk: &str, _: Option<&str>| on_chunk(chunk);
-        match permission {
-            Some(decision) => {
+        match extra {
+            FixtureExtra::Permission(decision) => {
                 // Keep the exact generated permission callback on its separate
                 // fixture-only path; normal text sessions never answer callbacks.
                 let updated = update_permission_fixture_option(
@@ -394,7 +423,7 @@ async fn run_fixture_model_with_pause(
                     .await
                     .map(|reason| (reason, true))
             }
-            None => {
+            other => {
                 let mut running = if let Some(restored) = replay.as_ref() {
                     AcpTextSession::adopt_restored(client, profile.generation(), restored, 2)
                 } else {
@@ -454,11 +483,14 @@ async fn run_fixture_model_with_pause(
                     OptionValue::Select(model.value()),
                 )?;
                 validate_fixture_mode(options, profile, mode)?;
-                match running
-                    .run_text(text, cancel.as_mut(), on_chunk)
-                    .await
-                    .map_err(map_text_session_error)?
-                {
+                let outcome = if let FixtureExtra::Plan(on_plan) = other {
+                    running
+                        .run_text_with_plan_updates(text, cancel.as_mut(), on_chunk, on_plan)
+                        .await
+                } else {
+                    running.run_text(text, cancel.as_mut(), on_chunk).await
+                };
+                match outcome.map_err(map_text_session_error)? {
                     TextTurnOutcome::Finished(reason)
                     | TextTurnOutcome::TerminalAfterStopRequested(reason) => Ok((reason, true)),
                     TextTurnOutcome::StopConfirmed => Ok((PromptStopReason::Cancelled, true)),
@@ -476,7 +508,7 @@ async fn run_fixture_model_with_pause(
             (model, mode),
             cwd,
             chunk_pause,
-            asks_permission
+            (asks_permission, shows_plan)
         )
     );
     let (stop, started) = client_result?;
@@ -610,7 +642,7 @@ async fn fixture_peer(
     choice: (FixtureModel, FixtureMode),
     cwd: &str,
     chunk_pause: Duration,
-    asks_permission: bool,
+    (asks_permission, shows_plan): (bool, bool),
 ) -> Result<(), TransportError> {
     let (read, write) = split(duplex);
     // Separate peer reader and writer so one read can stay pending across
@@ -734,6 +766,21 @@ async fn fixture_peer(
                 result: json!({}),
             })
             .await?;
+    }
+    if shows_plan {
+        let entries = json!([
+            {"content": "Review the preview request", "status": "completed", "priority": "medium"},
+            {"content": "Prepare the preview reply", "status": "in_progress", "priority": "medium"},
+            {"content": "Finish the preview run", "status": "pending", "priority": "medium"}
+        ]);
+        let update = if profile.generation() == ProtocolGeneration::V1 {
+            json!({"sessionUpdate": "plan", "entries": entries})
+        } else {
+            json!({"sessionUpdate": "plan_update", "plan": {
+                "type": "items", "planId": "fixture-project-plan", "entries": entries
+            }})
+        };
+        write_update(&mut writer, update).await?;
     }
     let baseline = format!("{}[Baseline] ", profile.reply_prefix());
     let prefix = match model {
@@ -883,6 +930,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generated_project_plan_is_separate_from_reply_in_every_profile() {
+        use crate::acp_transport::{PlanContent, PlanIdentity, PlanStepStatus};
+        for profile in [
+            FixtureProfile::CurrentNew,
+            FixtureProfile::LegacyLoad,
+            FixtureProfile::CurrentResume,
+        ] {
+            let mut replies = Vec::new();
+            let mut plans = Vec::new();
+            let outcome = run_fixture_model_with_pause(
+                profile,
+                (FixtureModel::Alternate, FixtureMode::Selected),
+                Duration::ZERO,
+                "unrelated literal user input",
+                pending(),
+                |chunk| replies.push(chunk.to_owned()),
+                FixtureExtra::Plan(&mut |plan| plans.push(plan)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(outcome, PromptStopReason::EndTurn);
+            assert_eq!(
+                replies,
+                [profile.reply_prefix(), "unrelated literal user input"]
+            );
+            assert_eq!(plans.len(), 1);
+            let plan = plans.pop().unwrap();
+            assert_eq!(
+                plan.identity,
+                if profile == FixtureProfile::LegacyLoad {
+                    PlanIdentity::Legacy
+                } else {
+                    PlanIdentity::Native("fixture-project-plan".into())
+                }
+            );
+            let PlanContent::Items(steps) = plan.content else {
+                panic!("items expected");
+            };
+            assert_eq!(
+                steps
+                    .iter()
+                    .map(|step| (step.step.as_str(), step.status))
+                    .collect::<Vec<_>>(),
+                [
+                    ("Review the preview request", PlanStepStatus::Completed),
+                    ("Prepare the preview reply", PlanStepStatus::InProgress),
+                    ("Finish the preview run", PlanStepStatus::Pending)
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn configured_text_turn_uses_the_pushed_model_and_mode_on_every_setup_path() {
         for profile in [
             FixtureProfile::CurrentNew,
@@ -898,7 +998,7 @@ mod tests {
                     "generated answer",
                     pending(),
                     |chunk| chunks.push(chunk.to_owned()),
-                    None,
+                    FixtureExtra::None,
                 )
                 .await
                 .unwrap();

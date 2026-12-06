@@ -56,6 +56,8 @@ mod project_draft_ui;
 mod project_files;
 #[path = "project_git_view.rs"]
 mod project_git_view;
+#[path = "project_plan_ui.rs"]
+mod project_plan_ui;
 #[path = "project_providers.rs"]
 mod project_providers;
 #[path = "project_transcript_search_ui.rs"]
@@ -490,6 +492,14 @@ impl SavedMessageTarget {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PreviewKind {
+    #[default]
+    Standard,
+    Permission,
+    Plan,
+}
+
 #[derive(Default)]
 struct ProjectChat {
     thread_id: Option<String>,
@@ -505,8 +515,9 @@ struct ProjectChat {
     loading: bool,
     writing: bool,
     pending: Option<ChatRequest>,
-    permission_demo: bool,
+    preview_kind: PreviewKind,
     permission: PendingPermission,
+    plan: project_plan_ui::State,
     run_attempt: u64,
     phase: Option<RunPhase>,
     partial: String,
@@ -780,7 +791,9 @@ struct ProjectView {
     chat_end_focus: FocusHandle,
     chat_reload_focus: FocusHandle,
     chat_stop_focus: FocusHandle,
+    chat_plan_focus: FocusHandle,
     chat_demo_focus: FocusHandle,
+    chat_plan_demo_focus: FocusHandle,
     chat_permission_focus: [FocusHandle; 2],
     chat_profile_focus: [FocusHandle; 3],
     chat_model_focus: [FocusHandle; 2],
@@ -1471,10 +1484,10 @@ impl ProjectView {
     }
 
     fn send_chat(&mut self, cx: &mut Context<Self>) {
-        self.send_chat_with_permission(false, cx);
+        self.send_chat_with_preview(PreviewKind::Standard, cx);
     }
 
-    fn send_chat_with_permission(&mut self, permission_demo: bool, cx: &mut Context<Self>) {
+    fn send_chat_with_preview(&mut self, kind: PreviewKind, cx: &mut Context<Self>) {
         if self.files_open
             || self.providers_open
             || self.git_index.target().is_some()
@@ -1495,10 +1508,10 @@ impl ProjectView {
         {
             return;
         }
-        if permission_demo
+        if kind != PreviewKind::Standard
             && (self.chat.pending.is_some()
                 || !self.can_configure_chat(cx)
-                || !self.chat.choice.allows_permission_demo())
+                || (kind == PreviewKind::Permission && !self.chat.choice.allows_permission_demo()))
         {
             return;
         }
@@ -1514,7 +1527,7 @@ impl ProjectView {
                 return;
             }
             self.chat.pending = Some(self.chat.choice.request(new_id(), text.to_owned()));
-            self.chat.permission_demo = permission_demo;
+            self.chat.preview_kind = kind;
             self.chat.permission = PendingPermission::default();
         }
         let (Some(thread_id), Some(request)) =
@@ -1526,6 +1539,7 @@ impl ProjectView {
         self.chat.options_open = false;
         self.chat_poll = None;
         self.chat.writing = true;
+        self.chat.plan = project_plan_ui::State::default();
         self.chat.send_error = None;
         self.chat.run_notice = None;
         self.chat.phase = None;
@@ -1541,12 +1555,14 @@ impl ProjectView {
             attempt: self.chat.run_attempt,
         };
         let session = self.session.clone();
-        let permission_demo = self.chat.permission_demo;
+        let kind = self.chat.preview_kind;
         let request = cx.background_executor().spawn(async move {
-            if permission_demo {
-                session.project_permission_run_start(&thread_id, &request)
-            } else {
-                session.project_run_start(&thread_id, &request)
+            match kind {
+                PreviewKind::Permission => {
+                    session.project_permission_run_start(&thread_id, &request)
+                }
+                PreviewKind::Plan => session.project_plan_run_start(&thread_id, &request),
+                PreviewKind::Standard => session.project_run_start(&thread_id, &request),
             }
         });
         cx.spawn(async move |view, cx| {
@@ -1562,6 +1578,7 @@ impl ProjectView {
                     Ok(_) => {}
                     Err(error) => {
                         view.chat.writing = false;
+                        view.chat.plan.close();
                         view.chat.send_error = Some(error);
                         cx.notify();
                     }
@@ -1586,7 +1603,7 @@ impl ProjectView {
     fn watch_run(&mut self, key: RunKey, cx: &mut Context<Self>) {
         let session = self.session.clone();
         let executor = cx.background_executor().clone();
-        let limit = if self.chat.permission_demo {
+        let limit = if self.chat.preview_kind == PreviewKind::Permission {
             PERMISSION_RUN_POLL_LIMIT
         } else {
             RUN_POLL_LIMIT
@@ -1599,6 +1616,7 @@ impl ProjectView {
                     let _ = view.update(cx, |view, cx| {
                         if view.matches_run(&key) {
                             view.chat.writing = false;
+                            view.chat.plan.close();
                             view.chat.stop_pending = false;
                             view.chat.permission.close();
                             view.chat.send_error =
@@ -1645,7 +1663,20 @@ impl ProjectView {
         if !self.matches_run(key) {
             return false;
         }
-        if self.chat.permission_demo
+        if self.chat.preview_kind == PreviewKind::Plan
+            && self.chat.writing
+            && !self.chat.stop_pending
+            && snapshot.phase == RunPhase::Running
+            && self
+                .chat
+                .phase
+                .is_none_or(|prior| prior == RunPhase::Running)
+        {
+            self.chat.plan.observe(snapshot.plan.as_ref());
+        } else {
+            self.chat.plan.close();
+        }
+        if self.chat.preview_kind == PreviewKind::Permission
             && self.chat.writing
             && !self.chat.stop_pending
             && snapshot.phase == RunPhase::Running
@@ -1736,6 +1767,7 @@ impl ProjectView {
             return;
         };
         self.chat.stop_pending = true;
+        self.chat.plan.close();
         self.chat.permission.close();
         self.chat.send_error = None;
         let key = RunKey {
@@ -1780,7 +1812,7 @@ impl ProjectView {
         cx: &mut Context<Self>,
     ) {
         if !self.matches_run(&key)
-            || !self.chat.permission_demo
+            || self.chat.preview_kind != PreviewKind::Permission
             || !self.chat.writing
             || self.chat.stop_pending
             || self.chat.phase != Some(RunPhase::Running)
@@ -1876,6 +1908,7 @@ impl ProjectView {
         }
         self.chat_poll = None;
         self.chat.pending = None;
+        self.chat.plan.close();
         self.chat.permission.close();
         self.chat.send_error = None;
         self.chat.initialized = false;
@@ -2854,9 +2887,20 @@ impl ProjectView {
                     &self.chat_demo_focus,
                     window,
                     cx,
-                    |view, _, cx| view.send_chat_with_permission(true, cx),
+                    |view, _, cx| view.send_chat_with_preview(PreviewKind::Permission, cx),
                 )
             });
+        let plan_demo = (can_send && !pending).then(|| {
+            control(
+                palette,
+                "project-chat-plan-demo",
+                "Send with Preview Tasks".into(),
+                &self.chat_plan_demo_focus,
+                window,
+                cx,
+                |view, _, cx| view.send_chat_with_preview(PreviewKind::Plan, cx),
+            )
+        });
         let retry = (can_send && pending).then(|| {
             control(
                 palette,
@@ -3054,6 +3098,14 @@ impl ProjectView {
                         .children(stored_rows)
                 }))
                 .children(scroll_to_end.map(|button| div().flex().justify_center().child(button)))
+                .children(
+                    (!archived
+                        && self.chat.writing
+                        && !self.chat.stop_pending
+                        && self.chat.phase == Some(RunPhase::Running))
+                    .then(|| self.chat.plan.render(palette, self, window, cx))
+                    .flatten(),
+                )
                 .children((pending && !self.chat.partial.is_empty()).then(|| {
                     div()
                         .flex()
@@ -3129,6 +3181,7 @@ impl ProjectView {
                         .gap_2()
                         .children(send)
                         .children(permission_demo)
+                        .children(plan_demo)
                         .children(stop)
                         .children(retry)
                         .children(recover),
@@ -4835,7 +4888,9 @@ pub fn run(
                         chat_end_focus: cx.focus_handle(),
                         chat_reload_focus: cx.focus_handle(),
                         chat_stop_focus: cx.focus_handle(),
+                        chat_plan_focus: cx.focus_handle(),
                         chat_demo_focus: cx.focus_handle(),
+                        chat_plan_demo_focus: cx.focus_handle(),
                         chat_permission_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_profile_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_model_focus: std::array::from_fn(|_| cx.focus_handle()),

@@ -217,6 +217,45 @@ impl PermissionDecision {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PlanStepStatus {
+    Pending,
+    Running,
+    Completed,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlanStep {
+    pub(crate) text: String,
+    pub(crate) status: PlanStepStatus,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RunPlan {
+    pub(crate) revision: u64,
+    pub(crate) steps: Vec<PlanStep>,
+}
+
+impl RunPlan {
+    fn valid(&self) -> bool {
+        self.revision > 0
+            && (1..=8).contains(&self.steps.len())
+            && self.steps.iter().all(|step| {
+                valid_message(&step.text, 256)
+                    && step.text.trim() == step.text
+                    && !step.text.chars().any(char::is_control)
+            })
+            && self.steps.iter().map(|step| step.text.len()).sum::<usize>() <= 1024
+    }
+}
+
+fn optional_plan<'de, D: Deserializer<'de>>(value: D) -> Result<Option<RunPlan>, D::Error> {
+    RunPlan::deserialize(value).map(Some)
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RunSnapshot {
@@ -226,6 +265,8 @@ pub struct RunSnapshot {
     pub turn: Option<ChatTurn>,
     #[serde(default)]
     pub permission: Option<PermissionPrompt>,
+    #[serde(default, deserialize_with = "optional_plan")]
+    pub(crate) plan: Option<RunPlan>,
 }
 
 fn required_nullable_turn<'de, D: Deserializer<'de>>(
@@ -247,6 +288,11 @@ impl RunSnapshot {
             self.phase != RunPhase::Running
                 || !valid_id(&prompt.challenge)
                 || prompt.label != PERMISSION_LABEL
+        }) {
+            return Err(INVALID_RUN);
+        }
+        if self.plan.as_ref().is_some_and(|plan| {
+            self.phase != RunPhase::Running || self.permission.is_some() || !plan.valid()
         }) {
             return Err(INVALID_RUN);
         }
@@ -321,6 +367,61 @@ pub fn validate_text(value: &str) -> Result<(), &'static str> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn running_plans_are_strict_bounded_and_optional() {
+        let base = json!({"phase": "running", "text": "", "turn": null});
+        let check = |plan: Value, phase: &str| {
+            let mut wire = base.clone();
+            wire["phase"] = json!(phase);
+            wire["plan"] = plan;
+            serde_json::from_value::<RunSnapshot>(wire)
+                .map_err(|_| INVALID_RUN)
+                .and_then(|snapshot| snapshot.checked(COMMAND, None))
+        };
+        let step = json!({"text": "Verify 📋", "status": "running"});
+        let accepted = json!({"revision": 1, "steps": [step.clone()]});
+        assert!(check(accepted.clone(), "running").unwrap().plan.is_some());
+        let mut conflicting = base.clone();
+        conflicting["plan"] = accepted.clone();
+        conflicting["permission"] = json!({"challenge": COMMAND, "label": PERMISSION_LABEL});
+        assert!(
+            serde_json::from_value::<RunSnapshot>(conflicting)
+                .unwrap()
+                .checked(COMMAND, None)
+                .is_err()
+        );
+        for phase in ["stopping", "committing", "stopped", "failed"] {
+            assert!(check(accepted.clone(), phase).is_err());
+        }
+        for plan in [
+            Value::Null,
+            json!({"revision": 0, "steps": [step.clone()]}),
+            json!({"revision": 1, "steps": []}),
+            json!({"revision": 1, "steps": vec![step.clone(); 9]}),
+            json!({"revision": 1, "steps": [{"text": "😃".repeat(65), "status": "pending"}]}),
+            json!({"revision": 1, "steps": vec![json!({"text": "x".repeat(256), "status": "completed"}); 5]}),
+            json!({"revision": 1, "steps": [{"text": " x", "status": "running"}]}),
+            json!({"revision": 1, "steps": [{"text": "x ", "status": "running"}]}),
+            json!({"revision": 1, "steps": [{"text": "x\ny", "status": "running"}]}),
+            json!({"revision": 1, "steps": [{"text": "x\ty", "status": "running"}]}),
+            json!({"revision": 1, "steps": [{"text": "", "status": "running"}]}),
+            json!({"revision": 1, "steps": [{"text": "hidden\u{202e}", "status": "pending"}]}),
+            json!({"revision": 1, "steps": [{"text": "x", "status": "inProgress"}]}),
+            json!({"revision": 1, "steps": [{"text": "x", "status": "pending", "uri": "file:/no"}]}),
+            json!({"revision": 1, "steps": [step], "hidden": true}),
+        ] {
+            assert!(check(plan, "running").is_err());
+        }
+        assert!(
+            serde_json::from_value::<RunSnapshot>(base)
+                .unwrap()
+                .checked(COMMAND, None)
+                .unwrap()
+                .plan
+                .is_none()
+        );
+    }
 
     const COMMAND: &str = "3a70db81-4494-43ba-bfd1-af1682976263";
     const THREAD: &str = "3a70db81-4494-43ba-bfd1-af1682976262";

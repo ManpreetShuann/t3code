@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::{
     project_chat_data::{
-        ChatRequest, PermissionDecision, ProjectAcpMode, ProjectAcpModel, ProjectAcpProfile,
-        RunPhase, RunSnapshot,
+        ChatRequest, PermissionDecision, PlanStepStatus, ProjectAcpMode, ProjectAcpModel,
+        ProjectAcpProfile, RunPhase, RunSnapshot,
     },
     project_data::Command,
     thread::Session,
@@ -66,7 +66,9 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
         &thread_id,
         &interrupted.command_id,
         initial,
-        |status| status.phase == RunPhase::Running && status.text == PREFIX,
+        |status| {
+            status.phase == RunPhase::Running && status.text == PREFIX && status.plan.is_none()
+        },
     )?;
     let stopping = session.project_run_stop(&thread_id, &interrupted.command_id)?;
     if !matches!(stopping.phase, RunPhase::Stopping | RunPhase::Stopped) {
@@ -106,12 +108,42 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
     {
         return Err("The native client accepted a nondefault mode for the permission demo.");
     }
-    let initial = session.project_run_start(&thread_id, &completed)?;
-    let finished = wait_for(
+    let initial = session.project_plan_run_start(&thread_id, &completed)?;
+    if initial.plan.is_some() {
+        return Err("The native plan start response unexpectedly exposed a task snapshot.");
+    }
+    let with_plan = wait_for(
         session,
         &thread_id,
         &completed.command_id,
         initial,
+        |status| status.phase == RunPhase::Running && status.plan.is_some(),
+    )?;
+    let plan = with_plan
+        .plan
+        .as_ref()
+        .ok_or("The generated plan did not reach the native client.")?;
+    let expected = [
+        ("Review the preview request", PlanStepStatus::Completed),
+        ("Prepare the preview reply", PlanStepStatus::Running),
+        ("Finish the preview run", PlanStepStatus::Pending),
+    ];
+    if plan.revision != 1
+        || !plan
+            .steps
+            .iter()
+            .map(|step| (step.text.as_str(), step.status))
+            .eq(expected)
+        || with_plan.permission.is_some()
+        || !format!("{LEGACY_BASELINE_PREFIX}{}", completed.text).starts_with(&with_plan.text)
+    {
+        return Err("The live plan did not match the isolated generated tasks.");
+    }
+    let finished = wait_for(
+        session,
+        &thread_id,
+        &completed.command_id,
+        with_plan,
         |status| status.phase == RunPhase::Completed,
     )?;
     let turn = finished
@@ -124,7 +156,10 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
     {
         return Err("The completed run did not preserve its generated chat and ACP choices.");
     }
-    if session.project_run_start(&thread_id, &completed)? != finished {
+    if finished.plan.is_some()
+        || session.project_plan_run_start(&thread_id, &completed)? != finished
+        || session.project_run_start(&thread_id, &completed)? != finished
+    {
         return Err("Replaying the completed command did not return the same confirmation.");
     }
     let history = session.project_chat_history(&thread_id, None)?;

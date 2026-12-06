@@ -1,0 +1,403 @@
+//! Read-only projection for one explicitly admitted server-owned dormant root.
+//!
+//! This is a point-in-time read, not a source of events, stream cursors or
+//! transcript history. Catalog records do not themselves grant admission.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use time::format_description::well_known::Rfc3339;
+use uuid::Uuid;
+
+use crate::native_project_store::{
+    OriginalCreationSource, OriginalDormantRoot, OriginalThreadActor, ProjectStore,
+};
+
+pub(super) struct DormantLane {
+    store: ProjectStore,
+    thread_id: Uuid,
+}
+
+impl DormantLane {
+    // The caller must ensure the store cannot run Preview chat or accept a
+    // provider execution; persisted eligibility is not an in-flight fence.
+    pub(super) fn new(store: ProjectStore, thread_id: Uuid) -> Self {
+        Self { store, thread_id }
+    }
+
+    pub(super) fn read(&self, input: GetProjection) -> Result<Value, Value> {
+        let not_found = || {
+            projection_error(
+                &input.thread_id,
+                "The requested thread is not in the dormant preview.",
+            )
+        };
+        if input.thread_id != self.thread_id.to_string() {
+            return Err(not_found());
+        }
+        let root = self
+            .store
+            .original_dormant_root(&input.thread_id)
+            .map_err(|_| not_found())?;
+        if root.facts.actor != OriginalThreadActor::System
+            || root.facts.source != OriginalCreationSource::Server
+        {
+            return Err(not_found());
+        }
+        let projection = Projection::from_root(&root).map_err(|_| not_found())?;
+        serde_json::to_value(projection).map_err(|_| not_found())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct GetProjection {
+    #[serde(deserialize_with = "nonempty_thread_id")]
+    thread_id: String,
+}
+
+fn nonempty_thread_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<String, D::Error> {
+    let value = String::deserialize(decoder)?;
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(serde::de::Error::custom("threadId must not be empty"));
+    }
+    Ok(value.to_owned())
+}
+
+fn projection_error(thread_id: &str, message: &str) -> Value {
+    json!({"_tag":"OrchestrationV2GetThreadProjectionError","threadId":thread_id,"message":message})
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Selection<'a> {
+    instance_id: &'a str,
+    model: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Lineage<'a> {
+    parent_thread_id: Option<&'a str>,
+    relationship_to_parent: Option<&'a str>,
+    root_thread_id: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Thread<'a> {
+    created_by: &'a str,
+    creation_source: &'a str,
+    id: &'a str,
+    project_id: &'a str,
+    title: &'a str,
+    provider_instance_id: &'a str,
+    model_selection: Selection<'a>,
+    runtime_mode: &'a str,
+    interaction_mode: &'a str,
+    branch: Option<&'a str>,
+    worktree_path: Option<&'a str>,
+    active_provider_thread_id: Option<&'a str>,
+    history_origin: &'a str,
+    lineage: Lineage<'a>,
+    forked_from: Option<Value>,
+    created_at: String,
+    updated_at: String,
+    archived_at: Option<String>,
+    deleted_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pinned_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin_order_key: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Projection<'a> {
+    thread: Thread<'a>,
+    runs: [(); 0],
+    attempts: [(); 0],
+    nodes: [(); 0],
+    subagents: [(); 0],
+    provider_sessions: [(); 0],
+    provider_threads: [(); 0],
+    provider_turns: [(); 0],
+    runtime_requests: [(); 0],
+    messages: [(); 0],
+    plans: [(); 0],
+    turn_items: [(); 0],
+    checkpoint_scopes: [(); 0],
+    checkpoints: [(); 0],
+    context_handoffs: [(); 0],
+    context_transfers: [(); 0],
+    visible_turn_items: [(); 0],
+    updated_at: String,
+}
+
+impl<'a> Projection<'a> {
+    fn from_root(root: &'a OriginalDormantRoot) -> Result<Self, time::error::Format> {
+        let updated_at = root.updated_at.format(&Rfc3339)?;
+        Ok(Self {
+            thread: Thread {
+                created_by: root.facts.actor.as_str(),
+                creation_source: root.facts.source.as_str(),
+                id: &root.thread.id,
+                project_id: &root.thread.project_id,
+                title: &root.thread.title,
+                provider_instance_id: root.facts.instance.as_str(),
+                model_selection: Selection {
+                    instance_id: root.facts.instance.as_str(),
+                    model: root.facts.model(),
+                },
+                runtime_mode: root.facts.runtime_mode.as_str(),
+                interaction_mode: root.facts.interaction_mode.as_str(),
+                branch: None,
+                worktree_path: None,
+                active_provider_thread_id: None,
+                history_origin: "native",
+                lineage: Lineage {
+                    parent_thread_id: None,
+                    relationship_to_parent: None,
+                    root_thread_id: &root.thread.id,
+                },
+                forked_from: None,
+                created_at: root.created_at.format(&Rfc3339)?,
+                updated_at: updated_at.clone(),
+                archived_at: root
+                    .archived_at
+                    .map(|date| date.format(&Rfc3339))
+                    .transpose()?,
+                deleted_at: None,
+                pinned_at: root
+                    .pin
+                    .as_ref()
+                    .map(|pin| pin.observed_at.format(&Rfc3339))
+                    .transpose()?,
+                pin_order_key: root.pin.as_ref().and_then(|pin| pin.order_key.as_deref()),
+            },
+            runs: [],
+            attempts: [],
+            nodes: [],
+            subagents: [],
+            provider_sessions: [],
+            provider_threads: [],
+            provider_turns: [],
+            runtime_requests: [],
+            messages: [],
+            plans: [],
+            turn_items: [],
+            checkpoint_scopes: [],
+            checkpoints: [],
+            context_handoffs: [],
+            context_transfers: [],
+            visible_turn_items: [],
+            updated_at,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::Write,
+        path::Path,
+        process::{Command as Process, Stdio},
+    };
+
+    use super::*;
+    use crate::native_project_store::{
+        Command, OriginalDormantRootFacts, ProviderInstanceKey, ProviderInteractionMode,
+        ProviderRuntimeMode, ThreadPinCommand,
+    };
+
+    fn id() -> String {
+        Uuid::new_v4().to_string()
+    }
+
+    fn input(thread_id: Uuid) -> GetProjection {
+        serde_json::from_value(json!({"threadId":thread_id.to_string()})).unwrap()
+    }
+
+    fn roots() -> (tempfile::TempDir, DormantLane, Uuid, Uuid, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProjectStore::open(dir.path()).unwrap();
+        let project_id = id();
+        store
+            .dispatch(Command::ProjectCreate {
+                command_id: id(),
+                project_id: project_id.clone(),
+                title: "Disposable test project".into(),
+            })
+            .unwrap();
+        let root_id = Uuid::new_v4();
+        let untrusted_id = Uuid::new_v4();
+        for (thread_id, actor, source) in [
+            (
+                root_id,
+                OriginalThreadActor::System,
+                OriginalCreationSource::Server,
+            ),
+            (
+                untrusted_id,
+                OriginalThreadActor::User,
+                OriginalCreationSource::Web,
+            ),
+        ] {
+            let facts = OriginalDormantRootFacts::new(
+                actor,
+                source,
+                ProviderInstanceKey::parse("disposable-acp").unwrap(),
+                "test-model",
+                ProviderRuntimeMode::ApprovalRequired,
+                ProviderInteractionMode::Plan,
+            )
+            .unwrap();
+            store
+                .create_original_dormant_root(
+                    id(),
+                    thread_id.to_string(),
+                    project_id.clone(),
+                    "Dormant test root".into(),
+                    &facts,
+                )
+                .unwrap();
+        }
+        (
+            dir,
+            DormantLane::new(store, root_id),
+            root_id,
+            untrusted_id,
+            project_id,
+        )
+    }
+
+    #[test]
+    fn only_the_explicitly_admitted_server_root_projects() {
+        let (_dir, mut lane, root, untrusted, project) = roots();
+        let output = lane.read(input(root)).unwrap();
+        let thread = &output["thread"];
+        assert_eq!(thread["id"], root.to_string());
+        assert_eq!(thread["projectId"], project);
+        assert_eq!(
+            thread["lineage"],
+            json!({
+                "rootThreadId": root.to_string(), "parentThreadId": null, "relationshipToParent": null,
+            })
+        );
+        assert_eq!(thread["createdBy"], "system");
+        assert_eq!(thread["creationSource"], "server");
+        assert_eq!(
+            thread["modelSelection"],
+            json!({
+                "instanceId": "disposable-acp", "model": "test-model",
+            })
+        );
+        assert_eq!(thread["providerInstanceId"], "disposable-acp");
+        assert_eq!(thread["runtimeMode"], "approval-required");
+        assert_eq!(thread["interactionMode"], "plan");
+        for field in [
+            "branch",
+            "worktreePath",
+            "forkedFrom",
+            "activeProviderThreadId",
+            "archivedAt",
+            "deletedAt",
+        ] {
+            assert_eq!(thread.get(field), Some(&Value::Null), "{field}");
+        }
+        assert_eq!(thread["createdAt"], thread["updatedAt"]);
+        assert_eq!(output["updatedAt"], thread["updatedAt"]);
+        for field in [
+            "runs",
+            "attempts",
+            "nodes",
+            "subagents",
+            "providerSessions",
+            "providerThreads",
+            "providerTurns",
+            "runtimeRequests",
+            "messages",
+            "plans",
+            "turnItems",
+            "checkpointScopes",
+            "checkpoints",
+            "contextHandoffs",
+            "contextTransfers",
+            "visibleTurnItems",
+        ] {
+            assert_eq!(output.get(field), Some(&json!([])), "{field}");
+        }
+        assert_eq!(output.as_object().unwrap().len(), 18);
+        assert!(!thread.as_object().unwrap().contains_key("pinnedAt"));
+        assert!(
+            serde_json::from_value::<GetProjection>(
+                json!({"threadId": root.to_string(), "cursor": 0})
+            )
+            .is_err()
+        );
+        let denied = lane.read(input(untrusted)).unwrap_err();
+        lane.thread_id = untrusted;
+        assert_eq!(lane.read(input(untrusted)).unwrap_err(), denied);
+        assert_eq!(denied["_tag"], "OrchestrationV2GetThreadProjectionError");
+        assert_eq!(denied["threadId"], untrusted.to_string());
+    }
+
+    #[test]
+    fn archive_and_pin_are_serialized_only_from_store_facts() {
+        let (_dir, lane, root, _, _) = roots();
+        lane.store
+            .dispatch_thread_pin(ThreadPinCommand::Pin {
+                command_id: id(),
+                thread_id: root.to_string(),
+                order_key: Some("first".into()),
+            })
+            .unwrap();
+        lane.store
+            .dispatch(Command::ThreadArchive {
+                command_id: id(),
+                thread_id: root.to_string(),
+            })
+            .unwrap();
+        let expected = lane.store.original_dormant_root(&root.to_string()).unwrap();
+        let output = lane.read(input(root)).unwrap();
+        assert_eq!(
+            output["thread"]["pinnedAt"],
+            expected.pin.unwrap().observed_at.format(&Rfc3339).unwrap()
+        );
+        assert_eq!(output["thread"]["pinOrderKey"], "first");
+        assert_eq!(
+            output["thread"]["archivedAt"],
+            expected.archived_at.unwrap().format(&Rfc3339).unwrap()
+        );
+    }
+
+    // Explicit opt-in: cargo test -p t3-native-server dormant_projection_matches_pinned
+    // -- --ignored. Node and the pinned Effect dependency must be installed.
+    #[test]
+    #[ignore = "requires Node and the pinned contract dependencies"]
+    fn dormant_projection_matches_pinned_original_schema() {
+        let (_dir, lane, root, missing, _) = roots();
+        let sample = json!({
+            "input": {"threadId": root.to_string()},
+            "output": lane.read(input(root)).unwrap(),
+            "error": lane.read(input(missing)).unwrap_err(),
+        });
+        let verifier = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tools/verify-thread-projection-schema.mjs");
+        let mut node = Process::new("node")
+            .arg(verifier)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("start pinned schema decoder");
+        node.stdin
+            .take()
+            .unwrap()
+            .write_all(sample.to_string().as_bytes())
+            .unwrap();
+        let status = node.wait().unwrap();
+        assert!(
+            status.success(),
+            "pinned schema did not accept dormant root payload"
+        );
+    }
+}

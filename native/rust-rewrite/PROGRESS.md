@@ -1043,3 +1043,23 @@ evidence of a live provider integration.
 Next: wire only the authorized dormant-root subset to the original projection
 schema and separately advance native provider setup and chat lifecycle. This
 pass does not verify live providers, screenshot similarity, or performance.
+
+### Show generated ACP Tasks during a native run
+
+- **Send with Preview Tasks** explicitly starts an in-memory plan scenario
+  on the selected synthetic thread. A separate Tasks panel shows the
+  running step and completed count, and can expand the full checklist.
+  It clears on Stop, completion or an invalidated attempt. Standard Send
+  and the separate permission demo retain their existing behavior.
+- The generated V1/V2 plan is carried only in the authenticated running
+  status for its owner and command. It is not assistant text, not saved,
+  not replayed, and cannot open links, run tools, or request permission.
+- Disabled local ACP draft arguments can be moved up or down before exact
+  review. Reordering keeps their literal values and does not start an agent.
+- A test-only original projection encoder covers one explicitly admitted
+  dormant root with server/system provenance, exact root facts, and no
+  transcript or stream cursor. No route admits these roots yet.
+
+Next: gate any dormant-root preview on its own loopback read-only fixture
+and extend native ACP setup/lifecycle controls. Real providers, graphical
+interactions, matched screenshot scores and speedup are not verified.

@@ -77,6 +77,36 @@ fn create_error_field(error: &str) -> Option<CreateField> {
 struct Argument {
     field: Entity<Composer>,
     remove_focus: FocusHandle,
+    up_focus: FocusHandle,
+    down_focus: FocusHandle,
+}
+
+#[derive(Clone, Copy)]
+enum ArgumentDirection {
+    Up,
+    Down,
+}
+
+impl ArgumentDirection {
+    fn neighbor(self, index: usize, len: usize) -> Option<usize> {
+        match self {
+            Self::Up => index.checked_sub(1).filter(|previous| *previous < len),
+            Self::Down => index.checked_add(1).filter(|next| *next < len),
+        }
+    }
+}
+
+// Swap field entities, not their text. Placeholders, selection and literal
+// spelling stay attached to each row; a stale action cannot move a neighbor.
+fn move_argument_row<T>(
+    rows: &mut [T],
+    matches: impl FnMut(&T) -> bool,
+    direction: ArgumentDirection,
+) -> Option<usize> {
+    let index = rows.iter().position(matches)?;
+    let next = direction.neighbor(index, rows.len())?;
+    rows.swap(index, next);
+    Some(next)
 }
 
 // Return the adjacent row to focus, preferring the next row. Match the
@@ -354,6 +384,8 @@ impl View {
         self.args.push(Argument {
             field,
             remove_focus: cx.focus_handle(),
+            up_focus: cx.focus_handle(),
+            down_focus: cx.focus_handle(),
         });
         cx.notify();
     }
@@ -371,6 +403,38 @@ impl View {
             }
             cx.notify();
         }
+    }
+
+    fn move_argument(
+        &mut self,
+        id: EntityId,
+        direction: ArgumentDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.open || self.edit != Some(Edit::Create) || self.writing || self.is_composing(cx) {
+            return;
+        }
+        let Some(next) = move_argument_row(
+            &mut self.args,
+            |argument| argument.field.entity_id() == id,
+            direction,
+        ) else {
+            return;
+        };
+        let argument = &self.args[next];
+        if direction.neighbor(next, self.args.len()).is_some() {
+            let focus = match direction {
+                ArgumentDirection::Up => &argument.up_focus,
+                ArgumentDirection::Down => &argument.down_focus,
+            };
+            focus.focus(window);
+        } else {
+            // The action no longer renders at the edge. Return focus to the
+            // moved field rather than leave focus on a disappearing control.
+            argument.field.read(cx).focus(window);
+        }
+        cx.notify();
     }
 
     fn create_payload(&self, cx: &App) -> Result<Value, &'static str> {
@@ -585,8 +649,9 @@ impl View {
                         div()
                             .id(("project-draft-argument-row", id))
                             .flex()
-                            .items_end()
-                            .gap_2()
+                            .flex_col()
+                            .min_w_0()
+                            .gap_1()
                             .child(
                                 field(
                                     "project-draft-argument",
@@ -596,15 +661,59 @@ impl View {
                                 .flex_1()
                                 .min_w_0(),
                             )
-                            .child(control(
-                                palette,
-                                "project-draft-argument-remove",
-                                format!("Remove argument {}", index + 1),
-                                &argument.remove_focus,
-                                window,
-                                cx,
-                                move |view, window, cx| view.remove_argument(id, window, cx),
-                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .children((index > 0).then(|| {
+                                        control(
+                                            palette,
+                                            "project-draft-argument-up",
+                                            format!("Move argument {} up", index + 1),
+                                            &argument.up_focus,
+                                            window,
+                                            cx,
+                                            move |view, window, cx| {
+                                                view.move_argument(
+                                                    id,
+                                                    ArgumentDirection::Up,
+                                                    window,
+                                                    cx,
+                                                )
+                                            },
+                                        )
+                                    }))
+                                    .children((index + 1 < self.args.len()).then(|| {
+                                        control(
+                                            palette,
+                                            "project-draft-argument-down",
+                                            format!("Move argument {} down", index + 1),
+                                            &argument.down_focus,
+                                            window,
+                                            cx,
+                                            move |view, window, cx| {
+                                                view.move_argument(
+                                                    id,
+                                                    ArgumentDirection::Down,
+                                                    window,
+                                                    cx,
+                                                )
+                                            },
+                                        )
+                                    }))
+                                    .child(control(
+                                        palette,
+                                        "project-draft-argument-remove",
+                                        format!("Remove argument {}", index + 1),
+                                        &argument.remove_focus,
+                                        window,
+                                        cx,
+                                        move |view, window, cx| {
+                                            view.remove_argument(id, window, cx)
+                                        },
+                                    )),
+                            )
                     }))
                     .children((self.args.len() < MAX_ARGUMENTS).then(|| {
                         control(
@@ -1073,6 +1182,48 @@ mod tests {
         assert_eq!(
             remove_argument_row(&mut arguments, |row| row.0 == 3),
             Some(None)
+        );
+    }
+
+    #[test]
+    fn project_provider_moves_literal_arguments_by_identity_until_either_edge() {
+        use ArgumentDirection::{Down, Up};
+        let mut rows = [
+            (1, "--flag"),
+            (2, "café with space"),
+            (3, ""),
+            (4, "--flag"),
+        ];
+        assert_eq!(move_argument_row(&mut rows, |row| row.0 == 3, Up), Some(1));
+        assert_eq!(move_argument_row(&mut rows, |row| row.0 == 3, Up), Some(0));
+        assert_eq!(move_argument_row(&mut rows, |row| row.0 == 3, Up), None);
+        assert_eq!(
+            rows,
+            [
+                (3, ""),
+                (1, "--flag"),
+                (2, "café with space"),
+                (4, "--flag")
+            ]
+        );
+        assert_eq!(
+            move_argument_row(&mut rows, |row| row.0 == 1, Down),
+            Some(2)
+        );
+        assert_eq!(
+            move_argument_row(&mut rows, |row| row.0 == 1, Down),
+            Some(3)
+        );
+        assert_eq!(move_argument_row(&mut rows, |row| row.0 == 1, Down), None);
+        assert_eq!(move_argument_row(&mut rows, |row| row.0 == 9, Up), None);
+        assert_eq!(
+            rows,
+            [
+                (3, ""),
+                (2, "café with space"),
+                (4, "--flag"),
+                (1, "--flag")
+            ]
         );
     }
 

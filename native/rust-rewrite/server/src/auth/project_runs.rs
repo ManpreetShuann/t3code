@@ -23,9 +23,10 @@ use super::{
     MAX_TURN_TIME, PendingTurn, authorize_chat, no_store, project_run_owner,
 };
 use crate::{
-    acp_transport::PromptStopReason,
+    acp_transport::{PlanContent, PlanIdentity, PlanStepStatus, PlanUpdate, PromptStopReason},
     fixture_acp_peer::{
-        FixtureMode, FixtureProfile, run_project_fixture_permission_turn, run_project_fixture_turn,
+        FixtureMode, FixtureProfile, run_project_fixture_permission_turn,
+        run_project_fixture_plan_turn, run_project_fixture_turn,
     },
     native_project_store::{ChatPreparation, ChatRequest, ChatTurn, ProjectStore, StoreError},
 };
@@ -61,9 +62,64 @@ struct Key {
     command: String,
 }
 
+#[derive(Serialize)]
+struct Plan {
+    revision: u64,
+    steps: Vec<PlanStep>,
+}
+
+#[derive(Serialize)]
+struct PlanStep {
+    text: String,
+    status: &'static str,
+}
+
+impl Plan {
+    fn from_fixture(profile: FixtureProfile, update: PlanUpdate) -> Option<Self> {
+        let identity_matches = match update.identity {
+            PlanIdentity::Legacy => profile == FixtureProfile::LegacyLoad,
+            PlanIdentity::Native(id) => {
+                profile != FixtureProfile::LegacyLoad && id == "fixture-project-plan"
+            }
+        };
+        let PlanContent::Items(items) = update.content else {
+            return None;
+        };
+        if !identity_matches || items.is_empty() || items.len() > 8 {
+            return None;
+        }
+        let mut remaining = 1024usize;
+        let mut steps = Vec::with_capacity(items.len());
+        for item in items {
+            let text = item.step;
+            if text.is_empty()
+                || text.len() > 256
+                || text.trim() != text
+                || text.chars().any(|ch| {
+                    ch.is_control()
+                        || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                })
+            {
+                return None;
+            }
+            remaining = remaining.checked_sub(text.len())?;
+            let status = match item.status {
+                PlanStepStatus::Pending => "pending",
+                PlanStepStatus::InProgress => "running",
+                PlanStepStatus::Completed => "completed",
+                PlanStepStatus::Cancelled => return None,
+            };
+            steps.push(PlanStep { text, status });
+        }
+        Some(Self { revision: 1, steps })
+    }
+}
+
 struct Entry {
     request: ChatRequest,
     permission_mode: bool,
+    plan_mode: bool,
+    plan: Option<Plan>,
     permission: Option<permission::Pending>,
     phase: Phase,
     text: String,
@@ -76,6 +132,8 @@ impl Entry {
         Self {
             request,
             permission_mode: false,
+            plan_mode: false,
+            plan: None,
             permission: None,
             phase: Phase::Completed,
             text: turn.reply.clone(),
@@ -84,7 +142,7 @@ impl Entry {
         }
     }
 
-    fn response(&self) -> Response {
+    fn response(&self, include_running_plan: bool) -> Response {
         #[derive(Serialize)]
         struct Snapshot<'a> {
             phase: Phase,
@@ -92,6 +150,8 @@ impl Entry {
             turn: Option<&'a ChatTurn>,
             #[serde(skip_serializing_if = "Option::is_none")]
             permission: Option<permission::Snapshot<'a>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            plan: Option<&'a Plan>,
         }
         no_store(Json(Snapshot {
             phase: self.phase,
@@ -101,6 +161,10 @@ impl Entry {
                 .permission
                 .as_ref()
                 .and_then(|pending| pending.snapshot(Instant::now())),
+            plan: self
+                .plan
+                .as_ref()
+                .filter(|_| include_running_plan && self.phase == Phase::Running),
         }))
     }
 
@@ -108,17 +172,22 @@ impl Entry {
         &self,
         request: &ChatRequest,
         permission_mode: bool,
+        plan_mode: bool,
     ) -> Result<Response, Failure> {
-        if &self.request != request || self.permission_mode != permission_mode {
+        if &self.request != request
+            || self.permission_mode != permission_mode
+            || (self.phase != Phase::Completed && self.plan_mode != plan_mode)
+        {
             return Err(Failure::Store(StoreError::Conflict));
         }
-        Ok(self.response())
+        Ok(self.response(false))
     }
 
     fn stop(&mut self) {
         if self.phase == Phase::Running {
             self.phase = Phase::Stopping;
             self.permission = None;
+            self.plan = None;
             if let Some(cancel) = self.cancel.take() {
                 let _ = cancel.send(());
             }
@@ -127,12 +196,14 @@ impl Entry {
 
     fn terminal_without_turn(&mut self, phase: Phase) {
         self.phase = phase;
+        self.plan = None;
         self.text.clear();
         self.cancel = None;
     }
 
     fn begin_commit(&mut self, success: bool) -> bool {
         self.permission = None;
+        self.plan = None;
         self.cancel = None;
         match self.phase {
             Phase::Stopping => self.terminal_without_turn(Phase::Stopped),
@@ -246,9 +317,10 @@ async fn start_inner(
 ) -> Result<Response, Failure> {
     let (store, permit) = authorize_chat(&auth, request.headers(), true, runs.starts.clone())?;
     let owner = project_run_owner(&auth, request.headers())?;
-    let permission_mode = match request.uri().query() {
-        None => false,
-        Some("permission=fixture") => true,
+    let (permission_mode, plan_mode) = match request.uri().query() {
+        None => (false, false),
+        Some("permission=fixture") => (true, false),
+        Some("plan=fixture") => (false, true),
         Some(_) => return Err(Failure::Invalid),
     };
     if !canonical_uuid(&thread) {
@@ -275,7 +347,7 @@ async fn start_inner(
     }
     let key = make_key(owner, thread, input.command_id.clone())?;
     if let Some(entry) = runs.entries()?.get(&key) {
-        return entry.exact_replay(&input, permission_mode);
+        return entry.exact_replay(&input, permission_mode, plan_mode);
     }
 
     let probe_store = store.clone();
@@ -291,7 +363,7 @@ async fn start_inner(
     // A concurrent identical start may have inserted while this request
     // prepared. Its original result and exact input take precedence.
     if let Some(entry) = entries.get(&key) {
-        return entry.exact_replay(&input, permission_mode);
+        return entry.exact_replay(&input, permission_mode, plan_mode);
     }
     let generation = match prepared.map_err(Failure::Store)? {
         ChatPreparation::Replay(_) if permission_mode => {
@@ -300,7 +372,7 @@ async fn start_inner(
         }
         ChatPreparation::Replay(turn) => {
             let completed = Entry::completed(input, turn);
-            let response = completed.response();
+            let response = completed.response(false);
             if entries.len() < MAX_RECORDS {
                 entries.insert(key, completed);
             }
@@ -326,13 +398,15 @@ async fn start_inner(
     let entry = Entry {
         request: input.clone(),
         permission_mode,
+        plan_mode,
+        plan: None,
         permission: None,
         phase: Phase::Running,
         text: String::new(),
         turn: None,
         cancel: Some(cancel),
     };
-    let response = entry.response();
+    let response = entry.response(false);
     entries.insert(key.clone(), entry);
     drop(entries);
     // Start is synchronous after registration, so a dropped HTTP request
@@ -355,9 +429,14 @@ async fn run(
     let cancel = async {
         let _ = signal.await;
     };
-    let permission_mode = match runs.entries() {
-        Ok(entries) => entries.get(&key).is_some_and(|entry| entry.permission_mode),
-        Err(_) => return,
+    let (permission_mode, plan_mode) = {
+        let Ok(entries) = runs.entries() else {
+            return;
+        };
+        let Some(entry) = entries.get(&key) else {
+            return;
+        };
+        (entry.permission_mode, entry.plan_mode)
     };
     let mut emit = |chunk: &str| {
         if overflow || reply.len().saturating_add(chunk.len()) > MAX_TURN_REPLY {
@@ -372,6 +451,17 @@ async fn run(
             entry.text.push_str(chunk);
         }
     };
+    let mut emit_plan = |update| {
+        if let Some(plan) = Plan::from_fixture(input.profile, update)
+            && let Ok(mut entries) = runs.entries()
+            && let Some(entry) = entries.get_mut(&key)
+            && entry.phase == Phase::Running
+            && entry.plan_mode
+            && entry.plan.is_none()
+        {
+            entry.plan = Some(plan);
+        }
+    };
     let outcome = if permission_mode {
         tokio::time::timeout(
             permission::RUN_TIMEOUT,
@@ -382,6 +472,20 @@ async fn run(
                 cancel,
                 &mut emit,
                 permission::wait(&runs, &key),
+            ),
+        )
+        .await
+    } else if plan_mode {
+        tokio::time::timeout(
+            MAX_TURN_TIME,
+            run_project_fixture_plan_turn(
+                input.profile,
+                input.model,
+                input.mode,
+                &input.text,
+                cancel,
+                &mut emit,
+                &mut emit_plan,
             ),
         )
         .await
@@ -479,7 +583,7 @@ async fn control(
             } else if let Some(pending) = entry.permission.as_mut() {
                 pending.refresh(Instant::now());
             }
-            return Ok(entry.response());
+            return Ok(entry.response(!stop));
         }
     }
     if stop {
@@ -501,7 +605,7 @@ async fn control(
         model: turn.model,
         mode: turn.mode,
     };
-    Ok(Entry::completed(input, turn).response())
+    Ok(Entry::completed(input, turn).response(false))
 }
 
 async fn answer(
@@ -559,7 +663,7 @@ async fn answer_inner(
         .take()
         .ok_or(Failure::Store(StoreError::Conflict))?
         .answer(answer)?;
-    Ok(entry.response())
+    Ok(entry.response(false))
 }
 
 #[cfg(test)]
@@ -573,6 +677,8 @@ mod tests {
             Entry {
                 request: request("Exact prompt"),
                 permission_mode: false,
+                plan_mode: false,
+                plan: None,
                 permission: None,
                 phase: Phase::Running,
                 text: "Transient fixture text".into(),
@@ -593,6 +699,71 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn generated_plan_is_only_in_running_status_not_start_replay_or_stop() {
+        use crate::acp_transport::PlanEntry;
+        let item = |text: &str| PlanEntry {
+            step: text.into(),
+            status: PlanStepStatus::InProgress,
+        };
+        let snapshot = |items| PlanUpdate {
+            identity: PlanIdentity::Native("fixture-project-plan".into()),
+            content: PlanContent::Items(items),
+        };
+        assert!(
+            Plan::from_fixture(FixtureProfile::LegacyLoad, snapshot(vec![item("x")])).is_none()
+        );
+        for invalid in [
+            vec![],
+            vec![item(" "); 1],
+            vec![item("\u{202e}bad")],
+            vec![item(&"é".repeat(129))],
+            vec![item(&"x".repeat(256)); 5],
+            vec![item("x"); 9],
+        ] {
+            assert!(Plan::from_fixture(FixtureProfile::CurrentNew, snapshot(invalid)).is_none());
+        }
+        let fill =
+            || Plan::from_fixture(FixtureProfile::CurrentNew, snapshot(vec![item("literal")]));
+        let (mut entry, _) = entry();
+        entry.plan_mode = true;
+        entry.plan = fill();
+        let get_plan = |response: Response| async {
+            let bytes = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["plan"].clone()
+        };
+        assert_eq!(
+            get_plan(entry.response(true)).await,
+            serde_json::json!({
+                "revision": 1,
+                "steps": [{"text": "literal", "status": "running"}]
+            })
+        );
+        assert_eq!(
+            get_plan(entry.exact_replay(&entry.request, false, true).unwrap()).await,
+            serde_json::Value::Null
+        );
+        assert!(matches!(
+            entry.exact_replay(&entry.request, false, false),
+            Err(Failure::Store(StoreError::Conflict))
+        ));
+        entry.stop();
+        assert!(entry.plan.is_none());
+        assert_eq!(
+            get_plan(entry.response(true)).await,
+            serde_json::Value::Null
+        );
+
+        let (mut committing, _) = self::entry();
+        committing.plan = fill();
+        assert!(committing.begin_commit(true));
+        assert!(committing.plan.is_none());
+        assert_eq!(
+            get_plan(committing.response(true)).await,
+            serde_json::Value::Null
+        );
+    }
+
     #[test]
     fn accepted_stop_suppresses_even_success_before_the_commit_boundary() {
         let (mut entry, mut signal) = entry();
@@ -605,9 +776,9 @@ mod tests {
         assert!(entry.text.is_empty());
         assert!(entry.turn.is_none());
         let original = entry.request.clone();
-        assert!(entry.exact_replay(&original, false).is_ok());
+        assert!(entry.exact_replay(&original, false, false).is_ok());
         assert!(matches!(
-            entry.exact_replay(&original, true),
+            entry.exact_replay(&original, true, false),
             Err(Failure::Store(StoreError::Conflict))
         ));
         for changed in [
@@ -625,7 +796,7 @@ mod tests {
             },
         ] {
             assert!(matches!(
-                entry.exact_replay(&changed, false),
+                entry.exact_replay(&changed, false, false),
                 Err(Failure::Store(StoreError::Conflict))
             ));
         }

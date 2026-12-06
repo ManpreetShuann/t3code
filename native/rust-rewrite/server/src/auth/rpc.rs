@@ -1,3 +1,6 @@
+#[cfg(test)]
+#[path = "dormant_projection.rs"]
+mod dormant_projection;
 #[path = "rpc/native_metadata.rs"]
 pub(super) mod native_metadata;
 #[path = "rpc/native_shell.rs"]
