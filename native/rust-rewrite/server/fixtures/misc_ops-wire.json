@@ -1,0 +1,270 @@
+{
+  "agentSessionImportProjectChanged": {
+    "kind": "error",
+    "method": "agentSessions.import",
+    "reply": {
+      "_tag": "AgentSessionImportProjectChangedError",
+      "projectId": "project-1"
+    }
+  },
+  "agentSessionImportProjectNotFound": {
+    "kind": "error",
+    "method": "agentSessions.import",
+    "reply": {
+      "_tag": "AgentSessionImportProjectNotFoundError",
+      "projectId": "missing"
+    }
+  },
+  "agentSessionImportUnavailable": {
+    "kind": "error",
+    "method": "agentSessions.import",
+    "reply": {
+      "_tag": "AgentSessionScanError",
+      "cause": {
+        "message": "Importing agent sessions needs the orchestration engine, which this server does not run.",
+        "name": "Error"
+      },
+      "operation": "read-projects"
+    }
+  },
+  "agentSessionImportInvalidPayload": {
+    "kind": "error",
+    "method": "agentSessions.import",
+    "reply": {
+      "_tag": "RpcInvalidPayload",
+      "message": "projectId must be a trimmed, non-empty string",
+      "method": "agentSessions.import",
+      "reason": "InvalidPayload"
+    }
+  },
+  "agentSessionScan": {
+    "kind": "success",
+    "method": "agentSessions.scan",
+    "reply": {
+      "candidates": [
+        {
+          "alreadyImported": true,
+          "git": {
+            "remoteKey": "github.com/acme/widgets",
+            "repository": "acme/widgets"
+          },
+          "lastActiveAt": "2026-01-02T03:04:05.000Z",
+          "path": "/work/widgets",
+          "projectId": "project-widgets",
+          "sources": ["claudeAgent", "pi"],
+          "threadCount": 2,
+          "title": "widgets"
+        },
+        {
+          "alreadyImported": false,
+          "git": null,
+          "lastActiveAt": null,
+          "path": "/work/notes",
+          "sources": ["codex"],
+          "threadCount": 1,
+          "title": "notes"
+        }
+      ],
+      "scannedAt": "2026-01-02T03:05:00.000Z",
+      "truncated": true
+    }
+  },
+  "agentSessionScanReadSettingsFailed": {
+    "kind": "error",
+    "method": "agentSessions.scan",
+    "reply": {
+      "_tag": "AgentSessionScanError",
+      "cause": {
+        "message": "Could not read /tmp/example/userdata/settings.json: Is a directory (os error 21)",
+        "name": "Error"
+      },
+      "operation": "read-settings"
+    }
+  },
+  "agentFeedbackRequestNotFound": {
+    "kind": "error",
+    "method": "agentFeedback.answerRequest",
+    "reply": {
+      "_tag": "AgentFeedbackRequestError",
+      "reason": "not_found"
+    }
+  },
+  "guestShareDisabled": {
+    "kind": "error",
+    "method": "guestShare.create",
+    "reply": {
+      "_tag": "GuestShareCreateError",
+      "reason": "disabled"
+    }
+  },
+  "guestShareConnectUnavailable": {
+    "kind": "error",
+    "method": "guestShare.create",
+    "reply": {
+      "_tag": "GuestShareCreateError",
+      "reason": "connect_unavailable"
+    }
+  },
+  "relayClientStatusAvailable": {
+    "kind": "success",
+    "method": "cloud.getRelayClientStatus",
+    "reply": {
+      "executablePath": "/tmp/example/tools/cloudflared/2026.10.4/linux-x64/cloudflared",
+      "source": "managed",
+      "status": "available",
+      "version": "2026.10.4"
+    }
+  },
+  "relayClientStatusMissing": {
+    "kind": "success",
+    "method": "cloud.getRelayClientStatus",
+    "reply": {
+      "status": "missing",
+      "version": "2026.10.4"
+    }
+  },
+  "relayClientStatusUnsupported": {
+    "kind": "success",
+    "method": "cloud.getRelayClientStatus",
+    "reply": {
+      "arch": "riscv64",
+      "platform": "linux",
+      "status": "unsupported",
+      "version": "2026.10.4"
+    }
+  },
+  "relayClientInstallProgress": {
+    "kind": "success",
+    "method": "cloud.installRelayClient",
+    "reply": {
+      "stage": "downloading",
+      "type": "progress"
+    }
+  },
+  "relayClientInstallComplete": {
+    "kind": "success",
+    "method": "cloud.installRelayClient",
+    "reply": {
+      "status": {
+        "executablePath": "/tmp/example/tools/cloudflared/2026.10.4/linux-x64/cloudflared",
+        "source": "managed",
+        "status": "available",
+        "version": "2026.10.4"
+      },
+      "type": "complete"
+    }
+  },
+  "relayClientInstallOverrideMissing": {
+    "kind": "error",
+    "method": "cloud.installRelayClient",
+    "reply": {
+      "_tag": "RelayClientInstallFailedError",
+      "message": "T3CODE_CLOUDFLARED_PATH must point to cloudflared 2026.10.3 or newer.",
+      "reason": "override_missing"
+    }
+  },
+  "secretRequestNotFound": {
+    "kind": "error",
+    "method": "secrets.answerRequest",
+    "reply": {
+      "_tag": "SecretRequestError",
+      "reason": "not_found"
+    }
+  },
+  "serverCommitDesktopUpdateUnavailable": {
+    "kind": "error",
+    "method": "server.commitDesktopUpdate",
+    "reply": {
+      "_tag": "ServerSelfUpdateError",
+      "reason": "This server cannot commit a desktop app update."
+    }
+  },
+  "serverListTextGeneratorModelsMissing": {
+    "kind": "error",
+    "method": "server.listTextGeneratorModels",
+    "reply": {
+      "_tag": "TextGeneratorError",
+      "detail": "That text generator no longer exists."
+    }
+  },
+  "serverPrepareTriage": {
+    "kind": "success",
+    "method": "server.prepareTriage",
+    "reply": {
+      "prompt": "Read [triage-playbook.md](/tmp/example/userdata/triage/2026-01-02T03-04-05-000Z/triage-playbook.md) and follow it. "
+    }
+  },
+  "serverPrepareTriageWriteFailed": {
+    "kind": "error",
+    "method": "server.prepareTriage",
+    "reply": {
+      "_tag": "ServerPrepareTriageError",
+      "cause": {
+        "message": "Permission denied (os error 13)",
+        "name": "Error"
+      }
+    }
+  },
+  "serverUpdateServerUnmanaged": {
+    "kind": "error",
+    "method": "server.updateServer",
+    "reply": {
+      "_tag": "ServerSelfUpdateError",
+      "reason": "Remote updates require the T3 Code background service. Run `t3 service install` on the server machine."
+    }
+  },
+  "serverUpdateServerWithProgressUnmanaged": {
+    "kind": "error",
+    "method": "server.updateServerWithProgress",
+    "reply": {
+      "_tag": "ServerSelfUpdateError",
+      "reason": "Remote updates require the T3 Code background service. Run `t3 service install` on the server machine."
+    }
+  },
+  "threadHandoffAdoptNotFound": {
+    "kind": "error",
+    "method": "threadHandoff.adopt",
+    "reply": {
+      "_tag": "ThreadHandoffError",
+      "message": "The thread was not found.",
+      "reason": "not_found"
+    }
+  },
+  "threadHandoffCancelNotFound": {
+    "kind": "error",
+    "method": "threadHandoff.cancel",
+    "reply": {
+      "_tag": "ThreadHandoffError",
+      "message": "The thread was not found.",
+      "reason": "not_found"
+    }
+  },
+  "threadHandoffOptionsNotFound": {
+    "kind": "error",
+    "method": "threadHandoff.options",
+    "reply": {
+      "_tag": "ThreadHandoffError",
+      "message": "The thread was not found.",
+      "reason": "not_found"
+    }
+  },
+  "threadHandoffStartNotFound": {
+    "kind": "error",
+    "method": "threadHandoff.start",
+    "reply": {
+      "_tag": "ThreadHandoffError",
+      "message": "The thread was not found.",
+      "reason": "not_found"
+    }
+  },
+  "missingScope": {
+    "kind": "error",
+    "method": "cloud.getRelayClientStatus",
+    "reply": {
+      "_tag": "EnvironmentAuthorizationError",
+      "message": "The authenticated token is missing required scope: relay:read.",
+      "requiredPermission": "relay:read",
+      "requiredScope": "relay:read"
+    }
+  }
+}

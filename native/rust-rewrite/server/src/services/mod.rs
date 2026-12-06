@@ -5,6 +5,7 @@
 //! families in turn without a central method table that every family edits.
 
 pub mod files;
+pub mod misc_ops;
 pub mod preview;
 pub mod pull_requests;
 pub mod scheduled;
@@ -157,6 +158,9 @@ pub async fn route(
         return Some(reply);
     }
     if let Some(reply) = server_misc::dispatch_for_viewer(ctx, viewer, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = misc_ops::dispatch(ctx, tag, payload).await {
         return Some(reply);
     }
     scheduled::dispatch(ctx, tag, payload).await
