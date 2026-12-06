@@ -5,6 +5,7 @@
 //! families in turn without a central method table that every family edits.
 
 pub mod files;
+pub mod preview;
 pub mod scheduled;
 pub mod settings;
 pub mod terminal;
@@ -137,6 +138,9 @@ pub async fn route(
         return Some(reply);
     }
     if let Some(reply) = settings::dispatch(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = preview::dispatch(ctx, tag, payload).await {
         return Some(reply);
     }
     scheduled::dispatch(ctx, tag, payload).await
