@@ -96,7 +96,7 @@ def smoke(binary, desktop=None):
     project, first, second, missing = [str(uuid4()) for _ in range(4)]
     one, two = path(first), path(second)
     rows = [send(f"Generated first thread prompt {idx} café") for idx in range(1, PAGE_SIZE + 2)]
-    other = send("Generated second thread prompt")
+    other = send("Generated second thread prompt\n\n  indented café 🦀")
     all_first = [turn(idx, row) for idx, row in enumerate(rows, 1)]
     head = {"turns": all_first[-PAGE_SIZE:], "before": 2}
     tail = {"turns": all_first[:1], "before": None}
@@ -181,6 +181,6 @@ if __name__ == "__main__":
     parser.add_argument("--desktop", type=Path)
     args = parser.parse_args()
     smoke(args.server.resolve(), args.desktop.resolve() if args.desktop else None)
-    print("Synthetic project chat verified on separate threads, with paging and restart.")
+    print("Synthetic project chat verified on separate threads, with multiline text, paging and restart.")
     if args.desktop is not None:
         print("The headless native client loaded persisted synthetic project chat.")

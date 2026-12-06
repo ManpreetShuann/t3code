@@ -2737,7 +2737,19 @@ impl ProjectView {
                         .then(|| self.render_saved_draft(window, cx))
                         .flatten(),
                 )
-                .children((!archived).then(|| div().child(self.chat_input.clone())))
+                .children((!archived).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(self.chat_input.clone())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette.muted))
+                                .child("Enter to send · Shift+Enter for a new line"),
+                        )
+                }))
                 .children(
                     self.chat
                         .send_error
@@ -4239,9 +4251,8 @@ pub fn run(
                         },
                     )
                     .detach();
-                    let chat_input = cx.new(|cx| {
-                        Composer::with_placeholder("Type a synthetic message…", false, cx)
-                    });
+                    let chat_input =
+                        cx.new(|cx| Composer::multiline("Type a synthetic message…", cx));
                     cx.subscribe_in(
                         &chat_input,
                         window,

@@ -6,7 +6,7 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-shell-compat] [--git-index] [--git-head] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
+Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-pin-compat] [--rpc-shell-compat] [--git-index] [--git-head] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 Metadata never opens project directories or providers. --synthetic-chat
@@ -15,6 +15,8 @@ sends plain text to an in-memory test peer, with local transcript storage.
 it does not advertise full original-client or orchestration support.
 --rpc-archive-compat adds the original archive and restore commands in a
 non-chat catalog. It cannot be used with --synthetic-chat.
+--rpc-pin-compat adds the original pin and unpin commands in a non-chat
+catalog. It does not expose threads or pin events to original-client reads.
 --rpc-shell-compat discloses saved workspace paths to the signed-in
 same-origin client for linked project-only catalogs; no threads are served.
 --git-index allows reading the tracked-file index of explicitly linked
@@ -47,6 +49,7 @@ synthetic_chat=0
 acp_drafts=0
 rpc_title_compat=0
 rpc_archive_compat=0
+rpc_pin_compat=0
 rpc_shell_compat=0
 git_index=0
 git_head=0
@@ -67,6 +70,7 @@ while (($#)); do
         --acp-drafts) acp_drafts=1 ;;
         --rpc-title-compat) rpc_title_compat=1 ;;
         --rpc-archive-compat) rpc_archive_compat=1 ;;
+        --rpc-pin-compat) rpc_pin_compat=1 ;;
         --rpc-shell-compat) rpc_shell_compat=1 ;;
         --git-index) git_index=1 ;;
         --git-head) git_head=1 ;;
@@ -128,6 +132,13 @@ if ((rpc_archive_compat)); then
         exit 2
     fi
     server_args+=(--enable-project-rpc-archive-compat)
+fi
+if ((rpc_pin_compat)); then
+    if ((synthetic_chat)); then
+        echo 'Original pin commands require a catalog without running chat.' >&2
+        exit 2
+    fi
+    server_args+=(--enable-project-rpc-pin-compat)
 fi
 if ((rpc_shell_compat)); then server_args+=(--enable-project-rpc-shell-compat); fi
 if ((git_index)); then

@@ -79,6 +79,10 @@ The ACP option writer also handles an advertised empty select choice in
 both protocol generations, without mixing it up with the literal
 `_t3/empty` display choice from the pinned reference. This is a tested
 wire-data increment, not a live provider picker or settings flow.
+The text session can also use an explicit write to an advertised option
+over an existing stream, retaining bounded setup metadata from startup,
+restore, and completed writes. Generated V1/V2 peers exercise the exchange;
+no provider runtime, idle subscription, or production setup is enabled.
 
 The inert launch contract is not a provider runner or a host attestation.
 It can describe required immutable artifacts, project/workdir binding,

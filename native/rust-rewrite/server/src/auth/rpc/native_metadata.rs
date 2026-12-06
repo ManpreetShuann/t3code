@@ -9,13 +9,15 @@ use uuid::{Uuid, Variant, Version};
 
 use super::{failure, rpc_id, success};
 use crate::native_project_store::{
-    CompatThreadArchive, CompatThreadRename, ProjectStore, Receipt, StoreError,
+    CompatThreadArchive, CompatThreadRename, ProjectStore, Receipt, StoreError, ThreadPinCommand,
 };
 
 const METHOD: &str = "orchestration.dispatchCommand";
 const TITLE: &str = "thread.metadata.update";
 const ARCHIVE: &str = "thread.archive";
 const UNARCHIVE: &str = "thread.unarchive";
+const PIN: &str = "thread.pin";
+const UNPIN: &str = "thread.unpin";
 const WRITE_LIMIT: usize = 4;
 
 pub(crate) struct Lane {
@@ -70,11 +72,13 @@ pub(super) struct ConnectionLane {
     expiry: Instant,
     title: bool,
     archive: bool,
+    pin: bool,
 }
 
 enum Mutation {
     Rename(CompatThreadRename),
     Archive(CompatThreadArchive),
+    Pin(ThreadPinCommand),
 }
 
 impl Mutation {
@@ -82,17 +86,25 @@ impl Mutation {
         match self {
             Self::Rename(command) => command.dispatch(store),
             Self::Archive(command) => command.dispatch(store),
+            Self::Pin(command) => store.dispatch_thread_pin(command),
         }
     }
 }
 
 impl ConnectionLane {
-    pub(super) fn new(lane: Arc<Lane>, expiry: Instant, title: bool, archive: bool) -> Self {
+    pub(super) fn new(
+        lane: Arc<Lane>,
+        expiry: Instant,
+        title: bool,
+        archive: bool,
+        pin: bool,
+    ) -> Self {
         Self {
             lane,
             expiry,
             title,
             archive,
+            pin,
         }
     }
 
@@ -111,6 +123,8 @@ impl ConnectionLane {
             Some(TITLE) if self.title => TITLE,
             Some(ARCHIVE) if self.archive => ARCHIVE,
             Some(UNARCHIVE) if self.archive => UNARCHIVE,
+            Some(PIN) if self.pin => PIN,
+            Some(UNPIN) if self.pin => UNPIN,
             _ => return Err(()),
         };
         let id = rpc_id(frame, "id")?;
@@ -123,20 +137,26 @@ impl ConnectionLane {
         if !canonical_uuid(command) {
             return Err(());
         }
-        let payload = if command_type == TITLE {
-            serde_json::from_str::<StrictFrame<CompatThreadRename>>(raw)
-                .map(|frame| Mutation::Rename(frame.payload))
-        } else {
-            serde_json::from_str::<StrictFrame<CompatThreadArchive>>(raw)
-                .map(|frame| Mutation::Archive(frame.payload))
+        let (payload, invalid_shape) = match command_type {
+            TITLE => (
+                serde_json::from_str::<StrictFrame<CompatThreadRename>>(raw)
+                    .map(|frame| Mutation::Rename(frame.payload)),
+                "This native preview accepts only a thread title update.",
+            ),
+            ARCHIVE | UNARCHIVE => (
+                serde_json::from_str::<StrictFrame<CompatThreadArchive>>(raw)
+                    .map(|frame| Mutation::Archive(frame.payload)),
+                "This native preview accepts only thread archive or unarchive metadata.",
+            ),
+            PIN | UNPIN => (
+                serde_json::from_str::<StrictFrame<ThreadPinCommand>>(raw)
+                    .map(|frame| Mutation::Pin(frame.payload)),
+                "This native preview accepts only thread pin or unpin metadata.",
+            ),
+            _ => return Err(()),
         };
         let Ok(payload) = payload else {
-            let message = if command_type == TITLE {
-                "This native preview accepts only a thread title update."
-            } else {
-                "This native preview accepts only thread archive or unarchive metadata."
-            };
-            return Ok(command_error(id, command, command_type, message));
+            return Ok(command_error(id, command, command_type, invalid_shape));
         };
         let Ok(permit) = self.lane.writes.clone().try_acquire_owned() else {
             return Ok(command_error(
@@ -258,6 +278,27 @@ mod tests {
                     serde_json::from_str::<StrictFrame<CompatThreadArchive>>(&invalid).is_err()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn pin_rpc_frames_accept_only_the_explicit_pin_or_unpin_shape() {
+        let raw = r#"{"_tag":"Request","id":"pin","tag":"orchestration.dispatchCommand","headers":[],"payload":{"type":"thread.pin","commandId":"089b3477-88fc-4a46-bb6d-d7b662ab2a3e","threadId":"8af174af-8f7f-42fa-9fe7-fd369a565b1e","orderKey":"010"}}"#;
+        assert!(serde_json::from_str::<StrictFrame<ThreadPinCommand>>(raw).is_ok());
+        let minimal = raw.replace(r#","orderKey":"010""#, "");
+        let unpin = minimal.replace(PIN, UNPIN);
+        for valid in [&minimal, &unpin] {
+            assert!(serde_json::from_str::<StrictFrame<ThreadPinCommand>>(valid).is_ok());
+        }
+        for invalid in [
+            raw.replace(PIN, UNPIN),
+            raw.replace(PIN, "thread.pin.reorder"),
+            raw.replace(r#""010""#, "null"),
+            raw.replace(r#""010""#, r#""010","orderKey":"020""#),
+            raw.replace(r#""id":"pin""#, r#""id":"pin","id":"duplicate""#),
+            unpin.replace(r#""type":"#, r#""branch":null,"type":"#),
+        ] {
+            assert!(serde_json::from_str::<StrictFrame<ThreadPinCommand>>(&invalid).is_err());
         }
     }
 }

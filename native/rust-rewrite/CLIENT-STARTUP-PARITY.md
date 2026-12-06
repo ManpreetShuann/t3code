@@ -172,3 +172,12 @@ thread archive and restore commands through the same strict raw frame
 decoder and one-use ticket boundary, without needing title compatibility.
 This option refuses synthetic chat at startup; it does not control an
 active provider or another concurrent server using the same state directory.
+
+The independently gated `--enable-project-rpc-pin-compat` listener option
+(launcher `--rpc-pin-compat`) accepts `thread.pin` and `thread.unpin` in a
+non-chat native catalog. Original RPC writes and private native HTTP writes
+share durable receipts, including retries after restart. The narrow decoder
+requires native UUIDs, bounds the order key, and rejects explicit null and
+unknown fields even where the original codec would normalize or discard them.
+There is no reorder command, original thread read, synthetic pin event, or
+shell cursor upgrade. A receipt sequence is not an original event cursor.

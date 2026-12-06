@@ -882,7 +882,28 @@ real T3 user state are not changed by these passes.
   generated repository. It verifies the endpoint leaves HEAD and catalog
   state alone and never returns the detached object's ID.
 
-Next: bring pin/unpin into the original orchestration bridge without
-advertising unsupported thread reads; continue native composer and
-provider setup parity. Live provider, graphical interaction and matched
-visual capture checks are still open.
+### Share pin writes and review disabled ACP setup
+
+- Original `thread.pin` and `thread.unpin` now have a separate opt-in
+  write lane restricted to non-chat catalogs. Native and original writes
+  share SQLite state and the original receipt survives restart. No
+  original thread read, pin event, reorder, or resume cursor is exposed.
+- Local ACP draft creation adds a review before saving, with the exact
+  executable and ordered literal arguments shown separately. Back keeps
+  the edits, and the confirmation stores the reviewed values without
+  installing, authenticating, enabling, or running a provider.
+- The native project composer supports hard line breaks via Shift+Enter,
+  multiline paste, and vertical keyboard navigation without changing
+  single-line form controls. Generated loopback chat exercises multiline
+  text through storage and restart. Soft wrapping and original graphical
+  interaction parity are not claimed.
+- The ACP text session retains its bounded setup and can explicitly set
+  an advertised option over caller-owned streams. Option writes and prompts
+  share an ordered request sequence. In-exchange configuration updates take
+  precedence over a stale success snapshot, and the stream is closed after
+  an uncertain result. This does not activate a provider, subscribe in the
+  background, or wire live settings into the desktop.
+
+Live provider, graphical interaction, and matched visual capture checks
+are still open. The next wire step needs an atomic original thread
+projection and real event cursors, not synthesized pin events.

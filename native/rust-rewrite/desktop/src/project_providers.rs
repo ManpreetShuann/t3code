@@ -42,6 +42,7 @@ impl Target {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Edit {
     Create,
+    ReviewCreate(Rc<Value>),
     Rename(Target),
     Remove(Target),
 }
@@ -76,6 +77,7 @@ pub(super) struct View {
     start_focus: FocusHandle,
     save_focus: FocusHandle,
     cancel_focus: FocusHandle,
+    edit_review_focus: FocusHandle,
     add_argument_focus: FocusHandle,
     remove_argument_focus: FocusHandle,
 }
@@ -115,6 +117,7 @@ impl View {
             start_focus: cx.focus_handle(),
             save_focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
+            edit_review_focus: cx.focus_handle(),
             add_argument_focus: cx.focus_handle(),
             remove_argument_focus: cx.focus_handle(),
         }
@@ -316,32 +319,58 @@ impl View {
         }
     }
 
+    fn create_payload(&self, cx: &App) -> Result<Value, &'static str> {
+        let rows = self.rows.as_ref().ok_or("Reload the saved drafts first.")?;
+        let mut draft = Draft::from_local();
+        if !draft.review(
+            self.label.read(cx).draft(),
+            self.identity.read(cx).draft(),
+            rows.iter().map(|row| row.instance_id.as_str()),
+            self.color.read(cx).draft(),
+            Some((
+                self.command.read(cx).draft(),
+                self.args
+                    .iter()
+                    .map(|field| field.read(cx).draft())
+                    .collect(),
+            )),
+        ) {
+            return Err(draft
+                .error
+                .unwrap_or("Enter valid disabled ACP draft settings."));
+        }
+        draft.save_payload()
+    }
+
+    fn edit_review(
+        &mut self,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if generation != self.generation
+            || !matches!(self.edit, Some(Edit::ReviewCreate(_)))
+            || self.writing
+            || self.is_composing(cx)
+        {
+            return false;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.edit = Some(Edit::Create);
+        self.error = None;
+        self.command.read(cx).focus(window);
+        cx.notify();
+        true
+    }
+
     fn write_payload(&self, cx: &App) -> Result<Write, &'static str> {
         let Some(rows) = &self.rows else {
             return Err("Reload the saved drafts first.");
         };
         match &self.edit {
-            Some(Edit::Create) => {
-                let mut draft = Draft::from_local();
-                if !draft.review(
-                    self.label.read(cx).draft(),
-                    self.identity.read(cx).draft(),
-                    rows.iter().map(|row| row.instance_id.as_str()),
-                    self.color.read(cx).draft(),
-                    Some((
-                        self.command.read(cx).draft(),
-                        self.args
-                            .iter()
-                            .map(|field| field.read(cx).draft())
-                            .collect(),
-                    )),
-                ) {
-                    return Err(draft
-                        .error
-                        .unwrap_or("Enter valid disabled ACP draft settings."));
-                }
-                Ok(Write::Create(draft.save_payload()?))
-            }
+            // The review and the write share the exact validated payload; the
+            // hidden editor cannot silently change the command being saved.
+            Some(Edit::ReviewCreate(payload)) => Ok(Write::Create(payload.as_ref().clone())),
             Some(Edit::Rename(target)) if target.still_exists(rows) => {
                 let name = trim_acp_display_name(self.label.read(cx).draft());
                 if name.len() > 256 || name.chars().any(char::is_control) {
@@ -374,6 +403,21 @@ impl View {
             || self.is_composing(cx)
             || self.edit.as_ref() != Some(expected)
         {
+            return;
+        }
+        if *expected == Edit::Create {
+            match self.create_payload(cx) {
+                Ok(value) => {
+                    self.edit = Some(Edit::ReviewCreate(Rc::new(value)));
+                    self.generation = self.generation.wrapping_add(1);
+                    self.error = None;
+                    // Deliberately focus Edit, not Save: an extra Enter does
+                    // not immediately persist the draft.
+                    self.edit_review_focus.focus(window);
+                }
+                Err(error) => self.error = Some(error),
+            }
+            cx.notify();
             return;
         }
         let write = match self.write_payload(cx) {
@@ -485,6 +529,22 @@ impl View {
                     .child(div().text_xs().child(
                         "Arguments are saved separately in order. No shell parsing or execution.",
                     ));
+                "Review draft"
+            }
+            Edit::ReviewCreate(payload) => {
+                form = form
+                    .child("Review disabled local ACP draft")
+                    .child(div().text_xs().child(
+                        "Check each argument below. Saving stores configuration only; it will not run this command.",
+                    ))
+                    .children(review_rows(payload).into_iter().map(|(name, value)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(rgb(palette.muted)).child(name))
+                            .child(div().text_sm().child(value))
+                    }));
                 "Save disabled draft"
             }
             Edit::Rename(target) => {
@@ -509,6 +569,19 @@ impl View {
                 .flex()
                 .flex_wrap()
                 .gap_2()
+                .children(matches!(edit, Edit::ReviewCreate(_)).then(|| {
+                    control(
+                        palette,
+                        "project-draft-edit-review",
+                        "Back to edit",
+                        &self.edit_review_focus,
+                        window,
+                        cx,
+                        move |view, window, cx| {
+                            view.edit_review(generation, window, cx);
+                        },
+                    )
+                }))
                 .child(control(
                     palette,
                     "project-draft-commit",
@@ -531,6 +604,53 @@ impl View {
                 )),
         )
     }
+}
+
+// Make empty arguments and surrounding spaces visible without assembling
+// a shell command. Every row renders the JSON string from the saved payload.
+fn review_rows(payload: &Value) -> Vec<(String, String)> {
+    let selection = &payload["selection"];
+    let label = payload["label"].as_str().unwrap_or_default();
+    let mut rows = vec![
+        (
+            "Instance ID".into(),
+            payload["instanceIdOverride"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+        ),
+        (
+            "Display name".into(),
+            if label.is_empty() {
+                "(default)".into()
+            } else {
+                label.into()
+            },
+        ),
+        (
+            "Accent color".into(),
+            payload["accentColor"]
+                .as_str()
+                .unwrap_or("(default)")
+                .into(),
+        ),
+        ("Executable".into(), selection["commandPath"].to_string()),
+    ];
+    let arguments = selection["commandArgs"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if arguments.is_empty() {
+        rows.push(("Arguments".into(), "None".into()));
+    } else {
+        rows.extend(
+            arguments
+                .iter()
+                .enumerate()
+                .map(|(index, value)| (format!("Argument {}", index + 1), value.to_string())),
+        );
+    }
+    rows
 }
 
 fn field(
@@ -713,7 +833,9 @@ impl Render for View {
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if !event.is_held && event.keystroke.key == "escape"
                     && event.keystroke.modifiers.number_of_modifiers() == 0
-                    && (view.cancel(window, cx) || view.dismiss(cx))
+                    && (view.edit_review(view.generation, window, cx)
+                        || view.cancel(window, cx)
+                        || view.dismiss(cx))
                 {
                     cx.stop_propagation();
                 }
@@ -751,6 +873,53 @@ mod tests {
             "revision":revision, "enabled":enabled,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn project_provider_review_shows_the_exact_executable_and_each_literal_argument() {
+        let payload = json!({
+            "selection": {
+                "source": "local",
+                "commandPath": "path with spaces",
+                "commandArgs": ["", "  quoted \"literal\"  ", "--option", "✓"],
+            },
+            "instanceIdOverride": "fixture",
+            "label": "",
+        });
+        let values = review_rows(&payload);
+        let displayed = |key: &str| {
+            values
+                .iter()
+                .find(|(name, _)| name == key)
+                .unwrap()
+                .1
+                .clone()
+        };
+        assert_eq!(displayed("Instance ID"), "fixture");
+        assert_eq!(displayed("Display name"), "(default)");
+        assert_eq!(displayed("Accent color"), "(default)");
+        assert_eq!(
+            serde_json::from_str::<Value>(&displayed("Executable")).unwrap(),
+            payload["selection"]["commandPath"]
+        );
+        for (index, arg) in payload["selection"]["commandArgs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(
+                serde_json::from_str::<Value>(&displayed(&format!("Argument {}", index + 1)))
+                    .unwrap(),
+                *arg
+            );
+        }
+        let mut no_args = payload;
+        no_args["accentColor"] = json!("#AaBbCc");
+        no_args["selection"]["commandArgs"] = json!([]);
+        let rows = review_rows(&no_args);
+        assert_eq!(rows[2], ("Accent color".into(), "#AaBbCc".into()));
+        assert_eq!(rows.last().unwrap(), &("Arguments".into(), "None".into()));
     }
 
     #[test]

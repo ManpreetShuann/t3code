@@ -356,6 +356,7 @@ async fn upgrade(
                 session.deadline,
                 auth.project_rpc_title_compat,
                 auth.project_rpc_archive_compat && !auth.synthetic_project_chat,
+                auth.project_rpc_pin_compat && !auth.synthetic_project_chat,
             ))
         } else {
             None

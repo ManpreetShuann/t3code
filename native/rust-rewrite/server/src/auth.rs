@@ -74,6 +74,7 @@ pub struct BrowserAuth {
     project_rpc_metadata_lane: Option<Arc<rpc::native_metadata::Lane>>,
     project_rpc_title_compat: bool,
     project_rpc_archive_compat: bool,
+    project_rpc_pin_compat: bool,
     project_rpc_shell_compat: Option<Arc<rpc::native_shell::Lane>>,
     project_git_index: bool,
     project_git_head: bool,
@@ -181,6 +182,7 @@ impl BrowserAuth {
             project_rpc_metadata_lane: None,
             project_rpc_title_compat: false,
             project_rpc_archive_compat: false,
+            project_rpc_pin_compat: false,
             project_rpc_shell_compat: None,
             project_git_index: false,
             project_git_head: false,
@@ -277,6 +279,19 @@ impl BrowserAuth {
         Ok(self)
     }
 
+    /// Enable original pin/unpin RPC for a non-chat native catalog.
+    pub fn with_project_rpc_pin_compat(mut self) -> io::Result<Self> {
+        if self.synthetic_project_chat {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Pin RPC compatibility cannot be combined with synthetic project chat.",
+            ));
+        }
+        self.enable_project_rpc_metadata_lane()?;
+        self.project_rpc_pin_compat = true;
+        Ok(self)
+    }
+
     /// Permit private HTTP disclosure of already linked workspace paths for
     /// the limited project-only snapshot, under the native metadata cookie.
     pub fn with_project_rpc_shell_compat(mut self) -> io::Result<Self> {
@@ -350,6 +365,12 @@ impl BrowserAuth {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Synthetic project chat cannot be combined with archive RPC compatibility.",
+            ));
+        }
+        if self.project_rpc_pin_compat {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Synthetic project chat cannot be combined with pin RPC compatibility.",
             ));
         }
         if self.project_metadata.is_none() {
@@ -648,7 +669,7 @@ mod tests {
         );
 
         let title = base().with_project_rpc_title_compat().unwrap();
-        assert!(!title.project_rpc_archive_compat);
+        assert!(!title.project_rpc_archive_compat && !title.project_rpc_pin_compat);
         let lane = title.project_rpc_metadata_lane.clone().unwrap();
         let both = title.with_project_rpc_archive_compat().unwrap();
         assert!(both.project_rpc_title_compat && both.project_rpc_archive_compat);
@@ -658,7 +679,11 @@ mod tests {
         ));
 
         let archive = base().with_project_rpc_archive_compat().unwrap();
-        assert!(archive.project_rpc_archive_compat && !archive.project_rpc_title_compat);
+        assert!(
+            archive.project_rpc_archive_compat
+                && !archive.project_rpc_title_compat
+                && !archive.project_rpc_pin_compat
+        );
         assert!(
             base()
                 .with_project_rpc_title_compat()
@@ -666,6 +691,53 @@ mod tests {
                 .with_synthetic_project_chat()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn pin_rpc_is_independent_and_shares_the_metadata_lane() {
+        let auth = BrowserAuth::new(
+            "127.0.0.1:1234".parse().unwrap(),
+            Uuid::new_v4(),
+            Some(&"a".repeat(64)),
+        )
+        .unwrap();
+        assert!(auth.clone().with_project_rpc_pin_compat().is_err());
+        let directory = tempfile::tempdir().unwrap();
+        let base = auth
+            .with_project_metadata(
+                crate::native_project_store::ProjectStore::open(directory.path()).unwrap(),
+            )
+            .unwrap();
+        assert!(
+            base.clone()
+                .with_synthetic_project_chat()
+                .unwrap()
+                .with_project_rpc_pin_compat()
+                .is_err()
+        );
+        let pin = base.with_project_rpc_pin_compat().unwrap();
+        assert!(
+            pin.project_rpc_pin_compat
+                && !pin.project_rpc_title_compat
+                && !pin.project_rpc_archive_compat
+                && pin.project_rpc_shell_compat.is_none()
+        );
+        assert!(pin.clone().with_synthetic_project_chat().is_err());
+        let lane = pin.project_rpc_metadata_lane.clone().unwrap();
+        let combined = pin
+            .with_project_rpc_title_compat()
+            .unwrap()
+            .with_project_rpc_archive_compat()
+            .unwrap();
+        assert!(
+            combined.project_rpc_pin_compat
+                && combined.project_rpc_title_compat
+                && combined.project_rpc_archive_compat
+        );
+        assert!(Arc::ptr_eq(
+            &lane,
+            combined.project_rpc_metadata_lane.as_ref().unwrap()
+        ));
     }
 
     #[tokio::test]

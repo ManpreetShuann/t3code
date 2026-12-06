@@ -1,4 +1,4 @@
-//! Focusable, single-line GPUI test composer using the platform text-input handler.
+//! Focusable GPUI editor with opt-in hard-line chat and platform text input.
 
 use crate::appearance::{self, LAYOUT};
 use std::{collections::VecDeque, ops::Range};
@@ -17,6 +17,11 @@ actions!(
     test_composer,
     [
         Submit,
+        NewLine,
+        Up,
+        Down,
+        SelectUp,
+        SelectDown,
         Left,
         Right,
         SelectLeft,
@@ -52,6 +57,11 @@ const WORD_MODIFIER: &str = "ctrl";
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", Submit, Some("TestComposer")),
+        KeyBinding::new("shift-enter", NewLine, Some("MultilineComposer")),
+        KeyBinding::new("up", Up, Some("MultilineComposer")),
+        KeyBinding::new("down", Down, Some("MultilineComposer")),
+        KeyBinding::new("shift-up", SelectUp, Some("MultilineComposer")),
+        KeyBinding::new("shift-down", SelectDown, Some("MultilineComposer")),
         KeyBinding::new("left", Left, Some("TestComposer")),
         KeyBinding::new("right", Right, Some("TestComposer")),
         KeyBinding::new("shift-left", SelectLeft, Some("TestComposer")),
@@ -119,12 +129,15 @@ pub struct Composer {
     focus: FocusHandle,
     placeholder: SharedString,
     allow_empty: bool,
+    multiline: bool,
     text: String,
     anchor: usize,
     caret: usize,
     marked: Option<Range<usize>>,
     history: DraftHistory,
-    layout: Option<(ShapedLine, Point<Pixels>, Bounds<Pixels>)>,
+    layout: Option<ComposerLayout>,
+    first_visible_line: usize,
+    vertical_column: Option<VerticalColumn>,
     locked: bool,
 }
 
@@ -133,6 +146,13 @@ impl EventEmitter<SendRequested> for Composer {}
 impl Composer {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self::with_placeholder("Type a test message…", false, cx)
+    }
+
+    /// Opt in explicitly for a chat field; form inputs stay single-line.
+    pub fn multiline(label: &'static str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::with_placeholder(label, false, cx);
+        input.multiline = true;
+        input
     }
 
     pub fn with_placeholder(
@@ -144,12 +164,15 @@ impl Composer {
             focus: cx.focus_handle(),
             placeholder: label.into(),
             allow_empty,
+            multiline: false,
             text: String::new(),
             anchor: 0,
             caret: 0,
             marked: None,
             history: DraftHistory::default(),
             layout: None,
+            first_visible_line: 0,
+            vertical_column: None,
             locked: false,
         }
     }
@@ -178,6 +201,8 @@ impl Composer {
         self.marked = None;
         self.history = DraftHistory::default();
         self.layout = None;
+        self.first_visible_line = 0;
+        self.vertical_column = None;
         cx.notify();
     }
 
@@ -201,6 +226,8 @@ impl Composer {
             self.marked = None;
             self.history = DraftHistory::default();
             self.layout = None;
+            self.first_visible_line = 0;
+            self.vertical_column = None;
         }
         cx.notify();
     }
@@ -214,6 +241,7 @@ impl Composer {
             return;
         }
         (self.anchor, self.caret) = moved_selection(self.anchor, position, extend);
+        self.vertical_column = None;
         cx.notify();
     }
 
@@ -233,7 +261,11 @@ impl Composer {
         if !self.take_selection_shortcut(cx) {
             return;
         }
-        self.move_to(line_target(&self.text, end), extend, cx);
+        self.move_to(
+            line_target(&self.text, self.caret, self.multiline, end),
+            extend,
+            cx,
+        );
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -245,6 +277,7 @@ impl Composer {
     fn select_entire_draft(&mut self, cx: &mut Context<Self>) {
         self.anchor = 0;
         self.caret = self.text.len();
+        self.vertical_column = None;
         cx.notify();
     }
 
@@ -278,6 +311,44 @@ impl Composer {
             self.adjacent(forward)
         };
         self.move_to(position, extend, cx);
+    }
+
+    fn move_vertical(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        if !self.take_selection_shortcut(cx) {
+            return;
+        }
+        let lines = hard_lines(&self.text, true);
+        let current = line_index(&lines, self.caret);
+        let Some(next) = adjacent_line(current, lines.len(), down) else {
+            // Match native text-editing behavior at the top/bottom boundary.
+            self.move_to(if down { self.text.len() } else { 0 }, extend, cx);
+            return;
+        };
+        let column = self.vertical_column.unwrap_or_else(|| VerticalColumn {
+            x: self
+                .layout
+                .as_ref()
+                .filter(|layout| layout.shaped_range.contains(&current))
+                .map(|layout| {
+                    layout.lines[current]
+                        .shaped
+                        .x_for_index(self.caret - lines[current].start)
+                }),
+            grapheme: self.text[lines[current].start..self.caret]
+                .graphemes(true)
+                .count(),
+        });
+        let target = match (self.layout.as_ref(), column.x) {
+            (Some(layout), Some(x)) if layout.shaped_range.contains(&next) => {
+                layout.lines[next].offset_for_x(x)
+            }
+            _ => {
+                let line = &lines[next];
+                line.start + grapheme_position(&self.text[line.clone()], column.grapheme)
+            }
+        };
+        self.move_to(target, extend, cx);
+        self.vertical_column = Some(column);
     }
 
     fn word_edit(&mut self, forward: bool, extend: bool, erase: bool, cx: &mut Context<Self>) {
@@ -329,6 +400,7 @@ impl Composer {
         self.anchor = snapshot.anchor;
         self.caret = snapshot.caret;
         self.layout = None;
+        self.vertical_column = None;
         cx.notify();
     }
 
@@ -344,7 +416,7 @@ impl Composer {
         text: &str,
         cx: &mut Context<Self>,
     ) -> Range<usize> {
-        let text = text.replace(['\r', '\n', '\t'], " ");
+        let text = input_text(text, self.multiline);
         let room = MAX_DRAFT_BYTES.saturating_sub(self.text.len() - range.len());
         let mut bytes = room.min(text.len());
         while !text.is_char_boundary(bytes) {
@@ -355,6 +427,7 @@ impl Composer {
         self.caret = end;
         self.anchor = end;
         self.layout = None;
+        self.vertical_column = None;
         self.marked = None;
         cx.notify();
         range.start..end
@@ -480,9 +553,124 @@ fn selection_shortcut(locked: bool, marked: bool) -> SelectionShortcut {
     }
 }
 
-fn line_target(text: &str, end: bool) -> usize {
-    // The native preview is single line; offsets are UTF-8 byte positions.
-    if end { text.len() } else { 0 }
+const VISIBLE_CHAT_LINES: usize = 5;
+
+#[derive(Clone, Copy)]
+struct VerticalColumn {
+    x: Option<Pixels>,
+    grapheme: usize,
+}
+
+struct ComposerLine {
+    bytes: Range<usize>,
+    shaped: ShapedLine,
+}
+
+impl ComposerLine {
+    fn offset_for_x(&self, x: Pixels) -> usize {
+        self.bytes.start + self.shaped.closest_index_for_x(x).min(self.bytes.len())
+    }
+}
+
+struct ComposerLayout {
+    lines: Vec<ComposerLine>,
+    shaped_range: Range<usize>,
+    bounds: Bounds<Pixels>,
+    first_visible: usize,
+    visible_rows: usize,
+    row_height: Pixels,
+    origin_x: Pixels,
+}
+
+impl ComposerLayout {
+    fn visible_indices(&self) -> Range<usize> {
+        self.first_visible..self.first_visible + self.visible_rows
+    }
+
+    fn row_top(&self, index: usize) -> Pixels {
+        self.bounds.top() + self.row_height * (index - self.first_visible)
+    }
+
+    fn offset_at(&self, position: Point<Pixels>) -> usize {
+        let row = ((position.y - self.bounds.top()) / self.row_height).floor() as usize;
+        let index = self.first_visible + row.min(self.visible_rows - 1);
+        self.lines[index].offset_for_x(position.x - self.origin_x)
+    }
+
+    fn x_for_offset(&self, line: &ComposerLine, byte: usize) -> Pixels {
+        self.origin_x + line.shaped.x_for_index(byte - line.bytes.start)
+    }
+}
+
+fn input_text(text: &str, multiline: bool) -> String {
+    if multiline {
+        text.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\t', " ")
+    } else {
+        text.replace(['\r', '\n', '\t'], " ")
+    }
+}
+
+fn hard_lines(text: &str, multiline: bool) -> Vec<Range<usize>> {
+    if !multiline {
+        return std::iter::once(0..text.len()).collect();
+    }
+    let mut start = 0;
+    text.split('\n')
+        .map(|line| {
+            let end = start + line.len();
+            let bytes = start..end;
+            start = end + 1;
+            bytes
+        })
+        .collect()
+}
+
+fn line_index(lines: &[Range<usize>], byte: usize) -> usize {
+    // A caret on an LF belongs to the previous line's end. The next byte
+    // is the new line's start, including the empty trailing line.
+    lines
+        .partition_point(|line| line.end < byte)
+        .min(lines.len() - 1)
+}
+
+fn first_visible_line(previous: usize, line: usize, total: usize, visible: usize) -> usize {
+    let first = previous.min(total - visible);
+    if line < first {
+        line
+    } else if line >= first + visible {
+        line + 1 - visible
+    } else {
+        first
+    }
+}
+
+fn adjacent_line(current: usize, total: usize, down: bool) -> Option<usize> {
+    if down {
+        (current + 1 < total).then_some(current + 1)
+    } else {
+        current.checked_sub(1)
+    }
+}
+
+fn grapheme_position(line: &str, column: usize) -> usize {
+    line.grapheme_indices(true)
+        .nth(column)
+        .map_or(line.len(), |(byte, _)| byte)
+}
+
+fn line_target(text: &str, caret: usize, multiline: bool, end: bool) -> usize {
+    if !multiline {
+        return if end { text.len() } else { 0 };
+    }
+    if end {
+        text[caret..]
+            .find('\n')
+            .map_or(text.len(), |newline| caret + newline)
+    } else {
+        text[..caret].rfind('\n').map_or(0, |newline| newline + 1)
+    }
 }
 
 fn word_target(text: &str, caret: usize, forward: bool, next_start: bool) -> usize {
@@ -595,18 +783,29 @@ impl EntityInputHandler for Composer {
     fn bounds_for_range(
         &mut self,
         range: Range<usize>,
-        bounds: Bounds<Pixels>,
+        _: Bounds<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let (line, origin, _) = self.layout.as_ref()?;
+        let layout = self.layout.as_ref()?;
         let range = self.bytes_for_utf16(range);
-        let a = origin.x + line.x_for_index(range.start);
-        let b = origin.x + line.x_for_index(range.end);
-        Some(Bounds::from_corners(
-            point(a.min(b), bounds.top()),
-            point(a.max(b), bounds.bottom()),
-        ))
+        // An IME candidate window anchors to the first visible row in its
+        // request, never to a box spanning unrelated rows.
+        let (index, line) = layout.visible_indices().find_map(|index| {
+            let line = &layout.lines[index];
+            (line.bytes.end >= range.start && line.bytes.start <= range.end)
+                .then_some((index, line))
+        })?;
+        let a = layout.x_for_offset(line, range.start.max(line.bytes.start));
+        let b = layout.x_for_offset(line, range.end.min(line.bytes.end));
+        let top = layout.row_top(index);
+        Some(
+            Bounds::from_corners(
+                point(a.min(b), top),
+                point(a.max(b), top + layout.row_height),
+            )
+            .intersect(&layout.bounds),
+        )
     }
 
     fn character_index_for_point(
@@ -615,12 +814,13 @@ impl EntityInputHandler for Composer {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        let (line, origin, bounds) = self.layout.as_ref()?;
-        bounds.localize(&position)?;
-        let offset = line
-            .closest_index_for_x(position.x - origin.x)
-            .min(self.text.len());
-        Some(self.text[..offset].encode_utf16().count())
+        let layout = self.layout.as_ref()?;
+        layout.bounds.localize(&position)?;
+        Some(
+            self.text[..layout.offset_at(position)]
+                .encode_utf16()
+                .count(),
+        )
     }
 }
 
@@ -629,14 +829,23 @@ impl Render for Composer {
         let palette = appearance::current(cx);
         let entity = cx.entity();
         let paint_entity = entity.clone();
+        let visible_lines = hard_lines(&self.text, self.multiline)
+            .len()
+            .min(VISIBLE_CHAT_LINES);
+        let extra_height = window.line_height() * (visible_lines - 1);
         div()
             .id("test-composer")
-            .key_context("TestComposer")
+            .key_context(if self.multiline {
+                "TestComposer MultilineComposer"
+            } else {
+                "TestComposer"
+            })
             .track_focus(&self.focus)
             .tab_stop(true)
             .flex_1()
             .min_w_0()
-            .h(px(38.))
+            .h(px(38.) + extra_height)
+            .when(self.multiline, |input| input.flex_shrink_0())
             .p_2()
             .overflow_hidden()
             .rounded(px(LAYOUT.composer_radius))
@@ -652,11 +861,8 @@ impl Render for Composer {
                 MouseButton::Left,
                 cx.listener(|input, event: &gpui::MouseDownEvent, window, cx| {
                     input.focus.focus(window);
-                    if let Some((line, origin, _)) = &input.layout {
-                        let offset = line
-                            .closest_index_for_x(event.position.x - origin.x)
-                            .min(input.text.len());
-                        input.move_to(offset, event.modifiers.shift, cx);
+                    if let Some(layout) = &input.layout {
+                        input.move_to(layout.offset_at(event.position), event.modifiers.shift, cx);
                     }
                 }),
             )
@@ -667,6 +873,19 @@ impl Render for Composer {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(|input, _: &NewLine, _, cx| {
+                if input.multiline && input.take_selection_shortcut(cx) {
+                    input.replace(input.selection(), "\n", cx);
+                }
+            }))
+            .on_action(cx.listener(|input, _: &Up, _, cx| input.move_vertical(false, false, cx)))
+            .on_action(cx.listener(|input, _: &Down, _, cx| input.move_vertical(true, false, cx)))
+            .on_action(
+                cx.listener(|input, _: &SelectUp, _, cx| input.move_vertical(false, true, cx)),
+            )
+            .on_action(
+                cx.listener(|input, _: &SelectDown, _, cx| input.move_vertical(true, true, cx)),
+            )
             .on_action(cx.listener(|input, _: &Left, _, cx| input.arrow(false, false, cx)))
             .on_action(cx.listener(|input, _: &Right, _, cx| input.arrow(true, false, cx)))
             .on_action(cx.listener(|input, _: &SelectLeft, _, cx| input.arrow(false, true, cx)))
@@ -713,70 +932,135 @@ impl Render for Composer {
                     move |bounds, window, cx| {
                         let input = entity.read(cx);
                         let style = window.text_style();
-                        let empty = input.text.is_empty();
-                        let text: SharedString = if empty {
-                            input.placeholder.clone()
-                        } else {
-                            input.text.clone().into()
-                        };
-                        let runs = [TextRun {
-                            len: text.len(),
-                            font: style.font(),
-                            color: if empty {
-                                rgb(palette.muted).into()
-                            } else {
-                                style.color
-                            },
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        }];
-                        let line = window.text_system().shape_line(
-                            text,
-                            style.font_size.to_pixels(window.rem_size()),
-                            &runs,
-                            None,
+                        let ranges = hard_lines(&input.text, input.multiline);
+                        let active_line = line_index(&ranges, input.caret);
+                        let visible_rows = ranges.len().min(VISIBLE_CHAT_LINES);
+                        let first_visible = first_visible_line(
+                            input.first_visible_line,
+                            active_line,
+                            ranges.len(),
+                            visible_rows,
                         );
-                        let caret_x = line.x_for_index(input.caret);
+                        // Shape the viewport and one adjacent row in each
+                        // direction for vertical navigation. Keep only byte
+                        // ranges for the rest of a large pasted draft.
+                        let shaped_range = first_visible.saturating_sub(1)
+                            ..(first_visible + visible_rows + 1).min(ranges.len());
+                        let lines: Vec<_> = ranges
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, bytes)| {
+                                if !shaped_range.contains(&index) {
+                                    return ComposerLine {
+                                        bytes,
+                                        shaped: ShapedLine::default(),
+                                    };
+                                }
+                                let text: SharedString = if input.text.is_empty() {
+                                    input.placeholder.clone()
+                                } else if input.multiline {
+                                    input.text[bytes.clone()].to_owned().into()
+                                } else {
+                                    input_text(&input.text[bytes.clone()], false).into()
+                                };
+                                let shaped = if text.is_empty() {
+                                    ShapedLine::default()
+                                } else {
+                                    let runs = [TextRun {
+                                        len: text.len(),
+                                        font: style.font(),
+                                        color: if input.text.is_empty() {
+                                            rgb(palette.muted).into()
+                                        } else {
+                                            style.color
+                                        },
+                                        background_color: None,
+                                        underline: None,
+                                        strikethrough: None,
+                                    }];
+                                    window.text_system().shape_line(
+                                        text,
+                                        style.font_size.to_pixels(window.rem_size()),
+                                        &runs,
+                                        None,
+                                    )
+                                };
+                                ComposerLine { bytes, shaped }
+                            })
+                            .collect();
+                        let caret_x = lines[active_line]
+                            .shaped
+                            .x_for_index(input.caret - lines[active_line].bytes.start);
                         let scroll = (caret_x - bounds.size.width + px(2.)).max(px(0.));
+                        let row_height = bounds.size.height * (1.0 / visible_rows as f32);
+                        let layout = ComposerLayout {
+                            lines,
+                            shaped_range,
+                            bounds,
+                            first_visible,
+                            visible_rows,
+                            row_height,
+                            origin_x: bounds.left() - scroll,
+                        };
                         (
-                            line,
-                            point(bounds.left() - scroll, bounds.top()),
+                            layout,
                             input.selection(),
                             input.caret,
+                            active_line,
                             input.focus.clone(),
                         )
                     },
-                    move |bounds, (line, origin, selected, caret, focus), window, cx| {
+                    move |bounds, (layout, selected, caret, active_line, focus), window, cx| {
                         window.handle_input(
                             &focus,
                             ElementInputHandler::new(bounds, paint_entity.clone()),
                             cx,
                         );
-                        if focus.is_focused(window) && !selected.is_empty() {
-                            let a = origin.x + line.x_for_index(selected.start);
-                            let b = origin.x + line.x_for_index(selected.end);
-                            window.paint_quad(fill(
-                                Bounds::from_corners(
-                                    point(a.min(b), bounds.top()),
-                                    point(a.max(b), bounds.bottom()),
-                                ),
-                                rgba(palette.selection_rgba),
-                            ));
+                        let focused = focus.is_focused(window);
+                        for index in layout.visible_indices() {
+                            let line = &layout.lines[index];
+                            let top = layout.row_top(index);
+                            let origin = point(layout.origin_x, top);
+                            if focused && !selected.is_empty() {
+                                let start = selected.start.max(line.bytes.start);
+                                let end = selected.end.min(line.bytes.end);
+                                let newline_selected = index + 1 < layout.lines.len()
+                                    && selected.contains(&line.bytes.end);
+                                if start < end || newline_selected {
+                                    let a = layout.x_for_offset(line, start);
+                                    let b = layout.x_for_offset(line, end);
+                                    window.paint_quad(fill(
+                                        Bounds::from_corners(
+                                            point(a.min(b), top),
+                                            point(
+                                                a.max(b)
+                                                    + if newline_selected {
+                                                        px(4.)
+                                                    } else {
+                                                        px(0.)
+                                                    },
+                                                top + layout.row_height,
+                                            ),
+                                        ),
+                                        rgba(palette.selection_rgba),
+                                    ));
+                                }
+                            }
+                            let _ = line.shaped.paint(origin, window.line_height(), window, cx);
+                            if focused && index == active_line && selected.is_empty() {
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(layout.x_for_offset(line, caret), top),
+                                        size(px(1.), layout.row_height),
+                                    ),
+                                    rgb(palette.foreground),
+                                ));
+                            }
                         }
-                        let _ = line.paint(origin, window.line_height(), window, cx);
-                        if focus.is_focused(window) && selected.is_empty() {
-                            let left = origin.x + line.x_for_index(caret);
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(left, bounds.top()),
-                                    size(px(1.), bounds.size.height),
-                                ),
-                                rgb(palette.foreground),
-                            ));
-                        }
-                        paint_entity
-                            .update(cx, |input, _| input.layout = Some((line, origin, bounds)));
+                        paint_entity.update(cx, |input, _| {
+                            input.first_visible_line = layout.first_visible;
+                            input.layout = Some(layout);
+                        });
                     },
                 )
                 .size_full(),
@@ -787,7 +1071,8 @@ impl Render for Composer {
 #[cfg(test)]
 mod tests {
     use super::{
-        DRAFT_HISTORY_LIMIT, DraftHistory, DraftSnapshot, SelectionShortcut, from_utf16,
+        DRAFT_HISTORY_LIMIT, DraftHistory, DraftSnapshot, SelectionShortcut, adjacent_line,
+        first_visible_line, from_utf16, grapheme_position, hard_lines, input_text, line_index,
         line_target, moved_selection, selection_shortcut, word_target,
     };
 
@@ -866,13 +1151,54 @@ mod tests {
         let text = " é🦀";
         let anchor = " é".len();
         for (end, expected) in [(false, 0), (true, text.len())] {
-            let target = line_target(text, end);
+            let target = line_target(text, anchor, false, end);
             assert_eq!(target, expected);
             assert!(text.is_char_boundary(target));
             assert_eq!(moved_selection(anchor, target, false), (target, target));
             assert_eq!(moved_selection(anchor, target, true), (anchor, target));
         }
-        assert_eq!(line_target("", true), 0);
+        assert_eq!(line_target("", 0, false, true), 0);
+    }
+
+    #[test]
+    fn hard_lines_keep_utf8_offsets_and_trailing_empty_line() {
+        let text = "ét\n\n😀\n";
+        let lines = hard_lines(text, true);
+        assert_eq!(lines, vec![0..3, 4..4, 5..9, 10..10]);
+        assert_eq!(hard_lines(text, false), vec![0..text.len()]);
+        assert_eq!(line_index(&lines, 3), 0);
+        assert_eq!(line_index(&lines, 4), 1);
+        assert_eq!(line_index(&lines, 5), 2);
+        assert_eq!(line_index(&lines, 10), 3);
+        assert_eq!(line_target(text, 9, true, false), 5);
+        assert_eq!(line_target(text, 5, true, true), 9);
+        assert_eq!(line_target(text, 4, true, false), 4);
+        assert_eq!(line_target(text, 10, true, true), 10);
+    }
+
+    #[test]
+    fn chat_paste_normalizes_line_endings_but_forms_remain_single_line() {
+        assert_eq!(input_text("a\r\n😀\rb\tc\n", true), "a\n😀\nb c\n");
+        assert_eq!(input_text("a\r\n😀\rb\tc\n", false), "a  😀 b c ");
+    }
+
+    #[test]
+    fn vertical_viewport_follows_caret_without_repositioning_visible_rows() {
+        assert_eq!(first_visible_line(0, 5, 9, 5), 1);
+        assert_eq!(first_visible_line(1, 4, 9, 5), 1);
+        assert_eq!(first_visible_line(1, 0, 9, 5), 0);
+        assert_eq!(first_visible_line(4, 2, 3, 3), 0);
+        assert_eq!(adjacent_line(0, 3, false), None);
+        assert_eq!(adjacent_line(2, 3, true), None);
+        assert_eq!(adjacent_line(2, 3, false), Some(1));
+    }
+
+    #[test]
+    fn vertical_fallback_counts_graphemes_and_clamps_short_lines() {
+        let line = "a👩‍💻é";
+        assert_eq!(grapheme_position(line, 2), "a👩‍💻".len());
+        assert_eq!(grapheme_position(line, 5), line.len());
+        assert_eq!(grapheme_position("", 5), 0);
     }
 
     #[test]

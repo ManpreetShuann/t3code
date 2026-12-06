@@ -120,7 +120,10 @@ Select **Pin thread** to keep an active thread above the others in its
 project, or **Unpin thread** to return it to the regular list. Archiving
 preserves the pin, so restoring the thread brings it back to the pinned
 section. Pins persist if you keep the private state directory. The
-original clients do not share this preview's pin controls yet.
+optional `--rpc-pin-compat` launcher switch enables the original pin and
+unpin write commands for an authenticated non-chat catalog. Both paths
+share saved state, but the switch does not provide the original clients
+with thread reads or live pin events.
 
 ### Send a synthetic ACP message in a project thread
 
@@ -141,6 +144,8 @@ available if Stop is confirmed; only completed replies are in history.
 Use Ctrl/Cmd+Z to undo a draft edit and Ctrl/Cmd+Shift+Z to redo it.
 This history is local to the current editor; loading a different draft or
 clearing after a confirmed send starts fresh.
+In the project chat composer, Shift+Enter inserts a new line and Enter
+sends. Titles and search fields remain single-line.
 
 Use Ctrl/Cmd+K to switch between existing projects or threads by title.
 The picker highlights matching text in the result and its project name.
@@ -182,7 +187,9 @@ bash tools/run_native_projects.sh --acp-drafts
 Open **Providers** to review and save a disabled local ACP draft. You can
 list, rename, clear the display name or remove it with confirmation. The
 command and each argument are literal configuration, not a runnable
-shell line. Do not enter passwords, tokens, or other secrets. No provider
+shell line. **Review draft** shows the exact executable and arguments
+before **Save disabled draft** stores them. **Back to edit** returns to
+the form without saving. Do not enter passwords, tokens, or other secrets. No provider
 is installed, enabled, signed in or launched.
 
 By default, closing the launcher deletes its disposable state. Use a

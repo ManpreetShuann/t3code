@@ -52,6 +52,13 @@ struct Args {
         conflicts_with = "enable_synthetic_project_chat"
     )]
     enable_project_rpc_archive_compat: bool,
+    /// Enable pin/unpin on the original dispatch RPC in a non-chat native catalog.
+    #[arg(
+        long,
+        requires = "native_project_metadata",
+        conflicts_with = "enable_synthetic_project_chat"
+    )]
+    enable_project_rpc_pin_compat: bool,
     /// Disclose stored workspace paths on the original shell HTTP format for project-only catalogs.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_rpc_shell_compat: bool,
@@ -214,6 +221,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 acp_drafts: args.enable_project_acp_drafts,
                 title_compat: args.enable_project_rpc_title_compat,
                 archive_compat: args.enable_project_rpc_archive_compat,
+                pin_compat: args.enable_project_rpc_pin_compat,
                 shell_compat: args.enable_project_rpc_shell_compat,
                 git_index: args.enable_project_git_index,
                 git_head: args.enable_project_git_head,
@@ -426,6 +434,7 @@ struct ProjectModes {
     acp_drafts: bool,
     title_compat: bool,
     archive_compat: bool,
+    pin_compat: bool,
     shell_compat: bool,
     git_index: bool,
     git_head: bool,
@@ -484,6 +493,11 @@ async fn serve_project_metadata(
     };
     let auth = if modes.archive_compat {
         auth.with_project_rpc_archive_compat()?
+    } else {
+        auth
+    };
+    let auth = if modes.pin_compat {
+        auth.with_project_rpc_pin_compat()?
     } else {
         auth
     };

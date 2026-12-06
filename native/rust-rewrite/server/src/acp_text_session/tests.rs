@@ -3,7 +3,7 @@ use crate::acp_transport::{Frame, decode_frame, encode_frame};
 use serde_json::{Value, json};
 use std::{future::pending, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex, split},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex, split},
     sync::oneshot,
     time::timeout,
 };
@@ -59,6 +59,15 @@ async fn setup_peer(
     writer: &mut (impl AsyncWrite + Unpin),
     generation: ProtocolGeneration,
 ) {
+    setup_peer_with_metadata(reader, writer, generation, json!({"sessionId":SESSION})).await;
+}
+
+async fn setup_peer_with_metadata(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    writer: &mut (impl AsyncWrite + Unpin),
+    generation: ProtocolGeneration,
+    setup: Value,
+) {
     let init = request(reader, "initialize", 0).await;
     assert_eq!(init["clientCapabilities"], json!({}));
     assert_eq!(init["capabilities"], json!({}));
@@ -84,7 +93,7 @@ async fn setup_peer(
         writer,
         Frame::Success {
             id: request_id(1),
-            result: json!({"sessionId":SESSION}),
+            result: setup,
         },
     )
     .await;
@@ -679,6 +688,234 @@ async fn typed_restore_cancels_before_writing_and_refuses_generation_mismatch() 
         assert_eq!(read.read_until(b'\n', &mut eof).await.unwrap(), 0);
     };
     timeout(TIME, async { tokio::join!(local, peer) })
+        .await
+        .unwrap();
+}
+
+fn model_options(generation: ProtocolGeneration, current: &str) -> Value {
+    let id = if generation == ProtocolGeneration::V1 {
+        "id"
+    } else {
+        "configId"
+    };
+    json!([{
+        (id):"model","name":"Generated model","type":"select","currentValue":current,
+        "options":[
+            {"value":"standard","name":"Standard"},
+            {"value":"alternate","name":"Alternate"},
+            {"value":"","name":"Default"}
+        ]
+    }])
+}
+
+async fn setup_model_peer(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    writer: &mut (impl AsyncWrite + Unpin),
+    generation: ProtocolGeneration,
+) {
+    let options = model_options(generation, "standard");
+    setup_peer_with_metadata(
+        reader,
+        writer,
+        generation,
+        json!({"sessionId":SESSION,"configOptions":options}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn option_exchange_keeps_latest_pushed_configuration_and_sequential_prompt_ids() {
+    use crate::acp_option_update::{OptionUpdateError, OptionValue};
+    use crate::acp_transport::SessionConfigValue;
+
+    for generation in [ProtocolGeneration::V1, ProtocolGeneration::V2] {
+        let (client_stream, peer) = duplex(4096);
+        let client_turn = async move {
+            let mut session = open(client_stream).await;
+            let current = |session: &AcpTextSession<_, _>| -> String {
+                let SessionConfigValue::Select { current, .. } =
+                    &session.option_snapshot().unwrap().config_options[0].value
+                else {
+                    panic!("not a select");
+                };
+                current.clone()
+            };
+            assert_eq!(current(&session), "standard");
+            assert_eq!(
+                session
+                    .set_advertised_option("model", OptionValue::Select("standard"), pending())
+                    .await,
+                Ok(TextOptionOutcome::Unchanged)
+            );
+            assert_eq!(
+                session
+                    .set_advertised_option("model", OptionValue::Select("not-listed"), pending())
+                    .await,
+                Err(TextSessionError::InvalidOption(
+                    OptionUpdateError::UnlistedValue
+                ))
+            );
+            assert_eq!(
+                session
+                    .set_advertised_option("model", OptionValue::Select("alternate"), async {})
+                    .await,
+                Ok(TextOptionOutcome::NotStarted)
+            );
+            assert_eq!(
+                session
+                    .set_advertised_option(
+                        "model",
+                        OptionValue::DisplaySelect("_t3/empty"),
+                        pending()
+                    )
+                    .await,
+                Ok(TextOptionOutcome::Revised)
+            );
+            assert_eq!(current(&session), "");
+            assert_eq!(
+                session
+                    .set_advertised_option("model", OptionValue::Select(""), pending())
+                    .await,
+                Ok(TextOptionOutcome::Unchanged)
+            );
+            assert_eq!(
+                session.run_text("reply", pending(), |_, _| {}).await,
+                Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))
+            );
+        };
+        let peer_turn = async move {
+            let (read, mut write) = split(peer);
+            let mut read = BufReader::new(read);
+            setup_model_peer(&mut read, &mut write, generation).await;
+            let params = request(&mut read, "session/set_config_option", 2).await;
+            let mut expected = json!({"sessionId":SESSION,"configId":"model","value":""});
+            if generation == ProtocolGeneration::V2 {
+                expected["type"] = json!("id");
+            }
+            assert_eq!(params, expected);
+            for value in ["alternate", ""] {
+                update(
+                    &mut write,
+                    SESSION,
+                    json!({"sessionUpdate":"config_option_update","configOptions":model_options(generation, value)}),
+                )
+                .await;
+            }
+            send(
+                &mut write,
+                Frame::Success {
+                    id: request_id(2),
+                    result: json!({"configOptions":model_options(generation, "standard")}),
+                },
+            )
+            .await;
+            begin_prompt(&mut read, 3, "reply").await;
+            terminal(&mut write, generation, 3, "end_turn").await;
+        };
+        timeout(TIME, async { tokio::join!(client_turn, peer_turn) })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn option_exchange_closes_on_callback_wrong_id_and_oversize_without_replies() {
+    use super::TextSessionError::*;
+    use crate::acp_option_update::OptionValue;
+
+    for (reply, expected) in [
+        (
+            Frame::Request {
+                id: RequestId::Number(788.into()),
+                method: "session/request_permission".into(),
+                params: Some(json!({"sessionId":SESSION})),
+            },
+            UnexpectedOptionFrame,
+        ),
+        (
+            Frame::Success {
+                id: request_id(77),
+                result: json!({"configOptions":[]}),
+            },
+            UnexpectedOptionFrame,
+        ),
+        (
+            Frame::Success {
+                id: request_id(2),
+                result: json!({"configOptions":vec![json!({}); 129]}),
+            },
+            InvalidOptionSnapshot,
+        ),
+        (
+            Frame::Notification {
+                method: "session/update".into(),
+                params: Some(json!({
+                    "sessionId":"unrelated-session",
+                    "update":{"sessionUpdate":"config_option_update","configOptions":[]}
+                })),
+            },
+            UnexpectedOptionFrame,
+        ),
+    ] {
+        let generation = ProtocolGeneration::V1;
+        let (stream, peer) = duplex(4096);
+        let client_turn = async move {
+            let mut session = open(stream).await;
+            assert_eq!(
+                session
+                    .set_advertised_option("model", OptionValue::Select("alternate"), pending())
+                    .await,
+                Err(expected)
+            );
+            assert!(session.option_snapshot().is_none());
+            assert_eq!(
+                session.run_text("never sent", pending(), |_, _| {}).await,
+                Err(Closed)
+            );
+        };
+        let peer_turn = async move {
+            let (read, mut write) = split(peer);
+            let mut read = BufReader::new(read);
+            setup_model_peer(&mut read, &mut write, generation).await;
+            request(&mut read, "session/set_config_option", 2).await;
+            send(&mut write, reply).await;
+            assert_eq!(read.read(&mut [0]).await.unwrap(), 0);
+        };
+        timeout(TIME, async { tokio::join!(client_turn, peer_turn) })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn option_exchange_closes_if_cancellation_crosses_a_sent_request() {
+    use crate::acp_option_update::OptionValue;
+
+    let (stream, peer) = duplex(4096);
+    let (cancel, seen) = oneshot::channel();
+    let client_turn = async move {
+        let mut session = open(stream).await;
+        let result = session
+            .set_advertised_option("model", OptionValue::Select("alternate"), async {
+                seen.await.unwrap();
+            })
+            .await;
+        assert_eq!(result, Err(TextSessionError::OptionWriteInterrupted));
+        assert!(session.option_snapshot().is_none());
+        assert_eq!(
+            session.run_text("never sent", pending(), |_, _| {}).await,
+            Err(TextSessionError::Closed)
+        );
+    };
+    let peer_turn = async move {
+        let (read, mut write) = split(peer);
+        let mut read = BufReader::new(read);
+        setup_model_peer(&mut read, &mut write, ProtocolGeneration::V1).await;
+        request(&mut read, "session/set_config_option", 2).await;
+        cancel.send(()).unwrap();
+        assert_eq!(read.read(&mut [0]).await.unwrap(), 0);
+    };
+    timeout(TIME, async { tokio::join!(client_turn, peer_turn) })
         .await
         .unwrap();
 }

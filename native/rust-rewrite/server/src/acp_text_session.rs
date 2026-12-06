@@ -1,10 +1,11 @@
 //! A bounded, sequential text-only ACP session over caller-owned streams.
 //!
-//! This does not start, contain, configure or authenticate an agent. The
-//! caller is responsible for provisioning trusted, ordered streams and a safe
-//! working directory. Inbound requests are rejected, not answered. The only
-//! projected provider output is plain assistant text chunks, not upserts,
-//! tools, filesystem, terminal, prompt attachments or reasoning.
+//! This does not start, contain or authenticate an agent. The caller is
+//! responsible for provisioning trusted, ordered streams and a safe working
+//! directory. Explicit option writes use only that caller-owned stream.
+//! Inbound requests are rejected, not answered. Prompt output is limited to
+//! plain assistant text chunks, not upserts, tools, filesystem, terminal,
+//! prompt attachments or reasoning.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -16,10 +17,14 @@ use std::{
 
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
+use crate::acp_option_update::OptionUpdateError;
 use crate::acp_transport::{
     AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, PromptStopReason, ProtocolGeneration,
-    ReplayAuthor, RequestId, RestoreMode, RestoredSession, TransportError,
+    ReplayAuthor, RequestId, RestoreMode, RestoredSession, SessionSetup, TransportError,
 };
+
+mod option_exchange;
+pub use option_exchange::TextOptionOutcome;
 
 pub const MAX_TEXT_INPUT_BYTES: usize = 32 * 1024;
 pub const MAX_SESSION_TURNS: u64 = 256;
@@ -33,6 +38,14 @@ pub enum TextSessionError {
     Closed,
     SessionLimit,
     AssistantMessageCorrelation,
+    OptionMetadataUnavailable,
+    OptionWriteLimit,
+    InvalidOption(OptionUpdateError),
+    InvalidOptionSnapshot,
+    UnexpectedOptionFrame,
+    OptionWriteRejected,
+    OptionWriteTimedOut,
+    OptionWriteInterrupted,
     Transport(TransportError),
 }
 
@@ -84,7 +97,9 @@ pub struct AcpTextSession<R, W> {
     session_id: String,
     generation: ProtocolGeneration,
     started_turns: u64,
-    first_prompt_counter: u64,
+    next_request_counter: u64,
+    option_writes: u64,
+    setup: Option<SessionSetup>,
     previous_ids: HashSet<String>,
     previous_id_bytes: usize,
 }
@@ -101,16 +116,19 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
             return Err(TransportError::InvalidSessionRequest.into());
         }
         let mut transport = AcpTransport::new(reader, writer);
-        let (generation, session_id) = tokio::select! {
+        let (generation, setup) = tokio::select! {
             biased;
             () = cancel => return Err(TextSessionError::StartupCancelled),
             setup = async {
                 let agent = transport.initialize(request_id(0), client).await?;
                 let session = transport.new_session(request_id(1), cwd).await?;
-                Ok::<_, TransportError>((agent.generation, session.session_id))
+                Ok::<_, TransportError>((agent.generation, session))
             } => setup?,
         };
-        Self::adopt_initialized(transport, generation, session_id, 2)
+        let mut session =
+            Self::adopt_initialized(transport, generation, setup.session_id.clone(), 2)?;
+        session.retain_option_snapshot(setup);
+        Ok(session)
     }
 
     /// Resume or load an already-known session without spawning a process.
@@ -173,6 +191,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
             restored.setup.session_id.clone(),
             first_prompt_counter,
         )?;
+        session.retain_option_snapshot(restored.setup.clone());
         if generation == ProtocolGeneration::V2 {
             session.seed_replayed_ids(restored)?;
         }
@@ -230,7 +249,9 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
             session_id,
             generation,
             started_turns: 0,
-            first_prompt_counter,
+            next_request_counter: first_prompt_counter,
+            option_writes: 0,
+            setup: None,
             previous_ids: HashSet::new(),
             previous_id_bytes: 0,
         })
@@ -264,7 +285,8 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
         // Moving the stream out before the exchange poisons it even if the
         // caller drops the run future or a consumer unwinds in its callback.
         let mut transport = self.transport.take().ok_or(TextSessionError::Closed)?;
-        let id = request_id(self.first_prompt_counter + self.started_turns);
+        let id = request_id(self.next_request_counter);
+        self.next_request_counter += 1;
         self.started_turns += 1;
 
         let mut stop_requested = false;
