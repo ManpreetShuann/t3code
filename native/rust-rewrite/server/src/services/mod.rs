@@ -6,6 +6,7 @@
 
 pub mod files;
 pub mod scheduled;
+pub mod server_misc;
 pub mod settings;
 pub mod terminal;
 pub mod vcs;
@@ -137,6 +138,9 @@ pub async fn route(
         return Some(reply);
     }
     if let Some(reply) = settings::dispatch(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = server_misc::dispatch_for_viewer(ctx, viewer, tag, payload).await {
         return Some(reply);
     }
     scheduled::dispatch(ctx, tag, payload).await

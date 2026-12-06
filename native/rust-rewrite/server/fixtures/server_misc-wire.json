@@ -1,0 +1,820 @@
+{
+  "assetUrl": {
+    "kind": "success",
+    "method": "assets.createUrl",
+    "reply": {
+      "expiresAt": 1796547896056,
+      "imageDimensions": {
+        "height": 1,
+        "width": 1
+      },
+      "relativeUrl": "/api/assets/eyJ2ZXJzaW9uIjoxLCJraW5kIjoiYXR0YWNobWVudCIsImF0dGFjaG1lbnRJZCI6InRocmVhZC03LWYzYjEzY2NhLTAxZmMtOTdjNS02OWNmLTBiNTQ5Mjg5Y2MzYyIsImV4cGlyZXNBdCI6MTc5NjU0Nzg5NjA1Nn0.9Mpj-JsvZc6CcfibDEz2edDkY2_fe2L5384zHEaR-pU/thread-7-f3b13cca-01fc-97c5-69cf-0b549289cc3c.gif"
+    }
+  },
+  "assetUrlError": {
+    "kind": "error",
+    "method": "assets.createUrl",
+    "reply": {
+      "_tag": "AssetWorkspaceContextNotFoundError",
+      "resource": {
+        "_tag": "workspace-file",
+        "path": "README.md",
+        "threadId": "thread-9"
+      }
+    }
+  },
+  "attachmentDeleted": {
+    "kind": "success",
+    "method": "attachments.delete",
+    "reply": null
+  },
+  "attachmentUploadUrl": {
+    "kind": "success",
+    "method": "attachments.createUploadUrl",
+    "reply": {
+      "attachmentId": "pending-fa9bbf0d-2fe4-40e7-94b1-0b7da23e5fca",
+      "expiresAt": 1796544896053,
+      "relativeUrl": "/api/attachments/upload/eyJhdHRhY2htZW50SWQiOiJwZW5kaW5nLWZhOWJiZjBkLTJmZTQtNDBlNy05NGIxLTBiN2RhMjNlNWZjYSIsImV4cGlyZXNBdCI6MTc5NjU0NDg5NjA1Mywia2luZCI6ImF0dGFjaG1lbnQtdXBsb2FkIiwibWltZVR5cGUiOiJpbWFnZS9wbmciLCJuYW1lIjoic2hvdC5wbmciLCJzaXplQnl0ZXMiOjIwNDgsInR5cGUiOiJpbWFnZSIsInZlcnNpb24iOjF9.vspPPgMLzy-_Qzz7Hq-LozeB_8g_4Y0ZQczzHWn0hso"
+    }
+  },
+  "authAccessStreamError": {
+    "kind": "error",
+    "method": "subscribeAuthAccess",
+    "reply": {
+      "_tag": "AuthAccessStreamError",
+      "message": "This server does not keep an access store."
+    }
+  },
+  "clientActivityReported": {
+    "kind": "success",
+    "method": "server.reportClientActivity",
+    "reply": null
+  },
+  "databaseReclaimError": {
+    "kind": "error",
+    "method": "server.reclaimDatabaseSpace",
+    "reply": {
+      "_tag": "DatabaseReclaimError",
+      "reason": "Stop T3 Code on this machine, then run: t3 doctor --base-dir /tmp/example"
+    }
+  },
+  "environmentAuthorizationError": {
+    "kind": "error",
+    "method": "tools.list",
+    "reply": {
+      "_tag": "EnvironmentAuthorizationError",
+      "message": "The authenticated token is missing required scope: orchestration:read.",
+      "requiredPermission": "orchestration:read",
+      "requiredScope": "orchestration:read"
+    }
+  },
+  "mcpAppCallToolError": {
+    "kind": "error",
+    "method": "mcpApps.callTool",
+    "reply": {
+      "_tag": "McpAppRequestError",
+      "reason": "not-an-app",
+      "threadId": "thread-4"
+    }
+  },
+  "mcpAppReadResourceError": {
+    "kind": "error",
+    "method": "mcpApps.readResource",
+    "reply": {
+      "_tag": "McpAppRequestError",
+      "reason": "not-an-app",
+      "threadId": "thread-4"
+    }
+  },
+  "mcpAppRequestError": {
+    "kind": "error",
+    "method": "mcpApps.toolInfo",
+    "reply": {
+      "_tag": "McpAppRequestError",
+      "reason": "not-an-app",
+      "threadId": "thread-4"
+    }
+  },
+  "mcpAppUpdateModelContextError": {
+    "kind": "error",
+    "method": "mcpApps.updateModelContext",
+    "reply": {
+      "_tag": "McpAppRequestError",
+      "reason": "not-an-app",
+      "threadId": "thread-4"
+    }
+  },
+  "npmRelease": {
+    "kind": "success",
+    "method": "server.getNpmRelease",
+    "reply": {
+      "databaseMigration": 9,
+      "version": "1.2.3"
+    }
+  },
+  "npmReleaseError": {
+    "kind": "error",
+    "method": "server.getNpmRelease",
+    "reply": {
+      "_tag": "ServerNpmReleaseError",
+      "reason": "npm could not read release metadata."
+    }
+  },
+  "otlpAccepted": {
+    "kind": "success",
+    "method": "server.checkOtlpEndpoint",
+    "reply": {
+      "_tag": "Accepted",
+      "latencyMs": 0
+    }
+  },
+  "otlpRejected": {
+    "kind": "success",
+    "method": "server.checkOtlpEndpoint",
+    "reply": {
+      "_tag": "Rejected",
+      "status": 503
+    }
+  },
+  "otlpUnreachable": {
+    "kind": "success",
+    "method": "server.checkOtlpEndpoint",
+    "reply": {
+      "_tag": "Unreachable",
+      "timedOut": false
+    }
+  },
+  "persistedChatAttachments": {
+    "kind": "success",
+    "method": "assets.persistChatAttachments",
+    "reply": {
+      "attachments": [
+        {
+          "id": "thread-7-f3b13cca-01fc-97c5-69cf-0b549289cc3c",
+          "mimeType": "image/gif",
+          "name": "pixel.gif",
+          "sizeBytes": 34,
+          "type": "image"
+        }
+      ]
+    }
+  },
+  "processResourceHistory": {
+    "kind": "success",
+    "method": "server.getProcessResourceHistory",
+    "reply": {
+      "bucketMs": 15000,
+      "buckets": [
+        {
+          "avgCpuPercent": 0,
+          "endedAt": "2026-12-06T08:04:11.039Z",
+          "maxCpuPercent": 0,
+          "maxProcessCount": 0,
+          "maxRssBytes": 0,
+          "startedAt": "2026-12-06T08:03:56.039Z"
+        },
+        {
+          "avgCpuPercent": 0,
+          "endedAt": "2026-12-06T08:04:26.039Z",
+          "maxCpuPercent": 0,
+          "maxProcessCount": 0,
+          "maxRssBytes": 0,
+          "startedAt": "2026-12-06T08:04:11.039Z"
+        },
+        {
+          "avgCpuPercent": 0,
+          "endedAt": "2026-12-06T08:04:41.039Z",
+          "maxCpuPercent": 0,
+          "maxProcessCount": 0,
+          "maxRssBytes": 0,
+          "startedAt": "2026-12-06T08:04:26.039Z"
+        },
+        {
+          "avgCpuPercent": 0,
+          "endedAt": "2026-12-06T08:04:56.039Z",
+          "maxCpuPercent": 0,
+          "maxProcessCount": 1,
+          "maxRssBytes": 7028736,
+          "startedAt": "2026-12-06T08:04:41.039Z"
+        }
+      ],
+      "error": {
+        "_tag": "None"
+      },
+      "readAt": "2026-12-06T08:04:56.039Z",
+      "retainedSampleCount": 4,
+      "sampleIntervalMs": 0,
+      "topProcesses": [
+        {
+          "avgCpuPercent": 0,
+          "command": "/opt/t3/bin/t3-native-server replies_match",
+          "cpuSecondsApprox": 0,
+          "currentCpuPercent": 0,
+          "currentRssBytes": 7028736,
+          "depth": 0,
+          "firstSeenAt": "2026-12-06T08:04:56.037Z",
+          "isServerRoot": true,
+          "lastSeenAt": "2026-12-06T08:04:56.039Z",
+          "maxCpuPercent": 0,
+          "maxRssBytes": 7028736,
+          "pid": 5554,
+          "ppid": 5524,
+          "processKey": "5554:1796544295680",
+          "sampleCount": 2
+        }
+      ],
+      "totalCpuSecondsApprox": 0,
+      "windowMs": 60000
+    }
+  },
+  "resourceTelemetryHistory": {
+    "kind": "success",
+    "method": "server.getResourceTelemetryHistory",
+    "reply": {
+      "bucketMs": 15000,
+      "buckets": [
+        {
+          "avgCpuPercent": 0,
+          "endedAt": "2026-12-06T08:04:11.037Z",
+          "ioReadBytes": 0,
+          "ioWriteBytes": 0,
+          "maxCpuPercent": 0,
+          "maxProcessCount": 0,
+          "maxRssBytes": 0,
+          "startedAt": "2026-12-06T08:03:56.037Z"
+        },
+        {
+          "avgCpuPercent": 0,
+          "endedAt": "2026-12-06T08:04:26.037Z",
+          "ioReadBytes": 0,
+          "ioWriteBytes": 0,
+          "maxCpuPercent": 0,
+          "maxProcessCount": 0,
+          "maxRssBytes": 0,
+          "startedAt": "2026-12-06T08:04:11.037Z"
+        },
+        {
+          "avgCpuPercent": 0,
+          "endedAt": "2026-12-06T08:04:41.037Z",
+          "ioReadBytes": 0,
+          "ioWriteBytes": 0,
+          "maxCpuPercent": 0,
+          "maxProcessCount": 0,
+          "maxRssBytes": 0,
+          "startedAt": "2026-12-06T08:04:26.037Z"
+        },
+        {
+          "avgCpuPercent": 0,
+          "endedAt": "2026-12-06T08:04:56.037Z",
+          "ioReadBytes": 0,
+          "ioWriteBytes": 0,
+          "maxCpuPercent": 0,
+          "maxProcessCount": 1,
+          "maxRssBytes": 6938624,
+          "startedAt": "2026-12-06T08:04:41.037Z"
+        }
+      ],
+      "health": {
+        "collectionDurationMicros": 1710,
+        "desktop": {
+          "lastError": {
+            "_tag": "None"
+          },
+          "lastSampleAt": {
+            "_tag": "None"
+          },
+          "status": "unavailable"
+        },
+        "inaccessibleProcessCount": 0,
+        "native": {
+          "lastError": {
+            "_tag": "None"
+          },
+          "lastSampleAt": {
+            "_tag": "Some",
+            "value": "2026-12-06T08:04:56.037Z"
+          },
+          "status": "healthy"
+        },
+        "restartCount": 0,
+        "retainedProcessCount": 1,
+        "scannedProcessCount": 85,
+        "sidecarPid": {
+          "_tag": "None"
+        },
+        "sidecarVersion": {
+          "_tag": "None"
+        }
+      },
+      "readAt": "2026-12-06T08:04:56.037Z",
+      "retainedSampleCount": 2,
+      "sampleIntervalMs": 0,
+      "topProcesses": [
+        {
+          "avgCpuPercent": 0,
+          "category": "server",
+          "command": "/opt/t3/bin/t3-native-server replies_match",
+          "cpuTimeMs": 0,
+          "currentCpuPercent": 0,
+          "currentRssBytes": 6938624,
+          "depth": 0,
+          "firstSeenAt": "2026-12-06T08:04:56.037Z",
+          "identity": {
+            "pid": 5554,
+            "startTimeMs": 1796544295680
+          },
+          "ioReadBytes": 0,
+          "ioSemantics": "storage",
+          "ioWriteBytes": 0,
+          "lastSeenAt": "2026-12-06T08:04:56.037Z",
+          "maxCpuPercent": 0,
+          "name": "services_server",
+          "peakRssBytes": 6938624,
+          "ppid": 5524,
+          "sampleCount": 1
+        }
+      ],
+      "windowMs": 60000
+    }
+  },
+  "resourceTelemetrySnapshot": {
+    "kind": "success",
+    "method": "subscribeResourceTelemetry",
+    "reply": {
+      "attribution": {
+        "entries": [],
+        "readAt": "2026-12-06T08:04:56.046Z"
+      },
+      "groups": {
+        "allT3": {
+          "cpuTimeMs": 0,
+          "currentCpuPercent": 0,
+          "currentRssBytes": 7110656,
+          "ioReadBytes": 0,
+          "ioReadBytesPerSecond": 0,
+          "ioWriteBytes": 0,
+          "ioWriteBytesPerSecond": 0,
+          "peakRssBytes": 7110656,
+          "processCount": 1,
+          "processExits": 0,
+          "processStarts": 1
+        },
+        "backend": {
+          "cpuTimeMs": 0,
+          "currentCpuPercent": 0,
+          "currentRssBytes": 7110656,
+          "ioReadBytes": 0,
+          "ioReadBytesPerSecond": 0,
+          "ioWriteBytes": 0,
+          "ioWriteBytesPerSecond": 0,
+          "peakRssBytes": 7110656,
+          "processCount": 1,
+          "processExits": 0,
+          "processStarts": 1
+        },
+        "electron": {
+          "cpuTimeMs": 0,
+          "currentCpuPercent": 0,
+          "currentRssBytes": 0,
+          "ioReadBytes": 0,
+          "ioReadBytesPerSecond": 0,
+          "ioWriteBytes": 0,
+          "ioWriteBytesPerSecond": 0,
+          "peakRssBytes": 0,
+          "processCount": 0,
+          "processExits": 0,
+          "processStarts": 0
+        },
+        "monitor": {
+          "cpuTimeMs": 0,
+          "currentCpuPercent": 0,
+          "currentRssBytes": 0,
+          "ioReadBytes": 0,
+          "ioReadBytesPerSecond": 0,
+          "ioWriteBytes": 0,
+          "ioWriteBytesPerSecond": 0,
+          "peakRssBytes": 0,
+          "processCount": 0,
+          "processExits": 0,
+          "processStarts": 0
+        }
+      },
+      "health": {
+        "collectionDurationMicros": 1571,
+        "desktop": {
+          "lastError": {
+            "_tag": "None"
+          },
+          "lastSampleAt": {
+            "_tag": "None"
+          },
+          "status": "unavailable"
+        },
+        "inaccessibleProcessCount": 0,
+        "native": {
+          "lastError": {
+            "_tag": "None"
+          },
+          "lastSampleAt": {
+            "_tag": "Some",
+            "value": "2026-12-06T08:04:56.046Z"
+          },
+          "status": "healthy"
+        },
+        "restartCount": 0,
+        "retainedProcessCount": 1,
+        "scannedProcessCount": 85,
+        "sidecarPid": {
+          "_tag": "None"
+        },
+        "sidecarVersion": {
+          "_tag": "None"
+        }
+      },
+      "power": {
+        "idle": "unknown",
+        "idleSeconds": null,
+        "locked": "unknown",
+        "lowPowerMode": "unknown",
+        "onBattery": "unknown",
+        "source": "node-linux",
+        "stale": true,
+        "suspended": false,
+        "thermalState": "unknown",
+        "updatedAt": "2026-12-06T08:04:56.046Z"
+      },
+      "processes": [
+        {
+          "category": "server",
+          "childPids": [],
+          "command": "/opt/t3/bin/t3-native-server replies_match",
+          "cpuPercent": 0,
+          "cpuTimeMs": 0,
+          "depth": 0,
+          "firstSeenAt": "2026-12-06T08:04:56.037Z",
+          "identity": {
+            "pid": 5554,
+            "startTimeMs": 1796544295680
+          },
+          "ioReadBytes": 0,
+          "ioReadBytesPerSecond": 0,
+          "ioSemantics": "storage",
+          "ioWriteBytes": 49152,
+          "ioWriteBytesPerSecond": 0,
+          "lastSeenAt": "2026-12-06T08:04:56.046Z",
+          "name": "services_server",
+          "peakResidentBytes": 7110656,
+          "ppid": 5524,
+          "residentBytes": 7110656,
+          "runTimeMs": 366,
+          "status": "Sleeping",
+          "virtualBytes": 148029440
+        }
+      ],
+      "readAt": "2026-12-06T08:04:56.046Z",
+      "sampleIntervalMs": 1000,
+      "speedLimitPercent": {
+        "_tag": "None"
+      }
+    }
+  },
+  "retryResourceTelemetry": {
+    "kind": "success",
+    "method": "server.retryResourceTelemetry",
+    "reply": {
+      "accepted": true,
+      "snapshot": {
+        "attribution": {
+          "entries": [],
+          "readAt": "2026-12-06T08:04:56.043Z"
+        },
+        "groups": {
+          "allT3": {
+            "cpuTimeMs": 0,
+            "currentCpuPercent": 0,
+            "currentRssBytes": 7077888,
+            "ioReadBytes": 0,
+            "ioReadBytesPerSecond": 0,
+            "ioWriteBytes": 0,
+            "ioWriteBytesPerSecond": 0,
+            "peakRssBytes": 7077888,
+            "processCount": 1,
+            "processExits": 0,
+            "processStarts": 1
+          },
+          "backend": {
+            "cpuTimeMs": 0,
+            "currentCpuPercent": 0,
+            "currentRssBytes": 7077888,
+            "ioReadBytes": 0,
+            "ioReadBytesPerSecond": 0,
+            "ioWriteBytes": 0,
+            "ioWriteBytesPerSecond": 0,
+            "peakRssBytes": 7077888,
+            "processCount": 1,
+            "processExits": 0,
+            "processStarts": 1
+          },
+          "electron": {
+            "cpuTimeMs": 0,
+            "currentCpuPercent": 0,
+            "currentRssBytes": 0,
+            "ioReadBytes": 0,
+            "ioReadBytesPerSecond": 0,
+            "ioWriteBytes": 0,
+            "ioWriteBytesPerSecond": 0,
+            "peakRssBytes": 0,
+            "processCount": 0,
+            "processExits": 0,
+            "processStarts": 0
+          },
+          "monitor": {
+            "cpuTimeMs": 0,
+            "currentCpuPercent": 0,
+            "currentRssBytes": 0,
+            "ioReadBytes": 0,
+            "ioReadBytesPerSecond": 0,
+            "ioWriteBytes": 0,
+            "ioWriteBytesPerSecond": 0,
+            "peakRssBytes": 0,
+            "processCount": 0,
+            "processExits": 0,
+            "processStarts": 0
+          }
+        },
+        "health": {
+          "collectionDurationMicros": 2298,
+          "desktop": {
+            "lastError": {
+              "_tag": "None"
+            },
+            "lastSampleAt": {
+              "_tag": "None"
+            },
+            "status": "unavailable"
+          },
+          "inaccessibleProcessCount": 0,
+          "native": {
+            "lastError": {
+              "_tag": "None"
+            },
+            "lastSampleAt": {
+              "_tag": "Some",
+              "value": "2026-12-06T08:04:56.043Z"
+            },
+            "status": "healthy"
+          },
+          "restartCount": 0,
+          "retainedProcessCount": 1,
+          "scannedProcessCount": 85,
+          "sidecarPid": {
+            "_tag": "None"
+          },
+          "sidecarVersion": {
+            "_tag": "None"
+          }
+        },
+        "power": {
+          "idle": "unknown",
+          "idleSeconds": null,
+          "locked": "unknown",
+          "lowPowerMode": "unknown",
+          "onBattery": "unknown",
+          "source": "node-linux",
+          "stale": true,
+          "suspended": false,
+          "thermalState": "unknown",
+          "updatedAt": "2026-12-06T08:04:56.043Z"
+        },
+        "processes": [
+          {
+            "category": "server",
+            "childPids": [],
+            "command": "/opt/t3/bin/t3-native-server replies_match",
+            "cpuPercent": 0,
+            "cpuTimeMs": 0,
+            "depth": 0,
+            "firstSeenAt": "2026-12-06T08:04:56.037Z",
+            "identity": {
+              "pid": 5554,
+              "startTimeMs": 1796544295680
+            },
+            "ioReadBytes": 0,
+            "ioReadBytesPerSecond": 0,
+            "ioSemantics": "storage",
+            "ioWriteBytes": 49152,
+            "ioWriteBytesPerSecond": 0,
+            "lastSeenAt": "2026-12-06T08:04:56.043Z",
+            "name": "services_server",
+            "peakResidentBytes": 7077888,
+            "ppid": 5524,
+            "residentBytes": 7077888,
+            "runTimeMs": 363,
+            "status": "Sleeping",
+            "virtualBytes": 148029440
+          }
+        ],
+        "readAt": "2026-12-06T08:04:56.043Z",
+        "sampleIntervalMs": 0,
+        "speedLimitPercent": {
+          "_tag": "None"
+        }
+      }
+    }
+  },
+  "rpcInvalidPayload": {
+    "kind": "error",
+    "method": "server.checkOtlpEndpoint",
+    "reply": {
+      "_tag": "RpcInvalidPayload",
+      "message": "signal must be a string",
+      "method": "server.checkOtlpEndpoint",
+      "reason": "InvalidPayload"
+    }
+  },
+  "secretSourceCheck": {
+    "kind": "success",
+    "method": "server.checkSecretSource",
+    "reply": {
+      "_tag": "Failed",
+      "detail": "Could not read this secret from \"probe\". Check the provider's settings and that its store is unlocked."
+    }
+  },
+  "serverSettingsError": {
+    "kind": "error",
+    "method": "tools.list",
+    "reply": {
+      "_tag": "ServerSettingsError",
+      "cause": {
+        "message": "key must be a string at line 1 column 2",
+        "name": "Error"
+      },
+      "operation": "read-file",
+      "settingsPath": "/tmp/example/userdata/settings.json"
+    }
+  },
+  "toolsList": {
+    "kind": "success",
+    "method": "tools.list",
+    "reply": {
+      "mcpServers": [
+        {
+          "definedBy": "settings",
+          "enabled": true,
+          "name": "docs",
+          "settingsEnabled": true,
+          "summary": "https://docs.invalid/mcp"
+        },
+        {
+          "definedBy": "settings",
+          "enabled": false,
+          "name": "shell",
+          "settingsEnabled": false,
+          "summary": "mcp-shell --safe"
+        }
+      ],
+      "skills": []
+    }
+  },
+  "traceDiagnostics": {
+    "kind": "success",
+    "method": "server.getTraceDiagnostics",
+    "reply": {
+      "commonFailures": [
+        {
+          "cause": "boom",
+          "count": 1,
+          "lastSeenAt": "2026-05-28T20:26:42.000Z",
+          "name": "rpc.handle",
+          "spanId": "span-rpc.handle-1780000002000",
+          "traceId": "trace-rpc.handle"
+        }
+      ],
+      "error": {
+        "_tag": "None"
+      },
+      "failureCount": 1,
+      "firstSpanAt": {
+        "_tag": "Some",
+        "value": "2026-05-28T20:26:39.500Z"
+      },
+      "interruptionCount": 0,
+      "lastSpanAt": {
+        "_tag": "Some",
+        "value": "2026-05-28T20:26:42.000Z"
+      },
+      "latestFailures": [
+        {
+          "cause": "boom",
+          "durationMs": 20,
+          "endedAt": "2026-05-28T20:26:42.000Z",
+          "name": "rpc.handle",
+          "spanId": "span-rpc.handle-1780000002000",
+          "traceId": "trace-rpc.handle"
+        }
+      ],
+      "latestWarningAndErrorLogs": [
+        {
+          "level": "ERROR",
+          "message": "span failed",
+          "seenAt": "2026-05-28T20:26:42.000Z",
+          "spanId": "span-rpc.handle-1780000002000",
+          "spanName": "rpc.handle",
+          "traceId": "trace-rpc.handle"
+        }
+      ],
+      "logLevelCounts": {
+        "ERROR": 1,
+        "INFO": 1
+      },
+      "parseErrorCount": 0,
+      "partialFailure": {
+        "_tag": "None"
+      },
+      "readAt": "2026-12-06T08:04:56.048Z",
+      "recordCount": 2,
+      "scannedFilePaths": [
+        "/tmp/example/userdata/logs/server.trace.ndjson.10",
+        "/tmp/example/userdata/logs/server.trace.ndjson.9",
+        "/tmp/example/userdata/logs/server.trace.ndjson.8",
+        "/tmp/example/userdata/logs/server.trace.ndjson.7",
+        "/tmp/example/userdata/logs/server.trace.ndjson.6",
+        "/tmp/example/userdata/logs/server.trace.ndjson.5",
+        "/tmp/example/userdata/logs/server.trace.ndjson.4",
+        "/tmp/example/userdata/logs/server.trace.ndjson.3",
+        "/tmp/example/userdata/logs/server.trace.ndjson.2",
+        "/tmp/example/userdata/logs/server.trace.ndjson.1",
+        "/tmp/example/userdata/logs/server.trace.ndjson"
+      ],
+      "slowSpanCount": 1,
+      "slowSpanThresholdMs": 1000,
+      "slowestSpans": [
+        {
+          "durationMs": 1500,
+          "endedAt": "2026-05-28T20:26:41.000Z",
+          "name": "rpc.handle",
+          "spanId": "span-rpc.handle-1780000001000",
+          "traceId": "trace-rpc.handle"
+        },
+        {
+          "durationMs": 20,
+          "endedAt": "2026-05-28T20:26:42.000Z",
+          "name": "rpc.handle",
+          "spanId": "span-rpc.handle-1780000002000",
+          "traceId": "trace-rpc.handle"
+        }
+      ],
+      "topSpansByCount": [
+        {
+          "averageDurationMs": 760,
+          "count": 2,
+          "failureCount": 1,
+          "maxDurationMs": 1500,
+          "name": "rpc.handle",
+          "totalDurationMs": 1520
+        }
+      ],
+      "traceFilePath": "/tmp/example/userdata/logs/server.trace.ndjson"
+    }
+  },
+  "usagePricing": {
+    "kind": "success",
+    "method": "server.refreshUsageRates",
+    "reply": {
+      "fetchedAt": "2026-12-06T08:04:56.037Z",
+      "knownModels": 4,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "status": "cached"
+    }
+  },
+  "usageReadError": {
+    "kind": "error",
+    "method": "server.getUsageSummary",
+    "reply": {
+      "_tag": "UsageReadError",
+      "detail": "sinceDay '2026-02-02' is after untilDay '2026-02-01'",
+      "reason": "invalidWindow"
+    }
+  },
+  "usageSummary": {
+    "kind": "success",
+    "method": "server.getUsageSummary",
+    "reply": {
+      "accessRequests": [],
+      "buckets": [],
+      "contractVersion": 6,
+      "pricing": {
+        "fetchedAt": "2026-12-06T08:04:56.037Z",
+        "knownModels": 4,
+        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+        "status": "cached"
+      },
+      "readAt": "2026-12-06T08:04:56.048Z",
+      "scanDurationMs": 0,
+      "sinceDay": "2026-02-01",
+      "sources": [],
+      "timeZone": "UTC",
+      "untilDay": "2026-02-02"
+    }
+  }
+}
