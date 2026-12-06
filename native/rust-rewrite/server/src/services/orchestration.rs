@@ -35,6 +35,12 @@ use reads::OlderSettledCursor;
 const READ: &str = "orchestration:read";
 
 /// Each owned method and the scope the original requires for it.
+/// Whether this family answers `tag`; the RPC lane sends every other
+/// `orchestration.*` tag to the older handler.
+pub fn owns(tag: &str) -> bool {
+    METHODS.iter().any(|(method, _)| *method == tag)
+}
+
 const METHODS: &[(&str, &str)] = &[
     ("orchestration.getArchivedShellSnapshot", READ),
     ("orchestration.getOlderSettledThreads", READ),

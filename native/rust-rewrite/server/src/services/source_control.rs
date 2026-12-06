@@ -9,6 +9,9 @@
 //! Effect schemas; a payload that does not decode fails with `RpcInvalidPayload`,
 //! which the RPC layer maps onto its own rejection.
 
+// The Bitbucket drivers: each of this family's modules picks its driver by provider.
+#[path = "source_control/bitbucket.rs"]
+mod bitbucket;
 #[path = "source_control/discovery.rs"]
 mod discovery;
 #[path = "source_control/github.rs"]

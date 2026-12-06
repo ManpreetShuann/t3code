@@ -247,7 +247,7 @@ pub fn require(state_dir: &Path, reference: &Reference) -> Result<Target, Value>
 fn with_a_driver(target: Target) -> Result<Target, Value> {
     if matches!(
         target.project.provider.as_str(),
-        "github" | super::gitlab::KIND
+        "github" | super::gitlab::KIND | "bitbucket" | "bitbucket-server"
     ) {
         return Ok(target);
     }

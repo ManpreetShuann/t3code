@@ -14,9 +14,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::transport::{self, ToolFailure};
-use super::{
-    Decoded, Payload, github, gitlab, invalid_payload, issue_json, remotes, standalone, trackers,
-};
+use super::{Decoded, Payload, github, gitlab, invalid_payload, issue_json, remotes, standalone};
 use crate::services::{Dispatch, ServiceContext};
 
 pub const GITHUB: &str = "github";

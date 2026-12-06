@@ -366,7 +366,13 @@ pub async fn discover(ctx: &ServiceContext) -> Value {
                 install_hint: probe.install_hint.to_owned(),
                 detail: None,
             };
-            providers.push(forge_item(probe, &probed, unknown_auth(None), false));
+            // Each module picks its driver by provider: the two Bitbucket drivers probe their
+            // own API, and every other API-only driver reports an unknown sign-in.
+            let auth = match super::bitbucket::probe_auth(ctx, probe.kind).await {
+                Some(auth) => auth,
+                None => unknown_auth(None),
+            };
+            providers.push(forge_item(probe, &probed, auth, false));
             continue;
         }
         let probed = probe_version(probe, cwd).await;

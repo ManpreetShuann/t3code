@@ -171,6 +171,7 @@ try {
   await call("terminal.close", { threadId: "smoke", terminalId: "term-1" });
 
   await call("preview.list", { threadId: "smoke" });
+  await call("orchestration.getThreadTitles", { threadIds: [] });
 
   const unknown = open("smoke.notAMethod", {});
   const unknownExit = await unknown.entry.done;

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::bitbucket;
 use super::gitlab;
 use super::hosts::{self, GITHUB, PUBLIC_GITHUB_HOST};
 use super::transport::{self, Response};
@@ -41,7 +42,7 @@ const UNAVAILABLE: &str = "The source control operation could not be completed."
 /// Driver choice by provider: the forges this family has a repository driver for. Every other
 /// provider is answered as unavailable, as the original's unimplemented drivers are.
 fn driven(provider: &str) -> bool {
-    matches!(provider, GITHUB | gitlab::KIND)
+    matches!(provider, GITHUB | gitlab::KIND) || bitbucket::is_bitbucket(provider)
 }
 
 pub async fn dispatch(ctx: &ServiceContext, tag: &str, payload: &Value) -> Dispatch {
@@ -173,6 +174,16 @@ struct CloneUrls {
     name_with_owner: String,
     url: String,
     ssh_url: String,
+}
+
+impl From<(String, String, String)> for CloneUrls {
+    fn from((name_with_owner, url, ssh_url): (String, String, String)) -> Self {
+        Self {
+            name_with_owner,
+            url,
+            ssh_url,
+        }
+    }
 }
 
 impl CloneUrls {
@@ -381,6 +392,20 @@ async fn lookup(ctx: &ServiceContext, input: &LookupInput) -> Dispatch {
             "lookupRepository",
             "Choose a source control provider before continuing.",
         );
+    }
+    if bitbucket::is_bitbucket(&input.provider) {
+        // Each module picks its driver by provider.
+        return match bitbucket::read_repository(
+            &ctx.state_dir,
+            &input.provider,
+            "lookupRepository",
+            &input.repository,
+        )
+        .await
+        {
+            Err(rejected) => rejected,
+            Ok(urls) => Dispatch::Success(CloneUrls::from(urls).to_json(&input.provider)),
+        };
     }
     if !driven(&input.provider) {
         return failure(&input.provider, "lookupRepository", UNAVAILABLE);
@@ -592,8 +617,21 @@ async fn prepare_clone(ctx: &ServiceContext, input: &CloneInput) -> Result<Prepa
         if !driven(provider_kind) {
             return Err(failure(provider_kind, "cloneRepository", UNAVAILABLE));
         }
-        let host = fallback_host(&parent).await;
-        let urls = read_repository("cloneRepository", provider_kind, &host, selector).await?;
+        // Each module picks its driver by provider.
+        let urls = if bitbucket::is_bitbucket(provider_kind) {
+            CloneUrls::from(
+                bitbucket::read_repository(
+                    &ctx.state_dir,
+                    provider_kind,
+                    "cloneRepository",
+                    selector,
+                )
+                .await?,
+            )
+        } else {
+            let host = fallback_host(&parent).await;
+            read_repository("cloneRepository", provider_kind, &host, selector).await?
+        };
         clone_url = Some(urls.for_protocol(input.protocol));
         repository = Some(urls);
     }
@@ -933,7 +971,21 @@ async fn publish(ctx: &ServiceContext, input: &PublishInput) -> Dispatch {
         return failure(&input.provider, "publishRepository", UNAVAILABLE);
     }
     let cwd = resolve_destination(&ctx.workspace_root, &input.cwd);
-    let urls = match create_repository(input).await {
+    // Each module picks its driver by provider.
+    let created = if bitbucket::is_bitbucket(&input.provider) {
+        bitbucket::create_repository(
+            &ctx.state_dir,
+            &input.provider,
+            "publishRepository",
+            &input.repository,
+            input.visibility == "private",
+        )
+        .await
+        .map(CloneUrls::from)
+    } else {
+        create_repository(input).await
+    };
+    let urls = match created {
         Err(rejected) => return rejected,
         Ok(urls) => urls,
     };

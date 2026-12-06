@@ -11,6 +11,12 @@
 //! typed refusal rather than a quiet success. The project register this module keeps instead
 //! lives at `<state_dir>/pull_requests/projects.json`.
 
+// The Bitbucket drivers. Each module chooses its own driver by provider, so the hooks into this
+// family are the `bitbucket::route` call in `run` and the driver gate in `projects`.
+mod bitbucket;
+mod bitbucket_http;
+mod bitbucket_json;
+mod bitbucket_server;
 mod convert;
 mod decode;
 mod errors;
@@ -319,6 +325,13 @@ async fn run(
                 Ok(reference) => reference,
                 Err(detail) => return Err(invalid(detail)).into(),
             };
+            // A Bitbucket project is read through its own driver, before a GitHub credential is
+            // spent on a host `gh` cannot answer for.
+            if let Some(answer) =
+                bitbucket::route(state_dir, refreshes, tag, fields, &reference).await
+            {
+                return answer.into();
+            }
             // Driver choice by provider: a project on a forge with its own driver is served by
             // it, and `None` means this reference is not one of its projects.
             if let Some(answered) = gitlab::one(refreshes, state_dir, tag, fields, &reference).await

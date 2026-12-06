@@ -46,3 +46,19 @@
   t3-native-server` 889 passed, 2 ignored; the five family schema checks pass;
   live smoke passes with `preview.list` added and a fake tag for the defect case.
 - Each family's gaps: tasks/RUST-SWARM-{PR,FORGE,PREVIEW,WORKSPACE,SERVER}.md.
+
+## Wave 3 integration (Dec 6)
+
+- Merged swarm3/{device,peer,misc,orchstore,orchplan,trackers,gitlab,bitbucket}:
+  `device` (11), `peer_links` (10), `misc_ops` (16), `orchestration` (9 reads on
+  the original's `statev2.sqlite` schema), Linear/Jira issues, GitLab and
+  Bitbucket drivers, and the engine plan `tasks/RUST-ORCH-PLAN.md`.
+- Conflicts: `source_control/issues.rs` (Linear/Jira first, then GitLab),
+  `pull_requests.rs` (Bitbucket then GitLab driver arms), `projects.rs` and
+  `repository.rs` (`driven` covers GitHub, GitLab and both Bitbucket kinds). Two
+  tests that used GitLab as the "no driver" host now use Azure DevOps.
+- The lane now sends the nine claimed `orchestration.*` reads to the new family
+  (`orchestration::owns`); the rest still go to the older handler.
+- Checks: fmt and clippy clean; `cargo test --locked -p t3-native-server
+  --no-fail-fast` 1351 passed, 3 ignored; nine family schema checks pass; live
+  smoke passes with `orchestration.getThreadTitles` added.

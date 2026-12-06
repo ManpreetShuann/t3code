@@ -1266,7 +1266,7 @@ async fn a_tracker_this_server_does_not_have_and_linked_threads_stay_refused() {
             "issues.detail",
             json!({
                 "projectId": "p1",
-                "tracker": "gitlab",
+                "tracker": "azure-devops",
                 "scope": "ENG",
                 "key": "ENG-12",
             }),

@@ -23,7 +23,7 @@ fn answered_elsewhere(tag: &str) -> bool {
             | "server.searchAcpRegistry"
             | "subscribeServerConfig"
             | "subscribeServerLifecycle"
-    ) || tag.starts_with("orchestration.")
+    ) || (tag.starts_with("orchestration.") && !crate::services::orchestration::owns(tag))
 }
 
 pub(super) enum Handled {
