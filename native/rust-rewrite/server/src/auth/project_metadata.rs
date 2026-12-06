@@ -11,11 +11,17 @@ mod project_composer_draft;
 #[path = "project_composer_preferences.rs"]
 mod project_composer_preferences;
 
+#[path = "project_git_head.rs"]
+mod project_git_head;
+
 #[path = "project_git_index.rs"]
 mod project_git_index;
 
 #[path = "project_runs.rs"]
 mod project_runs;
+
+#[path = "project_thread_pins.rs"]
+mod project_thread_pins;
 
 #[path = "project_transcript_search.rs"]
 mod project_transcript_search;
@@ -62,10 +68,12 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .route(TURNS_PATH, get(history).post(send_turn))
         .merge(project_runs::routes())
         .merge(project_git_index::routes())
+        .merge(project_git_head::routes())
         .merge(project_appearance::routes())
         .merge(project_composer_preferences::routes())
         .merge(project_composer_draft::routes())
         .merge(project_transcript_search::routes())
+        .merge(project_thread_pins::routes())
         .layer(Extension(Arc::new(project_runs::Runs::new())))
         .layer(Extension(Arc::new(ActiveThreads::default())))
         .layer(Extension(Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS))))

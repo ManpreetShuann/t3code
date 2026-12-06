@@ -64,6 +64,12 @@ struct Args {
     /// Show the read-only Git index control in the projects window.
     #[arg(long, requires = "native_projects")]
     project_git_index: bool,
+    /// Allow explicitly reading Git HEAD inside the opt-in Git Index pane.
+    #[arg(long, requires_all = ["native_projects", "project_git_index"])]
+    project_git_head: bool,
+    /// Read a generated linked project's HEAD without printing its value.
+    #[arg(long, value_name = "PROJECT_UUID", value_parser = native_files_project_id, requires = "check_native_projects", conflicts_with_all = ["check_native_project_composer_preferences", "check_native_project_appearance", "check_native_project_composer_draft", "check_native_project_transcript_search", "check_native_project_chat", "check_native_project_acp_drafts", "check_native_project_git_index", "approved_files_server"])]
+    check_native_project_git_head: Option<String>,
     /// Read the linked project's index without opening a window or printing names.
     #[arg(long, value_name = "PROJECT_UUID", value_parser = native_files_project_id, requires = "check_native_projects", conflicts_with_all = ["check_native_project_chat", "check_native_project_acp_drafts", "approved_files_server"])]
     check_native_project_git_index: Option<String>,
@@ -88,6 +94,9 @@ struct Args {
     /// Verify a literal search of completed Preview messages without printing matches.
     #[arg(long, value_name = "GENERATED_QUERY", requires = "check_native_projects", conflicts_with_all = ["check_native_project_composer_preferences", "check_native_project_appearance", "check_native_project_composer_draft", "check_native_project_chat", "check_native_project_acp_drafts", "check_native_project_git_index", "approved_files_server"])]
     check_native_project_transcript_search: Option<String>,
+    /// Verify persisted thread pins without printing identities or writing.
+    #[arg(long, requires = "check_native_projects", conflicts_with_all = ["check_native_project_composer_preferences", "check_native_project_appearance", "check_native_project_composer_draft", "check_native_project_transcript_search", "check_native_project_chat", "check_native_project_acp_drafts", "check_native_project_git_index", "check_native_project_git_head", "approved_files_server"])]
+    check_native_thread_pins: bool,
     /// Override the native theme for this launch without saving.
     #[arg(long, value_enum)]
     appearance: Option<Appearance>,
@@ -4175,6 +4184,11 @@ fn main() {
                 {
                     session.project_composer_preferences(thread_id)?;
                     println!("Loaded saved Preview composer preferences.");
+                } else if args.check_native_thread_pins {
+                    if session.project_thread_pins()?.pins.is_empty() {
+                        return Err("No saved pins appeared in the diagnostic catalog.");
+                    }
+                    println!("Loaded saved thread pins.");
                 } else if args.check_native_project_appearance {
                     let mode = resolve_project_appearance(args.appearance, || {
                         session.project_appearance()
@@ -4182,6 +4196,9 @@ fn main() {
                     println!("Native project appearance: {}", appearance_name(mode));
                 } else if args.check_native_project_acp_drafts {
                     project_drafts_check::check(&session)?;
+                } else if let Some(project_id) = args.check_native_project_git_head.as_deref() {
+                    let _ = session.project_git_head(project_id)?;
+                    println!("Loaded the linked project Git HEAD without printing its value.");
                 } else if let Some(project_id) = args.check_native_project_git_index.as_deref() {
                     let inventory = session.project_git_inventory(project_id)?;
                     if inventory.entries.is_empty() {
@@ -4210,6 +4227,7 @@ fn main() {
                     approved_files,
                     args.approved_files_project,
                     args.project_git_index,
+                    args.project_git_head,
                 );
                 return Ok(());
             }

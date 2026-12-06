@@ -27,7 +27,8 @@ const PROJECT_WORKSPACE_VERSION: u32 = 7;
 const APPEARANCE_VERSION: u32 = 8;
 const COMPOSER_PREFERENCES_VERSION: u32 = 9;
 const COMPOSER_DRAFT_VERSION: u32 = 10;
-const VERSION: u32 = 11;
+const WORKSPACE_IDENTITY_VERSION: u32 = 11;
+const VERSION: u32 = 12;
 const MAX_PROJECTS: u64 = 32;
 const MAX_THREADS: u64 = 256;
 const MAX_COMMANDS: u64 = 4096;
@@ -42,8 +43,11 @@ pub use compat_rename::{CompatThreadArchive, CompatThreadRename};
 mod appearance_preference;
 #[path = "native_project_store/composer_draft.rs"]
 mod composer_draft;
+#[path = "native_project_store/thread_pin.rs"]
+mod thread_pin;
 #[path = "native_project_store/transcript_search.rs"]
 mod transcript_search;
+pub use thread_pin::{ThreadPinCommand, ThreadPinRow, ThreadPinSnapshot};
 pub use transcript_search::{SearchTranscriptRequest, SearchTranscriptResults};
 #[path = "native_project_store/composer_preferences.rs"]
 mod composer_preferences;
@@ -319,6 +323,7 @@ impl ProjectStore {
             composer_preferences::migrate(&tx)?;
             composer_draft::migrate(&tx)?;
             project_workspace::migrate_identity(&tx)?;
+            thread_pin::migrate(&tx)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else {
             match identity(&tx)? {
@@ -334,6 +339,7 @@ impl ProjectStore {
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
+                    thread_pin::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, ARCHIVE_VERSION) => {
@@ -346,6 +352,7 @@ impl ProjectStore {
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
+                    thread_pin::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, CHAT_VERSION) => {
@@ -357,6 +364,7 @@ impl ProjectStore {
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
+                    thread_pin::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, FIXTURE_CHOICE_VERSION) => {
@@ -367,6 +375,7 @@ impl ProjectStore {
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
+                    thread_pin::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, DATES_VERSION) => {
@@ -376,6 +385,7 @@ impl ProjectStore {
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
+                    thread_pin::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, PROVIDER_IDENTITY_VERSION) => {
@@ -384,6 +394,7 @@ impl ProjectStore {
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
+                    thread_pin::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, PROJECT_WORKSPACE_VERSION) => {
@@ -391,21 +402,29 @@ impl ProjectStore {
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
+                    thread_pin::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, APPEARANCE_VERSION) => {
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
+                    thread_pin::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, COMPOSER_PREFERENCES_VERSION) => {
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
+                    thread_pin::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, COMPOSER_DRAFT_VERSION) => {
                     project_workspace::migrate_identity(&tx)?;
+                    thread_pin::migrate(&tx)?;
+                    tx.pragma_update(None, "user_version", VERSION)?;
+                }
+                (APPLICATION_ID, WORKSPACE_IDENTITY_VERSION) => {
+                    thread_pin::migrate(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 _ => return Err(StoreError::Storage),
@@ -507,31 +526,12 @@ impl ProjectStore {
     ) -> Result<Receipt, StoreError> {
         command.normalize()?;
         let normalized = serde_json::to_vec(&command).map_err(|_| StoreError::Invalid)?;
-        let fingerprint: [u8; 32] = Sha256::digest(normalized).into();
         let mut conn = self.connect(true)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing = tx
-            .query_row(
-                "SELECT fingerprint, sequence FROM receipts WHERE id = ?1",
-                [command.id()],
-                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, u64>(1)?)),
-            )
-            .optional()?;
-        if let Some((previous, sequence)) = existing {
-            return if previous == fingerprint {
-                Ok(Receipt { sequence })
-            } else {
-                Err(StoreError::Conflict)
-            };
-        }
-        let sequence = previous_sequence(&tx)? + 1;
-        if sequence > MAX_COMMANDS {
-            return Err(StoreError::Limit);
-        }
-        tx.execute(
-            "INSERT INTO receipts (id, fingerprint, sequence) VALUES (?1, ?2, ?3)",
-            params![command.id(), &fingerprint[..], sequence],
-        )?;
+        let sequence = match reserve_receipt(&tx, command.id(), &normalized)? {
+            ReceiptSlot::Replay(receipt) => return Ok(receipt),
+            ReceiptSlot::New(sequence) => sequence,
+        };
         // Sample only for a new receipt. Retries never refresh timestamps.
         let observed = dates::observed_millis(read_clock())?;
         match &command {
@@ -671,6 +671,7 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
         || (header[60..64] != VERSION.to_be_bytes()
+            && header[60..64] != WORKSPACE_IDENTITY_VERSION.to_be_bytes()
             && header[60..64] != COMPOSER_DRAFT_VERSION.to_be_bytes()
             && header[60..64] != COMPOSER_PREFERENCES_VERSION.to_be_bytes()
             && header[60..64] != APPEARANCE_VERSION.to_be_bytes()
@@ -702,6 +703,44 @@ fn identity(conn: &Connection) -> Result<(u32, u32), StoreError> {
     let id = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let version = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     Ok((id, version))
+}
+
+enum ReceiptSlot {
+    Replay(Receipt),
+    New(u64),
+}
+
+// Caller holds an IMMEDIATE transaction. Invalid target/state rolls back this
+// new reservation; all native command families share the same ID namespace.
+fn reserve_receipt(
+    tx: &Connection,
+    command_id: &str,
+    normalized: &[u8],
+) -> Result<ReceiptSlot, StoreError> {
+    let fingerprint: [u8; 32] = Sha256::digest(normalized).into();
+    let existing: Option<(Vec<u8>, u64)> = tx
+        .query_row(
+            "SELECT fingerprint, sequence FROM receipts WHERE id = ?1",
+            [command_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((previous, sequence)) = existing {
+        return if previous == fingerprint {
+            Ok(ReceiptSlot::Replay(Receipt { sequence }))
+        } else {
+            Err(StoreError::Conflict)
+        };
+    }
+    let sequence = previous_sequence(tx)? + 1;
+    if sequence > MAX_COMMANDS {
+        return Err(StoreError::Limit);
+    }
+    tx.execute(
+        "INSERT INTO receipts (id, fingerprint, sequence) VALUES (?1, ?2, ?3)",
+        params![command_id, &fingerprint[..], sequence],
+    )?;
+    Ok(ReceiptSlot::New(sequence))
 }
 
 fn previous_sequence(conn: &Connection) -> Result<u64, StoreError> {

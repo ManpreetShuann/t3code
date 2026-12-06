@@ -485,6 +485,8 @@ pub(super) fn migrate_identity(conn: &Connection) -> Result<(), StoreError> {
 
 #[cfg(test)]
 pub(super) fn remove_identity_for_migration_test(conn: &Connection) -> Result<(), StoreError> {
+    // Historical fixture downgrades also predate the pin table.
+    super::thread_pin::remove_table_for_migration_test(conn)?;
     conn.execute_batch(
         "ALTER TABLE native_project_workspaces DROP COLUMN root_inode;
          ALTER TABLE native_project_workspaces DROP COLUMN root_device;",
@@ -494,6 +496,8 @@ pub(super) fn remove_identity_for_migration_test(conn: &Connection) -> Result<()
 
 #[cfg(test)]
 pub(super) fn remove_table_for_migration_test(conn: &Connection) -> Result<(), StoreError> {
+    // Historical fixture downgrades also predate the pin table.
+    super::thread_pin::remove_table_for_migration_test(conn)?;
     conn.execute_batch("DROP TABLE native_project_workspaces;")?;
     Ok(())
 }

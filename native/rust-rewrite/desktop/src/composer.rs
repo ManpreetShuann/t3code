@@ -1,7 +1,7 @@
 //! Focusable, single-line GPUI test composer using the platform text-input handler.
 
 use crate::appearance::{self, LAYOUT};
-use std::ops::Range;
+use std::{collections::VecDeque, ops::Range};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
@@ -36,7 +36,9 @@ actions!(
         Delete,
         Copy,
         Cut,
-        Paste
+        Paste,
+        Undo,
+        Redo
     ]
 );
 
@@ -64,6 +66,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("secondary-c", Copy, Some("TestComposer")),
         KeyBinding::new("secondary-x", Cut, Some("TestComposer")),
         KeyBinding::new("secondary-v", Paste, Some("TestComposer")),
+        KeyBinding::new("secondary-z", Undo, Some("TestComposer")),
+        KeyBinding::new("secondary-shift-z", Redo, Some("TestComposer")),
         KeyBinding::new(
             &format!("{WORD_MODIFIER}-left"),
             WordLeft,
@@ -95,6 +99,8 @@ pub fn bind(cx: &mut App) {
             Some("TestComposer"),
         ),
     ]);
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([KeyBinding::new("ctrl-y", Redo, Some("TestComposer"))]);
     // Chromium's macOS text editing binds Command+Left/Right to the line
     // edges and Shift extends the selection. Ctrl remains word navigation
     // on the other supported platforms.
@@ -117,6 +123,7 @@ pub struct Composer {
     anchor: usize,
     caret: usize,
     marked: Option<Range<usize>>,
+    history: DraftHistory,
     layout: Option<(ShapedLine, Point<Pixels>, Bounds<Pixels>)>,
     locked: bool,
 }
@@ -141,6 +148,7 @@ impl Composer {
             anchor: 0,
             caret: 0,
             marked: None,
+            history: DraftHistory::default(),
             layout: None,
             locked: false,
         }
@@ -168,6 +176,7 @@ impl Composer {
         self.anchor = self.text.len();
         self.caret = self.anchor;
         self.marked = None;
+        self.history = DraftHistory::default();
         self.layout = None;
         cx.notify();
     }
@@ -190,6 +199,7 @@ impl Composer {
             self.caret = 0;
             self.anchor = 0;
             self.marked = None;
+            self.history = DraftHistory::default();
             self.layout = None;
         }
         cx.notify();
@@ -299,7 +309,41 @@ impl Composer {
         }
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) -> Range<usize> {
+    fn draft_snapshot(&self) -> DraftSnapshot {
+        DraftSnapshot {
+            text: self.text.clone(),
+            anchor: self.anchor,
+            caret: self.caret,
+        }
+    }
+
+    fn history_step(&mut self, redo: bool, cx: &mut Context<Self>) {
+        if !self.take_selection_shortcut(cx) {
+            return;
+        }
+        let current = self.draft_snapshot();
+        let Some(snapshot) = self.history.step(current, redo) else {
+            return;
+        };
+        self.text = snapshot.text;
+        self.anchor = snapshot.anchor;
+        self.caret = snapshot.caret;
+        self.layout = None;
+        cx.notify();
+    }
+
+    fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        let before = self.draft_snapshot();
+        self.replace_raw(range, text, cx);
+        self.history.finish_edit(before, &self.text);
+    }
+
+    fn replace_raw(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Range<usize> {
         let text = text.replace(['\r', '\n', '\t'], " ");
         let room = MAX_DRAFT_BYTES.saturating_sub(self.text.len() - range.len());
         let mut bytes = room.min(text.len());
@@ -329,12 +373,15 @@ impl Composer {
     }
 
     fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if cut && !self.take_selection_shortcut(cx) {
+            return;
+        }
         let range = self.selection();
         if !range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.text[range.clone()].to_owned(),
             ));
-            if cut && !self.locked {
+            if cut {
                 self.replace(range, "", cx);
             }
         }
@@ -355,6 +402,62 @@ impl Composer {
     fn to_utf16(&self, range: Range<usize>) -> Range<usize> {
         self.text[..range.start].encode_utf16().count()
             ..self.text[..range.end].encode_utf16().count()
+    }
+}
+
+const DRAFT_HISTORY_LIMIT: usize = 32;
+
+#[derive(Debug, Eq, PartialEq)]
+struct DraftSnapshot {
+    text: String,
+    anchor: usize,
+    caret: usize,
+}
+
+#[derive(Default)]
+struct DraftHistory {
+    undo: VecDeque<DraftSnapshot>,
+    redo: VecDeque<DraftSnapshot>,
+    composition_start: Option<DraftSnapshot>,
+}
+
+impl DraftHistory {
+    fn push_bounded(list: &mut VecDeque<DraftSnapshot>, snapshot: DraftSnapshot) {
+        if list.len() == DRAFT_HISTORY_LIMIT {
+            list.pop_front();
+        }
+        list.push_back(snapshot);
+    }
+
+    fn start_composition(&mut self, before: DraftSnapshot) {
+        self.composition_start.get_or_insert(before);
+    }
+
+    fn finish_composition(&mut self, text: &str) {
+        if let Some(before) = self.composition_start.take() {
+            self.finish_edit(before, text);
+        }
+    }
+
+    fn finish_edit(&mut self, before: DraftSnapshot, text: &str) {
+        let before = self.composition_start.take().unwrap_or(before);
+        // A canceled composition or a no-op at an input boundary must not
+        // consume a redo step or add a synthetic edit.
+        if before.text != text {
+            Self::push_bounded(&mut self.undo, before);
+            self.redo.clear();
+        }
+    }
+
+    fn step(&mut self, current: DraftSnapshot, redo: bool) -> Option<DraftSnapshot> {
+        let (source, destination) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        let snapshot = source.pop_back()?;
+        Self::push_bounded(destination, current);
+        Some(snapshot)
     }
 }
 
@@ -446,6 +549,7 @@ impl EntityInputHandler for Composer {
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.marked = None;
+        self.history.finish_composition(&self.text);
         cx.notify();
     }
 
@@ -472,13 +576,20 @@ impl EntityInputHandler for Composer {
         if self.locked {
             return;
         }
-        let inserted = self.replace(self.edit_range(range), text, cx);
+        if self.history.composition_start.is_none() {
+            let before = self.draft_snapshot();
+            self.history.start_composition(before);
+        }
+        let inserted = self.replace_raw(self.edit_range(range), text, cx);
         if let Some(selection) = selection {
             let inserted_text = &self.text[inserted.clone()];
             self.anchor = inserted.start + from_utf16(inserted_text, selection.start);
             self.caret = inserted.start + from_utf16(inserted_text, selection.end);
         }
         self.marked = (!inserted.is_empty()).then_some(inserted);
+        if self.marked.is_none() {
+            self.history.finish_composition(&self.text);
+        }
     }
 
     fn bounds_for_range(
@@ -587,7 +698,12 @@ impl Render for Composer {
             .on_action(cx.listener(|input, _: &Delete, _, cx| input.erase(true, cx)))
             .on_action(cx.listener(|input, _: &Copy, _, cx| input.copy(false, cx)))
             .on_action(cx.listener(|input, _: &Cut, _, cx| input.copy(true, cx)))
+            .on_action(cx.listener(|input, _: &Undo, _, cx| input.history_step(false, cx)))
+            .on_action(cx.listener(|input, _: &Redo, _, cx| input.history_step(true, cx)))
             .on_action(cx.listener(|input, _: &Paste, window, cx| {
+                if !input.take_selection_shortcut(cx) {
+                    return;
+                }
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     input.replace_text_in_range(None, &text, window, cx);
                 }
@@ -671,9 +787,79 @@ impl Render for Composer {
 #[cfg(test)]
 mod tests {
     use super::{
-        SelectionShortcut, from_utf16, line_target, moved_selection, selection_shortcut,
-        word_target,
+        DRAFT_HISTORY_LIMIT, DraftHistory, DraftSnapshot, SelectionShortcut, from_utf16,
+        line_target, moved_selection, selection_shortcut, word_target,
     };
+
+    fn snapshot(text: &str, anchor: usize, caret: usize) -> DraftSnapshot {
+        assert!(text.is_char_boundary(anchor));
+        assert!(text.is_char_boundary(caret));
+        DraftSnapshot {
+            text: text.to_owned(),
+            anchor,
+            caret,
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_restore_unicode_text_and_selection_direction() {
+        let mut history = DraftHistory::default();
+        history.finish_edit(snapshot("a😀b", 5, 1), "aéb");
+        let before = history.step(snapshot("aéb", 3, 3), false).unwrap();
+        assert_eq!(before, snapshot("a😀b", 5, 1));
+        assert_eq!(history.step(before, true), Some(snapshot("aéb", 3, 3)));
+    }
+
+    #[test]
+    fn history_is_bounded_and_new_changes_discard_redo() {
+        let mut history = DraftHistory::default();
+        for index in 0..=DRAFT_HISTORY_LIMIT {
+            let previous = index.to_string();
+            history.finish_edit(snapshot(&previous, 0, 0), &(index + 1).to_string());
+        }
+        assert_eq!(history.undo.len(), DRAFT_HISTORY_LIMIT);
+        assert_eq!(history.undo.front(), Some(&snapshot("1", 0, 0)));
+        let before = history.step(snapshot("33", 2, 2), false).unwrap();
+        assert_eq!(before.text, "32");
+        history.finish_edit(before, "a new edit");
+        assert!(history.step(snapshot("a new edit", 10, 10), true).is_none());
+    }
+
+    #[test]
+    fn multiple_ime_updates_are_one_edit_with_original_selection() {
+        let mut history = DraftHistory::default();
+        history.start_composition(snapshot("one two", 4, 7));
+        history.start_composition(snapshot("one t", 5, 5));
+        history.finish_composition("one 東京");
+        let settled = snapshot("one 東京", 10, 10);
+        let before = history.step(settled, false).unwrap();
+        assert_eq!(before, snapshot("one two", 4, 7));
+        assert!(history.step(before, false).is_none());
+    }
+
+    #[test]
+    fn canceled_composition_and_no_op_edit_keep_redo() {
+        let mut history = DraftHistory::default();
+        history.finish_edit(snapshot("", 0, 0), "😀");
+        let before = history.step(snapshot("😀", 4, 4), false).unwrap();
+        history.start_composition(before);
+        history.finish_composition("");
+        history.finish_edit(snapshot("", 0, 0), "");
+        assert_eq!(
+            history.step(snapshot("", 0, 0), true),
+            Some(snapshot("😀", 4, 4))
+        );
+    }
+
+    #[test]
+    fn final_replacement_commits_pending_composition_in_one_undo_step() {
+        let mut history = DraftHistory::default();
+        history.start_composition(snapshot("a", 1, 1));
+        history.finish_edit(snapshot("a e", 3, 3), "a é");
+        let original = history.step(snapshot("a é", 4, 4), false).unwrap();
+        assert_eq!(original, snapshot("a", 1, 1));
+        assert!(history.step(original, false).is_none());
+    }
 
     #[test]
     fn line_edges_collapse_or_extend_selection_on_utf8_boundaries() {

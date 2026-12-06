@@ -1,6 +1,7 @@
-//! Opt-in, local Git index metadata for one explicitly linked native project.
-//! The caller must separately authorize use. The held root descriptor must
-//! match the recorded Linux device/inode before opening the fixed index.
+//! Opt-in, local Git metadata for one explicitly linked native project.
+//! The caller must separately authorize each read. The held root descriptor
+//! must match the recorded Linux device/inode before opening either fixed
+//! metadata file. A symbolic HEAD is a label, never a path to resolve.
 //! This never invokes Git, reads a worktree file, or resolves a gitfile,
 //! config, symlink, or split index.
 
@@ -14,6 +15,7 @@ pub enum LinkedIndexError {
     UnsafeFile,
     TooLarge,
     InvalidIndex,
+    InvalidHead,
 }
 
 pub fn read_linked_git_index(
@@ -23,6 +25,24 @@ pub fn read_linked_git_index(
     #[cfg(target_os = "linux")]
     {
         linux::read(store, project_id)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (store, project_id);
+        Err(LinkedIndexError::Unsupported)
+    }
+}
+
+/// Read only the linked directory's fixed HEAD metadata. A local symbolic
+/// branch is a label; it need not resolve to an existing branch. Detached
+/// HEAD returns None and never exposes the object ID.
+pub fn read_linked_git_head(
+    store: &ProjectStore,
+    project_id: &str,
+) -> Result<Option<String>, LinkedIndexError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::read_head(store, project_id)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -53,19 +73,90 @@ mod linux {
         .union(ResolveFlags::BENEATH)
         .union(ResolveFlags::NO_XDEV);
 
+    const MAX_HEAD_BYTES: usize = 512;
+    const MAX_BRANCH_BYTES: usize = 240;
+
+    // There is deliberately no caller-provided metadata-relative path or
+    // read budget. This confines use to exactly one of the fixed reads.
+    #[derive(Clone, Copy)]
+    enum MetadataFile {
+        Index,
+        Head,
+    }
+
+    impl MetadataFile {
+        const fn path(self) -> &'static str {
+            match self {
+                Self::Index => ".git/index",
+                Self::Head => ".git/HEAD",
+            }
+        }
+
+        const fn limit(self) -> usize {
+            match self {
+                Self::Index => MAX_INDEX_BYTES,
+                Self::Head => MAX_HEAD_BYTES,
+            }
+        }
+    }
+
     pub(super) fn read(store: &ProjectStore, project_id: &str) -> Result<Inventory, Error> {
+        let bytes = read_linked_metadata(store, project_id, MetadataFile::Index)?;
+        parse_index_v2(&bytes).map_err(|_| Error::InvalidIndex)
+    }
+
+    pub(super) fn read_head(
+        store: &ProjectStore,
+        project_id: &str,
+    ) -> Result<Option<String>, Error> {
+        let bytes = read_linked_metadata(store, project_id, MetadataFile::Head)?;
+        parse_head(&bytes)
+    }
+
+    fn parse_head(bytes: &[u8]) -> Result<Option<String>, Error> {
+        let line = bytes.strip_suffix(b"\n").ok_or(Error::InvalidHead)?;
+        if line.len() == 40
+            && line
+                .iter()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            && line.iter().any(|byte| *byte != b'0')
+        {
+            return Ok(None);
+        }
+        let label = line
+            .strip_prefix(b"ref: refs/heads/")
+            .ok_or(Error::InvalidHead)?;
+        if label.len() > MAX_BRANCH_BYTES
+            || label.windows(2).any(|pair| pair == b"..")
+            || label.split(|byte| *byte == b'/').any(|component| {
+                !component.first().is_some_and(u8::is_ascii_alphanumeric)
+                    || !component.last().is_some_and(u8::is_ascii_alphanumeric)
+                    || component.ends_with(b".lock")
+                    || !component.iter().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                    })
+            })
+        {
+            return Err(Error::InvalidHead);
+        }
+        let branch = std::str::from_utf8(label).map_err(|_| Error::InvalidHead)?;
+        Ok(Some(branch.into()))
+    }
+
+    fn read_linked_metadata(
+        store: &ProjectStore,
+        project_id: &str,
+        metadata: MetadataFile,
+    ) -> Result<Vec<u8>, Error> {
         let approved =
             store
                 .linked_workspace_identity(project_id)
                 .map_err(|error| match error {
                     StoreError::Invalid | StoreError::NotFound => Error::Unbound,
+                    // A legacy binding's unobserved identity is deliberately generic.
                     _ => Error::Unavailable,
                 })?;
-
-        // A legacy binding has no device/inode proof; the store reports
-        // Conflict, which deliberately maps to generic Unavailable above.
-        let bytes = read_index(&approved.root, approved.dev, approved.ino)?;
-        parse_index_v2(&bytes).map_err(|_| Error::InvalidIndex)
+        read_metadata(&approved.root, approved.dev, approved.ino, metadata)
     }
 
     fn reject_open(error: Errno) -> Error {
@@ -76,7 +167,12 @@ mod linux {
         }
     }
 
-    fn read_index(path: &Path, expected_dev: u64, expected_ino: u64) -> Result<Vec<u8>, Error> {
+    fn read_metadata(
+        path: &Path,
+        expected_dev: u64,
+        expected_ino: u64,
+        metadata: MetadataFile,
+    ) -> Result<Vec<u8>, Error> {
         // Do not canonicalize and then open with ordinary path traversal: a
         // swapped symlink anywhere in the stored path must fail closed.
         let root =
@@ -84,13 +180,14 @@ mod linux {
         let stat = fs::fstat(&root).map_err(|_| Error::Unavailable)?;
         if stat.st_dev != expected_dev || stat.st_ino != expected_ino {
             // A different regular directory at the same path gives no
-            // authority to look up even ".git/index" there. Resolve below
+            // authority to look up Git metadata there. Resolve below
             // the held original descriptor, not the workspace string again.
             return Err(Error::UnsafeFile);
         }
-        let target = fs::openat2(&root, ".git/index", FLAGS, Mode::empty(), WITHIN_ROOT)
+        let limit = metadata.limit();
+        let target = fs::openat2(&root, metadata.path(), FLAGS, Mode::empty(), WITHIN_ROOT)
             .map_err(reject_open)?;
-        let initial = checked_stat(&target)?;
+        let initial = checked_stat(&target, limit)?;
 
         // O_PATH checks the target's type without I/O. Reopen only this held
         // descriptor through a verified procfs mount; never re-resolve the
@@ -119,7 +216,7 @@ mod linux {
             Mode::empty(),
         )
         .map_err(|_| Error::Unavailable)?;
-        let before = checked_stat(&readable)?;
+        let before = checked_stat(&readable, limit)?;
         if !same_snapshot(&initial, &before) {
             return Err(Error::UnsafeFile);
         }
@@ -127,25 +224,25 @@ mod linux {
         let file = File::from(readable);
         let mut bytes = Vec::new();
         (&file)
-            .take((MAX_INDEX_BYTES + 1) as u64)
+            .take((limit + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(|_| Error::Unavailable)?;
-        if bytes.len() > MAX_INDEX_BYTES {
+        if bytes.len() > limit {
             return Err(Error::TooLarge);
         }
-        let after = checked_stat(&file)?;
+        let after = checked_stat(&file, limit)?;
         if !same_snapshot(&before, &after) || usize::try_from(after.st_size) != Ok(bytes.len()) {
             return Err(Error::UnsafeFile);
         }
         Ok(bytes)
     }
 
-    fn checked_stat(fd: impl std::os::fd::AsFd) -> Result<Stat, Error> {
+    fn checked_stat(fd: impl std::os::fd::AsFd, limit: usize) -> Result<Stat, Error> {
         let st = fs::fstat(fd).map_err(|_| Error::Unavailable)?;
         if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile || st.st_nlink != 1 {
             return Err(Error::UnsafeFile);
         }
-        if !usize::try_from(st.st_size).is_ok_and(|len| len <= MAX_INDEX_BYTES) {
+        if !usize::try_from(st.st_size).is_ok_and(|len| len <= limit) {
             return Err(Error::TooLarge);
         }
         Ok(st)
@@ -173,7 +270,9 @@ mod tests {
 
     use uuid::Uuid;
 
-    use super::{LinkedIndexError as Error, ProjectStore, read_linked_git_index};
+    use super::{
+        LinkedIndexError as Error, ProjectStore, read_linked_git_head, read_linked_git_index,
+    };
     use crate::{
         git_index_inventory::{IndexMode, MAX_INDEX_BYTES},
         native_project_store::Command,
@@ -226,6 +325,14 @@ mod tests {
 
         fn index(&self) -> PathBuf {
             self.root.join(".git/index")
+        }
+
+        fn head(&self) -> PathBuf {
+            self.root.join(".git/HEAD")
+        }
+
+        fn read_head(&self) -> Result<Option<String>, Error> {
+            read_linked_git_head(&self.store, &self.project)
         }
 
         fn read(&self) -> Result<crate::git_index_inventory::Inventory, Error> {
@@ -375,5 +482,97 @@ mod tests {
         drop(file);
         fs::write(fixture.index(), &bytes[..bytes.len() - 1]).unwrap();
         assert!(matches!(fixture.read(), Err(Error::InvalidIndex)));
+    }
+
+    #[test]
+    fn head_reads_only_the_symbolic_label_or_returns_redacted_detached_state() {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.root.join(".git")).unwrap();
+        fs::write(fixture.head(), b"ref: refs/heads/feature/Build-2.1\n").unwrap();
+        assert_eq!(fixture.read_head(), Err(Error::Unbound));
+        fixture.bind();
+        // This branch does not exist: a fixed HEAD read does not open refs
+        // or the index, so it can report the symbolic label even before a commit.
+        assert_eq!(fixture.read_head(), Ok(Some("feature/Build-2.1".into())));
+        fs::write(
+            fixture.head(),
+            b"0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .unwrap();
+        assert_eq!(fixture.read_head(), Ok(None));
+        assert!(!fixture.root.join(".git/refs").exists());
+        assert!(!fixture.index().exists());
+    }
+
+    #[test]
+    fn head_rejects_untrusted_ref_formats_ids_and_large_files() {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.root.join(".git")).unwrap();
+        fixture.bind();
+        for bad in [
+            b"ref: refs/tags/private\n".as_slice(),
+            b"ref: refs/remotes/origin/main\n",
+            b"ref: refs/heads/main",
+            b"ref: refs/heads/main\r\n",
+            b"ref: refs/heads/main\nref: refs/heads/unsafe\n",
+            b"ref: refs/heads/a/../b\n",
+            b"ref: refs/heads/a..b\n",
+            b"ref: refs/heads/-name\n",
+            b"ref: refs/heads/name_\n",
+            b"ref: refs/heads/x.lock/name\n",
+            b"ref: refs/heads/a/@{1}\n",
+            b"ref: refs/heads/a//b\n",
+            b"ref: refs/heads/\n",
+            b"ref: refs/heads/branch\0hidden\n",
+            b"ref: refs/heads/user:token\n",
+            b"ref: refs/heads/\xc3\xa9\n",
+            b"0123456789ABCDEF0123456789abcdef01234567\n",
+            b"0000000000000000000000000000000000000000\n",
+        ] {
+            fs::write(fixture.head(), bad).unwrap();
+            assert_eq!(fixture.read_head(), Err(Error::InvalidHead));
+        }
+
+        let largest = "a".repeat(240);
+        fs::write(fixture.head(), format!("ref: refs/heads/{largest}\n")).unwrap();
+        assert_eq!(fixture.read_head(), Ok(Some(largest.clone())));
+        fs::write(fixture.head(), format!("ref: refs/heads/{largest}Z\n")).unwrap();
+        assert_eq!(fixture.read_head(), Err(Error::InvalidHead));
+        fs::write(fixture.head(), vec![b'x'; 513]).unwrap();
+        assert_eq!(fixture.read_head(), Err(Error::TooLarge));
+    }
+
+    #[test]
+    fn head_refuses_directory_substitution_and_does_not_follow_gitfiles_or_links() {
+        let fixture = Fixture::new();
+        fixture.bind();
+        let external = fixture.area.path().join("other-gitdir");
+        fs::create_dir(&external).unwrap();
+        fs::write(external.join("HEAD"), b"ref: refs/heads/out-of-scope\n").unwrap();
+
+        let git_dir = fixture.root.join(".git");
+        symlink(&external, &git_dir).unwrap();
+        assert_eq!(fixture.read_head(), Err(Error::UnsafeFile));
+        fs::remove_file(&git_dir).unwrap();
+        fs::write(&git_dir, format!("gitdir: {}\n", external.display())).unwrap();
+        assert_eq!(fixture.read_head(), Err(Error::UnsafeFile));
+        fs::remove_file(&git_dir).unwrap();
+        fs::create_dir(&git_dir).unwrap();
+
+        symlink(external.join("HEAD"), fixture.head()).unwrap();
+        assert_eq!(fixture.read_head(), Err(Error::UnsafeFile));
+        fs::remove_file(fixture.head()).unwrap();
+        fs::hard_link(external.join("HEAD"), fixture.head()).unwrap();
+        assert_eq!(fixture.read_head(), Err(Error::UnsafeFile));
+        fs::remove_file(fixture.head()).unwrap();
+        fs::create_dir(fixture.head()).unwrap();
+        assert_eq!(fixture.read_head(), Err(Error::UnsafeFile));
+        fs::remove_dir(fixture.head()).unwrap();
+
+        let moved = fixture.area.path().join("previous-root");
+        fs::rename(&fixture.root, &moved).unwrap();
+        fs::create_dir_all(fixture.root.join(".git")).unwrap();
+        fs::write(fixture.head(), b"ref: refs/heads/out-of-scope\n").unwrap();
+        assert_eq!(fixture.read_head(), Err(Error::UnsafeFile));
     }
 }

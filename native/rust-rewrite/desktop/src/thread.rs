@@ -24,6 +24,8 @@ pub use project_draft_data::ComposerDraft;
 #[path = "project_git_data.rs"]
 mod project_git_data;
 pub use project_git_data::{ProjectGitEntry, ProjectGitInventory};
+#[path = "project_git_head_data.rs"]
+mod project_git_head_data;
 
 #[path = "project_provider_data.rs"]
 mod project_provider_data;
@@ -31,6 +33,11 @@ mod project_provider_data;
 #[path = "project_transcript_search_data.rs"]
 mod project_transcript_search_data;
 pub use project_transcript_search_data::{TranscriptSearchResults, TranscriptSearchRole};
+#[path = "project_thread_pin_data.rs"]
+mod project_thread_pin_data;
+#[cfg(test)]
+pub use project_thread_pin_data::ThreadPinRow;
+pub use project_thread_pin_data::{ThreadPinCommand, ThreadPinSnapshot};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

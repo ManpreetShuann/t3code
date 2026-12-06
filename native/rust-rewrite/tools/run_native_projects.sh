@@ -6,7 +6,7 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-shell-compat] [--git-index] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
+Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-shell-compat] [--git-index] [--git-head] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 Metadata never opens project directories or providers. --synthetic-chat
@@ -19,6 +19,8 @@ non-chat catalog. It cannot be used with --synthetic-chat.
 same-origin client for linked project-only catalogs; no threads are served.
 --git-index allows reading the tracked-file index of explicitly linked
 Linux repositories without invoking Git or reading working-tree files.
+--git-head with --git-index adds an explicit Read HEAD control to show
+the local branch label or detached state, without resolving refs.
 --acp-drafts opts into separately stored, disabled local ACP setup drafts.
 It never runs a command or connects to a provider. Do not enter secrets.
 --approved-files, if used, must be last and requires Linux. It starts a
@@ -47,6 +49,7 @@ rpc_title_compat=0
 rpc_archive_compat=0
 rpc_shell_compat=0
 git_index=0
+git_head=0
 git_index_args=()
 # Remove any caller export flags on variables that will hold approved paths.
 unset project file workspace_binding
@@ -66,6 +69,7 @@ while (($#)); do
         --rpc-archive-compat) rpc_archive_compat=1 ;;
         --rpc-shell-compat) rpc_shell_compat=1 ;;
         --git-index) git_index=1 ;;
+        --git-head) git_head=1 ;;
         --no-build) build=0 ;;
         --offline) cargo_extra=(--offline) ;;
         --appearance=dark|--appearance=light|--appearance=system)
@@ -133,6 +137,15 @@ if ((git_index)); then
     fi
     server_args+=(--enable-project-git-index)
     if [[ $mode == --native-projects ]]; then git_index_args=(--project-git-index); fi
+fi
+
+if ((git_head)); then
+    if ((! git_index)) || [[ $mode != --native-projects ]]; then
+        echo 'The Read HEAD control requires a desktop launch with --git-index.' >&2
+        exit 2
+    fi
+    server_args+=(--enable-project-git-head)
+    git_index_args+=(--project-git-head)
 fi
 
 case "$(uname -s)" in

@@ -847,3 +847,42 @@ real T3 user state are not changed by these passes.
 - Approved Files comparison now limits how long the client waits for the
   separate index-read operation. A blocking read continues holding its slot
   until it finishes; timeout does not make it safe to start another read.
+
+### Read the linked repository's HEAD on explicit request
+
+- The native Git Index pane can show a safe local branch label or
+  **Detached HEAD** after clicking **Read HEAD**. This is a separate Linux
+  launch opt-in; opening the pane or refreshing the index does not read HEAD.
+  The server reads only the fixed HEAD file inside the held, verified linked
+  root. No ref resolution, object ID display, worktree I/O, Git subprocess
+  or status inference. Missing or unsafe metadata appears as unavailable.
+
+### Pin and unpin native threads
+
+- Explicit Pin and Unpin use a private native catalog projection checked against the
+  current sequence, with shared durable command receipts. Pinned active threads
+  appear first within their project. Archives preserve pins; restoring a
+  thread restores its pinned placement. Stale or ambiguous results require
+  a reload, not an automatic write retry. No drag reorder, original-client
+  wire support, provider side effect or workspace operation is included.
+
+### Native draft editing, registry filtering, and ACP option values
+
+- The GPUI composer has bounded, local Undo and Redo with selection
+  restoration. Provisional IME edits are grouped when committed; replacing
+  a saved draft or clearing after a confirmed send resets editor history.
+- The native bundled ACP browser filters after a short typing pause.
+  Enter searches immediately, Clear goes back to browsing, and result
+  descriptions have a collapsed summary and expandable details. No live
+  registry request or provider setup is made.
+- ACP option data can express an advertised empty select choice on V1 and
+  V2, distinct from a literal `_t3/empty` choice. This does not wire live
+  provider configuration into the native composer.
+- The Linked Git HEAD smoke switches, renames and detaches branches in a
+  generated repository. It verifies the endpoint leaves HEAD and catalog
+  state alone and never returns the detached object's ID.
+
+Next: bring pin/unpin into the original orchestration bridge without
+advertising unsupported thread reads; continue native composer and
+provider setup parity. Live provider, graphical interaction and matched
+visual capture checks are still open.

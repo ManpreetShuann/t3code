@@ -75,6 +75,11 @@ Replay is bounded and is not emitted as new assistant output. V2
 duplicates can be rejected using known message IDs; V1 has no such IDs
 and relies on the ordered replay barrier. Tests use generated peers.
 
+The ACP option writer also handles an advertised empty select choice in
+both protocol generations, without mixing it up with the literal
+`_t3/empty` display choice from the pinned reference. This is a tested
+wire-data increment, not a live provider picker or settings flow.
+
 The inert launch contract is not a provider runner or a host attestation.
 It can describe required immutable artifacts, project/workdir binding,
 resource limits, isolation and whole-tree cleanup, but this build has

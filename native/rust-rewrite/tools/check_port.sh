@@ -87,6 +87,7 @@ if (( ! run_desktop )); then
     python3 tools/smoke_native_composer_preferences.py "$server"
     python3 tools/smoke_native_composer_draft.py "$server"
     python3 tools/smoke_native_transcript_search.py "$server"
+    python3 tools/smoke_native_thread_pins.py "$server"
     python3 tools/smoke_native_project_chat.py "$server"
     python3 tools/smoke_native_project_acp_drafts.py "$server"
 fi
@@ -126,6 +127,7 @@ if (( run_desktop )); then
     python3 tools/smoke_native_composer_preferences.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_composer_draft.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_transcript_search.py "$server" --desktop "$desktop"
+    python3 tools/smoke_native_thread_pins.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_project_chat.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_project_acp_drafts.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_project_runs.py "$server" --desktop "$desktop"
@@ -161,8 +163,10 @@ if [[ "$(uname -s)" == Linux ]] && [[ -x /usr/bin/git ]]; then
     fi
     if (( run_desktop )); then
         python3 tools/smoke_linked_git_index.py "$server" --desktop "$desktop"
+        python3 tools/smoke_linked_git_head.py "$server" --desktop "$desktop"
     else
         python3 tools/smoke_linked_git_index.py "$server"
+        python3 tools/smoke_linked_git_head.py "$server"
     fi
 fi
 

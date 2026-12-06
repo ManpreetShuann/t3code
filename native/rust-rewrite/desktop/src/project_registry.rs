@@ -1,8 +1,9 @@
 //! Read-only browser for the native project's bundled ACP catalog.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Window, div, prelude::*, rgb, rgba,
+    Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Task, Window, div, prelude::*, rgb,
+    rgba,
 };
 
 use crate::{
@@ -13,6 +14,8 @@ use crate::{
 };
 
 pub(super) struct Dismiss;
+
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 struct RequestGate {
@@ -27,6 +30,12 @@ impl RequestGate {
         self.open = open;
         self.raw = raw.to_owned();
         self.generation
+    }
+
+    // Composing text is provisional. Do not submit it or invalidate the
+    // committed query until the input commits its edit.
+    fn commit_edit(&mut self, raw: &str, composing: bool) -> Option<u64> {
+        (self.open && !composing && self.raw != raw).then(|| self.shift(true, raw))
     }
 
     fn accepts(&self, generation: u64, raw: &str, current: &str) -> bool {
@@ -46,9 +55,11 @@ pub(super) struct View {
     input: Entity<Composer>,
     gate: RequestGate,
     state: State,
+    debounce: Option<Task<()>>,
     selected: Option<String>,
     row_focus: BTreeMap<String, FocusHandle>,
     search_focus: FocusHandle,
+    clear_focus: FocusHandle,
     back_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
 }
@@ -63,12 +74,18 @@ impl View {
         })
         .detach();
         cx.observe(&input, |view: &mut Self, field, cx| {
-            if view.gate.open && !field.read(cx).is_composing() {
-                let current = field.read(cx).draft();
-                if current != view.gate.raw {
-                    view.gate.shift(true, current);
-                    view.reset();
-                }
+            let input = field.read(cx);
+            if let Some(generation) = view.gate.commit_edit(input.draft(), input.is_composing()) {
+                view.reset();
+                view.schedule_search(generation, cx);
+            } else if view.gate.open
+                && !input.is_composing()
+                && matches!(view.state, State::Idle)
+                && view.debounce.is_none()
+            {
+                // A timer may have expired during composition; resume only
+                // when the input notifies us that composition has ended.
+                view.schedule_search(view.gate.generation, cx);
             }
             cx.notify();
         })
@@ -78,9 +95,11 @@ impl View {
             input,
             gate: RequestGate::default(),
             state: State::Idle,
+            debounce: None,
             selected: None,
             row_focus: BTreeMap::new(),
             search_focus: cx.focus_handle(),
+            clear_focus: cx.focus_handle(),
             back_focus: cx.focus_handle(),
             return_focus: None,
         }
@@ -113,6 +132,32 @@ impl View {
         self.row_focus.clear();
     }
 
+    fn schedule_search(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let raw = self.gate.raw.clone();
+        let timer = cx.background_executor().timer(SEARCH_DEBOUNCE);
+        self.debounce = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.gate.open && view.gate.generation == generation {
+                    view.debounce = None;
+                    let input = view.input.read(cx);
+                    if view.gate.accepts(generation, &raw, input.draft()) && !input.is_composing() {
+                        view.search(cx);
+                    }
+                }
+            });
+        }));
+    }
+
+    fn clear_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.gate.open || self.input.read(cx).is_composing() {
+            return;
+        }
+        self.input.update(cx, |input, cx| input.set_draft("", cx));
+        self.input.read(cx).focus(window);
+        self.search(cx);
+    }
+
     fn search(&mut self, cx: &mut Context<Self>) {
         let input = self.input.read(cx);
         if !self.gate.open || input.is_composing() {
@@ -122,6 +167,7 @@ impl View {
         if matches!(self.state, State::Loading) && self.gate.raw == raw {
             return;
         }
+        self.debounce = None;
         let generation = self.gate.shift(true, &raw);
         self.reset();
         let query = raw.clone();
@@ -170,7 +216,11 @@ impl View {
         {
             return;
         }
-        self.selected = Some(id.to_owned());
+        self.selected = if self.selected.as_deref() == Some(id) {
+            None
+        } else {
+            Some(id.to_owned())
+        };
         cx.notify();
     }
 
@@ -185,7 +235,10 @@ impl View {
         if self.input.read(cx).is_composing() {
             return false;
         }
-        if self.selected.take().is_none() {
+        let input = self.input.read(cx);
+        if input.is_focused(window) && !input.draft().is_empty() {
+            self.clear_query(window, cx);
+        } else if self.selected.take().is_none() {
             self.dismiss(window, cx);
         }
         cx.notify();
@@ -250,7 +303,9 @@ impl Render for View {
             .flex()
             .flex_col()
             .gap_2();
-        let same_input = self.gate.raw == self.input.read(cx).draft();
+        let input = self.input.read(cx);
+        let same_input = self.gate.raw == input.draft();
+        let show_clear = !input.draft().is_empty();
         match (&self.state, same_input) {
             (State::Loading, true) => results = results.child("Searching the bundled registry…"),
             (State::Error(message), true) => {
@@ -267,7 +322,10 @@ impl Render for View {
                             "No bundled agents match this search.".to_owned()
                         }
                     } else {
-                        format!("{} bundled results", rows.len())
+                        match rows.len() {
+                            1 => "1 bundled result".to_owned(),
+                            count => format!("{count} bundled results"),
+                        }
                     })
                     .children(rows.iter().filter_map(|row| {
                         let focus = self.row_focus.get(&row.id)?;
@@ -290,15 +348,38 @@ impl Render for View {
                                         .items_center()
                                         .justify_between()
                                         .child(
-                                            div().flex().flex_col().child(row.name.clone()).child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(palette.muted))
-                                                    .child(format!("{} · {}", row.id, row.version)),
-                                            ),
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .child(row.name.clone())
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(rgb(palette.muted))
+                                                        .child(format!(
+                                                            "{} · {}",
+                                                            row.id, row.version
+                                                        )),
+                                                )
+                                                .children(
+                                                    (!is_selected && !row.description.is_empty())
+                                                        .then(|| {
+                                                            div()
+                                                                .truncate()
+                                                                .text_xs()
+                                                                .text_color(rgb(palette.muted))
+                                                                .child(row.description.clone())
+                                                        }),
+                                                ),
                                         )
                                         .child(button(
-                                            "Details",
+                                            if is_selected {
+                                                "Hide details"
+                                            } else {
+                                                "Details"
+                                            },
                                             "project-registry-details",
                                             focus,
                                             window,
@@ -316,7 +397,7 @@ impl Render for View {
                         )
                     }));
             }
-            _ => results = results.child("Enter a search, or leave it empty to browse."),
+            _ => results = results.child("Type to filter bundled agents, or search now."),
         }
         div()
             .id("project-bundled-acp-registry")
@@ -329,12 +410,15 @@ impl Render for View {
             .bg(rgb(palette.canvas))
             .text_color(rgb(palette.foreground))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                if !event.is_held
-                    && event.keystroke.key == "escape"
+                if event.keystroke.key == "escape"
                     && event.keystroke.modifiers.number_of_modifiers() == 0
-                    && view.cancel(window, cx)
                 {
-                    cx.stop_propagation();
+                    let input = view.input.read(cx);
+                    let keep_open =
+                        input.is_focused(window) && (event.is_held || input.is_composing());
+                    if keep_open || (!event.is_held && view.cancel(window, cx)) {
+                        cx.stop_propagation();
+                    }
                 }
             }))
             .child(
@@ -359,9 +443,10 @@ impl Render for View {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .items_center()
-                    .child(self.input.clone())
+                    .child(div().flex_1().min_w_0().child(self.input.clone()))
                     .child(button(
                         if matches!(&self.state, State::Error(_)) && same_input {
                             "Retry search"
@@ -373,7 +458,17 @@ impl Render for View {
                         window,
                         cx,
                         |view, _, cx| view.search(cx),
-                    )),
+                    ))
+                    .children(show_clear.then(|| {
+                        button(
+                            "Clear search",
+                            "project-registry-clear",
+                            &self.clear_focus,
+                            window,
+                            cx,
+                            |view, window, cx| view.clear_query(window, cx),
+                        )
+                    })),
             )
             .child(results)
     }
@@ -382,6 +477,23 @@ impl Render for View {
 #[cfg(test)]
 mod tests {
     use super::RequestGate;
+
+    #[test]
+    fn project_registry_uses_only_committed_edits_and_invalidates_debounced_searches() {
+        let mut gate = RequestGate::default();
+        assert_eq!(gate.commit_edit("closed", false), None);
+        let initial = gate.shift(true, "");
+        assert_eq!(gate.commit_edit("暫", true), None);
+        assert!(gate.accepts(initial, "", ""));
+        let old_edit = gate.commit_edit("検索", false).unwrap();
+        assert_eq!(gate.commit_edit("検索", false), None);
+        let new_edit = gate.commit_edit("", false).unwrap();
+        assert!(!gate.accepts(initial, "", ""));
+        assert!(!gate.accepts(old_edit, "検索", "検索"));
+        assert!(gate.accepts(new_edit, "", ""));
+        gate.shift(false, "");
+        assert!(!gate.accepts(new_edit, "", ""));
+    }
 
     #[test]
     fn project_registry_gate_rejects_changed_input_and_previous_visit() {

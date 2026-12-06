@@ -116,6 +116,11 @@ It does not associate the directory with a catalog project or chat.
 Within a project, select a thread to archive it. Archived threads are
 shown separately under the same project. Select one to restore it.
 This metadata-only archive never deletes a thread or touches a workspace.
+Select **Pin thread** to keep an active thread above the others in its
+project, or **Unpin thread** to return it to the regular list. Archiving
+preserves the pin, so restoring the thread brings it back to the pinned
+section. Pins persist if you keep the private state directory. The
+original clients do not share this preview's pin controls yet.
 
 ### Send a synthetic ACP message in a project thread
 
@@ -133,6 +138,9 @@ launches. Do not use an existing T3 workspace or credential.
 In synthetic chat, reply text appears as it arrives. **Stop** requests
 cancellation before the completed reply is stored. The draft remains
 available if Stop is confirmed; only completed replies are in history.
+Use Ctrl/Cmd+Z to undo a draft edit and Ctrl/Cmd+Shift+Z to redo it.
+This history is local to the current editor; loading a different draft or
+clearing after a confirmed send starts fresh.
 
 Use Ctrl/Cmd+K to switch between existing projects or threads by title.
 The picker highlights matching text in the result and its project name.
@@ -182,5 +190,7 @@ dedicated private `--state-dir` to keep drafts across restarts. The
 original T3 database and settings are not imported or modified.
 
 **Browse ACP Registry** in Providers opens a bundled reference list from
-the pinned fork. Search by agent name or ID. It is not a live catalog or
-an installer, and versions are not checked.
+the pinned fork. Type to filter by agent name or ID, press Enter to search
+immediately, or use **Clear search** to browse again. **Details** expands a
+result's bundled description. This is not a live catalog or an installer,
+and versions are not checked.

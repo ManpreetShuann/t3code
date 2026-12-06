@@ -58,6 +58,9 @@ struct Args {
     /// Read the index only for a linked workspace; no Git process or working-file reads.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_git_index: bool,
+    /// Read a linked workspace's current Git branch label on Linux without running Git.
+    #[arg(long, requires = "native_project_metadata")]
+    enable_project_git_head: bool,
     #[arg(long, env = "T3_NATIVE_DESKTOP_READINESS_SECRET", hide = true)]
     readiness_secret: Option<String>,
     /// Enable a synthetic, read-only transcript in a disposable environment.
@@ -213,6 +216,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 archive_compat: args.enable_project_rpc_archive_compat,
                 shell_compat: args.enable_project_rpc_shell_compat,
                 git_index: args.enable_project_git_index,
+                git_head: args.enable_project_git_head,
             },
         )
         .await;
@@ -424,6 +428,7 @@ struct ProjectModes {
     archive_compat: bool,
     shell_compat: bool,
     git_index: bool,
+    git_head: bool,
 }
 
 async fn serve_project_metadata(
@@ -436,6 +441,9 @@ async fn serve_project_metadata(
     }
     if modes.git_index && !cfg!(target_os = "linux") {
         return Err("Reading a linked workspace Git index currently requires Linux.".into());
+    }
+    if modes.git_head && !cfg!(target_os = "linux") {
+        return Err("Reading a linked workspace Git branch currently requires Linux.".into());
     }
     let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
         .map_err(|_| "Native project metadata needs a fresh bootstrap credential.")?;
@@ -486,6 +494,11 @@ async fn serve_project_metadata(
     };
     let auth = if modes.git_index {
         auth.with_project_git_index()?
+    } else {
+        auth
+    };
+    let auth = if modes.git_head {
+        auth.with_project_git_head()?
     } else {
         auth
     };
@@ -552,6 +565,22 @@ mod project_mode_tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn git_branch_read_is_independent_and_requires_explicit_metadata_mode() {
+        assert!(Args::try_parse_from(["app", "--enable-project-git-head"]).is_err());
+        let args = Args::try_parse_from([
+            "app",
+            "--native-project-metadata",
+            "--state-dir",
+            "/unused",
+            "--enable-project-git-head",
+        ])
+        .unwrap();
+        assert!(args.enable_project_git_head);
+        assert!(!args.enable_project_git_index);
+        assert!(!args.enable_synthetic_project_chat);
     }
 
     #[cfg(unix)]

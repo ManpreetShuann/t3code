@@ -209,3 +209,9 @@ same existing directory to enable Git Index. A replacement directory at
 the same path instead requires the exact offline unlink and a fresh link.
 This guard does not make a repository authentic or guarantee an inode was
 never reused.
+
+To enable the separate **Read HEAD** button inside **Git Index** on Linux,
+add `--git-head` to the same desktop command using `--git-index`. It
+displays the linked metadata's local branch label or **Detached HEAD**.
+Reading HEAD does not follow the ref, verify a commit exists, or show
+working-tree status. Opening the index does not request HEAD automatically.

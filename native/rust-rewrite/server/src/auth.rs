@@ -76,6 +76,7 @@ pub struct BrowserAuth {
     project_rpc_archive_compat: bool,
     project_rpc_shell_compat: Option<Arc<rpc::native_shell::Lane>>,
     project_git_index: bool,
+    project_git_head: bool,
     project_acp_drafts: Option<Arc<crate::acp_instance_store::AcpInstanceStore>>,
     synthetic_project_chat: bool,
     test_acp_chat: Option<Arc<acp_chat::Turns>>,
@@ -182,6 +183,7 @@ impl BrowserAuth {
             project_rpc_archive_compat: false,
             project_rpc_shell_compat: None,
             project_git_index: false,
+            project_git_head: false,
             project_acp_drafts: None,
             synthetic_project_chat: false,
             test_acp_chat: None,
@@ -307,6 +309,22 @@ impl BrowserAuth {
             ));
         }
         self.project_git_index = true;
+        Ok(self)
+    }
+
+    /// Enable reading only a linked project's safe symbolic branch label.
+    pub fn with_project_git_head(mut self) -> io::Result<Self> {
+        if !cfg!(target_os = "linux")
+            || self.project_metadata.is_none()
+            || self.test_thread.is_some()
+            || self.config.is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Project Git branch reading requires Linux and native metadata.",
+            ));
+        }
+        self.project_git_head = true;
         Ok(self)
     }
 

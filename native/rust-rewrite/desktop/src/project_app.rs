@@ -28,6 +28,8 @@ use crate::{
 
 #[path = "project_catalog_groups.rs"]
 mod project_catalog_groups;
+#[path = "project_thread_pins_ui.rs"]
+mod project_thread_pins_ui;
 
 fn picker_highlight(title: String, query: &str, color: u32) -> gpui::StyledText {
     let matches = project_catalog_groups::match_ranges(&title, query);
@@ -593,6 +595,9 @@ struct ProjectView {
     transcript_search_focus: FocusHandle,
     git_index_enabled: bool,
     git_index: project_git_view::View,
+    git_head_enabled: bool,
+    git_head: project_git_view::HeadView,
+    git_head_focus: FocusHandle,
     git_open_focus: FocusHandle,
     git_close_focus: FocusHandle,
     git_refresh_focus: FocusHandle,
@@ -645,6 +650,9 @@ struct ProjectView {
     new_thread_focus: FocusHandle,
     rename_focus: FocusHandle,
     archive_focus: FocusHandle,
+    thread_pins: project_thread_pins_ui::ThreadPinsView,
+    thread_pin_focus: FocusHandle,
+    thread_pin_reload_focus: FocusHandle,
     project_id_focus: FocusHandle,
     copied_project_id: Option<String>,
     save_focus: FocusHandle,
@@ -658,6 +666,7 @@ impl ProjectView {
     fn apply_snapshot(
         &mut self,
         snapshot: Snapshot,
+        refresh_pins: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         if snapshot.sequence < self.min_sequence {
@@ -690,14 +699,117 @@ impl ProjectView {
         {
             self.selection = None;
         }
+        self.thread_pins.catalog_changed(snapshot.sequence);
         self.snapshot = Some(snapshot);
         self.stale = false;
         if self.git_index.target().is_some() && self.git_index.target() != self.selected_project() {
             self.git_index.close();
+            self.git_head.close();
             self.clear_git_filter(cx);
         }
         self.sync_chat(cx);
+        if refresh_pins {
+            self.read_thread_pins(cx);
+        }
         Ok(())
+    }
+
+    fn read_thread_pins(&mut self, cx: &mut Context<Self>) {
+        if self.stale || !self.session.can_edit_projects() {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return;
+        };
+        let Some(read) = self.thread_pins.begin_read(snapshot.sequence) else {
+            return;
+        };
+        let session = self.session.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { session.project_thread_pins() });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |view, cx| {
+                if let Some(snapshot) = view.snapshot.as_ref()
+                    && !view.stale
+                    && view.thread_pins.finish_read(&read, snapshot, result)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn change_thread_pin(
+        &mut self,
+        expected: &project_thread_pins_ui::PinAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_edit()
+            || self
+                .selected_thread()
+                .is_none_or(|thread| thread.id != expected.thread_id)
+            || self.chat_input.read(cx).is_composing()
+            || self.input.read(cx).is_composing()
+        {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return;
+        };
+        let Some(mutation) = self
+            .thread_pins
+            .begin_mutation(snapshot, expected, new_id())
+        else {
+            return;
+        };
+        self.busy = true;
+        self.error = None;
+        // The pin toggle disappears while reading/reconciling. Keep focus on
+        // the exact selected row instead of stranding it on a hidden button.
+        if let Some(focus) = self
+            .row_focus
+            .get(&Selection::Thread(expected.thread_id.clone()))
+        {
+            focus.focus(window);
+        }
+        let session = self.session.clone();
+        let command = mutation.command();
+        let result = cx.background_executor().spawn(async move {
+            let receipt = session.dispatch_thread_pin(&command);
+            let catalog = session.project_snapshot();
+            let pins = session.project_thread_pins();
+            (receipt, catalog, pins)
+        });
+        cx.spawn(async move |view, cx| {
+            let (receipt, catalog, pins) = result.await;
+            let _ = view.update(cx, |view, cx| {
+                view.busy = false;
+                match catalog {
+                    Ok(snapshot) if snapshot.sequence >= view.min_sequence => {
+                        if view
+                            .thread_pins
+                            .finish_mutation(&mutation, &snapshot, receipt, pins)
+                        {
+                            view.error = view.apply_snapshot(snapshot, false, cx).err();
+                        }
+                    }
+                    _ => {
+                        view.thread_pins.clear();
+                        view.stale = true;
+                        view.error =
+                            Some("The pin change could not be confirmed. Reload the catalog.");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -723,7 +835,7 @@ impl ProjectView {
             let _ = view.update(cx, |view, cx| {
                 view.busy = false;
                 view.error = result
-                    .and_then(|snapshot| view.apply_snapshot(snapshot, cx))
+                    .and_then(|snapshot| view.apply_snapshot(snapshot, true, cx))
                     .err();
                 if view.error.is_some() {
                     view.stale = true;
@@ -930,7 +1042,7 @@ impl ProjectView {
                         view.input
                             .update(cx, |input, cx| input.set_pending(false, true, cx));
                         view.error = snapshot
-                            .and_then(|snapshot| view.apply_snapshot(snapshot, cx))
+                            .and_then(|snapshot| view.apply_snapshot(snapshot, true, cx))
                             .err();
                         if view.error.is_some() {
                             view.stale = true;
@@ -3040,6 +3152,29 @@ impl ProjectView {
                 )
                 .into_any_element(),
             );
+            let pinned = self.thread_pins.groups(snapshot, &project.id);
+            if !pinned.active.is_empty() {
+                rows.push(
+                    div()
+                        .pl(px(20.))
+                        .pt_1()
+                        .text_xs()
+                        .text_color(rgb(palette.sidebar_muted))
+                        .child("Pinned threads")
+                        .into_any_element(),
+                );
+                for thread in &pinned.active {
+                    rows.push(
+                        self.row(
+                            Selection::Thread(thread.id.clone()),
+                            &thread.title,
+                            window,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
             let threads = snapshot
                 .threads
                 .iter()
@@ -3048,7 +3183,7 @@ impl ProjectView {
             for thread in threads {
                 if thread.archived_sequence.is_some() {
                     archived.push(thread);
-                } else {
+                } else if !pinned.active.iter().any(|item| item.id == thread.id) {
                     rows.push(
                         self.row(
                             Selection::Thread(thread.id.clone()),
@@ -3072,10 +3207,15 @@ impl ProjectView {
                         .into_any_element(),
                 );
                 for thread in archived {
+                    let archived_title = pinned
+                        .archived
+                        .iter()
+                        .any(|item| item.id == thread.id)
+                        .then(|| format!("{} (pinned)", thread.title));
                     rows.push(
                         self.row(
                             Selection::Thread(thread.id.clone()),
-                            &thread.title,
+                            archived_title.as_deref().unwrap_or(&thread.title),
                             window,
                             cx,
                         )
@@ -3315,6 +3455,7 @@ impl ProjectView {
             return;
         }
         self.clear_git_filter(cx);
+        self.git_head.close();
         self.git_filter.read(cx).focus(window);
         self.load_git(expected.to_owned(), cx);
     }
@@ -3355,9 +3496,43 @@ impl ProjectView {
         cx.notify();
     }
 
+    fn read_git_head(&mut self, expected: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.git_head_enabled
+            || self.git_index.target() != Some(expected)
+            || self.known_git_selection() != Some(expected)
+            || self.git_filter.read(cx).is_composing()
+            || self.git_head.loading()
+        {
+            return;
+        }
+        let Some(request) = self.git_head.start(expected.to_owned()) else {
+            return;
+        };
+        self.git_head_focus.focus(window);
+        let session = self.session.clone();
+        let project = request.project_id.clone();
+        let load = cx
+            .background_executor()
+            .spawn(async move { session.project_git_head(&project) });
+        cx.spawn(async move |view, cx| {
+            let result = load.await;
+            let _ = view.update(cx, |view, cx| {
+                let selected = view.known_git_selection().map(str::to_owned);
+                if view.git_index.target() == selected.as_deref()
+                    && view.git_head.applies(&request, selected.as_deref(), result)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn close_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let visible = self.git_index.target().is_some();
         self.git_index.close();
+        self.git_head.close();
         self.clear_git_filter(cx);
         if visible && self.can_open_git(cx) {
             self.git_open_focus.focus(window);
@@ -3412,6 +3587,16 @@ impl ProjectView {
                     ))),
             )
             .children(title.map(|project| div().text_sm().child(project.title.clone())))
+            .children(self.git_head_enabled.then(|| {
+                let target = self.git_index.target().unwrap_or_default().to_owned();
+                div().flex().items_center().flex_wrap().gap_2()
+                    .child(control(
+                        palette, "native-project-git-read-head", self.git_head.button_label().into(),
+                        &self.git_head_focus, window, cx,
+                        move |view, window, cx| view.read_git_head(&target, window, cx),
+                    ))
+                    .children(self.git_head.render(palette))
+            }))
             .child(div().text_xs().text_color(rgb(palette.muted)).child(
                 "Read-only Git index. Paths and index stages only. No file contents or working-tree status.",
             ))
@@ -3769,6 +3954,10 @@ impl ProjectView {
         let is_thread = matches!(self.selection, Some(Selection::Thread(_)));
         let can_create_thread = can_edit && self.selected_project().is_some();
         let can_rename = can_edit && selected_title.is_some();
+        let pin_action = self.snapshot.as_ref().and_then(|snapshot| {
+            self.selected_thread()
+                .and_then(|thread| self.thread_pins.action(snapshot, thread))
+        });
         let archive_label = self.selected_thread().map(|thread| {
             if thread.archived_sequence.is_some() {
                 "Restore thread"
@@ -3882,10 +4071,23 @@ impl ProjectView {
                                 }
                             },
                         )))
+                        .children(pin_action.filter(|_| can_edit).map(|expected| control(
+                            palette, "native-catalog-thread-pin", expected.label().into(), &self.thread_pin_focus,
+                            window, cx, move |view, window, cx| view.change_thread_pin(&expected, window, cx),
+                        )))
                         .children(archive_label.filter(|_| can_edit).map(|label| control(
                             palette, "native-catalog-archive", label.into(), &self.archive_focus,
                             window, cx, |view, window, cx| view.toggle_archive(window, cx),
                         ))))
+            }))
+            .children(self.thread_pins.error().map(|error| {
+                div().flex().items_center().flex_wrap().gap_2().text_xs()
+                    .text_color(rgb(palette.muted)).child(error)
+                    .children((!self.busy && !self.thread_pins.busy()).then(|| control(
+                        palette, "native-catalog-thread-pin-reload", "Reload pins".into(),
+                        &self.thread_pin_reload_focus, window, cx,
+                        |view, _, cx| view.reload(cx),
+                    )))
             }))
             .children(chat);
         div()
@@ -4009,6 +4211,7 @@ pub fn run(
     approved_files: Option<LocalWorkspace>,
     approved_files_project: Option<String>,
     git_index_enabled: bool,
+    git_head_enabled: bool,
 ) {
     Application::new().run(move |cx: &mut App| {
         appearance::install(cx, appearance);
@@ -4172,6 +4375,9 @@ pub fn run(
                         transcript_search_focus: cx.focus_handle(),
                         git_index_enabled,
                         git_index: project_git_view::View::default(),
+                        git_head_enabled,
+                        git_head: project_git_view::HeadView::default(),
+                        git_head_focus: cx.focus_handle(),
                         git_open_focus: cx.focus_handle(),
                         git_close_focus: cx.focus_handle(),
                         git_refresh_focus: cx.focus_handle(),
@@ -4223,6 +4429,9 @@ pub fn run(
                         new_thread_focus: cx.focus_handle(),
                         rename_focus: cx.focus_handle(),
                         archive_focus: cx.focus_handle(),
+                        thread_pins: project_thread_pins_ui::ThreadPinsView::default(),
+                        thread_pin_focus: cx.focus_handle(),
+                        thread_pin_reload_focus: cx.focus_handle(),
                         project_id_focus: cx.focus_handle(),
                         copied_project_id: None,
                         save_focus: cx.focus_handle(),
