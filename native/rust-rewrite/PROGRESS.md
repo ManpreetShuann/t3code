@@ -1124,3 +1124,15 @@ performance, or live provider validation was performed.
 - The starting projection and prompt still originate from disposable test
   data. The engine path is not connected to native chat transport, a live
   provider, or a real checkpoint worker.
+
+### Preserve navigation while reloading approved Files
+
+- Reload in the standalone native Files view preserves the search, expanded
+  folders and still-valid selection. It clears the old preview while loading,
+  keeps keyboard focus on Reload, and ignores repeat activation and late
+  replies from the previous load.
+- The generated native project demo still passes streaming, Stop and history
+  after a restart. The new engine fixture also binds the canned dispatch
+  before adapter startup and checks the saved command receipt after reopening.
+  These are headless checks, not a graphical comparison or a transport
+  integration for the new engine.

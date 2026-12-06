@@ -17,15 +17,51 @@ struct WorkspaceView {
     panel: Entity<Panel>,
     reload_focus: FocusHandle,
     appearance_focus: [FocusHandle; 3],
+    manifest: ManifestLoad,
+}
+
+#[derive(Default)]
+struct ManifestLoad {
     generation: u64,
+    busy: bool,
+}
+
+impl ManifestLoad {
+    fn begin(&mut self) -> Option<u64> {
+        if self.busy {
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.busy = true;
+        Some(self.generation)
+    }
+
+    fn finish(&mut self, generation: u64) -> bool {
+        if !self.busy || self.generation != generation {
+            return false;
+        }
+        self.busy = false;
+        true
+    }
+
+    fn accepts_preview(&self, generation: u64) -> bool {
+        !self.busy && self.generation == generation
+    }
 }
 
 impl WorkspaceView {
-    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
-        self.panel.update(cx, |panel, cx| panel.set_loading(cx));
-        self.panel.read(cx).focus(window);
+    fn load_manifest(&mut self, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(generation) = self.manifest.begin() else {
+            return;
+        };
+        if refresh {
+            self.panel.update(cx, |panel, cx| panel.begin_refresh(cx));
+            window.focus(&self.reload_focus);
+        } else {
+            self.panel.update(cx, |panel, cx| panel.set_loading(cx));
+            self.panel.read(cx).focus(window);
+        }
+        cx.notify();
         let client = self.client.clone();
         let task = cx
             .background_executor()
@@ -33,9 +69,15 @@ impl WorkspaceView {
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |view, cx| {
-                if view.generation == generation {
-                    view.panel
-                        .update(cx, |panel, cx| panel.set_result(result, cx));
+                if view.manifest.finish(generation) {
+                    view.panel.update(cx, |panel, cx| {
+                        if refresh {
+                            panel.finish_refresh(result, cx);
+                        } else {
+                            panel.set_result(result, cx);
+                        }
+                    });
+                    cx.notify();
                 }
             });
         })
@@ -46,14 +88,17 @@ impl WorkspaceView {
         let client = self.client.clone();
         let path = event.path.clone();
         let request = event.request_id;
-        let generation = self.generation;
+        let generation = self.manifest.generation;
+        if !self.manifest.accepts_preview(generation) {
+            return;
+        }
         let task = cx
             .background_executor()
             .spawn(async move { client.workspace_preview(&path) });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |view, cx| {
-                if view.generation == generation {
+                if view.manifest.accepts_preview(generation) {
                     view.panel.update(cx, |panel, cx| {
                         panel.set_preview_result(request, result, cx)
                     });
@@ -81,16 +126,21 @@ impl Render for WorkspaceView {
                 rgb(palette.composer_surface)
             })
             .bg(rgb(palette.composer_surface))
-            .cursor_pointer()
+            .when(self.manifest.busy, |button| button.opacity(0.64))
+            .when(!self.manifest.busy, |button| button.cursor_pointer())
             .text_sm()
-            .child("Reload")
-            .on_click(cx.listener(|view, _, window, cx| view.reload(window, cx)))
+            .child(if self.manifest.busy {
+                "Loading…"
+            } else {
+                "Reload"
+            })
+            .on_click(cx.listener(|view, _, window, cx| view.load_manifest(true, window, cx)))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if !event.is_held
                     && event.keystroke.modifiers.number_of_modifiers() == 0
                     && matches!(event.keystroke.key.as_str(), "enter" | "space")
                 {
-                    view.reload(window, cx);
+                    view.load_manifest(true, window, cx);
                     cx.stop_propagation();
                 }
             }));
@@ -189,9 +239,9 @@ pub fn run(client: LocalWorkspace, appearance: Appearance) {
                         panel,
                         reload_focus: cx.focus_handle(),
                         appearance_focus: std::array::from_fn(|_| cx.focus_handle()),
-                        generation: 0,
+                        manifest: ManifestLoad::default(),
                     };
-                    view.reload(window, cx);
+                    view.load_manifest(false, window, cx);
                     view
                 })
             },
@@ -204,4 +254,31 @@ pub fn run(client: LocalWorkspace, appearance: Appearance) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_refresh_rejects_duplicate_activations_and_old_callbacks() {
+        let mut manifest = ManifestLoad::default();
+        let initial = manifest.begin().unwrap();
+        assert_eq!(manifest.begin(), None);
+        assert!(!manifest.accepts_preview(initial));
+        assert!(manifest.finish(initial));
+        assert!(manifest.accepts_preview(initial));
+        assert!(!manifest.finish(initial));
+
+        let refresh = manifest.begin().unwrap();
+        assert_ne!(refresh, initial);
+        assert!(!manifest.finish(initial));
+        assert!(!manifest.accepts_preview(initial));
+        assert!(!manifest.accepts_preview(refresh));
+        assert_eq!(manifest.begin(), None);
+
+        assert!(manifest.finish(refresh));
+        assert!(manifest.accepts_preview(refresh));
+        assert!(!manifest.accepts_preview(initial));
+    }
 }

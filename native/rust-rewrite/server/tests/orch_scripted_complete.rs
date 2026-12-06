@@ -17,7 +17,7 @@ use t3_native_server::services::{
         effect::{EffectRequest, EffectStatus, PendingEffect},
         fake::FakeAdapter,
         ids::{
-            CheckpointScopeId, CommandId, EffectId, EventId, IdAllocator, NodeId,
+            CheckpointScopeId, CommandId, EffectId, EventId, IdAllocator, MessageId, NodeId,
             ProviderInstanceId, ProviderSessionId, ProviderThreadId, ProviderTurnId, RawEventId,
             RunAttemptId, RunId, ThreadId, Timestamp,
         },
@@ -26,6 +26,7 @@ use t3_native_server::services::{
             normalize_assistant_text, normalize_completed_provider_turn,
             normalize_completed_root_terminal, normalize_running_provider_turn,
         },
+        ordinary_text_dispatch::bind_ordinary_text_dispatch,
         outbox::{ClaimRequest, Outbox},
         outbox_sqlite::SqliteOutbox,
         project_text_sqlite::project_plain_assistant_messages,
@@ -396,9 +397,17 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         ("instanceId".into(), json!(PROVIDER)),
         ("model".into(), json!("fixture-model")),
     ]);
+    let send = ServerCommand::decode_client(&json!({
+        "type":"message.dispatch","commandId":"fixture-send","threadId":THREAD,"messageId":"fixture-prompt",
+        "text":"Say hello","createdBy":"user","creationSource":"web","attachments":[],
+        "dispatchMode":{"type":"start_immediately"}
+    })).unwrap();
+    let admitted =
+        bind_ordinary_text_dispatch(&send, &ids.thread, &MessageId::new("fixture-prompt")).unwrap();
     let prompt = json!({
-        "id":"fixture-prompt","threadId":THREAD,"runId":RUN,"nodeId":ROOT,"role":"user",
-        "text":"Say hello","attachments":[],"streaming":false,"createdBy":"user","creationSource":"web",
+        "id":admitted.message_id().as_str(),"threadId":admitted.thread_id().as_str(),"runId":RUN,
+        "nodeId":ROOT,"role":"user","text":admitted.text(),"attachments":[],"streaming":false,
+        "createdBy":"user","creationSource":admitted.source().as_str(),
         "createdAt":START,"updatedAt":START
     });
     let adapter = FakeAdapter::new(PROVIDER, "acp").with_script(vec![
@@ -412,13 +421,14 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     let session_record = ready_session();
     let dir = tempfile::tempdir().unwrap();
     let db = Store::open(dir.path()).unwrap();
+    assert!(read_early_thread_replay(&db, &send).unwrap().is_none());
     let starting = starting_snapshot(app.clone(), waiting.clone(), prompt.clone(), &model);
     let tx = db.connection().unchecked_transaction().unwrap();
     seed_starting(&tx, &starting, &session_record);
     tx.commit().unwrap();
 
     let worker = "fixture-worker";
-    let start_command = CommandId::new("fixture-send");
+    let start_command = admitted.command_id().clone();
     let start_effect = PendingEffect {
         id: EffectId::new(format!("effect:{start_command}:provider-turn.start:{RUN}")),
         command_id: start_command,
@@ -686,11 +696,6 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         .is_empty()
     );
 
-    let send = ServerCommand::decode_client(&json!({
-        "type":"message.dispatch","commandId":"fixture-send","threadId":THREAD,"messageId":"fixture-prompt",
-        "text":"Say hello","createdBy":"user","creationSource":"web","attachments":[],
-        "dispatchMode":{"type":"start_immediately"}
-    })).unwrap();
     let text_commit = commit_single_thread(
         &db,
         CommitInput {
@@ -749,8 +754,10 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         read_command_events(&EventStore::new(&db), send.command_id()).unwrap(),
         text_commit.result.stored_events,
     );
+    let calls_before_retry = calls.names();
     let early = read_early_thread_replay(&db, &send).unwrap().unwrap();
     assert!(early.replayed);
+    assert_eq!(calls.names(), calls_before_retry);
     assert_eq!(early.stored_events, text_commit.result.stored_events);
     let message: String = db
         .connection()
