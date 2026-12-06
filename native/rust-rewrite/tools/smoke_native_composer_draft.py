@@ -9,10 +9,13 @@ import secrets
 import tempfile
 from uuid import UUID, uuid4
 
+from smoke_approved_files_chat import SECRET_SHAPE, run
+from smoke_local_workspace import clean_env
 from smoke_native_project_chat import CATALOG, DISPATCH, command, expect, launch, login, path, send
 from smoke_native_project_runs import routes, snapshot, wait
 
 EMPTY = {"draft": None}
+DESKTOP_OK = "Loaded a saved unsent Preview draft."
 
 
 def read(request, route, cookie, expected):
@@ -53,7 +56,21 @@ def draft_path(thread):
     return f"{CATALOG}/threads/{thread}/composer-draft"
 
 
-def smoke(server, state):
+def probe_desktop(server, desktop, state, thread, private, *, enabled, expected):
+    with launch(server, state, enabled) as (_, nonce, address):
+        rc, out, err = run([
+            desktop, "--server", address, "--check-native-projects",
+            "--check-native-project-composer-draft", thread,
+        ], {**clean_env(), "T3_NATIVE_DESKTOP_BOOTSTRAP": nonce, "TMPDIR": str(state.parent)})
+        assert not SECRET_SHAPE.search(out + err)
+        assert not any(v in out + err for v in (thread, nonce, str(state), *private))
+        if expected:
+            assert rc == 0 and out.splitlines() == [DESKTOP_OK] and not err
+        else:
+            assert rc != 0 and not out and err
+
+
+def smoke(server, state, desktop=None):
     project, first, second, missing = (str(uuid4()) for _ in range(4))
     left, right = draft_path(first), draft_path(second)
     clear_left, clear_right = f"{left}/clear", f"{right}/clear"
@@ -196,6 +213,12 @@ def smoke(server, state):
         no_disclosure(request("POST", clear_left, {"expectedRevision": rev3}, cookie), 409, marker)
         assert expect(request("GET", CATALOG, headers=cookie), 200) == {**catalog, "sequence": 5}
 
+    if desktop is not None:
+        private = (marker, rev4)
+        probe_desktop(server, desktop, state, first, private, enabled=True, expected=True)
+        probe_desktop(server, desktop, state, missing, private, enabled=True, expected=False)
+        probe_desktop(server, desktop, state, first, private, enabled=False, expected=False)
+
     with launch(server, state, True) as (request, nonce, _):
         cookie = login(request, nonce, True)
         read(request, left, cookie, restored)
@@ -215,13 +238,24 @@ def smoke(server, state):
         assert expect(request("GET", path(second), headers=cookie), 200) == prior_other
         assert expect(request("GET", CATALOG, headers=cookie), 200) == {**catalog, "sequence": 5}
 
+    if desktop is not None:
+        probe_desktop(server, desktop, state, first, private, enabled=True, expected=False)
+        with launch(server, state, True) as (request, nonce, _):
+            cookie = login(request, nonce, True)
+            read(request, left, cookie, EMPTY)
+            read(request, right, cookie, other)
+            assert expect(request("GET", path(first), headers=cookie), 200) == prior
+            assert expect(request("GET", path(second), headers=cookie), 200) == prior_other
+            assert expect(request("GET", CATALOG, headers=cookie), 200) == {**catalog, "sequence": 5}
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
+    parser.add_argument("--desktop", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="t3-native-composer-draft-smoke-") as temp:
         state = Path(temp).resolve() / "catalog"
         state.mkdir(mode=0o700)
-        smoke(args.server.resolve(), state)
+        smoke(args.server.resolve(), state, args.desktop.resolve() if args.desktop else None)
     print("Unsent native drafts verified for privacy, revision guarded clear, archive and restart.")

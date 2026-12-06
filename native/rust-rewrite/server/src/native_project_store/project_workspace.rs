@@ -14,6 +14,25 @@ use super::{ProjectStore, StoreError, safe_title_characters, valid_id};
 
 const MAX_PATH_BYTES: usize = 4096;
 
+/// The immutable Linux identity behind one explicit Git workspace approval.
+/// Do not serialize it or use it to authorize provider execution.
+#[cfg(target_os = "linux")]
+pub(crate) struct LinkedWorkspaceIdentity {
+    pub root: PathBuf,
+    pub dev: u64,
+    pub ino: u64,
+}
+
+#[cfg(target_os = "linux")]
+struct HeldDirectory {
+    _handle: rustix::fd::OwnedFd,
+    dev: u64,
+    ino: u64,
+}
+
+type DiskIdentity = (u64, u64);
+type StoredWorkspace = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+
 /// The Rust-side project-shell fields that are actually backed by this store.
 /// Deliberately not serialized or debug-formatted; the path is private.
 pub struct LinkedProjectShell {
@@ -110,26 +129,54 @@ impl ProjectStore {
             return Err(StoreError::Invalid);
         }
 
+        #[cfg(target_os = "linux")]
+        let held = acquire_directory(&canonical)?;
+        #[cfg(target_os = "linux")]
+        let identity: Option<DiskIdentity> = Some((held.dev, held.ino));
+        #[cfg(not(target_os = "linux"))]
+        let identity: Option<DiskIdentity> = None;
+        // On Linux the metadata-only descriptor stays alive through the commit.
+        let device = identity.map(|(dev, _)| dev.to_be_bytes());
+        let inode = identity.map(|(_, ino)| ino.to_be_bytes());
+
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_project(&tx, project_id)?;
-        let existing: Option<String> = tx
-            .query_row(
-                "SELECT workspace_root FROM native_project_workspaces WHERE project_id = ?1",
-                [project_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(existing) = existing {
-            return if existing == supplied {
-                Ok(())
-            } else {
-                Err(StoreError::Conflict)
-            };
-        }
-        if tx.execute(
-            "INSERT INTO native_project_workspaces (project_id, workspace_root) VALUES (?1, ?2)
+        let existing = stored_workspace(&tx, project_id)?;
+        if let Some((existing, dev, ino)) = existing {
+            if existing != supplied {
+                return Err(StoreError::Conflict);
+            }
+            match (decode_identity(dev, ino)?, identity) {
+                (Some(old), Some(new)) if old == new => return Ok(()),
+                (None, None) => return Ok(()),
+                (None, Some(_)) => {
+                    // Upgrade a legacy metadata-only row only on this explicit
+                    // same-path offline link, never in a read or migration.
+                    if tx.execute(
+                        "UPDATE native_project_workspaces SET root_device = ?2, root_inode = ?3
+                         WHERE project_id = ?1 AND root_device IS NULL AND root_inode IS NULL",
+                        params![
+                            project_id,
+                            device.as_ref().map(|b| &b[..]),
+                            inode.as_ref().map(|b| &b[..])
+                        ],
+                    )? != 1
+                    {
+                        return Err(StoreError::Conflict);
+                    }
+                }
+                _ => return Err(StoreError::Conflict),
+            }
+        } else if tx.execute(
+            "INSERT INTO native_project_workspaces
+                (project_id, workspace_root, root_device, root_inode) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (workspace_root) DO NOTHING",
-            params![project_id, supplied],
+            params![
+                project_id,
+                supplied,
+                device.as_ref().map(|b| &b[..]),
+                inode.as_ref().map(|b| &b[..])
+            ],
         )? != 1
         {
             return Err(StoreError::Conflict);
@@ -188,27 +235,23 @@ impl ProjectStore {
         Ok(())
     }
 
-    /// Return one explicit stored root to the separately gated local reader.
-    /// Does not resolve/stat the workspace or return any unrelated project data.
+    /// Return one verified identity to the separately gated Linux Git reader.
+    /// No filesystem path is reopened here, and unverified legacy links fail
+    /// closed until an explicit same-path offline link records their identity.
     #[cfg(target_os = "linux")]
-    pub(crate) fn linked_workspace_root(&self, project_id: &str) -> Result<PathBuf, StoreError> {
+    pub(crate) fn linked_workspace_identity(
+        &self,
+        project_id: &str,
+    ) -> Result<LinkedWorkspaceIdentity, StoreError> {
         if !valid_id(project_id) {
             return Err(StoreError::Invalid);
         }
         let conn = self.connect(true)?;
-        let workspace = conn
-            .query_row(
-                "SELECT workspace_root FROM native_project_workspaces
-                 JOIN projects ON projects.id = native_project_workspaces.project_id
-                 WHERE native_project_workspaces.project_id = ?1",
-                [project_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-            .ok_or(StoreError::NotFound)?;
-        let workspace = PathBuf::from(workspace);
-        path_text(&workspace).map_err(|_| StoreError::Storage)?;
-        Ok(workspace)
+        let (root, dev, ino) = stored_workspace(&conn, project_id)?.ok_or(StoreError::NotFound)?;
+        let root = PathBuf::from(root);
+        path_text(&root).map_err(|_| StoreError::Storage)?;
+        let (dev, ino) = decode_identity(dev, ino)?.ok_or(StoreError::Conflict)?;
+        Ok(LinkedWorkspaceIdentity { root, dev, ino })
     }
 
     /// Read the actual selected metadata only. Do not expose this over network
@@ -294,6 +337,59 @@ fn read_linked_project_shell(
     })
 }
 
+fn stored_workspace(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Option<StoredWorkspace>, StoreError> {
+    conn.query_row(
+        "SELECT workspace_root, root_device, root_inode
+         FROM native_project_workspaces JOIN projects ON projects.id = native_project_workspaces.project_id
+         WHERE native_project_workspaces.project_id = ?1",
+        [project_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()
+    .map_err(StoreError::from)
+}
+
+fn decode_identity(
+    dev: Option<Vec<u8>>,
+    ino: Option<Vec<u8>>,
+) -> Result<Option<DiskIdentity>, StoreError> {
+    fn value(bytes: Vec<u8>) -> Result<u64, StoreError> {
+        <[u8; 8]>::try_from(bytes)
+            .map(u64::from_be_bytes)
+            .map_err(|_| StoreError::Storage)
+    }
+    match (dev, ino) {
+        (None, None) => Ok(None),
+        (Some(dev), Some(ino)) => Ok(Some((value(dev)?, value(ino)?))),
+        _ => Err(StoreError::Storage),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn acquire_directory(path: &Path) -> Result<HeldDirectory, StoreError> {
+    use rustix::fs::{self, FileType, Mode, OFlags, ResolveFlags};
+    let handle = fs::openat2(
+        fs::CWD,
+        path,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+    )
+    .map_err(|_| StoreError::Invalid)?;
+    let stat = fs::fstat(&handle).map_err(|_| StoreError::Invalid)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+        return Err(StoreError::Invalid);
+    }
+    Ok(HeldDirectory {
+        _handle: handle,
+        dev: stat.st_dev,
+        ino: stat.st_ino,
+    })
+}
+
 fn canonical_workspace(workspace_root: &Path) -> Result<PathBuf, StoreError> {
     path_text(workspace_root)?;
     let canonical = fs::canonicalize(workspace_root).map_err(|_| StoreError::Invalid)?;
@@ -370,6 +466,28 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
             workspace_root TEXT NOT NULL UNIQUE
                 CHECK (length(CAST(workspace_root AS BLOB)) BETWEEN 1 AND 4096)
         ) STRICT, WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_identity(conn: &Connection) -> Result<(), StoreError> {
+    // Nullable because no read, migration, or timestamp can vouch for the
+    // directory identity at a previous authorization. BLOB preserves u64.
+    conn.execute_batch(
+        "ALTER TABLE native_project_workspaces ADD COLUMN root_device BLOB
+             CHECK (root_device IS NULL OR length(root_device) = 8);
+         ALTER TABLE native_project_workspaces ADD COLUMN root_inode BLOB
+             CHECK ((root_inode IS NULL AND root_device IS NULL)
+                 OR (root_inode IS NOT NULL AND root_device IS NOT NULL AND length(root_inode) = 8));",
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn remove_identity_for_migration_test(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(
+        "ALTER TABLE native_project_workspaces DROP COLUMN root_inode;
+         ALTER TABLE native_project_workspaces DROP COLUMN root_device;",
     )?;
     Ok(())
 }
@@ -724,5 +842,120 @@ mod tests {
             store.project_only_shell_snapshot(),
             Err(StoreError::Conflict)
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn replacement_directory_requires_explicit_exact_unlink_and_relink() {
+        let temporary = tempfile::tempdir().unwrap();
+        let state = make_dir(temporary.path(), "state");
+        let workspace = make_dir(temporary.path(), "workspace");
+        let parent = workspace.parent().unwrap();
+        let store = ProjectStore::open(&state).unwrap();
+        let project_id = create_project(&store, "First");
+        let before = store.snapshot_with_dates().unwrap();
+        assert!(matches!(
+            store.linked_workspace_identity(&project_id),
+            Err(StoreError::NotFound)
+        ));
+
+        let first = acquire_directory(&workspace).unwrap();
+        store
+            .link_project_workspace(&project_id, &workspace)
+            .unwrap();
+        store
+            .link_project_workspace(&project_id, &workspace)
+            .unwrap();
+        let stored = store.linked_workspace_identity(&project_id).unwrap();
+        assert_eq!((stored.dev, stored.ino), (first.dev, first.ino));
+        assert_eq!(stored.root, workspace);
+
+        let moved = parent.join("moved");
+        fs::rename(&workspace, &moved).unwrap();
+        fs::create_dir(&workspace).unwrap();
+        let replacement = acquire_directory(&workspace).unwrap();
+        assert_ne!((first.dev, first.ino), (replacement.dev, replacement.ino));
+        assert_eq!(
+            store.link_project_workspace(&project_id, &workspace),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(
+            store.link_project_workspace(&project_id, &moved),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(
+            store.unlink_project_workspace(&project_id, &moved),
+            Err(StoreError::Conflict)
+        );
+        let still_old = store.linked_workspace_identity(&project_id).unwrap();
+        assert_eq!((still_old.dev, still_old.ino), (first.dev, first.ino));
+        store
+            .unlink_project_workspace(&project_id, &workspace)
+            .unwrap();
+        assert!(matches!(
+            store.linked_workspace_identity(&project_id),
+            Err(StoreError::NotFound)
+        ));
+        store
+            .link_project_workspace(&project_id, &workspace)
+            .unwrap();
+        let now = store.linked_workspace_identity(&project_id).unwrap();
+        assert_eq!((now.dev, now.ino), (replacement.dev, replacement.ino));
+        assert_eq!(store.snapshot_with_dates().unwrap(), before);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn v10_migration_leaves_old_root_unverified_until_explicit_exact_link() {
+        let temporary = tempfile::tempdir().unwrap();
+        let state = make_dir(temporary.path(), "state");
+        let workspace = make_dir(temporary.path(), "workspace");
+        let store = ProjectStore::open(&state).unwrap();
+        let project_id = create_project(&store, "Known");
+        store
+            .link_project_workspace(&project_id, &workspace)
+            .unwrap();
+        let prior = store.snapshot_with_dates().unwrap();
+        let conn = store.connect(true).unwrap();
+        remove_identity_for_migration_test(&conn).unwrap();
+        conn.pragma_update(None, "user_version", super::super::COMPOSER_DRAFT_VERSION)
+            .unwrap();
+        drop(conn);
+        drop(store);
+
+        let store = ProjectStore::open(&state).unwrap();
+        assert_eq!(
+            store.project_shell(&project_id).unwrap().workspace_root,
+            workspace
+        );
+        assert!(matches!(
+            store.linked_workspace_identity(&project_id),
+            Err(StoreError::Conflict)
+        ));
+        let wire = serde_json::to_value(store.project_only_shell_snapshot().unwrap()).unwrap();
+        assert!(wire["projects"][0].get("rootDevice").is_none());
+        assert!(wire["projects"][0].get("rootInode").is_none());
+        let alias = workspace.parent().unwrap().join("alias");
+        std::os::unix::fs::symlink(&workspace, &alias).unwrap();
+        assert!(matches!(
+            acquire_directory(&alias),
+            Err(StoreError::Invalid)
+        ));
+        assert!(matches!(
+            store.link_project_workspace(&project_id, &alias),
+            Err(StoreError::Invalid)
+        ));
+        assert!(matches!(
+            store.linked_workspace_identity(&project_id),
+            Err(StoreError::Conflict)
+        ));
+
+        store
+            .link_project_workspace(&project_id, &workspace)
+            .unwrap();
+        let fresh = store.linked_workspace_identity(&project_id).unwrap();
+        let observed = acquire_directory(&workspace).unwrap();
+        assert_eq!((fresh.dev, fresh.ino), (observed.dev, observed.ino));
+        assert_eq!(store.snapshot_with_dates().unwrap(), prior);
     }
 }

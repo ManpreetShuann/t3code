@@ -26,7 +26,8 @@ const PROVIDER_IDENTITY_VERSION: u32 = 6;
 const PROJECT_WORKSPACE_VERSION: u32 = 7;
 const APPEARANCE_VERSION: u32 = 8;
 const COMPOSER_PREFERENCES_VERSION: u32 = 9;
-const VERSION: u32 = 10;
+const COMPOSER_DRAFT_VERSION: u32 = 10;
+const VERSION: u32 = 11;
 const MAX_PROJECTS: u64 = 32;
 const MAX_THREADS: u64 = 256;
 const MAX_COMMANDS: u64 = 4096;
@@ -314,6 +315,7 @@ impl ProjectStore {
             appearance_preference::migrate(&tx)?;
             composer_preferences::migrate(&tx)?;
             composer_draft::migrate(&tx)?;
+            project_workspace::migrate_identity(&tx)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else {
             match identity(&tx)? {
@@ -328,6 +330,7 @@ impl ProjectStore {
                     appearance_preference::migrate(&tx)?;
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
+                    project_workspace::migrate_identity(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, ARCHIVE_VERSION) => {
@@ -339,6 +342,7 @@ impl ProjectStore {
                     appearance_preference::migrate(&tx)?;
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
+                    project_workspace::migrate_identity(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, CHAT_VERSION) => {
@@ -349,6 +353,7 @@ impl ProjectStore {
                     appearance_preference::migrate(&tx)?;
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
+                    project_workspace::migrate_identity(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, FIXTURE_CHOICE_VERSION) => {
@@ -358,6 +363,7 @@ impl ProjectStore {
                     appearance_preference::migrate(&tx)?;
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
+                    project_workspace::migrate_identity(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, DATES_VERSION) => {
@@ -366,6 +372,7 @@ impl ProjectStore {
                     appearance_preference::migrate(&tx)?;
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
+                    project_workspace::migrate_identity(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, PROVIDER_IDENTITY_VERSION) => {
@@ -373,21 +380,29 @@ impl ProjectStore {
                     appearance_preference::migrate(&tx)?;
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
+                    project_workspace::migrate_identity(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, PROJECT_WORKSPACE_VERSION) => {
                     appearance_preference::migrate(&tx)?;
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
+                    project_workspace::migrate_identity(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, APPEARANCE_VERSION) => {
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
+                    project_workspace::migrate_identity(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, COMPOSER_PREFERENCES_VERSION) => {
                     composer_draft::migrate(&tx)?;
+                    project_workspace::migrate_identity(&tx)?;
+                    tx.pragma_update(None, "user_version", VERSION)?;
+                }
+                (APPLICATION_ID, COMPOSER_DRAFT_VERSION) => {
+                    project_workspace::migrate_identity(&tx)?;
                     tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 _ => return Err(StoreError::Storage),
@@ -653,6 +668,7 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
         || (header[60..64] != VERSION.to_be_bytes()
+            && header[60..64] != COMPOSER_DRAFT_VERSION.to_be_bytes()
             && header[60..64] != COMPOSER_PREFERENCES_VERSION.to_be_bytes()
             && header[60..64] != APPEARANCE_VERSION.to_be_bytes()
             && header[60..64] != PROJECT_WORKSPACE_VERSION.to_be_bytes()

@@ -17,6 +17,10 @@ mod project_appearance_data;
 mod project_composer_data;
 pub use project_composer_data::ComposerPreferences;
 
+#[path = "project_draft_data.rs"]
+mod project_draft_data;
+pub use project_draft_data::ComposerDraft;
+
 #[path = "project_git_data.rs"]
 mod project_git_data;
 pub use project_git_data::{ProjectGitEntry, ProjectGitInventory};

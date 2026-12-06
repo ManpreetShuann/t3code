@@ -1,6 +1,8 @@
 //! Opt-in, local Git index metadata for one explicitly linked native project.
-//! The caller must separately authorize use. This never invokes Git, reads a
-//! worktree file, or resolves a gitfile, config, symlink, or split index.
+//! The caller must separately authorize use. The held root descriptor must
+//! match the recorded Linux device/inode before opening the fixed index.
+//! This never invokes Git, reads a worktree file, or resolves a gitfile,
+//! config, symlink, or split index.
 
 use crate::{git_index_inventory::Inventory, native_project_store::ProjectStore};
 
@@ -52,14 +54,17 @@ mod linux {
         .union(ResolveFlags::NO_XDEV);
 
     pub(super) fn read(store: &ProjectStore, project_id: &str) -> Result<Inventory, Error> {
-        let root = store
-            .linked_workspace_root(project_id)
-            .map_err(|error| match error {
-                StoreError::Invalid | StoreError::NotFound => Error::Unbound,
-                _ => Error::Unavailable,
-            })?;
+        let approved =
+            store
+                .linked_workspace_identity(project_id)
+                .map_err(|error| match error {
+                    StoreError::Invalid | StoreError::NotFound => Error::Unbound,
+                    _ => Error::Unavailable,
+                })?;
 
-        let bytes = read_index(&root)?;
+        // A legacy binding has no device/inode proof; the store reports
+        // Conflict, which deliberately maps to generic Unavailable above.
+        let bytes = read_index(&approved.root, approved.dev, approved.ino)?;
         parse_index_v2(&bytes).map_err(|_| Error::InvalidIndex)
     }
 
@@ -71,11 +76,18 @@ mod linux {
         }
     }
 
-    fn read_index(path: &Path) -> Result<Vec<u8>, Error> {
+    fn read_index(path: &Path, expected_dev: u64, expected_ino: u64) -> Result<Vec<u8>, Error> {
         // Do not canonicalize and then open with ordinary path traversal: a
         // swapped symlink anywhere in the stored path must fail closed.
         let root =
             fs::openat2(fs::CWD, path, DIRECTORY, Mode::empty(), NO_LINKS).map_err(reject_open)?;
+        let stat = fs::fstat(&root).map_err(|_| Error::Unavailable)?;
+        if stat.st_dev != expected_dev || stat.st_ino != expected_ino {
+            // A different regular directory at the same path gives no
+            // authority to look up even ".git/index" there. Resolve below
+            // the held original descriptor, not the workspace string again.
+            return Err(Error::UnsafeFile);
+        }
         let target = fs::openat2(&root, ".git/index", FLAGS, Mode::empty(), WITHIN_ROOT)
             .map_err(reject_open)?;
         let initial = checked_stat(&target)?;
@@ -279,6 +291,67 @@ mod tests {
         fs::rename(&fixture.root, &moved).unwrap();
         symlink(&moved, &fixture.root).unwrap();
         assert!(matches!(fixture.read(), Err(Error::UnsafeFile)));
+    }
+
+    #[test]
+    fn legacy_link_without_observed_identity_requires_an_explicit_same_root_rebind() {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.root.join(".git")).unwrap();
+        fs::write(fixture.index(), hex::decode(INDEX_V2).unwrap()).unwrap();
+        fixture.bind();
+
+        let conn = rusqlite::Connection::open(
+            fixture
+                .area
+                .path()
+                .join("private-state")
+                .join(crate::native_project_store::STORE_FILE),
+        )
+        .unwrap();
+        assert_eq!(
+            conn.execute(
+                "UPDATE native_project_workspaces SET root_device = NULL, root_inode = NULL
+                 WHERE project_id = ?1",
+                [&fixture.project],
+            )
+            .unwrap(),
+            1
+        );
+        drop(conn);
+
+        assert_eq!(fixture.read(), Err(Error::Unavailable));
+        fixture.bind();
+        assert_eq!(fixture.read().unwrap().entries[0].path, "generated.rs");
+    }
+
+    #[test]
+    fn rejects_same_path_different_directory_before_lookup_but_keeps_original() {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.root.join(".git")).unwrap();
+        let bytes = hex::decode(INDEX_V2).unwrap();
+        fs::write(fixture.index(), &bytes).unwrap();
+        fixture.bind();
+        assert_eq!(fixture.read().unwrap().entries[0].path, "generated.rs");
+
+        let original = fixture.area.path().join("kept-original-directory");
+        fs::rename(&fixture.root, &original).unwrap();
+        fs::create_dir(&fixture.root).unwrap();
+        // Even with no index at all in the replacement directory, report
+        // identity failure rather than attempting to look up its index.
+        assert_eq!(fixture.read(), Err(Error::UnsafeFile));
+        fs::create_dir(fixture.root.join(".git")).unwrap();
+        fs::write(fixture.index(), &bytes).unwrap();
+        assert_eq!(fixture.read(), Err(Error::UnsafeFile));
+        fs::remove_dir_all(&fixture.root).unwrap();
+
+        // Preserve the approved inode; a normal change to that directory or
+        // atomic index file replacement does not revoke its physical identity.
+        fs::rename(&original, &fixture.root).unwrap();
+        fs::write(fixture.root.join("generated.rs"), "not read").unwrap();
+        let rewritten = fixture.root.join(".git/index.lock");
+        fs::write(&rewritten, &bytes).unwrap();
+        fs::rename(&rewritten, fixture.index()).unwrap();
+        assert_eq!(fixture.read().unwrap().entries[0].path, "generated.rs");
     }
 
     #[test]

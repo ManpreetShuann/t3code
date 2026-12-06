@@ -201,3 +201,11 @@ cargo run --locked -p t3-native-server -- \
 
 The supplied path must match the stored path. The directory need not
 exist. Unlinking removes metadata only and never deletes files or chat.
+
+On Linux, Git Index checks the device and inode from the open workspace
+directory against the identity recorded at explicit linking. If upgrading
+a catalog with an older unverified link, repeat the link command for the
+same existing directory to enable Git Index. A replacement directory at
+the same path instead requires the exact offline unlink and a fresh link.
+This guard does not make a repository authentic or guarantee an inode was
+never reused.

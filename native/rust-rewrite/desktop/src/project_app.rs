@@ -48,6 +48,8 @@ fn picker_highlight(title: String, query: &str, color: u32) -> gpui::StyledText 
     }
 }
 
+#[path = "project_draft_ui.rs"]
+mod project_draft_ui;
 #[path = "project_files.rs"]
 mod project_files;
 #[path = "project_git_view.rs"]
@@ -444,6 +446,7 @@ struct ProjectChat {
     thread_id: Option<String>,
     choice: AcpChoice,
     preference: ChoicePersistence,
+    saved_draft: project_draft_ui::State,
     epoch: u64,
     turns: Vec<ChatTurn>,
     before: Option<u64>,
@@ -616,6 +619,7 @@ struct ProjectView {
     chat: ProjectChat,
     chat_drafts: BTreeMap<String, String>,
     chat_preference_retry_focus: FocusHandle,
+    chat_saved_draft_focus: [FocusHandle; 6],
     chat_send_focus: FocusHandle,
     chat_history_focus: FocusHandle,
     chat_reload_focus: FocusHandle,
@@ -696,6 +700,7 @@ impl ProjectView {
             || self.edit.is_some()
             || self.pending.is_some()
             || self.chat.writing
+            || self.chat.saved_draft.writing()
             || self.chat.preference.active.is_some()
             || self.chat.pending.is_some()
         {
@@ -732,6 +737,7 @@ impl ProjectView {
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
+            && !self.chat.saved_draft.writing()
             && self.chat.preference.active.is_none()
             && self.chat.pending.is_none()
     }
@@ -945,6 +951,7 @@ impl ProjectView {
                     .is_some_and(|thread| thread.archived_sequence.is_some())
                 {
                     self.chat.preference.invalidate();
+                    self.chat.saved_draft.close();
                 } else if self.chat.preference.read == ChoiceRead::Idle {
                     self.load_chat_preferences(cx);
                 }
@@ -1152,6 +1159,7 @@ impl ProjectView {
             || !self.chat.initialized
             || self.chat.loading
             || self.chat.writing
+            || self.chat.saved_draft.open
             || self.chat.preference.read != ChoiceRead::Ready
             || self.chat.preference.active.is_some()
             || !self
@@ -1557,12 +1565,356 @@ impl ProjectView {
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
+            && !self.chat.saved_draft.open
             && self.chat.preference.read == ChoiceRead::Ready
             && self.chat.pending.is_none()
             && !self.chat_input.read(cx).is_composing()
             && self
                 .selected_thread()
                 .is_some_and(|thread| thread.archived_sequence.is_none())
+    }
+
+    fn can_use_saved_draft(&self, cx: &App) -> bool {
+        self.snapshot.is_some()
+            && self.preference_thread().is_some()
+            && !self.files_open
+            && !self.providers_open
+            && self.git_index.target().is_none()
+            && !self.picker.open
+            && !self.chat_find.open
+            && !self.stale
+            && !self.busy
+            && self.edit.is_none()
+            && self.pending.is_none()
+            && !self.chat.writing
+            && self.chat.pending.is_none()
+            && self.chat.preference.active.is_none()
+            && !matches!(self.chat.preference.read, ChoiceRead::Loading(_))
+            && !self.chat_input.read(cx).is_composing()
+    }
+
+    fn open_saved_draft(&mut self, epoch: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.epoch != epoch || self.chat.saved_draft.open || !self.can_use_saved_draft(cx) {
+            return;
+        }
+        self.chat.saved_draft.open = true;
+        self.chat_saved_draft_focus[1].focus(window);
+        self.request_saved_draft(epoch, project_draft_ui::Action::Read, window, cx);
+    }
+
+    fn close_saved_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.chat.saved_draft.open
+            || self.chat.saved_draft.writing()
+            || self.chat_input.read(cx).is_composing()
+        {
+            return false;
+        }
+        self.chat.saved_draft.close();
+        self.chat_saved_draft_focus[0].focus(window);
+        cx.notify();
+        true
+    }
+
+    fn request_saved_draft(
+        &mut self,
+        epoch: u64,
+        action: project_draft_ui::Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use project_draft_ui::Action;
+        if self.chat.epoch != epoch
+            || !self.can_use_saved_draft(cx)
+            || !self.chat.saved_draft.open
+            || self.chat.saved_draft.busy()
+        {
+            return;
+        }
+        let Some(thread) = self.preference_thread() else {
+            return;
+        };
+        let verified = self.chat.saved_draft.saved.as_ref();
+        let revision = verified
+            .and_then(Option::as_ref)
+            .map(|draft| draft.revision.as_str());
+        let text = match &action {
+            Action::Read => None,
+            Action::Save(expected) if verified.is_some() && revision == expected.as_deref() => {
+                let text = self.chat_input.read(cx).draft();
+                if text.is_empty() {
+                    self.chat.saved_draft.error = Some("Enter composer text before saving it.");
+                    cx.notify();
+                    return;
+                }
+                Some(text.to_owned())
+            }
+            Action::Remove(expected) if revision == Some(expected.as_str()) => None,
+            _ => return,
+        };
+        let Some(request) = self.chat.saved_draft.begin(action.writing()) else {
+            return;
+        };
+        if action.writing() {
+            self.chat_input.read(cx).focus(window);
+        } else {
+            self.chat_saved_draft_focus[1].focus(window);
+        }
+        let id = thread.id.clone();
+        let session = self.session.clone();
+        let job = cx.background_executor().spawn(async move {
+            let changed = match (action, text) {
+                (Action::Save(revision), Some(text)) => session
+                    .save_project_composer_draft(&id, &text, revision.as_deref())
+                    .map(|_| Some("Saved this composer draft. Nothing was sent.")),
+                (Action::Remove(revision), _) => session
+                    .clear_project_composer_draft(&id, &revision)
+                    .map(|()| Some("Removed the saved draft. The composer text is unchanged.")),
+                _ => Ok(None),
+            };
+            // Refetch even after an uncertain mutation or conflict. Do not
+            // retry or infer success from a lost response.
+            (session.project_composer_draft(&id), changed)
+        });
+        cx.spawn(async move |view, cx| {
+            let (read, changed) = job.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.matches_preference_thread(&thread)
+                    && view.chat.saved_draft.finish(request, read, changed)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn load_saved_into_composer(
+        &mut self,
+        epoch: u64,
+        expected_revision: &str,
+        confirm: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat.epoch != epoch
+            || !self.can_use_saved_draft(cx)
+            || !self.chat.saved_draft.open
+            || self.chat.saved_draft.busy()
+        {
+            return;
+        }
+        let Some(Some(saved)) = self.chat.saved_draft.saved.as_ref() else {
+            return;
+        };
+        if saved.revision != expected_revision {
+            return;
+        }
+        let local = self.chat_input.read(cx).draft();
+        if !confirm && !local.is_empty() {
+            self.chat.saved_draft.confirm = Some(project_draft_ui::Replace::new(saved, local));
+            self.chat_saved_draft_focus[5].focus(window);
+            cx.notify();
+            return;
+        }
+        if confirm
+            && !self
+                .chat
+                .saved_draft
+                .confirm
+                .as_ref()
+                .is_some_and(|check| check.matches(saved, local))
+        {
+            self.chat.saved_draft.confirm = None;
+            self.chat.saved_draft.error =
+                Some("The composer changed. Review it before replacing the text.");
+            cx.notify();
+            return;
+        }
+        let replacement = saved.text.clone();
+        self.chat.saved_draft.confirm = None;
+        self.chat.saved_draft.error = None;
+        self.chat.saved_draft.notice =
+            Some("Loaded the saved draft into the composer. Nothing was sent.");
+        self.chat_input
+            .update(cx, |input, cx| input.set_draft(&replacement, cx));
+        self.chat_input.read(cx).focus(window);
+        cx.notify();
+    }
+
+    fn render_saved_draft(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let palette = appearance::current(cx);
+        let epoch = self.chat.epoch;
+        let state = &self.chat.saved_draft;
+        if !state.open {
+            return self.can_use_saved_draft(cx).then(|| {
+                div().child(control(
+                    palette,
+                    "project-chat-draft-open",
+                    "Saved draft…".into(),
+                    &self.chat_saved_draft_focus[0],
+                    window,
+                    cx,
+                    move |view, window, cx| view.open_saved_draft(epoch, window, cx),
+                ))
+            });
+        }
+        let can_act = !state.busy() && self.can_use_saved_draft(cx);
+        let revision = state
+            .saved
+            .as_ref()
+            .and_then(Option::as_ref)
+            .map(|draft| draft.revision.as_str());
+        let exists = revision.is_some();
+        let status = if state.writing() {
+            "Updating saved draft…"
+        } else if state.busy() {
+            "Reading saved draft…"
+        } else if exists {
+            "This thread has a saved draft."
+        } else if state.saved.is_some() {
+            "This thread has no saved draft."
+        } else {
+            "Saved draft status not confirmed."
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .rounded_md()
+                .p_2()
+                .bg(rgb(palette.composer_surface))
+                .child(div().text_sm().child(status))
+                .child(
+                    div().text_xs().text_color(rgb(palette.muted)).child(
+                        "Nothing is loaded into the composer, saved, or sent automatically.",
+                    ),
+                )
+                .children(
+                    state
+                        .error
+                        .map(|error| div().text_xs().text_color(rgb(palette.error)).child(error)),
+                )
+                .children(state.notice.map(|notice| div().text_xs().child(notice)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children((!state.writing()).then(|| {
+                            control(
+                                palette,
+                                "project-chat-draft-close",
+                                "Close".into(),
+                                &self.chat_saved_draft_focus[1],
+                                window,
+                                cx,
+                                |view, window, cx| {
+                                    view.close_saved_draft(window, cx);
+                                },
+                            )
+                        }))
+                        .children(can_act.then(|| {
+                            control(
+                                palette,
+                                "project-chat-draft-reload",
+                                "Reload saved draft".into(),
+                                &self.chat_saved_draft_focus[2],
+                                window,
+                                cx,
+                                move |view, window, cx| {
+                                    view.request_saved_draft(
+                                        epoch,
+                                        project_draft_ui::Action::Read,
+                                        window,
+                                        cx,
+                                    )
+                                },
+                            )
+                        }))
+                        .children((can_act && state.saved.is_some()).then(|| {
+                            control(
+                                palette,
+                                "project-chat-draft-save",
+                                if exists {
+                                    "Replace saved draft with current composer".into()
+                                } else {
+                                    "Save current composer".into()
+                                },
+                                &self.chat_saved_draft_focus[3],
+                                window,
+                                cx,
+                                {
+                                    let revision = revision.map(str::to_owned);
+                                    move |view, window, cx| {
+                                        view.request_saved_draft(
+                                            epoch,
+                                            project_draft_ui::Action::Save(revision.clone()),
+                                            window,
+                                            cx,
+                                        )
+                                    }
+                                },
+                            )
+                        }))
+                        .children((can_act && exists).then(|| {
+                            control(
+                                palette,
+                                "project-chat-draft-remove",
+                                "Remove saved draft (keep composer)".into(),
+                                &self.chat_saved_draft_focus[4],
+                                window,
+                                cx,
+                                {
+                                    let revision = revision.map(str::to_owned);
+                                    move |view, window, cx| {
+                                        if let Some(revision) = revision.clone() {
+                                            view.request_saved_draft(
+                                                epoch,
+                                                project_draft_ui::Action::Remove(revision),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                },
+                            )
+                        }))
+                        .children((can_act && exists).then(|| {
+                            let confirmation = state.confirm.is_some();
+                            let label = if confirmation {
+                                "Confirm replace composer text"
+                            } else if self.chat_input.read(cx).draft().is_empty() {
+                                "Load saved draft into composer"
+                            } else {
+                                "Replace composer with saved draft…"
+                            };
+                            control(
+                                palette,
+                                "project-chat-draft-load",
+                                label.into(),
+                                &self.chat_saved_draft_focus[5],
+                                window,
+                                cx,
+                                {
+                                    let revision = revision.map(str::to_owned);
+                                    move |view, window, cx| {
+                                        if let Some(revision) = revision.as_deref() {
+                                            view.load_saved_into_composer(
+                                                epoch,
+                                                revision,
+                                                confirmation,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                },
+                            )
+                        })),
+                ),
+        )
     }
 
     fn render_chat_choices(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1834,6 +2186,7 @@ impl ProjectView {
         self.chat.thread_id.is_some()
             && self.chat.initialized
             && !self.picker.open
+            && !self.chat.saved_draft.open
             && !self.busy
             && self.edit.is_none()
             && self.pending.is_none()
@@ -2027,6 +2380,7 @@ impl ProjectView {
             && self.chat.initialized
             && !self.chat.loading
             && !self.chat.writing
+            && !self.chat.saved_draft.open
             && self.chat.preference.read == ChoiceRead::Ready
             && self.chat.preference.active.is_none()
             && !self.busy;
@@ -2257,6 +2611,11 @@ impl ProjectView {
                         .flatten(),
                 )
                 .children(choices)
+                .children(
+                    (!archived)
+                        .then(|| self.render_saved_draft(window, cx))
+                        .flatten(),
+                )
                 .children((!archived).then(|| div().child(self.chat_input.clone())))
                 .children(
                     self.chat
@@ -2303,6 +2662,7 @@ impl ProjectView {
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
+            && !self.chat.saved_draft.writing()
             && self.chat.preference.active.is_none()
             && self.chat.pending.is_none()
             && !self.chat_input.read(cx).is_composing()
@@ -2361,6 +2721,7 @@ impl ProjectView {
             || self.edit.is_some()
             || self.pending.is_some()
             || self.chat.writing
+            || self.chat.saved_draft.writing()
             || self.chat.preference.active.is_some()
             || self.chat.pending.is_some()
             || self.chat_input.read(cx).is_composing()
@@ -2602,6 +2963,7 @@ impl ProjectView {
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
+            && !self.chat.saved_draft.writing()
             && self.chat.preference.active.is_none()
             && self.chat.pending.is_none()
             && !self.chat_input.read(cx).is_composing()
@@ -2832,6 +3194,7 @@ impl ProjectView {
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
+            && !self.chat.saved_draft.open
             && self.chat.pending.is_none()
             && !self.chat_input.read(cx).is_composing()
             && !self.input.read(cx).is_composing()
@@ -2876,6 +3239,7 @@ impl ProjectView {
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
+            && !self.chat.saved_draft.open
             && self.chat.pending.is_none()
             && !self.chat_input.read(cx).is_composing()
     }
@@ -2927,6 +3291,7 @@ impl ProjectView {
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
+            && !self.chat.saved_draft.open
             && self.chat.pending.is_none()
             && !self.input.read(cx).is_composing()
             && !self.chat_input.read(cx).is_composing()
@@ -3485,6 +3850,15 @@ impl Render for ProjectView {
                 if view.files_open || view.providers_open {
                     return;
                 }
+                if view.chat.saved_draft.open
+                    && !event.is_held
+                    && event.keystroke.key == "escape"
+                    && event.keystroke.modifiers.number_of_modifiers() == 0
+                    && view.close_saved_draft(window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 if view.find_keydown(event, window, cx)
                     || (project_sidebar_chord(event) && view.toggle_sidebar(window, cx))
                 {
@@ -3658,6 +4032,7 @@ pub fn run(
                         chat: ProjectChat::default(),
                         chat_drafts: BTreeMap::new(),
                         chat_preference_retry_focus: cx.focus_handle(),
+                        chat_saved_draft_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_send_focus: cx.focus_handle(),
                         chat_history_focus: cx.focus_handle(),
                         chat_reload_focus: cx.focus_handle(),

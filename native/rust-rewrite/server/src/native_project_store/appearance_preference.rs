@@ -160,6 +160,7 @@ mod tests {
         let conn = store.connect(true).unwrap();
         super::super::composer_draft::remove_table_for_migration_test(&conn).unwrap();
         super::super::composer_preferences::remove_table_for_migration_test(&conn).unwrap();
+        super::super::project_workspace::remove_identity_for_migration_test(&conn).unwrap();
         remove_table_for_migration_test(&conn).unwrap();
         conn.pragma_update(None, "user_version", PROJECT_WORKSPACE_VERSION)
             .unwrap();

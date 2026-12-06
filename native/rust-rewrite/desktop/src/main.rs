@@ -82,6 +82,9 @@ struct Args {
     /// Read a Preview thread's saved chooser settings without opening a window.
     #[arg(long, value_name = "THREAD_UUID", value_parser = native_files_project_id, requires = "check_native_projects", conflicts_with_all = ["check_native_project_appearance", "check_native_project_chat", "check_native_project_acp_drafts", "check_native_project_git_index", "approved_files_server"])]
     check_native_project_composer_preferences: Option<String>,
+    /// Check an explicitly saved preview draft without printing it.
+    #[arg(long, value_name = "THREAD_UUID", value_parser = native_files_project_id, requires = "check_native_projects", conflicts_with_all = ["check_native_project_composer_preferences", "check_native_project_appearance", "check_native_project_chat", "check_native_project_acp_drafts", "check_native_project_git_index", "approved_files_server"])]
+    check_native_project_composer_draft: Option<String>,
     /// Override the native theme for this launch without saving.
     #[arg(long, value_enum)]
     appearance: Option<Appearance>,
@@ -4150,7 +4153,14 @@ fn main() {
             if args.check_native_project_run {
                 project_run_check::check(&session)?;
             } else if args.check_native_projects {
-                if let Some(thread_id) = args.check_native_project_composer_preferences.as_deref() {
+                if let Some(thread_id) = args.check_native_project_composer_draft.as_deref() {
+                    session
+                        .project_composer_draft(thread_id)?
+                        .ok_or("The native preview thread has no saved unsent draft.")?;
+                    println!("Loaded a saved unsent Preview draft.");
+                } else if let Some(thread_id) =
+                    args.check_native_project_composer_preferences.as_deref()
+                {
                     session.project_composer_preferences(thread_id)?;
                     println!("Loaded saved Preview composer preferences.");
                 } else if args.check_native_project_appearance {

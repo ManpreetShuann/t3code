@@ -819,3 +819,20 @@ real T3 user state are not changed by these passes.
   after the linked folder is gone. It verifies project and stored path,
   does not open or delete files, and does not change project metadata
   sequence or chat history.
+
+### Open and manage an explicitly saved native preview draft
+
+- The native synthetic composer has explicit saved-draft controls scoped
+  to the selected thread. They fetch only on request, record an exact
+  revision when saving or removing, and do not auto-send. Loading into a
+  nonempty composer requires a second explicit confirmation bound to the
+  displayed draft and current text. Removing a saved draft does not
+  mutate what is typed. Stale responses and conflicts are not retried
+  silently.
+- The linked Git index checks the held Linux directory identity against
+  the explicit link before accessing the index. A different directory at
+  the same path is refused; existing links from before identity recording
+  can be explicitly verified again with the same link command. Paths
+  remain metadata-only for other features. The read also rechecks current
+  authorization before returning and bounds waiting without claiming
+  cancellation of a blocking read.
