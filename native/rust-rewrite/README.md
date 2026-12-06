@@ -259,6 +259,15 @@ submits automatically. The app uses private local pipes, not a network
 listener. This is separate from the project composer; Stop is still a
 separate scripted check, not an interactive control.
 
+To verify Stop delivery to the same fake turn that was started by Send:
+
+```sh
+cargo test --locked -p t3-native-server --test orch_scripted_complete scripted_stop_delivers_to_the_same_started_turn_and_reopens
+```
+
+This checks the interrupt request, delivery and durable acknowledgement.
+It intentionally does not settle the run as stopped without a terminal event.
+
 ## Verification
 
 With the development prerequisites installed, `bash tools/check_port.sh`

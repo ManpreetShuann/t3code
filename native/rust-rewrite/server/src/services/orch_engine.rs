@@ -27,6 +27,8 @@
 //! `OWNED_TAGS`, and a command slice by filling in its own `OWNED_COMMANDS`.
 //! Nothing outside that worker's files changes, including this one.
 
+pub mod active_interrupt_ack_sqlite;
+pub mod active_interrupt_claim_sqlite;
 pub mod assistant_text_sqlite;
 pub mod checkpoint_intent;
 pub mod command;
@@ -47,6 +49,7 @@ pub mod ordinary_text_dispatch;
 pub mod outbox;
 pub mod outbox_sqlite;
 pub mod plan;
+pub mod project_active_interrupt_sqlite;
 mod project_first_send_prompt_sqlite;
 mod project_first_send_root_sqlite;
 pub mod project_provider_turn_sqlite;

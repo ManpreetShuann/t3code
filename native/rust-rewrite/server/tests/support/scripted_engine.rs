@@ -8,6 +8,8 @@
 //! registered Rust writers. Assistant text is checked
 //! by SQLite projection and event-log replay, not a live UI.
 
+use std::sync::Arc;
+
 use rusqlite::{Transaction, params};
 use serde_json::{Map, Value, json};
 use t3_native_server::services::{
@@ -16,7 +18,8 @@ use t3_native_server::services::{
         command::ServerCommand,
         command_replay_sqlite::read_early_thread_replay,
         effect::EffectStatus,
-        fake::FakeAdapter,
+        event::StoredEvent,
+        fake::{CallLog, FakeAdapter},
         first_send::FirstSendIds,
         first_send_sqlite::{FirstSendRequest, persist_first_send},
         ids::{
@@ -32,7 +35,7 @@ use t3_native_server::services::{
         outbox::{ClaimRequest, Outbox},
         outbox_sqlite::SqliteOutbox,
         projector,
-        provider::{AdapterEvent, OpenSessionInput, ProviderAdapter},
+        provider::{AdapterEvent, OpenSessionInput, ProviderAdapter, ProviderSession},
         provider_turn_sqlite::{
             persist_claimed_running_provider_turn, persist_completed_provider_turn,
         },
@@ -43,6 +46,8 @@ use t3_native_server::services::{
         start_claim_delivery_sqlite::{
             StartDeliveryClaim, require_claimed_ordinary_start_delivery,
         },
+        state::ThreadState,
+        store::Committed,
         store_read_sqlite::{decode_stored_event, read_command_events},
         turn_start::{BoundTextTurn, TextTurnRequest, prepare_bound_text_turn},
     },
@@ -64,16 +69,16 @@ const ATTEMPT: &str = "fixture-attempt";
 const ROOT: &str = "fixture-root";
 const CHECKPOINT_SCOPE: &str = "fixture-checkpoint-scope";
 
-struct FixtureIds {
-    thread: ThreadId,
-    provider: ProviderInstanceId,
-    session: ProviderSessionId,
-    provider_thread: ProviderThreadId,
-    provider_turn: ProviderTurnId,
-    run: RunId,
-    attempt: RunAttemptId,
-    root: NodeId,
-    checkpoint_scope: CheckpointScopeId,
+pub struct FixtureIds {
+    pub thread: ThreadId,
+    pub provider: ProviderInstanceId,
+    pub session: ProviderSessionId,
+    pub provider_thread: ProviderThreadId,
+    pub provider_turn: ProviderTurnId,
+    pub run: RunId,
+    pub attempt: RunAttemptId,
+    pub root: NodeId,
+    pub checkpoint_scope: CheckpointScopeId,
 }
 impl FixtureIds {
     fn new() -> Self {
@@ -128,7 +133,7 @@ impl FixtureIds {
             driver: "acp",
         }
     }
-    fn text_binding(&self) -> TextBinding<'_> {
+    pub fn text_binding(&self) -> TextBinding<'_> {
         TextBinding {
             thread: &self.thread,
             run: &self.run,
@@ -211,6 +216,7 @@ fn capabilities() -> Value {
         "supportsQueuedMessages",
     ]);
     turns["terminalStatusQuality"] = json!("strong");
+    turns["supportsInterrupt"] = json!(true);
     let mut context = flags(&[
         "acceptsSystemContext",
         "acceptsDeveloperContext",
@@ -273,7 +279,43 @@ pub struct CompletionReport {
     pub reply: String,
 }
 
-pub async fn run() -> CompletionReport {
+pub struct StartedFixture {
+    pub ids: FixtureIds,
+    pub dir: tempfile::TempDir,
+    pub db: Store,
+    pub adapter: FakeAdapter,
+    pub calls: CallLog,
+    pub session: Arc<dyn ProviderSession>,
+    pub frames: tokio::sync::broadcast::Receiver<AdapterEvent>,
+    active_app: Value,
+    send: ServerCommand,
+    start_effect: EffectId,
+    intake: Committed,
+    startup: Vec<StoredEvent>,
+    running_stored: StoredEvent,
+}
+
+impl StartedFixture {
+    // Only used by consumers within the generated test fixture. The app row
+    // is read after startup because it predates the first synthetic command.
+    #[allow(dead_code)] // Completion example does not request a Stop.
+    pub fn active_state(&self) -> ThreadState {
+        let mut state = projector::fold(
+            self.intake
+                .stored_events
+                .iter()
+                .chain(&self.startup)
+                .chain(std::iter::once(&self.running_stored))
+                .cloned(),
+        );
+        state.thread = Some(self.active_app.clone());
+        state
+    }
+}
+
+/// Start the generated run through ordinary intake and leased provider start.
+/// Optional adapter frames follow the first running observation.
+pub async fn start_fixture(extra_frames: Vec<AdapterEvent>) -> StartedFixture {
     let ids = FixtureIds::new();
     let app = app_thread();
     let waiting = pre_start_provider_thread();
@@ -286,13 +328,11 @@ pub async fn run() -> CompletionReport {
         "text":"Say hello","createdBy":"user","creationSource":"web","attachments":[],
         "dispatchMode":{"type":"start_immediately"}
     })).unwrap();
-    let adapter = FakeAdapter::new(PROVIDER, "acp").with_script(vec![
-        provider_update(false),
-        assistant("Hello", true),
-        assistant("Hello, fixture.", false),
-        provider_update(true),
-        completed_terminal(),
-    ]);
+    let mut script = vec![provider_update(false)];
+    script.extend(extra_frames);
+    let adapter = FakeAdapter::new(PROVIDER, "acp")
+        .with_capabilities(capabilities().as_object().unwrap().clone())
+        .with_script(script);
     let calls = adapter.calls();
     let session_record = ready_session();
     let dir = tempfile::tempdir().unwrap();
@@ -615,6 +655,47 @@ pub async fn run() -> CompletionReport {
             .unwrap()
     );
 
+    drop(start_outbox);
+    StartedFixture {
+        ids,
+        dir,
+        db,
+        adapter,
+        calls,
+        session,
+        frames,
+        active_app,
+        send,
+        start_effect,
+        intake,
+        startup,
+        running_stored,
+    }
+}
+
+pub async fn run() -> CompletionReport {
+    let StartedFixture {
+        ids,
+        dir,
+        db,
+        adapter,
+        calls,
+        session: _session,
+        mut frames,
+        send,
+        start_effect,
+        intake,
+        startup,
+        running_stored,
+        ..
+    } = start_fixture(vec![
+        assistant("Hello", true),
+        assistant("Hello, fixture.", false),
+        provider_update(true),
+        completed_terminal(),
+    ])
+    .await;
+    assert_eq!(adapter.instance_id(), &ids.provider);
     let text_events = ["part", "final"]
         .into_iter()
         .zip([START, END])
@@ -715,7 +796,6 @@ pub async fn run() -> CompletionReport {
     )
     .unwrap();
     assert_eq!(persisted.len(), 4);
-    drop(start_outbox);
     drop(db);
 
     let db = Store::open(dir.path()).unwrap();

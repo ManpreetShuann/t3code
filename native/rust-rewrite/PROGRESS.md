@@ -1190,3 +1190,14 @@ performance, or live provider validation was performed.
 - The headless mode exercises the same Rust request and result exchange
   without opening GPUI. Regular native project chat is unchanged, and the
   reported Stop remains a separate scripted check.
+
+### Deliver a Stop request to the freshly started fixture turn
+
+- The new Stop integration starts the canned turn through command intake and a
+  leased adapter start, then sends Stop to that same fake session and turn.
+- Stop saves its command receipt, interrupt-request item and effect atomically.
+  Acknowledgement checks the exact lease generation. Reopening SQLite recovers
+  the request and successful effect without treating replay as another Stop.
+- The run is still running in this fixture: an adapter acknowledging the
+  interrupt request is not a terminal observation. The preview has not gained
+  a Stop button and no live provider was used.
