@@ -1152,3 +1152,10 @@ performance, or live provider validation was performed.
   reopens its own disposable SQLite store to verify the outcome.
 - The existing native launcher and production server do not use the example.
   The desktop still needs its own integration with the new engine.
+
+### Restore keyboard focus when reopening the project sidebar
+
+- Reopening the sidebar from its focused toggle returns keyboard focus to
+  the selected project or thread. A collapsed project's disclosure is used
+  when its selected thread is hidden. The global shortcut does not steal
+  focus from the composer.

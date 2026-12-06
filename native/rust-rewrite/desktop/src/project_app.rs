@@ -727,6 +727,25 @@ fn project_sidebar_chord(event: &KeyDownEvent) -> bool {
         && event.keystroke.modifiers.number_of_modifiers() == 1
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SidebarFocusTransition {
+    Keep,
+    ToToggle,
+    ToSelection,
+}
+
+fn sidebar_focus_transition(
+    was_visible: bool,
+    sidebar_focused: bool,
+    toggle_focused: bool,
+) -> SidebarFocusTransition {
+    match (was_visible, sidebar_focused, toggle_focused) {
+        (true, true, _) => SidebarFocusTransition::ToToggle,
+        (false, _, true) => SidebarFocusTransition::ToSelection,
+        _ => SidebarFocusTransition::Keep,
+    }
+}
+
 /// At most one write is in flight. While it runs, only the newest explicit
 /// chooser selection is relevant; palette or OS-theme changes never enter here.
 #[derive(Default)]
@@ -3885,10 +3904,19 @@ impl ProjectView {
         if !self.can_toggle_sidebar(cx) {
             return false;
         }
-        if self.sidebar_visible && self.sidebar_focus.contains_focused(window, cx) {
-            self.sidebar_toggle_focus.focus(window);
-        }
+        let focus = sidebar_focus_transition(
+            self.sidebar_visible,
+            self.sidebar_focus.contains_focused(window, cx),
+            self.sidebar_toggle_focus.is_focused(window),
+        );
         self.sidebar_visible = !self.sidebar_visible;
+        match focus {
+            SidebarFocusTransition::Keep => {}
+            SidebarFocusTransition::ToToggle => self.sidebar_toggle_focus.focus(window),
+            SidebarFocusTransition::ToSelection => {
+                self.focus_catalog_selection(&self.sidebar_toggle_focus, window);
+            }
+        }
         cx.notify();
         true
     }
@@ -5165,6 +5193,17 @@ mod tests {
         assert_eq!(picker_step(0, 3, true), 2);
         assert_eq!(picker_step(2, 3, false), 0);
         assert_eq!(picker_step(4, 0, true), 0);
+    }
+
+    #[test]
+    fn sidebar_focus_follows_focused_toggle_without_stealing_composer_focus() {
+        use SidebarFocusTransition::{Keep, ToSelection, ToToggle};
+
+        assert_eq!(sidebar_focus_transition(true, true, false), ToToggle);
+        assert_eq!(sidebar_focus_transition(false, false, true), ToSelection);
+        assert_eq!(sidebar_focus_transition(true, false, true), Keep);
+        assert_eq!(sidebar_focus_transition(true, false, false), Keep);
+        assert_eq!(sidebar_focus_transition(false, false, false), Keep);
     }
 
     #[test]
