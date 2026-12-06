@@ -723,6 +723,7 @@ struct ProjectView {
     chat_saved_draft_focus: [FocusHandle; 6],
     chat_send_focus: FocusHandle,
     chat_history_focus: FocusHandle,
+    chat_end_focus: FocusHandle,
     chat_reload_focus: FocusHandle,
     chat_stop_focus: FocusHandle,
     chat_demo_focus: FocusHandle,
@@ -1336,6 +1337,13 @@ impl ProjectView {
                     return;
                 }
                 view.chat.loading = false;
+                let follow_end = follow_refreshed_chat(
+                    older,
+                    view.chat_find.open,
+                    view.chat.turns.is_empty(),
+                    f32::from(view.chat_scroll.offset().y),
+                    f32::from(view.chat_scroll.max_offset().height),
+                );
                 view.chat.history_error = result
                     .and_then(|page| view.chat.install_page(page, older))
                     .err();
@@ -1343,8 +1351,8 @@ impl ProjectView {
                     view.sync_chat_copy_focus(cx);
                     if view.chat_find.open {
                         view.refresh_chat_find(cx);
-                    } else if !older && !view.chat.turns.is_empty() {
-                        view.chat_scroll.scroll_to_item(view.chat.turns.len() - 1);
+                    } else if follow_end && !view.chat.turns.is_empty() {
+                        view.chat_scroll.scroll_to_bottom();
                     }
                 }
                 cx.notify();
@@ -2679,6 +2687,23 @@ impl ProjectView {
                 })
             })
             .flatten();
+        let scroll_to_end = (!self.chat_find.open && !self.chat.turns.is_empty()).then(|| {
+            let epoch = self.chat.epoch;
+            control(
+                palette,
+                "project-chat-scroll-end",
+                "Scroll to end".into(),
+                &self.chat_end_focus,
+                window,
+                cx,
+                move |view, _, cx| {
+                    if view.chat.epoch == epoch && !view.chat_find.open {
+                        view.chat_scroll.scroll_to_bottom();
+                        cx.notify();
+                    }
+                },
+            )
+        });
         let stored_rows = self
             .chat
             .turns
@@ -2796,6 +2821,7 @@ impl ProjectView {
                         .gap_2()
                         .children(stored_rows)
                 }))
+                .children(scroll_to_end.map(|button| div().flex().justify_center().child(button)))
                 .children((pending && !self.chat.partial.is_empty()).then(|| {
                     div()
                         .flex()
@@ -3334,6 +3360,12 @@ fn archive_attempt(thread: &project_data::Thread, command_id: String) -> (Comman
             Selection::Project(thread.project_id.clone()),
         )
     }
+}
+
+// GPUI offsets become negative as the viewport moves down. Never override
+// a reader looking at history or an explicit Find target on refresh.
+fn follow_refreshed_chat(older: bool, finding: bool, empty: bool, offset: f32, max: f32) -> bool {
+    !older && !finding && (empty || max + offset <= 24.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4487,6 +4519,7 @@ pub fn run(
                         chat_saved_draft_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_send_focus: cx.focus_handle(),
                         chat_history_focus: cx.focus_handle(),
+                        chat_end_focus: cx.focus_handle(),
                         chat_reload_focus: cx.focus_handle(),
                         chat_stop_focus: cx.focus_handle(),
                         chat_demo_focus: cx.focus_handle(),
@@ -4808,6 +4841,16 @@ mod tests {
             ..prompt
         }));
         assert!(permission.active.is_none());
+    }
+
+    #[test]
+    fn chat_follow_only_for_current_end_or_initial_history() {
+        assert!(follow_refreshed_chat(false, false, true, 0.0, 200.0));
+        assert!(follow_refreshed_chat(false, false, false, 0.0, 0.0));
+        assert!(follow_refreshed_chat(false, false, false, -180.0, 200.0));
+        assert!(!follow_refreshed_chat(false, false, false, -175.0, 200.0));
+        assert!(!follow_refreshed_chat(true, false, false, -200.0, 200.0));
+        assert!(!follow_refreshed_chat(false, true, false, -200.0, 200.0));
     }
 
     #[test]

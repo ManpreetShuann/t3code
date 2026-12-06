@@ -2,8 +2,8 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent, Stateful, Window, div,
-    prelude::*, rgb, rgba,
+    App, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, KeyDownEvent, Stateful, Window,
+    div, prelude::*, rgb, rgba,
 };
 use serde_json::Value;
 
@@ -53,6 +53,22 @@ enum Write {
     Remove(Target),
 }
 
+struct Argument {
+    field: Entity<Composer>,
+    remove_focus: FocusHandle,
+}
+
+// Return the adjacent row to focus, preferring the next row. Match the
+// field identity rather than a rendered position: stale actions are no-ops.
+fn remove_argument_row<T>(
+    rows: &mut Vec<T>,
+    matches: impl FnMut(&T) -> bool,
+) -> Option<Option<usize>> {
+    let index = rows.iter().position(matches)?;
+    rows.remove(index);
+    Some((!rows.is_empty()).then(|| index.min(rows.len() - 1)))
+}
+
 pub(super) struct View {
     session: Session,
     registry: Entity<registry::View>,
@@ -64,7 +80,7 @@ pub(super) struct View {
     identity: Entity<Composer>,
     command: Entity<Composer>,
     color: Entity<Composer>,
-    args: Vec<Entity<Composer>>,
+    args: Vec<Argument>,
     edit: Option<Edit>,
     error: Option<&'static str>,
     notice: Option<&'static str>,
@@ -79,7 +95,6 @@ pub(super) struct View {
     cancel_focus: FocusHandle,
     edit_review_focus: FocusHandle,
     add_argument_focus: FocusHandle,
-    remove_argument_focus: FocusHandle,
 }
 
 impl EventEmitter<Dismiss> for View {}
@@ -119,7 +134,6 @@ impl View {
             cancel_focus: cx.focus_handle(),
             edit_review_focus: cx.focus_handle(),
             add_argument_focus: cx.focus_handle(),
-            remove_argument_focus: cx.focus_handle(),
         }
     }
 
@@ -181,7 +195,7 @@ impl View {
     fn is_composing(&self, cx: &App) -> bool {
         [&self.label, &self.identity, &self.command, &self.color]
             .into_iter()
-            .chain(self.args.iter())
+            .chain(self.args.iter().map(|arg| &arg.field))
             .any(|field| field.read(cx).is_composing())
     }
 
@@ -305,16 +319,24 @@ impl View {
         let field =
             cx.new(|cx| Composer::with_placeholder("Literal argument, may be empty", true, cx));
         field.read(cx).focus(window);
-        self.args.push(field);
+        self.args.push(Argument {
+            field,
+            remove_focus: cx.focus_handle(),
+        });
         cx.notify();
     }
 
-    fn remove_argument(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn remove_argument(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         if self.edit != Some(Edit::Create) || self.is_composing(cx) {
             return;
         }
-        if self.args.pop().is_some() {
-            self.add_argument_focus.focus(window);
+        if let Some(next) =
+            remove_argument_row(&mut self.args, |argument| argument.field.entity_id() == id)
+        {
+            match next {
+                Some(index) => self.args[index].field.read(cx).focus(window),
+                None => self.add_argument_focus.focus(window),
+            }
             cx.notify();
         }
     }
@@ -331,7 +353,7 @@ impl View {
                 self.command.read(cx).draft(),
                 self.args
                     .iter()
-                    .map(|field| field.read(cx).draft())
+                    .map(|argument| argument.field.read(cx).draft())
                     .collect(),
             )),
         ) {
@@ -492,40 +514,42 @@ impl View {
                         &self.color,
                     ))
                     .children(self.args.iter().enumerate().map(|(index, argument)| {
-                        field(
-                            ("project-draft-argument", index),
-                            format!("Argument {}", index + 1),
-                            argument,
+                        let id = argument.field.entity_id();
+                        div()
+                            .id(("project-draft-argument-row", id))
+                            .flex()
+                            .items_end()
+                            .gap_2()
+                            .child(
+                                field(
+                                    "project-draft-argument",
+                                    format!("Argument {}", index + 1),
+                                    &argument.field,
+                                )
+                                .flex_1()
+                                .min_w_0(),
+                            )
+                            .child(control(
+                                palette,
+                                "project-draft-argument-remove",
+                                format!("Remove argument {}", index + 1),
+                                &argument.remove_focus,
+                                window,
+                                cx,
+                                move |view, window, cx| view.remove_argument(id, window, cx),
+                            ))
+                    }))
+                    .children((self.args.len() < MAX_ARGUMENTS).then(|| {
+                        control(
+                            palette,
+                            "project-draft-argument-add",
+                            "Add argument",
+                            &self.add_argument_focus,
+                            window,
+                            cx,
+                            |view, window, cx| view.add_argument(window, cx),
                         )
                     }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children((self.args.len() < MAX_ARGUMENTS).then(|| {
-                                control(
-                                    palette,
-                                    "project-draft-argument-add",
-                                    "Add argument",
-                                    &self.add_argument_focus,
-                                    window,
-                                    cx,
-                                    |view, window, cx| view.add_argument(window, cx),
-                                )
-                            }))
-                            .children((!self.args.is_empty()).then(|| {
-                                control(
-                                    palette,
-                                    "project-draft-argument-remove",
-                                    "Remove last argument",
-                                    &self.remove_argument_focus,
-                                    window,
-                                    cx,
-                                    |view, window, cx| view.remove_argument(window, cx),
-                                )
-                            })),
-                    )
                     .child(div().text_xs().child(
                         "Arguments are saved separately in order. No shell parsing or execution.",
                     ));
@@ -670,7 +694,7 @@ fn field(
 fn control(
     palette: Palette,
     id: &'static str,
-    label: &'static str,
+    label: impl Into<gpui::SharedString>,
     focus: &FocusHandle,
     window: &Window,
     cx: &mut Context<View>,
@@ -695,7 +719,7 @@ fn control(
         .cursor_pointer()
         .px_2()
         .py_1()
-        .child(label)
+        .child(label.into())
         .on_click(cx.listener(move |view, _, window, cx| {
             // Keep the text input focused during IME composition.
             if !view.is_composing(cx) {
@@ -920,6 +944,31 @@ mod tests {
         let rows = review_rows(&no_args);
         assert_eq!(rows[2], ("Accent color".into(), "#AaBbCc".into()));
         assert_eq!(rows.last().unwrap(), &("Arguments".into(), "None".into()));
+    }
+
+    #[test]
+    fn project_provider_argument_removal_preserves_order_and_focus() {
+        let mut arguments = vec![(1, "--profile"), (2, "unused"), (3, ""), (4, "✓")];
+        assert_eq!(
+            remove_argument_row(&mut arguments, |row| row.0 == 2),
+            Some(Some(1))
+        );
+        assert_eq!(arguments, [(1, "--profile"), (3, ""), (4, "✓")]);
+        // A stale handler for the removed field cannot remove its replacement.
+        assert_eq!(remove_argument_row(&mut arguments, |row| row.0 == 2), None);
+        assert_eq!(
+            remove_argument_row(&mut arguments, |row| row.0 == 4),
+            Some(Some(1))
+        );
+        assert_eq!(
+            remove_argument_row(&mut arguments, |row| row.0 == 1),
+            Some(Some(0))
+        );
+        assert_eq!(arguments, [(3, "")]);
+        assert_eq!(
+            remove_argument_row(&mut arguments, |row| row.0 == 3),
+            Some(None)
+        );
     }
 
     #[test]

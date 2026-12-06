@@ -2,7 +2,7 @@
 //! The result set never queries the filesystem, server search, or external services.
 
 const MAX_QUERY_BYTES: usize = 256;
-const MAX_TITLE_BYTES: usize = 256;
+pub(crate) const MAX_TITLE_BYTES: usize = 256;
 const PROVIDERS_LABEL: &str = "Providers";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,14 +138,9 @@ impl Query {
             return Some(Rank::Exact);
         }
         if self.exact_phrase {
-            return word_start_offsets(label, needle)
-                .any(|start| {
-                    label[start + needle.len()..]
-                        .chars()
-                        .next()
-                        .is_none_or(|next| !next.is_alphanumeric())
-                })
-                .then_some(Rank::Phrase);
+            return whole_phrase_offsets(label, needle)
+                .next()
+                .map(|_| Rank::Phrase);
         }
         if label.starts_with(needle) {
             return Some(Rank::Prefix);
@@ -164,6 +159,51 @@ impl Query {
             .all(|word| label.contains(word))
             .then_some(Rank::ContainsTerms)
     }
+    /// Choose source spans using the same winning match strategy as ranking.
+    pub(crate) fn matching_spans(&self, label: &str) -> Vec<std::ops::Range<usize>> {
+        let needle = self.text.as_str();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let Some(rank) = self.rank(label) else {
+            return Vec::new();
+        };
+        let mut spans = Vec::new();
+        if self.exact_phrase {
+            spans.extend(
+                whole_phrase_offsets(label, needle).map(|start| start..start + needle.len()),
+            );
+        } else {
+            match rank {
+                Rank::Exact | Rank::Prefix | Rank::Phrase => spans.extend(
+                    label
+                        .match_indices(needle)
+                        .map(|(start, part)| start..start + part.len()),
+                ),
+                Rank::WordStarts | Rank::ContainsTerms => {
+                    let mut terms: Vec<_> = needle.split_whitespace().collect();
+                    terms.sort_unstable();
+                    terms.dedup();
+                    for word in terms {
+                        if rank == Rank::WordStarts {
+                            spans.extend(
+                                word_start_offsets(label, word)
+                                    .map(|start| start..start + word.len()),
+                            );
+                        } else {
+                            spans.extend(
+                                label
+                                    .match_indices(word)
+                                    .map(|(start, part)| start..start + part.len()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        spans.sort_unstable_by_key(|range| range.start);
+        spans
+    }
 }
 
 fn word_start_offsets<'a>(label: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
@@ -173,6 +213,15 @@ fn word_start_offsets<'a>(label: &'a str, needle: &'a str) -> impl Iterator<Item
             .next_back()
             .is_none_or(|previous| !previous.is_alphanumeric());
         (starts_word && label[index..].starts_with(needle)).then_some(index)
+    })
+}
+
+fn whole_phrase_offsets<'a>(label: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
+    word_start_offsets(label, needle).filter(move |start| {
+        label[start + needle.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| !next.is_alphanumeric())
     })
 }
 

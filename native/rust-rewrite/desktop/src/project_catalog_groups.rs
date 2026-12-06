@@ -3,42 +3,53 @@
 
 use std::ops::Range;
 
-/// Match the same trimmed, case-insensitive literal as the result ranker.
-/// A lowercase expansion can match only part of an original scalar; display
-/// still highlights the full scalar, and merges any touching source ranges.
+use crate::quick_switch::{MAX_TITLE_BYTES, Query, fold_label};
+
+/// Map the winning folded match back onto complete source scalars. Whitespace
+/// folded to one ASCII space maps to the whole original whitespace run.
 pub(super) fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
+    if text.len() > MAX_TITLE_BYTES {
         return Vec::new();
     }
-    let folded = text.to_lowercase();
-    let mut matches = folded.match_indices(&query).peekable();
-    if matches.peek().is_none() {
+    let Some(query) = Query::parse(query) else {
+        return Vec::new();
+    };
+    let folded = fold_label(text);
+    let matches = query.matching_spans(&folded);
+    if matches.is_empty() {
         return Vec::new();
     }
 
     let mut folded_offset = 0;
-    let mut boundaries: Vec<_> = text
-        .char_indices()
-        .map(|(original_offset, ch)| {
-            let boundary = (folded_offset, original_offset);
-            folded_offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
-            boundary
-        })
-        .collect();
-    // Full-string lowercasing decides the contextual Greek final sigma. Its
-    // UTF-8 width equals ordinary lowercase sigma, so the scalar widths still
-    // align. Keep the original label unstyled on an unexpected length change.
+    let mut boundaries = Vec::with_capacity(text.len() + 1);
+    let mut whitespace = None;
+    let mut original_end = 0;
+    for (original_offset, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            if folded_offset > 0 {
+                whitespace.get_or_insert(original_offset);
+            }
+            continue;
+        }
+        if let Some(start) = whitespace.take() {
+            boundaries.push((folded_offset, start));
+            folded_offset += 1;
+        }
+        boundaries.push((folded_offset, original_offset));
+        folded_offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        original_end = original_offset + ch.len_utf8();
+    }
+    // Contextual Greek final sigma has the same width as ordinary lowercase
+    // sigma. Prefer no highlight to incorrect offsets if widths ever diverge.
     if folded_offset != folded.len() {
         return Vec::new();
     }
-    boundaries.push((folded.len(), text.len()));
+    boundaries.push((folded.len(), original_end));
 
     let mut ranges: Vec<Range<usize>> = Vec::new();
-    for (folded_start, part) in matches {
-        let folded_end = folded_start + part.len();
-        let start = boundaries.partition_point(|(offset, _)| *offset <= folded_start) - 1;
-        let end = boundaries.partition_point(|(offset, _)| *offset < folded_end);
+    for span in matches {
+        let start = boundaries.partition_point(|(offset, _)| *offset <= span.start) - 1;
+        let end = boundaries.partition_point(|(offset, _)| *offset < span.end);
         let range = boundaries[start].1..boundaries[end].1;
         if let Some(last) = ranges.last_mut()
             && range.start <= last.end
@@ -87,6 +98,47 @@ mod tests {
         assert_eq!(highlights("Goİng", "i\u{307}n"), ["İn"]);
         assert_eq!(highlights("İİ", "I"), ["İİ"]);
         assert_eq!(highlights("AKb", "k"), ["K"]);
+    }
+
+    #[test]
+    fn unordered_terms_highlight_in_source_order_and_only_for_a_full_match() {
+        assert_eq!(
+            highlights("Release Launch Check", "check    launch"),
+            ["Launch", "Check"]
+        );
+        assert_eq!(
+            highlights("preLaunch other check", "check launch"),
+            ["Launch", "check"]
+        );
+        assert!(match_ranges("Launch", "launch check").is_empty());
+        assert_eq!(
+            highlights("Release preLaunch Launch", "launch release"),
+            ["Release", "Launch"]
+        );
+    }
+
+    #[test]
+    fn quoted_whole_phrases_and_folded_whitespace_map_to_original_text() {
+        assert_eq!(
+            highlights("  L’École\u{2003} \tVérifie!  ", r#""école vérifie""#),
+            ["École\u{2003} \tVérifie"]
+        );
+        assert_eq!(highlights("   Infra  ", r#""infra""#), ["Infra"]);
+        assert_eq!(highlights("ba.a.a!", r#""a.a""#), ["a.a"]);
+        assert_eq!(
+            highlights("check \t launch?", " check launch "),
+            ["check \t launch"]
+        );
+        assert!(match_ranges("preLaunch Check", r#""launch check""#).is_empty());
+        assert!(match_ranges("Launch Checker", r#""launch check""#).is_empty());
+        assert!(match_ranges("Launch Check", r#""check launch""#).is_empty());
+    }
+
+    #[test]
+    fn oversized_inputs_and_control_queries_are_unstyled() {
+        assert!(match_ranges(&"i".repeat(MAX_TITLE_BYTES + 1), "i").is_empty());
+        assert!(match_ranges("infra", &"i".repeat(257)).is_empty());
+        assert!(match_ranges("infra", "i\0").is_empty());
     }
 
     #[test]

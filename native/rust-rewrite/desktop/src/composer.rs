@@ -36,6 +36,10 @@ actions!(
         End,
         SelectHome,
         SelectEnd,
+        DraftStart,
+        DraftEnd,
+        SelectDraftStart,
+        SelectDraftEnd,
         SelectAll,
         Backspace,
         Delete,
@@ -111,6 +115,19 @@ pub fn bind(cx: &mut App) {
     ]);
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([KeyBinding::new("ctrl-y", Redo, Some("TestComposer"))]);
+    // The original Tiptap composer binds macOS document boundaries directly
+    // and inherits Chromium's Ctrl+Home/End elsewhere. Keep these in chat.
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-home", DraftStart, Some("MultilineComposer")),
+        KeyBinding::new("ctrl-end", DraftEnd, Some("MultilineComposer")),
+        KeyBinding::new(
+            "ctrl-shift-home",
+            SelectDraftStart,
+            Some("MultilineComposer"),
+        ),
+        KeyBinding::new("ctrl-shift-end", SelectDraftEnd, Some("MultilineComposer")),
+    ]);
     // Chromium's macOS text editing binds Command+Left/Right to the line
     // edges and Shift extends the selection. Ctrl remains word navigation
     // on the other supported platforms.
@@ -120,6 +137,10 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-right", End, Some("TestComposer")),
         KeyBinding::new("cmd-shift-left", SelectHome, Some("TestComposer")),
         KeyBinding::new("cmd-shift-right", SelectEnd, Some("TestComposer")),
+        KeyBinding::new("cmd-up", DraftStart, Some("MultilineComposer")),
+        KeyBinding::new("cmd-down", DraftEnd, Some("MultilineComposer")),
+        KeyBinding::new("cmd-shift-up", SelectDraftStart, Some("MultilineComposer")),
+        KeyBinding::new("cmd-shift-down", SelectDraftEnd, Some("MultilineComposer")),
     ]);
 }
 
@@ -335,6 +356,12 @@ impl Composer {
             extend,
             cx,
         );
+    }
+
+    fn draft_edge(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
+        if self.multiline && self.take_selection_shortcut(cx) {
+            self.move_to(draft_target(&self.text, end), extend, cx);
+        }
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -603,6 +630,10 @@ impl DraftHistory {
         Self::push_bounded(destination, current);
         Some(snapshot)
     }
+}
+
+fn draft_target(text: &str, end: bool) -> usize {
+    if end { text.len() } else { 0 }
 }
 
 fn moved_selection(anchor: usize, position: usize, extend: bool) -> (usize, usize) {
@@ -1038,6 +1069,16 @@ impl Render for Composer {
             .on_action(cx.listener(|input, _: &End, _, cx| input.line_edge(true, false, cx)))
             .on_action(cx.listener(|input, _: &SelectHome, _, cx| input.line_edge(false, true, cx)))
             .on_action(cx.listener(|input, _: &SelectEnd, _, cx| input.line_edge(true, true, cx)))
+            .on_action(
+                cx.listener(|input, _: &DraftStart, _, cx| input.draft_edge(false, false, cx)),
+            )
+            .on_action(cx.listener(|input, _: &DraftEnd, _, cx| input.draft_edge(true, false, cx)))
+            .on_action(
+                cx.listener(|input, _: &SelectDraftStart, _, cx| input.draft_edge(false, true, cx)),
+            )
+            .on_action(
+                cx.listener(|input, _: &SelectDraftEnd, _, cx| input.draft_edge(true, true, cx)),
+            )
             .on_action(cx.listener(|input, _: &SelectAll, _, cx| input.select_all(cx)))
             .on_action(cx.listener(|input, _: &Backspace, _, cx| input.erase(false, cx)))
             .on_action(cx.listener(|input, _: &Delete, _, cx| input.erase(true, cx)))
@@ -1198,8 +1239,8 @@ impl Render for Composer {
 mod tests {
     use super::{
         DRAFT_HISTORY_LIMIT, DraftHistory, DraftSnapshot, PointerClick, SelectionShortcut,
-        adjacent_line, first_visible_line, from_utf16, grapheme_position, hard_lines, input_text,
-        line_index, line_selection, line_target, moved_selection, pointer_click,
+        adjacent_line, draft_target, first_visible_line, from_utf16, grapheme_position, hard_lines,
+        input_text, line_index, line_selection, line_target, moved_selection, pointer_click,
         selection_shortcut, token_range, word_target,
     };
 
@@ -1319,6 +1360,23 @@ mod tests {
             assert_eq!(moved_selection(anchor, target, true), (anchor, target));
         }
         assert_eq!(line_target("", 0, false, true), 0);
+    }
+
+    #[test]
+    fn whole_draft_navigation_crosses_hard_lines_and_preserves_selection_anchor() {
+        let text = "a🦀\nनमस्ते\n";
+        let anchor = text.find('न').unwrap();
+        let start = draft_target(text, false);
+        let end = draft_target(text, true);
+
+        assert_eq!((start, end), (0, text.len()));
+        assert!(text.is_char_boundary(anchor));
+        assert_eq!(moved_selection(anchor, start, true), (anchor, start));
+        assert_eq!(moved_selection(anchor, end, true), (anchor, end));
+        assert_eq!(moved_selection(anchor, end, false), (end, end));
+        assert_eq!(draft_target("", true), 0);
+        assert_ne!(line_target(text, anchor, true, false), start);
+        assert_ne!(line_target(text, anchor, true, true), end);
     }
 
     #[test]

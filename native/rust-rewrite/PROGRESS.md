@@ -921,3 +921,21 @@ projection and real event cursors, not synthesized pin events.
   a deliberately stale reply, so the normal fixture checks precedence before
   prompting. The generated permission case remains separately fenced, and
   none of these paths launches a provider process.
+
+### Refine native search, chat navigation, and ACP draft editing
+
+- Quick Switch highlighting now follows the ranked match, including unordered
+  terms and quoted phrases. It preserves the displayed spelling and Unicode
+  boundaries when search normalizes case or whitespace.
+- The multiline native composer adds whole-draft keyboard navigation and
+  selection using platform shortcuts. Single-line forms, IME composition,
+  and pending sends are not intercepted by these new shortcuts.
+- The saved Preview transcript has a keyboard-accessible **Scroll to end**
+  action outside Find. Refresh follows a new reply only near the end, rather
+  than pulling a reader away from older messages. This is not the original's
+  complete scrolling, follow, or position-restoration behavior.
+- The disabled ACP draft form can remove any literal argument without
+  reordering the others, including empty arguments. It moves focus to the
+  adjacent field or Add button and still cannot launch a provider.
+
+No graphical behavior or visual score is claimed for these changes.
