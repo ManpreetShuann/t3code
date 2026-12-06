@@ -1,9 +1,173 @@
-//! Placeholder owned by the settings family worker.
+//! The settings family: server settings, keybindings, host and process
+//! diagnostics, database storage and storage cleanup, as the original
+//! apps/server/src/ws.ts handlers serve them.
+//!
+//! Requests the original rejects while decoding the payload come back as a
+//! `Failure` tagged `RpcInvalidPayload`; the integrator maps it onto the RPC
+//! layer's own rejection.
 
-use serde_json::Value;
+mod background;
+mod host;
+mod json_schema;
+mod keybindings;
+mod patch;
+mod processes;
+mod runtime_limits;
+mod storage;
+mod store;
+mod update;
 
-use super::{Dispatch, ServiceContext};
+use serde_json::{Value, json};
 
-pub async fn dispatch(_ctx: &ServiceContext, _tag: &str, _payload: &Value) -> Option<Dispatch> {
-    None
+use super::{Dispatch, ServiceContext, missing_scope};
+
+const ORCHESTRATION_READ: &str = "orchestration:read";
+const DIAGNOSTICS_READ: &str = "diagnostics:read";
+const ENVIRONMENT_MAINTAIN: &str = "environment:maintain";
+
+pub use store::SECRET_REDACTED;
+
+pub async fn dispatch(ctx: &ServiceContext, tag: &str, payload: &Value) -> Option<Dispatch> {
+    let dispatch = match tag {
+        "server.getSettings" => get_settings(ctx, payload),
+        "server.updateSettings" => update_settings(ctx, payload).await,
+        "server.upsertKeybinding" | "server.removeKeybinding" => {
+            keybinding(ctx, tag, payload).await
+        }
+        "server.getHostResources" => match checked(ctx, tag, payload, ORCHESTRATION_READ) {
+            Ok(()) => Dispatch::Success(host::read_snapshot(&ctx.state_dir).await),
+            Err(rejected) => rejected,
+        },
+        "server.getProcessDiagnostics" => match checked(ctx, tag, payload, DIAGNOSTICS_READ) {
+            Ok(()) => Dispatch::Success(processes::read().await),
+            Err(rejected) => rejected,
+        },
+        "server.signalProcess" => match processes::decode_signal(payload) {
+            Err(message) => invalid_payload(tag, message),
+            Ok(input) => match require(ctx, ENVIRONMENT_MAINTAIN) {
+                Ok(()) => Dispatch::Success(processes::signal(&input)),
+                Err(rejected) => rejected,
+            },
+        },
+        "server.getDatabaseStorage" => match checked(ctx, tag, payload, ORCHESTRATION_READ) {
+            Ok(()) => {
+                let (initial, updates) = storage::database_stream(&ctx.state_dir);
+                Dispatch::Stream { initial, updates }
+            }
+            Err(rejected) => rejected,
+        },
+        "server.getStorageCleanupReport" => match checked(ctx, tag, payload, ORCHESTRATION_READ) {
+            Ok(()) => {
+                let (initial, updates) = storage::report_stream(&ctx.state_dir);
+                Dispatch::Stream { initial, updates }
+            }
+            Err(rejected) => rejected,
+        },
+        "server.runStorageCleanup" => match checked(ctx, tag, payload, update::SETTINGS_WRITE) {
+            Ok(()) => match storage::run_now(&ctx.state_dir).await {
+                Ok(report) => Dispatch::Success(report),
+                Err(error) => {
+                    Dispatch::Failure(error.to_wire(&store::settings_path(&ctx.state_dir)))
+                }
+            },
+            Err(rejected) => rejected,
+        },
+        "server.getProviderRuntimeModeLimits" => match runtime_limits::decode(payload) {
+            Err(message) => invalid_payload(tag, message),
+            Ok(input) => match require(ctx, ORCHESTRATION_READ) {
+                Ok(()) => Dispatch::Success(runtime_limits::limits(
+                    &ctx.state_dir,
+                    &ctx.workspace_root,
+                    &input,
+                )),
+                Err(rejected) => rejected,
+            },
+        },
+        _ => return None,
+    };
+    Some(dispatch)
+}
+
+pub fn invalid_payload(tag: &str, message: impl Into<String>) -> Dispatch {
+    Dispatch::Failure(json!({
+        "_tag": "RpcInvalidPayload",
+        "reason": "InvalidPayload",
+        "method": tag,
+        "message": message.into(),
+    }))
+}
+
+/// `Schema.Struct({})`: any object, extra keys ignored.
+fn expect_empty_struct(tag: &str, payload: &Value) -> Result<(), Dispatch> {
+    if payload.is_object() {
+        Ok(())
+    } else {
+        Err(invalid_payload(tag, "Expected an object"))
+    }
+}
+
+fn require(ctx: &ServiceContext, scope: &str) -> Result<(), Dispatch> {
+    if ctx.has_scope(scope) {
+        Ok(())
+    } else {
+        Err(missing_scope(scope))
+    }
+}
+
+/// An empty payload and one scope.
+fn checked(ctx: &ServiceContext, tag: &str, payload: &Value, scope: &str) -> Result<(), Dispatch> {
+    expect_empty_struct(tag, payload).and_then(|()| require(ctx, scope))
+}
+
+fn get_settings(ctx: &ServiceContext, payload: &Value) -> Dispatch {
+    if let Err(rejected) = checked(ctx, "server.getSettings", payload, ORCHESTRATION_READ) {
+        return rejected;
+    }
+    match store::load(&ctx.state_dir) {
+        Ok(loaded) => Dispatch::Success(store::redact_for_client(&ctx.state_dir, &loaded.settings)),
+        Err(error) => Dispatch::Failure(error.to_wire(&store::settings_path(&ctx.state_dir))),
+    }
+}
+
+async fn update_settings(ctx: &ServiceContext, payload: &Value) -> Dispatch {
+    let request = match update::decode(payload) {
+        Ok(request) => request,
+        Err(message) => return invalid_payload("server.updateSettings", message),
+    };
+    for scope in update::required_scopes_for_request(&request) {
+        if let Err(rejected) = require(ctx, scope) {
+            return rejected;
+        }
+    }
+    match update::update(&ctx.state_dir, &request).await {
+        Ok(settings) => Dispatch::Success(store::redact_for_client(&ctx.state_dir, &settings)),
+        Err(error) => Dispatch::Failure(error.to_wire(&store::settings_path(&ctx.state_dir))),
+    }
+}
+
+async fn keybinding(ctx: &ServiceContext, tag: &str, payload: &Value) -> Dispatch {
+    let path = keybindings::config_path(&ctx.state_dir);
+    let result = if tag == "server.upsertKeybinding" {
+        let input = match keybindings::decode_upsert(payload) {
+            Ok(input) => input,
+            Err(message) => return invalid_payload(tag, message),
+        };
+        if let Err(rejected) = require(ctx, update::SETTINGS_WRITE) {
+            return rejected;
+        }
+        keybindings::upsert(&ctx.state_dir, &input).await
+    } else {
+        let target = match keybindings::decode_remove(payload) {
+            Ok(target) => target,
+            Err(message) => return invalid_payload(tag, message),
+        };
+        if let Err(rejected) = require(ctx, update::SETTINGS_WRITE) {
+            return rejected;
+        }
+        keybindings::remove(&ctx.state_dir, &target).await
+    };
+    match result {
+        Ok(state) => Dispatch::Success(state),
+        Err(error) => Dispatch::Failure(error.to_wire(&path)),
+    }
 }
