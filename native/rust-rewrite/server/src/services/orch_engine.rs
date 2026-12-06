@@ -1,0 +1,192 @@
+//! The chat engine: the write side of `orchestration.*`.
+//!
+//! ID `ORCH-CORE`, Stage A of `tasks/RUST-ORCH-PLAN.md`. This wave ships the
+//! types, the seams and the scaffold; the nine Stage-B slices fill in the
+//! deciders, the outbox worker, the turn path and the subscriptions. Each
+//! slice's file is already here as a compiling stub, so a Stage-B worker edits
+//! only its own files. See `tasks/RUST-SWARM-ORCH-CORE.md`.
+//!
+//! The engine is its own family, separate from `services/orchestration`, which
+//! was open decision 1 of the plan and is taken here (recorded in the task
+//! log). `services/orchestration` owns `statev2.sqlite` and the 14 read
+//! methods; the engine consumes it read-only through the [`store::Store`]
+//! trait and edits none of its files. The cost is one line in
+//! `services/mod.rs::route`, the same line every other family gets.
+//!
+//! # What this family answers today: nothing
+//!
+//! [`owns`] is the union of the slices' own `OWNED_TAGS`, all empty while they
+//! are stubs, and `orchestration.dispatchCommand` additionally waits for
+//! `dispatch::command_path_ready`. So [`dispatch`] returns `None` for every
+//! tag, the RPC lane keeps sending each one to the handler that answers it
+//! now, and the server's behaviour is exactly what it was. That is deliberate:
+//! a scaffold that changed behaviour would make every Stage-B slice's first
+//! task a regression hunt.
+//!
+//! A Stage-B worker turns its tag on by filling in its own file's
+//! `OWNED_TAGS`, and a command slice by filling in its own `OWNED_COMMANDS`.
+//! Nothing outside that worker's files changes, including this one.
+
+pub mod command;
+pub mod commit;
+pub mod decider;
+pub mod dispatch;
+pub mod effect;
+pub mod errors;
+pub mod event;
+pub mod fake;
+pub mod ids;
+pub mod outbox;
+pub mod plan;
+pub mod projector;
+pub mod provider;
+pub mod provider_registry;
+pub mod reactor;
+pub mod state;
+pub mod store;
+pub mod turn_item;
+
+// Stage-B slices. Each one is a stub ORCH-CORE wrote and its own worker fills
+// in; none of them is edited by another slice.
+pub mod checkpoint;
+pub mod command_output;
+pub mod context_transfer;
+pub mod decide_message;
+pub mod decide_run;
+pub mod decide_thread;
+pub mod delegate;
+pub mod fork;
+pub mod guest;
+pub mod handoff;
+pub mod ingest;
+pub mod launch;
+pub mod prompt_suggestion;
+pub mod search_stream;
+pub mod session;
+pub mod subscribe_shell;
+pub mod subscribe_thread;
+pub mod turn_control;
+pub mod turn_start;
+pub mod workflow;
+
+use serde_json::Value;
+
+use super::{Dispatch, ServiceContext};
+
+/// `orchestration.dispatchCommand`, the one tag this module answers itself:
+/// every one of the 80 commands arrives through it, so no single slice can own
+/// it. The scope the original requires is `orchestration:operate`
+/// (`auth/RpcAuthorization.ts` line 47).
+pub const DISPATCH_COMMAND: &str = "orchestration.dispatchCommand";
+
+/// The RPC tags every slice answers, in the order [`dispatch`] tries them.
+/// Each entry is a slice's own constant, so this list names the slices once,
+/// here, and never needs editing again.
+const SLICE_TAGS: &[&[&str]] = &[
+    launch::OWNED_TAGS,
+    decide_run::OWNED_TAGS,
+    handoff::OWNED_TAGS,
+    workflow::OWNED_TAGS,
+    subscribe_thread::OWNED_TAGS,
+    subscribe_shell::OWNED_TAGS,
+    command_output::OWNED_TAGS,
+    prompt_suggestion::OWNED_TAGS,
+    search_stream::OWNED_TAGS,
+];
+
+/// Whether this family answers `tag`.
+///
+/// The RPC lane needs this as a plain predicate on the tag: `answered_elsewhere`
+/// in `auth/rpc/service_lane.rs` decides whether a request reaches `route` at
+/// all, and it cannot wait on a dispatch. So a tag is owned only when the
+/// slice behind it can answer every request that arrives under it, which is
+/// why `DISPATCH_COMMAND` waits for every command slice rather than for one.
+pub fn owns(tag: &str) -> bool {
+    if tag == DISPATCH_COMMAND {
+        return dispatch::command_path_ready();
+    }
+    SLICE_TAGS.iter().any(|tags| tags.contains(&tag))
+}
+
+/// `None` for a tag this family does not own, as every family's dispatch does.
+pub async fn dispatch(ctx: &ServiceContext, tag: &str, payload: &Value) -> Option<Dispatch> {
+    if !owns(tag) {
+        return None;
+    }
+    if tag == DISPATCH_COMMAND {
+        return dispatch_command(ctx, payload).await;
+    }
+    // One slice at a time, each returning `None` for a tag it does not own,
+    // so adding a slice's tag needs no table here.
+    if let Some(reply) = launch::handle(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = decide_run::handle(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = handoff::handle(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = workflow::handle(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = subscribe_thread::handle(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = subscribe_shell::handle(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = command_output::handle(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = prompt_suggestion::handle(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    search_stream::handle(ctx, tag, payload).await
+}
+
+/// The command path's RPC entry.
+///
+/// Decode first, then check the scope: that is the order the original's RPC
+/// server uses, and `services/orchestration` already follows it. The decode is
+/// strict against the original's own field lists ([`command`]), so a payload
+/// the original's schema would refuse is refused here with the same
+/// pre-handler defect the lane turns an `*InvalidPayload` tag into.
+async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispatch> {
+    const OPERATE: &str = "orchestration:operate";
+    let command = match command::ServerCommand::decode_client(payload) {
+        Ok(command) => command,
+        Err(invalid) => return Some(Dispatch::Failure(invalid.to_wire())),
+    };
+    if !ctx.has_scope(OPERATE) {
+        return Some(super::missing_scope(OPERATE));
+    }
+    // Unreachable while `command_path_ready` is false, which is this wave.
+    // ORCH-MESSAGE and ORCH-RUN land the store bridge and the commit call
+    // here; `commit::commit_command` and `commit::replay` are already written,
+    // and [`command_reply`] turns either outcome into the reply the original
+    // sends, so a slice adds the two lines between them and nothing else.
+    let _ = command;
+    None
+}
+
+/// The reply `orchestration.dispatchCommand` sends, for either outcome.
+///
+/// The original's handler (`ws.ts` line 2020) answers
+/// `OrchestrationV2DispatchCommandResult`, which is `{ sequence }` and nothing
+/// else, and wraps every failure but `EnvironmentAuthorizationError` in
+/// `OrchestrationV2DispatchCommandError` rather than putting the
+/// `OrchestratorV2Error` itself on the wire. Both shapes live here, once, so
+/// that no Stage-B slice has to re-derive them and none of them can drift:
+/// a slice hands over its `Result` and is done.
+pub fn command_reply(
+    command: &command::ServerCommand,
+    outcome: Result<commit::DispatchResult, errors::Rejection>,
+) -> Dispatch {
+    match outcome {
+        Ok(result) => Dispatch::Success(serde_json::json!({ "sequence": result.sequence })),
+        Err(rejection) => {
+            Dispatch::Failure(rejection.to_dispatch_error(command.command_id(), command.type_tag()))
+        }
+    }
+}

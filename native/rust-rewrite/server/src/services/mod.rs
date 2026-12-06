@@ -7,6 +7,7 @@
 pub mod device;
 pub mod files;
 pub mod misc_ops;
+pub mod orch_engine;
 pub mod orchestration;
 pub mod peer_links;
 pub mod preview;
@@ -173,6 +174,9 @@ pub async fn route(
         return Some(reply);
     }
     if let Some(reply) = orchestration::dispatch(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = orch_engine::dispatch(ctx, tag, payload).await {
         return Some(reply);
     }
     scheduled::dispatch(ctx, tag, payload).await

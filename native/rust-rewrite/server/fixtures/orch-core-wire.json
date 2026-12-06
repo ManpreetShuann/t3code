@@ -1,0 +1,387 @@
+{
+  "dispatchCommand.error.generic": {
+    "kind": "error",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "_tag": "OrchestrationV2DispatchCommandError",
+      "commandId": "command-1",
+      "commandType": "thread.archive",
+      "message": "Failed to dispatch orchestration V2 command"
+    }
+  },
+  "dispatchCommand.error.readOnly": {
+    "kind": "error",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "_tag": "OrchestrationV2DispatchCommandError",
+      "commandId": "command-1",
+      "commandType": "thread.archive",
+      "detail": "This subagent is run by its provider and cannot take messages. Message the parent thread instead.",
+      "message": "This subagent is run by its provider and cannot take messages. Message the parent thread instead."
+    }
+  },
+  "dispatchCommand.payload.checkpoint.rollback": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "checkpointId": "checkpoint-1",
+      "commandId": "command-18",
+      "restoreFiles": true,
+      "scopeId": "scope-1",
+      "threadId": "thread-1",
+      "type": "checkpoint.rollback"
+    }
+  },
+  "dispatchCommand.payload.provider-session.detach": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-19",
+      "providerSessionId": "session-1",
+      "reason": "handed off",
+      "threadId": "thread-1",
+      "type": "provider-session.detach"
+    }
+  },
+  "dispatchCommand.payload.queue.resume": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-16",
+      "threadId": "thread-1",
+      "type": "queue.resume"
+    }
+  },
+  "dispatchCommand.payload.queued-run.cancel": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-15",
+      "runId": "run-1",
+      "threadId": "thread-1",
+      "type": "queued-run.cancel"
+    }
+  },
+  "dispatchCommand.payload.run.interrupt": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-14",
+      "holdQueue": true,
+      "reason": "the user asked",
+      "runId": "run-1",
+      "threadId": "thread-1",
+      "type": "run.interrupt"
+    }
+  },
+  "dispatchCommand.payload.subagent.stop": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-17",
+      "runId": "run-1",
+      "subagentId": "subagent-1",
+      "threadId": "thread-1",
+      "type": "subagent.stop"
+    }
+  },
+  "dispatchCommand.payload.thread.archive": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-1",
+      "threadId": "thread-1",
+      "type": "thread.archive"
+    }
+  },
+  "dispatchCommand.payload.thread.auto-settle.set": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-9",
+      "enabled": false,
+      "threadId": "thread-1",
+      "type": "thread.auto-settle.set"
+    }
+  },
+  "dispatchCommand.payload.thread.delete": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-3",
+      "onlyIfUnused": true,
+      "threadId": "thread-1",
+      "type": "thread.delete"
+    }
+  },
+  "dispatchCommand.payload.thread.interaction-mode.set": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-13",
+      "interactionMode": "plan",
+      "threadId": "thread-1",
+      "type": "thread.interaction-mode.set"
+    }
+  },
+  "dispatchCommand.payload.thread.mark-unread": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-11",
+      "threadId": "thread-1",
+      "type": "thread.mark-unread"
+    }
+  },
+  "dispatchCommand.payload.thread.pin": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-7",
+      "orderKey": "a0",
+      "threadId": "thread-1",
+      "type": "thread.pin"
+    }
+  },
+  "dispatchCommand.payload.thread.runtime-mode.set": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-12",
+      "runtimeMode": "approval-required",
+      "threadId": "thread-1",
+      "type": "thread.runtime-mode.set"
+    }
+  },
+  "dispatchCommand.payload.thread.snooze": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-5",
+      "snoozedUntil": "2026-03-02T12:00:00.000Z",
+      "threadId": "thread-1",
+      "type": "thread.snooze"
+    }
+  },
+  "dispatchCommand.payload.thread.stop": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-4",
+      "reason": "the user asked",
+      "stopDelegatedTasks": true,
+      "threadId": "thread-1",
+      "type": "thread.stop"
+    }
+  },
+  "dispatchCommand.payload.thread.tag.set": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-10",
+      "tag": "review",
+      "tagged": true,
+      "threadId": "thread-1",
+      "type": "thread.tag.set"
+    }
+  },
+  "dispatchCommand.payload.thread.unarchive": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-2",
+      "threadId": "thread-1",
+      "type": "thread.unarchive"
+    }
+  },
+  "dispatchCommand.payload.thread.unpin": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-8",
+      "threadId": "thread-1",
+      "type": "thread.unpin"
+    }
+  },
+  "dispatchCommand.payload.thread.unsnooze": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-6",
+      "reason": "user",
+      "threadId": "thread-1",
+      "type": "thread.unsnooze"
+    }
+  },
+  "dispatchCommand.payload.thread.user-input.dismiss": {
+    "kind": "payload",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "commandId": "command-20",
+      "requestId": "request-1",
+      "threadId": "thread-1",
+      "type": "thread.user-input.dismiss"
+    }
+  },
+  "dispatchCommand.success": {
+    "kind": "success",
+    "method": "orchestration.dispatchCommand",
+    "reply": {
+      "sequence": 7
+    }
+  },
+  "orchestratorErrors": {
+    "kind": "errors",
+    "reply": [
+      {
+        "_tag": "OrchestratorDispatchError",
+        "commandId": "command-1",
+        "commandType": "thread.archive"
+      },
+      {
+        "_tag": "OrchestratorThreadAlreadyExistsError",
+        "commandId": "command-1",
+        "threadId": "thread-1"
+      },
+      {
+        "_tag": "OrchestratorCommandRejectedError",
+        "commandId": "command-1",
+        "commandType": "thread.archive"
+      },
+      {
+        "_tag": "OrchestratorProjectionError",
+        "threadId": "thread-1"
+      },
+      {
+        "_tag": "OrchestratorDomainEventStreamError"
+      },
+      {
+        "_tag": "OrchestratorProviderAdapterError",
+        "commandId": "command-1",
+        "providerInstanceId": "claude"
+      },
+      {
+        "_tag": "OrchestratorCommandPreviouslyRejectedError",
+        "commandId": "command-1",
+        "commandType": "thread.archive",
+        "detail": "Thread thread-1 already exists. Use a new thread id."
+      },
+      {
+        "_tag": "OrchestratorCommandIdConflictError",
+        "commandId": "command-1",
+        "commandThreadId": "thread-2",
+        "commandType": "thread.archive",
+        "receiptThreadId": "thread-1"
+      },
+      {
+        "_tag": "OrchestratorSubagentThreadReadOnlyError",
+        "commandId": "command-1",
+        "threadId": "thread-1"
+      },
+      {
+        "_tag": "OrchestratorThreadMovedError",
+        "commandId": "command-1",
+        "label": "the laptop",
+        "state": "departed",
+        "threadId": "thread-1"
+      },
+      {
+        "_tag": "OrchestratorThreadAboveModeLimitError",
+        "commandId": "command-1",
+        "interactionMode": "default",
+        "mode": "runtime",
+        "runtimeMode": "full-access",
+        "threadId": "thread-1"
+      },
+      {
+        "_tag": "OrchestratorProviderSelectionBusyError",
+        "commandId": "command-1",
+        "threadId": "thread-1"
+      },
+      {
+        "_tag": "OrchestratorRuntimeModeAboveCeilingError",
+        "commandId": "command-1",
+        "maxRuntimeMode": "auto",
+        "organization": "Acme",
+        "refused": "turn",
+        "runtimeMode": "full-access",
+        "threadId": "thread-1"
+      }
+    ],
+    "schema": "OrchestratorV2Error"
+  },
+  "storedEvents": {
+    "kind": "events",
+    "reply": [
+      {
+        "commandId": "command-1",
+        "event": {
+          "id": "event-1",
+          "occurredAt": "2026-03-01T12:00:00.000Z",
+          "payload": {
+            "lastVisitedAt": "2026-03-01T12:00:00.000Z",
+            "opens": {
+              "openedAt": 1772000000000,
+              "picks": [],
+              "score": 2
+            }
+          },
+          "threadId": "thread-1",
+          "type": "thread.visit-recorded"
+        },
+        "sequence": 1
+      },
+      {
+        "commandId": "command-1",
+        "event": {
+          "id": "event-2",
+          "occurredAt": "2026-03-01T12:00:00.000Z",
+          "payload": {
+            "detachedAt": "2026-03-01T12:00:00.000Z",
+            "providerSessionId": "session-1",
+            "reason": "handed off"
+          },
+          "threadId": "thread-1",
+          "type": "provider-session.detached"
+        },
+        "sequence": 2
+      },
+      {
+        "commandId": "command-1",
+        "event": {
+          "id": "event-3",
+          "occurredAt": "2026-03-01T12:00:00.000Z",
+          "payload": {
+            "checkpointId": "checkpoint-1",
+            "requestedAt": "2026-03-01T12:00:00.000Z",
+            "scopeId": "scope-1"
+          },
+          "threadId": "thread-1",
+          "type": "checkpoint.rollback-requested"
+        },
+        "sequence": 3
+      },
+      {
+        "commandId": null,
+        "event": {
+          "id": "event-4",
+          "occurredAt": "2026-03-01T12:00:00.000Z",
+          "payload": {
+            "output": {
+              "submittedAt": "2026-03-01T12:00:00.000Z",
+              "value": {
+                "ok": true
+              }
+            },
+            "runId": "run-1"
+          },
+          "runId": "run-1",
+          "threadId": "thread-1",
+          "type": "run.output-submitted"
+        },
+        "sequence": 4
+      }
+    ],
+    "schema": "OrchestrationV2StoredEvent"
+  }
+}

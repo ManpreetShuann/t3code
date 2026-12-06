@@ -1,0 +1,70 @@
+//! The decider seam: what every Stage-B command slice is handed, and what it
+//! must return.
+//!
+//! A decider is pure. It gets the aggregate, the command, the clock reading and
+//! an [`IdAllocator`]; it returns a [`Plan`] or a [`Rejection`]. No I/O, no
+//! `Instant::now`, no `Uuid::new_v4`. That is what lets nine Stage-B workers
+//! build in parallel and what lets each slice's test pin a full event sequence
+//! for a seeded aggregate, which is the plan's own mitigation for risk 1.
+//!
+//! `tasks/RUST-ORCH-PLAN.md` section 1.4 sketched a `Decider` trait. A trait
+//! buys nothing here: nothing stores a decider, nothing swaps one at runtime,
+//! and `dispatch.rs` names each slice's function directly. A free function per
+//! slice with this signature is the whole contract.
+
+use super::command::ServerCommand;
+use super::errors::RuntimeMode;
+use super::ids::{IdAllocator, Timestamp};
+use super::plan::Decided;
+use super::state::ThreadState;
+
+/// What the caller already knows about the policy the command runs under.
+///
+/// `RuntimePolicy.ts` and `DispatchModeLimit.ts`. The dispatch path reads these
+/// once, under the thread's lock, and hands them down, so a decider never has
+/// to look anything up.
+#[derive(Clone, Default, Debug)]
+pub struct RuntimePolicy {
+    /// `maxRuntimeMode`: the most privileged mode this caller may set. `None`
+    /// allows every mode (`isRuntimeModeAbove`).
+    pub max_runtime_mode: Option<RuntimeMode>,
+    /// The organization name the ceiling refusal quotes.
+    pub organization: String,
+    /// `DispatchModeLimit`: the mode this connection's own dispatches are
+    /// capped at, which the original rechecks under the lock.
+    pub dispatch_mode_limit: Option<RuntimeMode>,
+    /// The scopes the connection holds, for the commands that need
+    /// `providers:manage` on top of `orchestration:operate`
+    /// (`auth/RpcAuthorization.ts` line 303).
+    pub granted_scopes: Vec<String>,
+}
+
+impl RuntimePolicy {
+    pub fn has_scope(&self, scope: &str) -> bool {
+        self.granted_scopes.iter().any(|granted| granted == scope)
+    }
+}
+
+/// Everything a decider reads.
+pub struct DecideInput<'a> {
+    pub state: &'a ThreadState,
+    pub command: &'a ServerCommand,
+    pub now: Timestamp,
+    pub ids: &'a mut IdAllocator,
+    pub policy: &'a RuntimePolicy,
+}
+
+impl DecideInput<'_> {
+    /// A fresh event base for this command's thread at this command's time,
+    /// which nearly every arm starts from.
+    pub fn base(&mut self) -> super::event::EventBase {
+        let id = self.ids.next_event_id();
+        super::event::EventBase::server(id, self.command.thread_id().clone(), self.now.clone())
+    }
+}
+
+/// The signature every Stage-B command slice exposes.
+///
+/// `None` means "not this slice's command", which is how `dispatch.rs` keeps
+/// returning the existing behaviour for a command no slice implements yet.
+pub type Decide = fn(DecideInput<'_>) -> Option<Decided>;
