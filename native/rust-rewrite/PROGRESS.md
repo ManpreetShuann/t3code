@@ -939,3 +939,22 @@ projection and real event cursors, not synthesized pin events.
   adjacent field or Add button and still cannot launch a provider.
 
 No graphical behavior or visual score is claimed for these changes.
+
+### Reveal a saved message and refine composer and provider feedback
+
+- Choosing **Show message** in saved Preview search opens the verified thread
+  and targets the exact saved command, ordinal, and message role. A result
+  that is not yet loaded can be located by explicitly loading older history.
+  It does not start an automatic history scan or expose unsent drafts.
+- The multiline composer recognizes Paste as Text and preserves clipboard
+  tabs and normalized line breaks. Tabs display as a single space in this
+  preview; tab-stop layout and soft wrapping are not implemented.
+- Required executable and instance ID errors appear inline after a failed
+  Review of a disabled ACP draft. The first invalid field gets focus and
+  validation follows edits outside IME composition. No provider runs.
+- Fenced transcript code can show a bounded literal filename or title
+  using the original metadata forms. Titles remain inert, and Copy code
+  still copies only the original code body.
+
+These changes were checked headlessly and against disposable Preview state,
+not with a display, matched visual captures, or a live provider.

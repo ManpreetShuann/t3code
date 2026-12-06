@@ -21,7 +21,7 @@ use crate::{
     },
     project_data::{self, Command, Snapshot},
     project_picker::{self, ResultRow, Target},
-    thread::{ComposerPreferences, LocalWorkspace, Session},
+    thread::{ComposerPreferences, LocalWorkspace, Session, TranscriptSearchRole},
     thread_find,
     transcript_actions::CopyFeedback,
 };
@@ -365,6 +365,13 @@ impl MessageKey {
         )
     }
 
+    fn row_index(&self, turns: &[ChatTurn]) -> Option<usize> {
+        turns
+            .iter()
+            .position(|turn| turn.ordinal == self.ordinal && turn.command_id == self.command_id)
+            .map(|index| index * 2 + usize::from(self.role == MessageRole::Assistant))
+    }
+
     fn copy_source<'a>(&self, turns: &'a [ChatTurn]) -> Option<&'a str> {
         turns
             .iter()
@@ -445,6 +452,26 @@ impl PendingPermission {
     }
 }
 
+struct SavedMessageTarget {
+    project_id: String,
+    thread_id: String,
+    archived: bool,
+    epoch: u64,
+    message: MessageKey,
+    shown: bool,
+}
+
+impl SavedMessageTarget {
+    fn matches_visit(&self, epoch: u64, thread: Option<&project_data::Thread>) -> bool {
+        self.epoch == epoch
+            && thread.is_some_and(|thread| {
+                thread.id == self.thread_id
+                    && thread.project_id == self.project_id
+                    && thread.archived_sequence.is_some() == self.archived
+            })
+    }
+}
+
 #[derive(Default)]
 struct ProjectChat {
     thread_id: Option<String>,
@@ -454,6 +481,7 @@ struct ProjectChat {
     epoch: u64,
     turns: Vec<ChatTurn>,
     before: Option<u64>,
+    saved_message_target: Option<SavedMessageTarget>,
     initialized: bool,
     loading: bool,
     writing: bool,
@@ -893,6 +921,7 @@ impl ProjectView {
                     _ => {
                         view.thread_pins.clear();
                         view.stale = true;
+                        view.chat.saved_message_target = None;
                         view.error =
                             Some("The pin change could not be confirmed. Reload the catalog.");
                     }
@@ -931,6 +960,7 @@ impl ProjectView {
                     .err();
                 if view.error.is_some() {
                     view.stale = true;
+                    view.chat.saved_message_target = None;
                 }
                 cx.notify();
             });
@@ -1049,6 +1079,7 @@ impl ProjectView {
         self.pending = None;
         self.edit = None;
         self.stale = true;
+        self.chat.saved_message_target = None;
         self.input
             .update(cx, |input, cx| input.set_pending(false, true, cx));
         self.reload_focus.focus(window);
@@ -1138,6 +1169,7 @@ impl ProjectView {
                             .err();
                         if view.error.is_some() {
                             view.stale = true;
+                            view.chat.saved_message_target = None;
                         }
                         view.focus_catalog_selection(&view.reload_focus, window);
                     }
@@ -1157,6 +1189,9 @@ impl ProjectView {
             .flatten();
         if next == self.chat.thread_id {
             if self.chat.thread_id.is_some() {
+                if self.current_saved_message_target().is_none() {
+                    self.chat.saved_message_target = None;
+                }
                 if self
                     .selected_thread()
                     .is_some_and(|thread| thread.archived_sequence.is_some())
@@ -1351,7 +1386,10 @@ impl ProjectView {
                     view.sync_chat_copy_focus(cx);
                     if view.chat_find.open {
                         view.refresh_chat_find(cx);
-                    } else if follow_end && !view.chat.turns.is_empty() {
+                    } else if !view.try_reveal_saved_message()
+                        && follow_end
+                        && !view.chat.turns.is_empty()
+                    {
                         view.chat_scroll.scroll_to_bottom();
                     }
                 }
@@ -1360,6 +1398,32 @@ impl ProjectView {
         })
         .detach();
         cx.notify();
+    }
+
+    fn current_saved_message_target(&self) -> Option<&SavedMessageTarget> {
+        self.chat.saved_message_target.as_ref().filter(|target| {
+            !self.stale
+                && self.chat.thread_id.as_deref() == Some(target.thread_id.as_str())
+                && target.matches_visit(self.chat.epoch, self.selected_thread())
+        })
+    }
+
+    fn try_reveal_saved_message(&mut self) -> bool {
+        let Some(target) = self.current_saved_message_target() else {
+            self.chat.saved_message_target = None;
+            return false;
+        };
+        if target.shown {
+            return false;
+        }
+        if let Some(index) = target.message.row_index(&self.chat.turns) {
+            self.chat_scroll.scroll_to_top_of_item(index);
+            if let Some(target) = &mut self.chat.saved_message_target {
+                target.shown = true;
+            }
+            return true;
+        }
+        false
     }
 
     fn send_chat(&mut self, cx: &mut Context<Self>) {
@@ -1414,6 +1478,7 @@ impl ProjectView {
         else {
             return;
         };
+        self.chat.saved_message_target = None;
         self.chat_poll = None;
         self.chat.writing = true;
         self.chat.send_error = None;
@@ -2419,6 +2484,7 @@ impl ProjectView {
             return false;
         }
         if !self.chat_find.open {
+            self.chat.saved_message_target = None;
             self.chat_find.open = true;
             self.chat_find.return_focus = window.focused(cx);
             self.refresh_chat_find(cx);
@@ -2461,9 +2527,7 @@ impl ProjectView {
 
     fn scroll_to_chat_find(&self) {
         if let Some(hit) = self.chat_find.matcher.current() {
-            // The scroll container has one direct child per stored turn;
-            // the matcher has two stable role rows for each of those turns.
-            self.chat_scroll.scroll_to_item(hit.row_index / 2);
+            self.chat_scroll.scroll_to_top_of_item(hit.row_index);
         }
     }
 
@@ -2698,82 +2762,80 @@ impl ProjectView {
                 cx,
                 move |view, _, cx| {
                     if view.chat.epoch == epoch && !view.chat_find.open {
+                        view.chat.saved_message_target = None;
                         view.chat_scroll.scroll_to_bottom();
                         cx.notify();
                     }
                 },
             )
         });
+        let saved_target = self.current_saved_message_target();
+        let saved_message_status = saved_target.filter(|target| !target.shown).map(|_| {
+            if self.chat.loading {
+                "Looking for the selected message in this history page…"
+            } else if self.chat.history_error.is_some() {
+                "Could not load the history page for the selected message."
+            } else if self.chat.before.is_some() && self.chat.turns.len() < MAX_SHOWN_TURNS {
+                "This message is not loaded. Use Load older messages to look for it."
+            } else {
+                "This message is not in the available history."
+            }
+        });
         let stored_rows = self
             .chat
             .turns
             .iter()
-            .map(|turn| {
+            .flat_map(|turn| {
                 let choice = AcpChoice {
                     profile: turn.profile,
                     model: turn.model,
                 };
-                let user_copy =
-                    self.render_chat_copy(thread_id, turn, MessageRole::User, window, cx);
-                let reply_copy =
-                    self.render_chat_copy(thread_id, turn, MessageRole::Assistant, window, cx);
-                let current = |role| {
-                    self.chat_find.matcher.current().is_some_and(|hit| {
-                        hit.message_id == MessageKey::new(turn, role).feedback_id(thread_id)
-                    })
-                };
-                let outline = |role| {
+                [MessageRole::User, MessageRole::Assistant].map(|role| {
+                    let key = MessageKey::new(turn, role);
+                    let found = self
+                        .chat_find
+                        .matcher
+                        .current()
+                        .is_some_and(|hit| hit.message_id == key.feedback_id(thread_id));
+                    let selected =
+                        saved_target.is_some_and(|target| target.shown && target.message == key);
+                    let (label, body) = match role {
+                        MessageRole::User => ("You".to_owned(), div().child(turn.text.clone())),
+                        MessageRole::Assistant => (
+                            if choice == AcpChoice::default() {
+                                "Synthetic ACP".to_owned()
+                            } else {
+                                format!("Synthetic ACP · {}", choice.label())
+                            },
+                            div().child(crate::transcript_markup::render(&turn.reply, palette)),
+                        ),
+                    };
                     div()
                         .rounded_md()
                         .border_1()
-                        .p_1()
-                        .border_color(if current(role) {
+                        .p_2()
+                        .mb(px(if role == MessageRole::Assistant {
+                            4.
+                        } else {
+                            0.
+                        }))
+                        .bg(rgb(palette.composer_surface))
+                        .border_color(if found || selected {
                             rgb(palette.action)
                         } else {
                             rgba(0)
                         })
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded_md()
-                    .bg(rgb(palette.composer_surface))
-                    .child(
-                        outline(MessageRole::User)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div().text_sm().text_color(rgb(palette.muted)).child("You"),
-                                    )
-                                    .children(user_copy),
-                            )
-                            .child(div().child(turn.text.clone())),
-                    )
-                    .child(
-                        outline(MessageRole::Assistant)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(div().text_sm().text_color(rgb(palette.muted)).child(
-                                        if choice == AcpChoice::default() {
-                                            "Synthetic ACP".into()
-                                        } else {
-                                            format!("Synthetic ACP · {}", choice.label())
-                                        },
-                                    ))
-                                    .children(reply_copy),
-                            )
-                            .child(crate::transcript_markup::render(&turn.reply, palette)),
-                    )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(div().text_sm().text_color(rgb(palette.muted)).child(label))
+                                .children(self.render_chat_copy(thread_id, turn, role, window, cx)),
+                        )
+                        .child(body)
+                })
             })
             .collect::<Vec<_>>();
         Some(
@@ -2800,6 +2862,10 @@ impl ProjectView {
                 .children(find_toggle)
                 .children(find)
                 .children(history)
+                .children(
+                    saved_message_status
+                        .map(|status| div().text_sm().text_color(rgb(palette.muted)).child(status)),
+                )
                 .children(
                     (self.chat.initialized && self.chat.turns.is_empty()).then(|| {
                         div()
@@ -3896,9 +3962,26 @@ impl ProjectView {
         self.close_transcript_search(window, cx);
         self.select(target, cx);
         self.focus_catalog_selection(&self.transcript_search_focus, window);
-        // The matching row may be on an older history page. Selecting the
-        // thread is intentional; no claim or attempt to jump to it.
-        cx.notify();
+        let saved_target = SavedMessageTarget {
+            project_id: hit.project_id.clone(),
+            thread_id: hit.thread_id.clone(),
+            archived: hit.archived,
+            epoch: self.chat.epoch,
+            message: MessageKey {
+                command_id: hit.command_id.clone(),
+                ordinal: hit.ordinal,
+                role: match hit.role {
+                    TranscriptSearchRole::User => MessageRole::User,
+                    TranscriptSearchRole::Assistant => MessageRole::Assistant,
+                },
+            },
+            shown: false,
+        };
+        if saved_target.matches_visit(self.chat.epoch, self.selected_thread()) {
+            self.chat.saved_message_target = Some(saved_target);
+            self.try_reveal_saved_message();
+            cx.notify();
+        }
     }
 
     fn render_catalog(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -4851,6 +4934,59 @@ mod tests {
         assert!(!follow_refreshed_chat(false, false, false, -175.0, 200.0));
         assert!(!follow_refreshed_chat(true, false, false, -200.0, 200.0));
         assert!(!follow_refreshed_chat(false, true, false, -200.0, 200.0));
+    }
+
+    #[test]
+    fn saved_search_target_matches_exact_loaded_turn_role_and_current_visit() {
+        let selected = project_data::Thread {
+            id: "thread".into(),
+            title: "Preview".into(),
+            project_id: "project".into(),
+            archived_sequence: Some(8),
+        };
+        let turn = |ordinal, command: &str| ChatTurn {
+            ordinal,
+            command_id: command.into(),
+            text: "Question".into(),
+            reply: "Synthetic reply".into(),
+            profile: ProjectAcpProfile::default(),
+            model: ProjectAcpModel::default(),
+        };
+        let mut target = SavedMessageTarget {
+            epoch: 2,
+            project_id: "project".into(),
+            thread_id: "thread".into(),
+            archived: true,
+            message: MessageKey {
+                ordinal: 2,
+                command_id: "match".into(),
+                role: MessageRole::Assistant,
+            },
+            shown: false,
+        };
+        assert!(target.matches_visit(2, Some(&selected)));
+        assert!(!target.matches_visit(3, Some(&selected)));
+        assert!(!target.matches_visit(2, None));
+        assert!(!target.matches_visit(
+            2,
+            Some(&project_data::Thread {
+                archived_sequence: None,
+                ..selected.clone()
+            })
+        ));
+        assert!(!target.matches_visit(
+            2,
+            Some(&project_data::Thread {
+                project_id: "different".into(),
+                ..selected
+            })
+        ));
+        let turns = vec![turn(1, "match"), turn(2, "different")];
+        assert_eq!(target.message.row_index(&turns), None);
+        let turns = vec![turn(1, "other"), turn(2, "match"), turn(3, "newer")];
+        assert_eq!(target.message.row_index(&turns), Some(3));
+        target.message.role = MessageRole::User;
+        assert_eq!(target.message.row_index(&turns), Some(2));
     }
 
     #[test]

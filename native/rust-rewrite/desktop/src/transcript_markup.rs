@@ -19,6 +19,8 @@ const MAX_INLINE_BYTES: usize = 4096;
 const MAX_INLINE_DELIMITERS: usize = 128;
 const MAX_INLINE_LINK_LABELS: usize = 16;
 const MAX_TABLE_COLUMNS: usize = 12;
+const MAX_FENCE_META_BYTES: usize = 512;
+const MAX_FENCE_TITLE_BYTES: usize = 160;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Alignment {
@@ -53,6 +55,7 @@ enum Block<'a> {
     },
     Code {
         language: Option<&'a str>,
+        title: Option<&'a str>,
         lines: Vec<&'a str>,
     },
 }
@@ -82,6 +85,69 @@ fn closes_fence(line: &str, marker: u8, count: usize) -> bool {
     left_indented(line).is_some_and(|(rest, _)| {
         let end = marker_run(rest, marker);
         end >= count && rest[end..].trim().is_empty()
+    })
+}
+
+// Matches the original header's title/file/filename and bare filename
+// forms for bounded, display-safe metadata. A title remains inert text;
+// it is never resolved as a path or added to the clipboard payload.
+fn fence_title(meta: &str) -> Option<&str> {
+    if meta.len() > MAX_FENCE_META_BYTES {
+        return None;
+    }
+    let safe = |title: &str| {
+        !title.trim().is_empty()
+            && title.len() <= MAX_FENCE_TITLE_BYTES
+            && !title.chars().any(|ch| {
+                ch.is_control()
+                    || matches!(
+                        ch,
+                        '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                            | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                    )
+            })
+    };
+    for (index, ch) in meta.char_indices() {
+        if ch.is_whitespace()
+            || meta[..index]
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_whitespace())
+        {
+            continue;
+        }
+        let Some((key, rest)) = meta[index..].split_once('=') else {
+            continue;
+        };
+        if !["title", "file", "filename"]
+            .iter()
+            .any(|name| key.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        let first = rest.chars().next()?;
+        let title = if matches!(first, '"' | '\'') {
+            let (quoted, _) = rest[1..].split_once(first)?;
+            quoted
+        } else {
+            rest.split_whitespace()
+                .next()
+                .filter(|_| !first.is_whitespace())?
+        };
+        return safe(title).then_some(title);
+    }
+    meta.split_whitespace().find(|candidate| {
+        safe(candidate)
+            && candidate.rsplit_once('.').is_some_and(|(stem, extension)| {
+                stem.as_bytes()
+                    .first()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || b"_@".contains(c))
+                    && stem
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"_@./-".contains(&c))
+                    && !extension.is_empty()
+                    && extension.bytes().all(|c| c.is_ascii_alphanumeric())
+            })
     })
 }
 
@@ -302,8 +368,12 @@ fn parse(input: &str) -> Vec<Block<'_>> {
             }
             continue;
         };
-        let language = info.split_whitespace().next().filter(|label| {
-            label.len() <= 24
+        let (label, meta) = info
+            .split_once(char::is_whitespace)
+            .map_or((info, ""), |(label, meta)| (label, meta.trim_start()));
+        let language = Some(label).filter(|label| {
+            !label.is_empty()
+                && label.len() <= 24
                 && label
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"_+-#.".contains(&byte))
@@ -323,6 +393,7 @@ fn parse(input: &str) -> Vec<Block<'_>> {
         }
         blocks.push(Block::Code {
             language,
+            title: fence_title(meta),
             lines: code,
         });
     }
@@ -587,9 +658,14 @@ fn code_payload(lines: &[&str]) -> String {
     lines.join("\n")
 }
 
-fn code_block(language: Option<&str>, lines: &[&str], palette: Palette) -> AnyElement {
+fn code_block(
+    language: Option<&str>,
+    title: Option<&str>,
+    lines: &[&str],
+    palette: Palette,
+) -> AnyElement {
     let payload = code_payload(lines);
-    let label = language.unwrap_or("Code");
+    let label = title.or(language).unwrap_or("Code");
     let pressed = Rc::new(Cell::new(false));
     let copy = (!payload.is_empty()).then(|| {
         let click_payload = payload.clone();
@@ -635,7 +711,9 @@ fn code_block(language: Option<&str>, lines: &[&str], palette: Palette) -> AnyEl
                 .gap_2()
                 .child(
                     div()
+                        .min_w_0()
                         .text_xs()
+                        .truncate()
                         .text_color(rgb(palette.muted))
                         .child(label.to_owned()),
                 )
@@ -784,7 +862,11 @@ pub(crate) fn render(input: &str, palette: Palette) -> AnyElement {
                     alignments,
                     rows,
                 } => table(&header, &alignments, &rows, palette),
-                Block::Code { language, lines } => code_block(language, &lines, palette),
+                Block::Code {
+                    language,
+                    title,
+                    lines,
+                } => code_block(language, title, &lines, palette),
             }
         }))
         .into_any_element()
@@ -817,6 +899,7 @@ mod tests {
                 Block::Blank,
                 Block::Code {
                     language: Some("diff"),
+                    title: None,
                     lines: vec!["---", "+++"]
                 }
             ],
@@ -880,6 +963,7 @@ mod tests {
             parse("```\n## literal ###\n```"),
             [Block::Code {
                 language: None,
+                title: None,
                 lines: vec!["## literal ###"],
             }]
         );
@@ -916,6 +1000,7 @@ mod tests {
             parse("```md\n- [x] literal\n```"),
             vec![Block::Code {
                 language: Some("md"),
+                title: None,
                 lines: vec!["- [x] literal"]
             }],
         );
@@ -956,10 +1041,58 @@ mod tests {
     }
 
     #[test]
+    fn fenced_title_is_bounded_inert_and_never_copied_with_code() {
+        assert_eq!(
+            fence_title(r#"file="更新案 src/main.rs" bare.txt"#),
+            Some("更新案 src/main.rs")
+        );
+        assert_eq!(
+            fence_title("  some OTHER filename='src/script.sh'"),
+            Some("src/script.sh")
+        );
+        assert_eq!(
+            fence_title("{1,2} @scope/worker.ts"),
+            Some("@scope/worker.ts")
+        );
+        assert_eq!(fence_title("miss-TITLE=no Path with spaces"), None);
+        assert_eq!(fence_title("title= x"), None);
+        assert_eq!(fence_title(r#"title="unterminated"#), None);
+        assert_eq!(fence_title("title=forged\u{202e}txt"), None);
+        assert_eq!(
+            fence_title(&format!("title={}", "a".repeat(MAX_FENCE_TITLE_BYTES + 1))),
+            None
+        );
+        assert_eq!(
+            fence_title(&format!("{} main.rs", "a".repeat(MAX_FENCE_META_BYTES))),
+            None
+        );
+
+        let fenced = parse("~~~sh title='deploy.sh'\n  echo literal\n~~~");
+        let [
+            Block::Code {
+                language,
+                title,
+                lines,
+            },
+        ] = fenced.as_slice()
+        else {
+            panic!("expected a fenced code block");
+        };
+        assert_eq!(*language, Some("sh"));
+        assert_eq!(*title, Some("deploy.sh"));
+        assert_eq!(code_payload(lines), "  echo literal");
+    }
+
+    #[test]
     fn copied_payload_keeps_tabs_blanks_and_literal_code_only() {
         let blocks =
             parse("  ```rust label\r\n  \tprintln!(\"例\");  \r\n  // **literal**\r\n\r\n  ```");
-        let [Block::Code { language, lines }] = blocks.as_slice() else {
+        let [
+            Block::Code {
+                language, lines, ..
+            },
+        ] = blocks.as_slice()
+        else {
             panic!("expected a fenced code block");
         };
         assert_eq!(*language, Some("rust"));
@@ -1068,6 +1201,7 @@ mod tests {
                 Block::Quote("**quoted**"),
                 Block::Code {
                     language: None,
+                    title: None,
                     lines: vec!["> code"]
                 }
             ],
@@ -1107,6 +1241,7 @@ mod tests {
             vec![
                 Block::Code {
                     language: Some("rust"),
+                    title: None,
                     lines: vec!["  # not a heading", "```", "~~~~~"]
                 },
                 Block::ListItem {
@@ -1123,6 +1258,7 @@ mod tests {
             parse("~~~https://example.invalid\n![x](https://example.invalid)\n"),
             vec![Block::Code {
                 language: None,
+                title: None,
                 lines: vec!["![x](https://example.invalid)"]
             }]
         );
@@ -1175,6 +1311,7 @@ mod tests {
                 },
                 Block::Code {
                     language: Some("txt"),
+                    title: None,
                     lines: vec!["1 | 2"]
                 },
             ],

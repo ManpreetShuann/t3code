@@ -53,6 +53,27 @@ enum Write {
     Remove(Target),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CreateField {
+    Executable,
+    InstanceId,
+}
+
+// Route the shared draft validator's messages without reimplementing its
+// syntax, length, or duplicate rules. Unmapped failures remain visible.
+fn create_error_field(error: &str) -> Option<CreateField> {
+    match error {
+        "Executable is required." | "Executable must be one line and at most 512 bytes." => {
+            Some(CreateField::Executable)
+        }
+        "Instance ID is required."
+        | "Instance ID must be 64 characters or fewer."
+        | "Instance ID must start with a letter and use only letters, digits, '-', or '_'."
+        | "That instance ID already exists." => Some(CreateField::InstanceId),
+        _ => None,
+    }
+}
+
 struct Argument {
     field: Entity<Composer>,
     remove_focus: FocusHandle,
@@ -82,6 +103,7 @@ pub(super) struct View {
     color: Entity<Composer>,
     args: Vec<Argument>,
     edit: Option<Edit>,
+    create_attempted: bool,
     error: Option<&'static str>,
     notice: Option<&'static str>,
     open: bool,
@@ -107,6 +129,13 @@ impl View {
             |view: &mut Self, _, _: &registry::Dismiss, cx| view.close_registry(cx),
         )
         .detach();
+        let label = cx.new(|cx| Composer::with_placeholder("Optional name", true, cx));
+        let identity = cx.new(|cx| Composer::with_placeholder("Instance ID", false, cx));
+        let command = cx.new(|cx| Composer::with_placeholder("Executable name or path", false, cx));
+        let color = cx.new(|cx| Composer::with_placeholder("#2563eb", true, cx));
+        for field in [&label, &identity, &command, &color] {
+            observe_create_field(field, cx);
+        }
         Self {
             session,
             registry,
@@ -115,12 +144,13 @@ impl View {
 
             rows: None,
             row_focus: BTreeMap::new(),
-            label: cx.new(|cx| Composer::with_placeholder("Optional name", true, cx)),
-            identity: cx.new(|cx| Composer::with_placeholder("Instance ID", false, cx)),
-            command: cx.new(|cx| Composer::with_placeholder("Executable name or path", false, cx)),
-            color: cx.new(|cx| Composer::with_placeholder("#2563eb", true, cx)),
+            label,
+            identity,
+            command,
+            color,
             args: Vec::new(),
             edit: None,
+            create_attempted: false,
             error: None,
             notice: None,
             open: false,
@@ -186,6 +216,7 @@ impl View {
 
     fn clear_edit(&mut self, cx: &mut Context<Self>) {
         self.edit = None;
+        self.create_attempted = false;
         for field in [&self.label, &self.identity, &self.command, &self.color] {
             field.update(cx, |input, cx| input.set_draft("", cx));
         }
@@ -318,6 +349,7 @@ impl View {
         }
         let field =
             cx.new(|cx| Composer::with_placeholder("Literal argument, may be empty", true, cx));
+        observe_create_field(&field, cx);
         field.read(cx).focus(window);
         self.args.push(Argument {
             field,
@@ -379,6 +411,7 @@ impl View {
         }
         self.generation = self.generation.wrapping_add(1);
         self.edit = Some(Edit::Create);
+        self.create_attempted = false;
         self.error = None;
         self.command.read(cx).focus(window);
         cx.notify();
@@ -437,7 +470,14 @@ impl View {
                     // not immediately persist the draft.
                     self.edit_review_focus.focus(window);
                 }
-                Err(error) => self.error = Some(error),
+                Err(error) => {
+                    self.create_attempted = true;
+                    match create_error_field(error) {
+                        Some(CreateField::Executable) => self.command.read(cx).focus(window),
+                        Some(CreateField::InstanceId) => self.identity.read(cx).focus(window),
+                        None => {}
+                    }
+                }
             }
             cx.notify();
             return;
@@ -499,10 +539,37 @@ impl View {
             .bg(rgb(palette.sidebar));
         let action = match edit {
             Edit::Create => {
+                let error = (self.create_attempted && !self.is_composing(cx))
+                    .then(|| self.create_payload(cx).err())
+                    .flatten();
+                let inline_error = |target| {
+                    error
+                        .filter(|error| create_error_field(error) == Some(target))
+                        .map(|error| field_error(error, palette))
+                };
                 form = form
                     .child("New disabled local ACP draft")
-                    .child(field("draft-executable-field", "Executable", &self.command))
-                    .child(field("draft-identity-field", "Instance ID", &self.identity))
+                    .child(
+                        field(
+                            "draft-executable-field",
+                            "Executable (required)",
+                            &self.command,
+                        )
+                        .children(inline_error(CreateField::Executable)),
+                    )
+                    .child(
+                        field(
+                            "draft-identity-field",
+                            "Instance ID (required)",
+                            &self.identity,
+                        )
+                        .children(inline_error(CreateField::InstanceId)),
+                    )
+                    .children(
+                        error
+                            .filter(|error| create_error_field(error).is_none())
+                            .map(|error| field_error(error, palette)),
+                    )
                     .child(field(
                         "draft-name-field",
                         "Display name (optional)",
@@ -675,6 +742,19 @@ fn review_rows(payload: &Value) -> Vec<(String, String)> {
         );
     }
     rows
+}
+
+fn observe_create_field(field: &Entity<Composer>, cx: &mut Context<View>) {
+    cx.observe(field, |view, _, cx| {
+        if view.create_attempted && view.edit == Some(Edit::Create) {
+            cx.notify();
+        }
+    })
+    .detach();
+}
+
+fn field_error(error: &'static str, palette: Palette) -> Div {
+    div().text_xs().text_color(rgb(palette.error)).child(error)
 }
 
 fn field(
@@ -944,6 +1024,31 @@ mod tests {
         let rows = review_rows(&no_args);
         assert_eq!(rows[2], ("Accent color".into(), "#AaBbCc".into()));
         assert_eq!(rows.last().unwrap(), &("Arguments".into(), "None".into()));
+    }
+
+    #[test]
+    fn project_provider_create_error_focus_matches_shared_validator() {
+        let check = |id: &str, command: &str, args: Vec<&str>| {
+            let mut draft = Draft::from_local();
+            if draft.review("", id, ["taken"].into_iter(), "", Some((command, args))) {
+                return None;
+            }
+            Some(create_error_field(draft.error.unwrap()))
+        };
+        for invalid_id in ["", "bad id", "taken", &"a".repeat(65)] {
+            assert_eq!(
+                check(invalid_id, "local-agent", vec![]),
+                Some(Some(CreateField::InstanceId))
+            );
+        }
+        for invalid_command in ["   ", &"a".repeat(513)] {
+            assert_eq!(
+                check("custom", invalid_command, vec![]),
+                Some(Some(CreateField::Executable))
+            );
+        }
+        assert_eq!(check("custom", "local-agent", vec!["bad\narg"]), Some(None));
+        assert_eq!(check("custom", "local-agent", vec!["", "--literal"]), None);
     }
 
     #[test]

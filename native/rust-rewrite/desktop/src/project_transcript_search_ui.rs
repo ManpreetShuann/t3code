@@ -17,6 +17,9 @@ pub(super) struct OpenThread {
     pub(super) project_id: String,
     pub(super) thread_id: String,
     pub(super) archived: bool,
+    pub(super) command_id: String,
+    pub(super) ordinal: u64,
+    pub(super) role: TranscriptSearchRole,
     generation: u64,
 }
 
@@ -131,6 +134,8 @@ impl View {
             && matches!(&self.state, State::Ready(results) if results.hits.iter().any(|hit|
                 hit.project_id == request.project_id && hit.thread_id == request.thread_id
                     && hit.archived == request.archived
+                    && hit.ordinal == request.ordinal && hit.command_id == request.command_id
+                    && hit.role == request.role
             ))
     }
 
@@ -213,6 +218,9 @@ impl View {
                 project_id: hit.project_id.clone(),
                 thread_id: hit.thread_id.clone(),
                 archived: hit.archived,
+                command_id: hit.command_id.clone(),
+                ordinal: hit.ordinal,
+                role: hit.role,
                 generation,
             });
         }
@@ -319,8 +327,8 @@ impl Render for View {
                                         .gap_2()
                                         .child(hit.thread_title.clone())
                                         .child(button(
-                                            "project-transcript-open-thread",
-                                            "Open thread",
+                                            "project-transcript-show-message",
+                                            "Show message",
                                             focus,
                                             window,
                                             cx,
@@ -383,7 +391,7 @@ impl Render for View {
             .children(self.open_error.map(|error| div().text_sm().text_color(rgb(palette.error)).child(error)))
             .child(list)
             .child(div().text_xs().text_color(rgb(palette.muted)).child(
-                "Completed Preview messages only, not unsent drafts or in-flight text. Open thread does not jump to unloaded messages.",
+                "Completed Preview messages only, not unsent drafts or in-flight text. Older matches may require loading more history.",
             ))
     }
 }

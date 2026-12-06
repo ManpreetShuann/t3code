@@ -80,6 +80,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("secondary-c", Copy, Some("TestComposer")),
         KeyBinding::new("secondary-x", Cut, Some("TestComposer")),
         KeyBinding::new("secondary-v", Paste, Some("TestComposer")),
+        // The original composer exposes this distinct command to bypass
+        // attachment/rich clipboard import. Native Preview only pastes text.
+        KeyBinding::new("secondary-shift-v", Paste, Some("MultilineComposer")),
         KeyBinding::new("secondary-z", Undo, Some("TestComposer")),
         KeyBinding::new("secondary-shift-z", Redo, Some("TestComposer")),
         KeyBinding::new(
@@ -747,9 +750,7 @@ fn line_selection(text: &str, line: Range<usize>) -> Range<usize> {
 
 fn input_text(text: &str, multiline: bool) -> String {
     if multiline {
-        text.replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\t', " ")
+        text.replace("\r\n", "\n").replace('\r', "\n")
     } else {
         text.replace(['\r', '\n', '\t'], " ")
     }
@@ -836,6 +837,23 @@ fn word_target(text: &str, caret: usize, forward: bool, next_start: bool) -> usi
             .find(|offset| *offset > caret)
             .unwrap_or(text.len())
     }
+}
+
+fn clipboard_text(text: &str, multiline: bool) -> Option<&str> {
+    // Match the original clipboard path; don't strip a literal U+FEFF
+    // typed into the editor or appearing elsewhere in a pasted fragment.
+    let text = if multiline {
+        text.strip_prefix('\u{feff}').unwrap_or(text)
+    } else {
+        text
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+fn shaped_chat_line(line: &str) -> SharedString {
+    // Model tabs remain literal. Until visual tab stops land, a one-byte
+    // display space retains byte offsets for hit testing, caret and IME.
+    line.replace('\t', " ").into()
 }
 
 fn from_utf16(text: &str, offset: usize) -> usize {
@@ -1090,8 +1108,10 @@ impl Render for Composer {
                 if !input.take_selection_shortcut(cx) {
                     return;
                 }
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    input.replace_text_in_range(None, &text, window, cx);
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                    && let Some(text) = clipboard_text(&text, input.multiline)
+                {
+                    input.replace_text_in_range(None, text, window, cx);
                 }
             }))
             .child(
@@ -1126,7 +1146,7 @@ impl Render for Composer {
                                 let text: SharedString = if input.text.is_empty() {
                                     input.placeholder.clone()
                                 } else if input.multiline {
-                                    input.text[bytes.clone()].to_owned().into()
+                                    shaped_chat_line(&input.text[bytes.clone()])
                                 } else {
                                     input_text(&input.text[bytes.clone()], false).into()
                                 };
@@ -1239,9 +1259,10 @@ impl Render for Composer {
 mod tests {
     use super::{
         DRAFT_HISTORY_LIMIT, DraftHistory, DraftSnapshot, PointerClick, SelectionShortcut,
-        adjacent_line, draft_target, first_visible_line, from_utf16, grapheme_position, hard_lines,
-        input_text, line_index, line_selection, line_target, moved_selection, pointer_click,
-        selection_shortcut, token_range, word_target,
+        adjacent_line, clipboard_text, draft_target, first_visible_line, from_utf16,
+        grapheme_position, hard_lines, input_text, line_index, line_selection, line_target,
+        moved_selection, pointer_click, selection_shortcut, shaped_chat_line, token_range,
+        word_target,
     };
 
     fn snapshot(text: &str, anchor: usize, caret: usize) -> DraftSnapshot {
@@ -1397,8 +1418,24 @@ mod tests {
 
     #[test]
     fn chat_paste_normalizes_line_endings_but_forms_remain_single_line() {
-        assert_eq!(input_text("a\r\n😀\rb\tc\n", true), "a\n😀\nb c\n");
+        assert_eq!(input_text("a\r\n😀\rb\tc\n", true), "a\n😀\nb\tc\n");
         assert_eq!(input_text("a\r\n😀\rb\tc\n", false), "a  😀 b c ");
+    }
+
+    #[test]
+    fn plain_chat_paste_preserves_indentation_and_strips_only_the_clipboard_bom() {
+        let original = "\u{feff}  \tprint(🦀)\r\n\t行\u{feff}末\r";
+        let draft = input_text(clipboard_text(original, true).unwrap(), true);
+        assert_eq!(draft, "  \tprint(🦀)\n\t行\u{feff}末\n");
+        let line = &draft[..draft.find('\n').unwrap()];
+        let shaped = shaped_chat_line(line);
+        assert_eq!(shaped.as_ref(), "   print(🦀)");
+        assert_eq!(shaped.len(), line.len());
+        assert_eq!(shaped.find('🦀'), line.find('🦀'));
+        assert_eq!(clipboard_text("\u{feff}", true), None);
+        assert_eq!(clipboard_text("", true), None);
+        assert_eq!(clipboard_text("\u{feff}", false), Some("\u{feff}"));
+        assert_eq!(input_text("\u{feff}typed", true), "\u{feff}typed");
     }
 
     #[test]
