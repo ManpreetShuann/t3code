@@ -48,7 +48,7 @@ import time
 flag = "--print-test-thread" if os.environ.get("HARNESS_READ_ONLY") else "--check-test-acp-chat"
 expected = ["--server", "127.0.0.1:32329"]
 if os.environ.get("HARNESS_APP"):
-    expected += ["--app"]
+    expected += ["--app", "--app-fixture"]
     if os.environ.get("HARNESS_CHECK_APP"):
         expected += ["--check-app"]
     if screen := os.environ.get("HARNESS_APP_SCREEN"):

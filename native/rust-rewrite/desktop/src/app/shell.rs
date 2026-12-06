@@ -14,7 +14,7 @@ use gpui::{
 use crate::appearance::{self, Appearance, LAYOUT};
 
 use super::{
-    AppState, DEFAULT_SCREEN, Screen,
+    AppState, DEFAULT_SCREEN, SAMPLE_THREAD_SCREEN, Screen,
     registry::OpenScreen,
     screens,
     theme::{self, METRICS, Theme},
@@ -27,6 +27,9 @@ pub(crate) struct Shell {
     app: AppState,
     appearance_screen: Option<OpenScreen>,
     showing_appearance: bool,
+    showing_sample: bool,
+    sample_screen: Option<OpenScreen>,
+    sample_focus: FocusHandle,
     settings_focus: FocusHandle,
     _appearance_observer: Subscription,
     screen: Option<OpenScreen>,
@@ -46,13 +49,19 @@ impl Shell {
     ) -> Self {
         let sans = theme::family(cx, theme::SANS_STACK);
         let showing_appearance = id == APPEARANCE_SCREEN;
-        let primary_id = if showing_appearance {
+        let showing_sample = id == SAMPLE_THREAD_SCREEN && app.fixture_preview;
+        let primary_id = if showing_appearance || showing_sample {
             DEFAULT_SCREEN
         } else {
             id
         };
         let screen = screens::open(primary_id, app, window, cx);
         let unknown = screen.is_none().then(|| primary_id.to_owned());
+        let sample_screen = if showing_sample {
+            screens::open(SAMPLE_THREAD_SCREEN, app, window, cx)
+        } else {
+            None
+        };
         let appearance_screen = if showing_appearance {
             screens::open(APPEARANCE_SCREEN, app, window, cx)
         } else {
@@ -66,7 +75,12 @@ impl Shell {
             }
         });
         let settings_focus = cx.focus_handle();
-        window.focus(&settings_focus);
+        let sample_focus = cx.focus_handle();
+        window.focus(if showing_sample {
+            &sample_focus
+        } else {
+            &settings_focus
+        });
 
         Self {
             app: app.clone(),
@@ -74,6 +88,9 @@ impl Shell {
             unknown,
             appearance_screen,
             showing_appearance,
+            showing_sample,
+            sample_screen,
+            sample_focus,
             settings_focus,
             _appearance_observer: observer,
             sans,
@@ -83,9 +100,25 @@ impl Shell {
     fn current(&self) -> Option<&OpenScreen> {
         if self.showing_appearance {
             self.appearance_screen.as_ref()
+        } else if self.showing_sample {
+            self.sample_screen.as_ref()
         } else {
             self.screen.as_ref()
         }
+    }
+
+    fn toggle_sample(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.app.fixture_preview {
+            return;
+        }
+        if self.sample_screen.is_none() {
+            self.sample_screen = screens::open(SAMPLE_THREAD_SCREEN, &self.app, window, cx);
+        }
+        self.showing_sample =
+            self.sample_screen.is_some() && (!self.showing_sample || self.showing_appearance);
+        self.showing_appearance = false;
+        window.focus(&self.sample_focus);
+        cx.notify();
     }
 
     fn toggle_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -154,14 +187,47 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .px(px(LAYOUT.sidebar_inset))
-                    .child(
+                    .child(if self.app.fixture_preview {
+                        div()
+                            .id("sidebar-sample-thread")
+                            .track_focus(&self.sample_focus)
+                            .tab_stop(true)
+                            .rounded(px(METRICS.radius_md))
+                            .border_1()
+                            .border_color(rgba(if self.sample_focus.is_focused(window) {
+                                theme.ring
+                            } else {
+                                0
+                            }))
+                            .px(px(LAYOUT.sidebar_row_inset))
+                            .py_2()
+                            .text_size(px(METRICS.text_sm))
+                            .hover(|style| style.bg(rgba(theme.accent)))
+                            .cursor_pointer()
+                            .child(if self.showing_sample && !self.showing_appearance {
+                                "Back from sample"
+                            } else {
+                                "Open sample thread"
+                            })
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.toggle_sample(window, cx);
+                            }))
+                            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
+                                if key_intent(event) == Some(KeyIntent::Activate) {
+                                    shell.toggle_sample(window, cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .into_any_element()
+                    } else {
                         div()
                             .px(px(LAYOUT.sidebar_row_inset))
                             .py_2()
                             .text_size(px(METRICS.text_xs))
                             .text_color(rgba(theme.sidebar_muted_foreground))
-                            .child("No threads yet"),
-                    ),
+                            .child("No threads yet")
+                            .into_any_element()
+                    }),
             )
             .child(
                 div()
@@ -188,7 +254,12 @@ impl Shell {
                             .hover(|style| style.bg(rgba(theme.accent)))
                             .cursor_pointer()
                             .child(if self.showing_appearance {
-                                match self.screen.as_ref().map(|screen| screen.title) {
+                                let back = if self.showing_sample {
+                                    self.sample_screen.as_ref()
+                                } else {
+                                    self.screen.as_ref()
+                                };
+                                match back.map(|screen| screen.title) {
                                     Some(screens::home::View::TITLE) => "Back to chat".to_owned(),
                                     Some(title) => format!("Back to {title}"),
                                     None => "Back".to_owned(),

@@ -175,6 +175,9 @@ struct Args {
     /// Open the native app shell.
     #[arg(long, conflicts_with_all = ["native_projects", "local_workspace", "test_thread", "print_test_thread"])]
     app: bool,
+    /// Enable the disposable sample-thread screen on a read-only fixture.
+    #[arg(long, requires = "app")]
+    app_fixture: bool,
     /// Check the read-only shell fixture without opening a window.
     #[arg(long, requires = "app", conflicts_with_all = ["check_appearance", "check_native_projects", "check_native_project_run", "check_local_workspace", "check_approved_files_chat", "check_test_acp_chat"])]
     check_app: bool,
@@ -4140,16 +4143,36 @@ fn main() {
             );
             std::process::exit(1);
         }
+        if screen == app::SAMPLE_THREAD_SCREEN && !args.app_fixture {
+            eprintln!("The sample thread is only available in the disposable app fixture.");
+            std::process::exit(2);
+        }
         let credential = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP").unwrap_or_default();
         if args.check_app {
-            if let Err(error) = app::check_read_only_fixture(args.server, &credential) {
+            if let Err(error) =
+                app::check_read_only_fixture(args.server, &credential, args.app_fixture)
+            {
                 eprintln!("{error}");
                 std::process::exit(1);
             }
-            println!("Native app shell fixture passed: read-only settings and empty title probes.");
+            if args.app_fixture {
+                println!(
+                    "Native app shell fixture passed: read-only settings, empty titles, and sample transcript."
+                );
+            } else {
+                println!(
+                    "Native app shell fixture passed: read-only settings and empty title probes."
+                );
+            }
             return;
         }
-        app::run(args.server, &credential, legacy_appearance, screen);
+        app::run(
+            args.server,
+            &credential,
+            legacy_appearance,
+            screen,
+            args.app_fixture,
+        );
         return;
     }
     if args.native_projects || args.check_native_projects || args.check_native_project_run {

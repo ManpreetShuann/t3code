@@ -118,7 +118,7 @@ preview_label='T3 native preview: read-only sample thread and registry.'
 if (( app )); then
     # Reuse the constrained read-only test server, not the workspace-services
     # lane. No native project, local file inspection, or send/draft enables.
-    desktop_args=(--app)
+    desktop_args=(--app --app-fixture)
     if (( headless )); then desktop_args+=(--check-app); fi
     if [[ -n "$app_screen" ]]; then desktop_args+=(--app-screen "$app_screen"); fi
     preview_label='T3 native app shell: read-only disposable server. Screen controls may change local window state.'

@@ -25,6 +25,7 @@ pub(crate) use registry::{AppState, Screen};
 use crate::{appearance::Appearance, rpc::Client};
 
 pub(crate) const DEFAULT_SCREEN: &str = "home";
+pub(crate) const SAMPLE_THREAD_SCREEN: &str = "sample-thread";
 
 /// Every screen id the registry holds, for `--app-screen` and its error.
 pub(crate) fn screen_ids() -> Vec<&'static str> {
@@ -36,6 +37,7 @@ pub(crate) fn screen_ids() -> Vec<&'static str> {
 pub(crate) fn check_read_only_fixture(
     server: SocketAddr,
     credential: &str,
+    verify_sample: bool,
 ) -> Result<(), &'static str> {
     use serde_json::json;
     use std::time::{Duration, Instant};
@@ -61,11 +63,39 @@ pub(crate) fn check_read_only_fixture(
     if read(titles)? != json!({}) || !read(settings)?.is_object() {
         return Err("The app shell fixture returned an unexpected response.");
     }
+    if verify_sample {
+        use crate::rpc::StreamEvent;
+        let stream = client.stream(
+            "orchestration.subscribeThread",
+            screens::sample_thread::subscription_payload(),
+        );
+        loop {
+            match stream.try_next() {
+                Some(StreamEvent::Chunk(value)) => {
+                    screens::sample_thread::parse_sample_snapshot(&value)?;
+                    break;
+                }
+                Some(StreamEvent::End(_)) => {
+                    return Err("The sample thread did not send a snapshot.");
+                }
+                None if Instant::now() >= deadline => {
+                    return Err("The sample thread did not answer in time.");
+                }
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
     Ok(())
 }
 
 /// Open the app window on one screen.
-pub(crate) fn run(server: SocketAddr, credential: &str, appearance: Appearance, screen: String) {
+pub(crate) fn run(
+    server: SocketAddr,
+    credential: &str,
+    appearance: Appearance,
+    screen: String,
+    fixture_mode: bool,
+) {
     let client = match Client::connect(server, credential) {
         Ok(client) => Some(client),
         Err(error) => {
@@ -75,7 +105,14 @@ pub(crate) fn run(server: SocketAddr, credential: &str, appearance: Appearance, 
             None
         }
     };
-    let state = AppState { client };
+    let fixture_preview = fixture_mode
+        && client
+            .as_ref()
+            .is_some_and(|client| client.scopes().is_read_only_orchestration());
+    let state = AppState {
+        client,
+        fixture_preview,
+    };
     Application::new().run(move |cx| {
         crate::appearance::install(cx, appearance);
         // Until a window exists, System resolves the way the rest of the

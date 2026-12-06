@@ -4,6 +4,7 @@
 
 crate::app::registry::screens! {
     home,
+    sample_thread,
     settings_general,
     settings_appearance,
 }

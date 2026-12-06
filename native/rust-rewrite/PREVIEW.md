@@ -96,12 +96,14 @@ bash tools/run_preview.sh --app --headless
 ```
 
 This opens the registered **Home**, **General Settings**, and **Appearance**
-screens in the newer GPUI shell. It always uses the disposable read-only
+screens in the newer GPUI shell. **Open sample thread** in the sidebar shows
+the fixed disposable transcript and never enables a composer. You can also
+open it directly with `--app-screen=sample-thread`. It always uses the disposable read-only
 server. Local controls can change the window's state, but this mode does not
 enable chat writes, real workspace access, real providers, or preference
 persistence. Use the default launcher above for the older synthetic chat and
 Stop demo. Add `--headless` to check the same native client's read-only
-connection and screen probes without rendering. Visual parity has not been
+connection and sample snapshot without rendering. Visual parity has not been
 verified.
 
 ## Check the scripted Rust backend

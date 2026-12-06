@@ -14,6 +14,8 @@ use crate::rpc::Client;
 pub(crate) struct AppState {
     /// `None` when the server refused the connection; show the screen's offline state.
     pub(crate) client: Option<Client>,
+    /// Only set by the explicit launcher mode after exact read-only login.
+    pub(crate) fixture_preview: bool,
 }
 
 /// One screen of the original web app.
