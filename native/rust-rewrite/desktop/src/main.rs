@@ -1,4 +1,5 @@
 mod acp_draft;
+mod app;
 mod appearance;
 mod composer;
 mod files_dock_width;
@@ -12,6 +13,7 @@ mod project_picker;
 mod project_run_check;
 mod provider_ui;
 mod quick_switch;
+mod rpc;
 mod sidebar;
 mod thread;
 mod thread_find;
@@ -170,6 +172,12 @@ struct Args {
     /// Send synthetic plain text before printing the updated transcript.
     #[arg(long, requires = "print_test_thread")]
     send_test_message: Option<String>,
+    /// Open the port of the original web app against a `--workspace-services` server.
+    #[arg(long, conflicts_with_all = ["native_projects", "local_workspace", "test_thread", "print_test_thread"])]
+    app: bool,
+    /// Open the app straight on one screen. See tasks/UI-APP-CONTRACT.md.
+    #[arg(long, value_name = "SCREEN_ID", requires = "app")]
+    app_screen: Option<String>,
 }
 
 fn loopback(raw: &str) -> Result<SocketAddr, String> {
@@ -4118,6 +4126,21 @@ fn appearance_name(mode: Appearance) -> &'static str {
 fn main() {
     let args = Args::parse();
     let legacy_appearance = args.appearance.unwrap_or_default();
+    if args.app {
+        let screen = args
+            .app_screen
+            .unwrap_or_else(|| app::DEFAULT_SCREEN.to_owned());
+        if !app::screen_ids().contains(&screen.as_str()) {
+            eprintln!(
+                "No screen is registered as {screen}. Registered: {}.",
+                app::screen_ids().join(", ")
+            );
+            std::process::exit(1);
+        }
+        let credential = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP").unwrap_or_default();
+        app::run(args.server, &credential, legacy_appearance, screen);
+        return;
+    }
     if args.native_projects || args.check_native_projects || args.check_native_project_run {
         let project_session = || {
             let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
