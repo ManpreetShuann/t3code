@@ -6,7 +6,9 @@
 //! the route fills. Only the shell lives here. What goes in the main area is
 //! the screen's business, and screen files never edit this one.
 
-use gpui::{AnyElement, App, Context, FontWeight, Render, Window, div, prelude::*, px, rgba};
+use gpui::{
+    AnyElement, App, Context, FontWeight, Render, SharedString, Window, div, prelude::*, px, rgba,
+};
 
 use crate::appearance::LAYOUT;
 
@@ -21,6 +23,8 @@ use super::{
 pub(crate) struct Shell {
     screen: Option<OpenScreen>,
     unknown: Option<String>,
+    /// Resolved once here so that no render reads the machine's font list.
+    sans: Option<SharedString>,
 }
 
 impl Shell {
@@ -32,14 +36,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
+        let sans = theme::family(cx, theme::SANS_STACK);
         match screens::open(id, app, window, cx) {
             Some(screen) => Self {
                 screen: Some(screen),
                 unknown: None,
+                sans,
             },
             None => Self {
                 screen: None,
                 unknown: Some(id.to_owned()),
+                sans,
             },
         }
     }
@@ -155,6 +162,7 @@ impl Render for Shell {
             .min_h_0()
             .bg(rgba(theme.background))
             .text_color(rgba(theme.foreground))
+            .when_some(self.sans.clone(), |shell, sans| shell.font_family(sans))
             .child(self.sidebar(theme))
             .child(
                 div()

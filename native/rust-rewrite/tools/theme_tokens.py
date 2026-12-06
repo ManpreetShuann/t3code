@@ -7,6 +7,7 @@ script does what the browser does once, offline, and prints the Rust literals.
 
     python3 tools/theme_tokens.py            # the token table
     python3 tools/theme_tokens.py --rust     # ready to paste into theme.rs
+    python3 tools/theme_tokens.py --check    # does theme.rs still say this?
 
 Sources (read them before changing a value here):
   apps/web/src/index.css        :root, :root @variant dark, [data-app-sidebar]
@@ -19,6 +20,7 @@ so the plain token is what paints.
 
 from __future__ import annotations
 
+import pathlib
 import sys
 
 # Tailwind 4.3.3 theme.css, only the entries index.css names.
@@ -288,19 +290,50 @@ ORDER = [
 ]
 
 
+THEME_RS = "desktop/src/app/theme.rs"
+
+
+def rust_table(name: str, table: dict[str, int]) -> str:
+    """The exact text theme.rs carries for one table."""
+    rows = "".join(f"    {token}: {literal(table[token])},\n" for token in ORDER)
+    return f"pub(crate) const {name}: Theme = Theme {{\n{rows}}};\n"
+
+
+def check(tables: list[tuple[str, dict[str, int]]]) -> int:
+    """Fail when theme.rs has drifted from what index.css now resolves to."""
+    source = pathlib.Path(__file__).resolve().parent.parent / THEME_RS
+    try:
+        shipped = source.read_text(encoding="utf-8")
+    except OSError as error:
+        print(f"could not read {THEME_RS}: {error}", file=sys.stderr)
+        return 1
+    drifted = [name for name, table in tables if rust_table(name, table) not in shipped]
+    if drifted:
+        print(
+            f"{THEME_RS} no longer matches index.css for {', '.join(drifted)}. "
+            f"Run `python3 tools/theme_tokens.py --rust` and paste both tables in.",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"{THEME_RS} matches index.css for {', '.join(name for name, _ in tables)}.")
+    return 0
+
+
 def main() -> int:
-    rust = "--rust" in sys.argv[1:]
+    flags = sys.argv[1:]
+    tables = []
     for name, dark in (("DARK", True), ("LIGHT", False)):
         table = tokens(dark)
         missing = set(table) ^ set(ORDER)
         if missing:
             print(f"token list and ORDER disagree on {sorted(missing)}", file=sys.stderr)
             return 1
-        if rust:
-            print(f"pub(crate) const {name}: Theme = Theme {{")
-            for token in ORDER:
-                print(f"    {token}: rgba({literal(table[token])}),")
-            print("};\n")
+        tables.append((name, table))
+    if "--check" in flags:
+        return check(tables)
+    for name, table in tables:
+        if "--rust" in flags:
+            print(rust_table(name, table))
         else:
             print(f"[{name}]")
             for token in ORDER:

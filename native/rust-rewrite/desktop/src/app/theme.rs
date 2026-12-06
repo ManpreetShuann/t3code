@@ -9,11 +9,13 @@
 //!
 //! The values are generated, not typed by hand: `tools/theme_tokens.py --rust`
 //! resolves the oklch palette entries and the `color-mix()` expressions and
-//! prints the two tables below. Re-run it after changing index.css.
+//! prints the two tables below, ready to paste. Re-run it after changing
+//! index.css, and `tools/theme_tokens.py --check` to find out whether you have
+//! to: it fails when either table here has drifted from the stylesheet.
 //!
 //! Every field is 0xRRGGBBAA, so a screen writes `rgba(theme.foreground)`.
 
-use gpui::{App, Global, WindowAppearance};
+use gpui::{App, Global, SharedString, WindowAppearance};
 
 use crate::appearance::Appearance;
 
@@ -191,6 +193,42 @@ pub(crate) const METRICS: Metrics = Metrics {
     radius_xl: 12.0,
     radius_2xl: 16.0,
 };
+
+/// apps/web/src/appearanceFonts.ts DEFAULT_SANS_FONT_STACK, in its order, with
+/// the Linux names the stack's `system-ui` and `sans-serif` resolve to. A
+/// browser walks the stack and takes the first family it has; GPUI names one
+/// family, so `family` walks it against the fonts this machine carries.
+pub(crate) const SANS_STACK: &[&str] = &[
+    "Inter Variable",
+    "Inter",
+    "Segoe UI",
+    "SF Pro Text",
+    "Helvetica Neue",
+    "DejaVu Sans",
+];
+
+/// DEFAULT_CODE_FONT_STACK. Its comment warns that `ui-monospace` maps to a
+/// proportional font on some engines, so these are concrete names too.
+#[allow(dead_code)] // Ships with the sans stack; the first screen showing code uses it.
+pub(crate) const MONO_STACK: &[&str] = &[
+    "SF Mono",
+    "SFMono-Regular",
+    "Menlo",
+    "Consolas",
+    "Liberation Mono",
+    "DejaVu Sans Mono",
+];
+
+/// The first family of `stack` this machine carries, or None to leave GPUI's
+/// own default in place. Call it when the window opens, not inside a render:
+/// it reads the whole font list.
+pub(crate) fn family(cx: &App, stack: &[&str]) -> Option<SharedString> {
+    let installed = cx.text_system().all_font_names();
+    stack
+        .iter()
+        .find(|wanted| installed.iter().any(|have| have == *wanted))
+        .map(|found| SharedString::from((*found).to_owned()))
+}
 
 impl Theme {
     pub(crate) const fn of(appearance: Appearance, window: WindowAppearance) -> Self {
