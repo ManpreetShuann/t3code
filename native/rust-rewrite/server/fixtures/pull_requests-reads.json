@@ -1,0 +1,563 @@
+[
+  {
+    "name": "list",
+    "reply": {
+      "entries": [
+        {
+          "additions": 4,
+          "author": {
+            "avatarUrl": "https://example.invalid/a.png",
+            "login": "octocat",
+            "name": "Octo Cat"
+          },
+          "baseBranch": "main",
+          "checksState": "passing",
+          "createdAt": "2026-01-01T00:00:00Z",
+          "deletions": 1,
+          "headBranch": "work",
+          "host": "example.ghe.com",
+          "isDraft": false,
+          "labels": [
+            {
+              "color": "ff0000",
+              "description": null,
+              "name": "bug"
+            }
+          ],
+          "mergeability": "mergeable",
+          "number": 7,
+          "observedAt": 1767312000000.0,
+          "projectId": "p1",
+          "projectTitle": "T3 Code",
+          "provider": "github",
+          "repository": "octo/code",
+          "state": "open",
+          "title": "Add a thing",
+          "updatedAt": "2026-01-02T00:00:00Z",
+          "url": "https://example.invalid/pull/7",
+          "viewerReviewRequested": false
+        }
+      ],
+      "errors": [],
+      "nextCursors": {},
+      "providers": [
+        {
+          "actions": [
+            "merge",
+            "ready",
+            "draft",
+            "close",
+            "reopen",
+            "delete-branch",
+            "update-branch",
+            "enable-auto-merge",
+            "disable-auto-merge",
+            "revert",
+            "approve-workflows"
+          ],
+          "configured": true,
+          "detail": null,
+          "host": "example.ghe.com",
+          "kind": "github",
+          "projectCount": 1,
+          "projectIds": [
+            "p1"
+          ],
+          "searchesOnHost": true
+        }
+      ],
+      "truncated": false,
+      "viewers": {
+        "example.ghe.com": "octocat"
+      }
+    },
+    "schema": "PullRequestListResult"
+  },
+  {
+    "name": "listStats",
+    "reply": {
+      "stats": [
+        {
+          "additions": 12,
+          "deletions": 3,
+          "host": "example.ghe.com",
+          "number": 7,
+          "projectId": "p1",
+          "repository": "octo/code"
+        }
+      ]
+    },
+    "schema": "PullRequestListStatsResult"
+  },
+  {
+    "name": "filterOptions",
+    "reply": {
+      "authors": [],
+      "labels": [
+        {
+          "color": "ff0000",
+          "description": null,
+          "name": "bug"
+        }
+      ],
+      "references": [],
+      "truncated": false
+    },
+    "schema": "PullRequestFilterOptions"
+  },
+  {
+    "name": "routing",
+    "reply": {
+      "accountId": "42",
+      "host": "example.ghe.com",
+      "projectTitle": "T3 Code",
+      "provider": "github",
+      "viewer": "octocat",
+      "workspaceRoot": "/workspace"
+    },
+    "schema": "PullRequestRoutingResult"
+  },
+  {
+    "name": "routingIdentity",
+    "reply": {
+      "accountId": "42",
+      "host": "example.ghe.com",
+      "provider": "github",
+      "viewer": "octocat"
+    },
+    "schema": "PullRequestRoutingIdentityResult"
+  },
+  {
+    "name": "summary",
+    "reply": {
+      "additions": 3,
+      "author": {
+        "avatarUrl": null,
+        "login": "octocat",
+        "name": null
+      },
+      "baseBranch": "main",
+      "changedFiles": 0,
+      "checksState": null,
+      "closedAt": null,
+      "deletions": 1,
+      "headBranch": "work",
+      "headSha": "abc",
+      "isDraft": false,
+      "mergeability": "mergeable",
+      "mergedAt": null,
+      "number": 1,
+      "observedAt": 1767312000000.0,
+      "projectId": "p1",
+      "provider": "github",
+      "repository": "octo/code",
+      "reviewDecision": null,
+      "state": "open",
+      "title": "Add a thing",
+      "updatedAt": "2026-01-02T00:00:00Z",
+      "url": "https://example.invalid/pull/1"
+    },
+    "schema": "PullRequestSummary"
+  },
+  {
+    "name": "stack",
+    "reply": {
+      "base": "main",
+      "id": "S_1",
+      "layers": [
+        {
+          "headBranch": "a",
+          "headSha": "0000000",
+          "isDraft": false,
+          "number": 1,
+          "state": "open",
+          "title": "first"
+        }
+      ],
+      "number": 1,
+      "url": "https://example.invalid/pull/1"
+    },
+    "schema": "PullRequestStack"
+  },
+  {
+    "name": "linkedThreads",
+    "reply": {
+      "threads": []
+    },
+    "schema": "PullRequestLinkedThreadsResult"
+  },
+  {
+    "name": "detail",
+    "reply": {
+      "additions": 10,
+      "author": {
+        "avatarUrl": "a",
+        "login": "octocat",
+        "name": "Octo Cat"
+      },
+      "baseBranch": "main",
+      "baseComparison": "unknown",
+      "body": "why",
+      "capabilities": {
+        "actions": [
+          "merge",
+          "ready",
+          "draft",
+          "close",
+          "reopen",
+          "delete-branch",
+          "update-branch",
+          "enable-auto-merge",
+          "disable-auto-merge",
+          "revert",
+          "approve-workflows"
+        ],
+        "checksAlwaysReport": true,
+        "comment": true,
+        "deleteBranch": true,
+        "diff": true,
+        "edit": {
+          "changeRequest": true,
+          "comment": true,
+          "maintainerEdits": true
+        },
+        "labels": true,
+        "mentions": true,
+        "mergeMethods": [
+          "merge",
+          "squash",
+          "rebase"
+        ],
+        "reactions": true,
+        "referenceSigils": [
+          "#"
+        ],
+        "review": {
+          "inlineComment": true,
+          "rangeComment": true,
+          "reply": true,
+          "resolve": true,
+          "verdicts": [
+            "comment",
+            "approve",
+            "request-changes"
+          ]
+        },
+        "reviewers": {
+          "listCandidates": true,
+          "request": true,
+          "searchCandidates": true
+        },
+        "search": true,
+        "stackActions": true,
+        "stackAutoMerge": true,
+        "stacks": true,
+        "updateMethods": [
+          "merge",
+          "rebase"
+        ],
+        "viewedFiles": "host",
+        "withheldFileDiff": true
+      },
+      "changedFiles": 1,
+      "checks": [
+        {
+          "description": null,
+          "name": "build",
+          "status": "success",
+          "url": null
+        }
+      ],
+      "closedAt": null,
+      "createdAt": "2026-01-01T00:00:00Z",
+      "deletions": 2,
+      "headBranch": "work",
+      "headRepositoryNameWithOwner": null,
+      "headSha": "0000000000000000000000000000000000000000",
+      "isDraft": false,
+      "labels": [
+        {
+          "color": "ff0000",
+          "description": null,
+          "name": "bug"
+        }
+      ],
+      "mergeCapabilities": {
+        "merge": true,
+        "rebase": false,
+        "squash": true
+      },
+      "mergeability": "mergeable",
+      "mergedAt": null,
+      "number": 9,
+      "observedAt": 1767312000000.0,
+      "projectId": "p1",
+      "projectTitle": "T3 Code",
+      "provider": "github",
+      "repository": "octo/code",
+      "reviewers": [],
+      "state": "open",
+      "title": "Add a thing",
+      "updatedAt": "2026-01-02T00:00:00Z",
+      "url": "https://example.invalid/pull/9",
+      "viewer": "octocat",
+      "viewerPermissions": {
+        "actions": [
+          "merge",
+          "disable-auto-merge",
+          "revert",
+          "approve-workflows",
+          "ready",
+          "draft",
+          "close",
+          "reopen"
+        ],
+        "comment": true,
+        "labels": true,
+        "requestReviewers": true,
+        "resolve": true,
+        "stackRebase": true,
+        "verdicts": [
+          "comment"
+        ]
+      },
+      "workspaceRoot": "/workspace"
+    },
+    "schema": "PullRequestDetail"
+  },
+  {
+    "name": "preview",
+    "reply": {
+      "author": {
+        "avatarUrl": null,
+        "login": "octocat",
+        "name": null
+      },
+      "createdAt": "2026-01-01T00:00:00Z",
+      "isDraft": false,
+      "number": 1,
+      "observedAt": 1767312000000.0,
+      "projectId": "p1",
+      "repository": "octo/code",
+      "state": "merged",
+      "title": "Add a thing",
+      "updatedAt": "2026-01-02T00:00:00Z",
+      "url": "https://example.invalid/pull/1"
+    },
+    "schema": "PullRequestPreview"
+  },
+  {
+    "name": "checks",
+    "reply": {
+      "checks": [
+        {
+          "description": null,
+          "name": "build",
+          "status": "success",
+          "url": "https://example.invalid/run/1"
+        }
+      ],
+      "observedAt": 1767312000000.0,
+      "state": "open"
+    },
+    "schema": "PullRequestChecks"
+  },
+  {
+    "name": "activity",
+    "reply": {
+      "author": {
+        "avatarUrl": null,
+        "login": "octocat",
+        "name": null
+      },
+      "commentCount": 2,
+      "comments": [
+        {
+          "author": {
+            "avatarUrl": null,
+            "login": "octocat",
+            "name": null
+          },
+          "body": "hello",
+          "createdAt": "2026-01-01T00:00:00Z",
+          "editedAt": null,
+          "id": "c1",
+          "kind": "issue-comment",
+          "path": null,
+          "reviewState": null,
+          "url": null
+        },
+        {
+          "author": {
+            "avatarUrl": null,
+            "login": "other",
+            "name": null
+          },
+          "body": "",
+          "createdAt": "2026-01-02T00:00:00Z",
+          "editedAt": null,
+          "id": "r1",
+          "kind": "review",
+          "path": null,
+          "reviewState": "APPROVED",
+          "url": null
+        }
+      ],
+      "commentsTruncated": false,
+      "commits": [
+        {
+          "authors": [],
+          "committedDate": "2026-01-01T00:00:00Z",
+          "messageHeadline": "fix: it",
+          "oid": "0000000000000000000000000000000000000000"
+        }
+      ],
+      "reactions": [],
+      "reviewThreads": [
+        {
+          "canResolve": true,
+          "commentCount": 1,
+          "comments": [
+            {
+              "author": {
+                "avatarUrl": null,
+                "login": "other",
+                "name": null
+              },
+              "body": "look",
+              "canEdit": false,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "editedAt": null,
+              "id": "tc1",
+              "reactions": [],
+              "reviewUrl": null,
+              "url": null
+            }
+          ],
+          "id": "t1",
+          "isOutdated": false,
+          "isResolved": false,
+          "line": 4,
+          "path": "src/main.rs",
+          "side": "right"
+        }
+      ],
+      "reviewThreadsTruncated": false,
+      "reviewers": []
+    },
+    "schema": "PullRequestActivity"
+  },
+  {
+    "name": "reviewGuide",
+    "reply": {
+      "currentHeadSha": "0000000000000000000000000000000000000000",
+      "guide": null,
+      "run": null
+    },
+    "schema": "PullRequestReviewGuideResult"
+  },
+  {
+    "name": "threadComments",
+    "reply": {
+      "comments": [
+        {
+          "author": {
+            "avatarUrl": null,
+            "login": "other",
+            "name": null
+          },
+          "body": "earlier",
+          "canEdit": false,
+          "createdAt": "2026-01-01T00:00:00Z",
+          "editedAt": null,
+          "id": "tc0",
+          "reactions": [],
+          "reviewUrl": null,
+          "url": null
+        }
+      ],
+      "hiddenCount": 0,
+      "nextCursor": null
+    },
+    "schema": "PullRequestThreadCommentsResult"
+  },
+  {
+    "name": "diffFileContents",
+    "reply": {
+      "newContents": "new\n",
+      "oldContents": "old\n"
+    },
+    "schema": "PullRequestDiffFileContentsResult"
+  },
+  {
+    "name": "filesViewed",
+    "reply": {
+      "files": [
+        {
+          "path": "src/main.rs",
+          "state": "viewed"
+        }
+      ],
+      "truncated": false
+    },
+    "schema": "PullRequestFilesViewedResult"
+  },
+  {
+    "name": "changeBreakdown",
+    "reply": {
+      "code": {
+        "additions": 10,
+        "deletions": 1
+      },
+      "docs": {
+        "additions": 2,
+        "deletions": 0
+      },
+      "generated": {
+        "additions": 0,
+        "deletions": 0
+      },
+      "mocks": {
+        "additions": 0,
+        "deletions": 0
+      },
+      "tests": {
+        "additions": 4,
+        "deletions": 0
+      }
+    },
+    "schema": "PullRequestChangeBreakdown"
+  },
+  {
+    "name": "reviewerCandidates",
+    "reply": {
+      "candidates": [
+        {
+          "avatarUrl": "https://example.invalid/o.png",
+          "id": "other",
+          "isRequested": false,
+          "kind": "user",
+          "login": "other",
+          "name": "Other Person"
+        }
+      ],
+      "truncated": false
+    },
+    "schema": "PullRequestReviewerCandidateList"
+  },
+  {
+    "name": "labelCandidates",
+    "reply": {
+      "candidates": [
+        {
+          "color": "ff0000",
+          "description": "a bug",
+          "isApplied": true,
+          "name": "bug"
+        }
+      ],
+      "truncated": false
+    },
+    "schema": "PullRequestLabelCandidateList"
+  }
+]

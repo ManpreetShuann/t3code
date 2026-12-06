@@ -1,0 +1,98 @@
+[
+  {
+    "name": "resolvePullRequest",
+    "reply": {
+      "pullRequest": {
+        "baseBranch": "main",
+        "headBranch": "work",
+        "number": 7,
+        "state": "open",
+        "title": "Add a thing",
+        "url": "https://example.invalid/pull/7"
+      }
+    },
+    "schema": "GitResolvePullRequestResult"
+  },
+  {
+    "name": "preparePullRequestThread",
+    "reply": {
+      "branch": "work",
+      "isOnPullRequestHead": true,
+      "pullRequest": {
+        "baseBranch": "main",
+        "headBranch": "work",
+        "number": 7,
+        "state": "open",
+        "title": "Add a thing",
+        "url": "https://example.invalid/pull/7"
+      },
+      "worktreePath": null
+    },
+    "schema": "GitPreparePullRequestThreadResult"
+  },
+  {
+    "name": "runStackedAction",
+    "reply": [
+      {
+        "action": "commit_push",
+        "actionId": "fixture-action",
+        "cwd": "/workspace/code",
+        "kind": "action_started",
+        "phases": [
+          "commit",
+          "push"
+        ]
+      },
+      {
+        "action": "commit_push",
+        "actionId": "fixture-action",
+        "cwd": "/workspace/code",
+        "kind": "phase_started",
+        "label": "Committing...",
+        "phase": "commit"
+      },
+      {
+        "action": "commit_push",
+        "actionId": "fixture-action",
+        "cwd": "/workspace/code",
+        "kind": "phase_started",
+        "label": "Pushing...",
+        "phase": "push"
+      },
+      {
+        "action": "commit_push",
+        "actionId": "fixture-action",
+        "cwd": "/workspace/code",
+        "kind": "action_finished",
+        "result": {
+          "action": "commit_push",
+          "branch": {
+            "status": "skipped_not_requested"
+          },
+          "commit": {
+            "commitSha": "0000000000000000000000000000000000000000",
+            "status": "created",
+            "subject": "fix: change the file"
+          },
+          "pr": {
+            "status": "skipped_not_requested"
+          },
+          "push": {
+            "branch": "work",
+            "setUpstream": false,
+            "status": "pushed",
+            "upstreamBranch": "origin/work"
+          },
+          "toast": {
+            "cta": {
+              "kind": "none"
+            },
+            "description": "fix: change the file",
+            "title": "Pushed 0000000 to origin/work"
+          }
+        }
+      }
+    ],
+    "schema": "GitActionProgressEvent[]"
+  }
+]

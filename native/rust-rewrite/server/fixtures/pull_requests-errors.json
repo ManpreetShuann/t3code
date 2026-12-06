@@ -1,0 +1,31 @@
+[
+  {
+    "name": "operation",
+    "reply": {
+      "_tag": "PullRequestOperationError",
+      "detail": "Something went wrong while executing your query.",
+      "operation": "summary"
+    },
+    "schema": "PullRequestOperationError"
+  },
+  {
+    "name": "unavailable",
+    "reply": {
+      "_tag": "PullRequestUnavailableError",
+      "provider": "github",
+      "reason": "cli-unauthenticated",
+      "requirement": "GitHub has no working credential for this host. Run `gh auth login`, or check the account and hosts in Settings → Source control & issues."
+    },
+    "schema": "PullRequestUnavailableError"
+  },
+  {
+    "name": "authorization",
+    "reply": {
+      "_tag": "EnvironmentAuthorizationError",
+      "message": "The authenticated token is missing required scope: orchestration:read.",
+      "requiredPermission": "orchestration:read",
+      "requiredScope": "orchestration:read"
+    },
+    "schema": "EnvironmentAuthorizationError"
+  }
+]
