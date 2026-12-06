@@ -1,0 +1,20 @@
+{
+  "account": "ada",
+  "connected": true,
+  "credential": {
+    "helpUrl": "https://linear.app/settings/account/security",
+    "label": "Personal API key"
+  },
+  "detail": null,
+  "displayName": "Linear",
+  "host": "linear.app",
+  "scopeNoun": "team",
+  "scopes": [
+    {
+      "key": "ENG",
+      "name": "Engineering"
+    }
+  ],
+  "tracker": "linear",
+  "workspace": "acme"
+}

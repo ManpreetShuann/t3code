@@ -8,6 +8,7 @@ pub mod files;
 pub mod pull_requests;
 pub mod scheduled;
 pub mod settings;
+pub mod source_control;
 pub mod terminal;
 pub mod vcs;
 
@@ -135,6 +136,9 @@ pub async fn route(
         return Some(reply);
     }
     if let Some(reply) = vcs::dispatch(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = source_control::dispatch(ctx, tag, payload).await {
         return Some(reply);
     }
     if let Some(reply) = settings::dispatch(ctx, tag, payload).await {

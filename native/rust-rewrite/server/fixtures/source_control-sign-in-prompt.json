@@ -1,0 +1,5 @@
+{
+  "expiresAt": 1800000000000,
+  "userCode": "WXYZ-1234",
+  "verificationUri": "https://github.com/login/device"
+}

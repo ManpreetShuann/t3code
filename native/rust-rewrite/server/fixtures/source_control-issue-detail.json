@@ -1,0 +1,106 @@
+{
+  "assignees": [],
+  "author": {
+    "avatarUrl": null,
+    "login": "ada",
+    "name": "Ada"
+  },
+  "body": "It breaks",
+  "capabilities": {
+    "assignees": true,
+    "comment": true,
+    "create": true,
+    "edit": true,
+    "events": true,
+    "labels": true,
+    "linkedPullRequests": true,
+    "reactions": true,
+    "search": true,
+    "templates": true
+  },
+  "closedAt": null,
+  "commentCount": 1,
+  "comments": [
+    {
+      "author": {
+        "avatarUrl": null,
+        "login": "bo",
+        "name": null
+      },
+      "body": "Me too",
+      "createdAt": "2026-01-02T00:00:00Z",
+      "id": "IC_1",
+      "reactions": [],
+      "url": "https://github.com/owner/repo/issues/12#c1"
+    }
+  ],
+  "commentsCursor": "c1",
+  "createdAt": "2026-01-01T00:00:00Z",
+  "displayKey": "#12",
+  "events": [
+    {
+      "actor": {
+        "avatarUrl": null,
+        "login": "ada",
+        "name": null
+      },
+      "createdAt": "2026-01-02T01:00:00Z",
+      "detail": null,
+      "id": "CE_1",
+      "kind": "closed"
+    }
+  ],
+  "host": "github.com",
+  "key": "12",
+  "labels": [],
+  "linkedPullRequests": [],
+  "projectId": "p1",
+  "projectTitle": "workspace",
+  "reactions": [
+    {
+      "actors": [],
+      "content": "thumbs-up",
+      "count": 1,
+      "viewerHasReacted": true
+    }
+  ],
+  "scope": "owner/repo",
+  "state": {
+    "category": "open",
+    "name": "Open"
+  },
+  "states": [
+    {
+      "category": "open",
+      "name": "Open"
+    },
+    {
+      "category": "closed",
+      "closeReason": "completed",
+      "name": "Completed"
+    },
+    {
+      "category": "closed",
+      "closeReason": "not-planned",
+      "name": "Not planned"
+    },
+    {
+      "category": "closed",
+      "closeReason": "duplicate",
+      "name": "Duplicate"
+    }
+  ],
+  "title": "A bug",
+  "tracker": "github",
+  "updatedAt": "2026-01-02T00:00:00Z",
+  "url": "https://github.com/owner/repo/issues/12",
+  "viewer": "ada",
+  "viewerPermissions": {
+    "assignees": true,
+    "comment": true,
+    "edit": true,
+    "labels": true,
+    "setState": true
+  },
+  "writable": true
+}

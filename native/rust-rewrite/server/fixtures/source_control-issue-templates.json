@@ -1,0 +1,18 @@
+{
+  "blankIssuesEnabled": false,
+  "templates": [
+    {
+      "about": "Report a bug",
+      "assignees": [
+        "ada"
+      ],
+      "body": "What happened?",
+      "key": "bug.md",
+      "labels": [
+        "bug"
+      ],
+      "name": "Bug report",
+      "title": "[bug] "
+    }
+  ]
+}

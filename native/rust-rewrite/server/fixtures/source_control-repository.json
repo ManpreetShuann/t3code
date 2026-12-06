@@ -1,0 +1,6 @@
+{
+  "nameWithOwner": "owner/repo",
+  "provider": "github",
+  "sshUrl": "git@github.com:owner/repo.git",
+  "url": "https://github.com/owner/repo"
+}
