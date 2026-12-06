@@ -1,0 +1,95 @@
+{
+  "author": {
+    "avatarUrl": "https://avatars/ada",
+    "login": "ada",
+    "name": "Ada"
+  },
+  "commentCount": 1,
+  "comments": [
+    {
+      "author": {
+        "avatarUrl": null,
+        "login": "bob",
+        "name": "Bob"
+      },
+      "body": "Looks good.",
+      "createdAt": "2026-01-03T00:00:00Z",
+      "editedAt": null,
+      "id": "101",
+      "kind": "issue-comment",
+      "path": null,
+      "reactions": [
+        {
+          "actors": [],
+          "content": "rocket",
+          "count": 1,
+          "viewerHasReacted": true
+        }
+      ],
+      "reviewState": null,
+      "url": "https://gitlab.test/group/app/-/merge_requests/7#note_101"
+    }
+  ],
+  "commentsTruncated": false,
+  "commits": [
+    {
+      "authors": [
+        {
+          "avatarUrl": null,
+          "login": "Ada",
+          "name": "Ada"
+        }
+      ],
+      "committedDate": "2026-01-01T00:00:00Z",
+      "messageHeadline": "Add the widget",
+      "oid": "cccccccccccccccccccccccccccccccccccccccc"
+    }
+  ],
+  "reactions": [
+    {
+      "actors": [
+        "bob"
+      ],
+      "content": "thumbs-up",
+      "count": 1,
+      "viewerHasReacted": false
+    }
+  ],
+  "reviewThreads": [
+    {
+      "canResolve": true,
+      "commentCount": 1,
+      "comments": [
+        {
+          "author": {
+            "avatarUrl": null,
+            "login": "bob",
+            "name": "Bob"
+          },
+          "body": "Rename this.",
+          "canEdit": false,
+          "createdAt": "2026-01-03T01:00:00Z",
+          "editedAt": null,
+          "id": "202",
+          "reactions": [],
+          "reviewUrl": null,
+          "url": null
+        }
+      ],
+      "id": "d1",
+      "isOutdated": false,
+      "isResolved": false,
+      "line": 12,
+      "path": "src/app.rs",
+      "side": "right"
+    }
+  ],
+  "reviewThreadsTruncated": false,
+  "reviewers": [
+    {
+      "avatarUrl": null,
+      "login": "bob",
+      "name": "Bob"
+    }
+  ]
+}

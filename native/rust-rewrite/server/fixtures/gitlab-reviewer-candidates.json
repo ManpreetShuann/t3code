@@ -1,0 +1,21 @@
+{
+  "candidates": [
+    {
+      "avatarUrl": null,
+      "id": "42",
+      "isRequested": true,
+      "kind": "user",
+      "login": "bob",
+      "name": "Bob"
+    },
+    {
+      "avatarUrl": null,
+      "id": "43",
+      "isRequested": false,
+      "kind": "user",
+      "login": "cleo",
+      "name": "Cleo"
+    }
+  ],
+  "truncated": false
+}

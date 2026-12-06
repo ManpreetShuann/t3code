@@ -1,0 +1,70 @@
+{
+  "entries": [
+    {
+      "additions": 0,
+      "author": {
+        "avatarUrl": "https://avatars/ada",
+        "login": "ada",
+        "name": "Ada"
+      },
+      "baseBranch": "main",
+      "checksState": "passing",
+      "createdAt": "2026-01-01T00:00:00Z",
+      "deletions": 0,
+      "headBranch": "widget",
+      "host": "gitlab.example.com",
+      "isDraft": false,
+      "labels": [
+        {
+          "color": "#d9534f",
+          "description": "A defect",
+          "name": "bug"
+        }
+      ],
+      "mergeability": "unknown",
+      "number": 7,
+      "observedAt": 1767312000000.0,
+      "projectId": "p1",
+      "projectTitle": "T3 Code",
+      "provider": "gitlab",
+      "repository": "group/app",
+      "reviewDecision": "approved",
+      "state": "open",
+      "title": "Add the widget",
+      "updatedAt": "2026-01-02T00:00:00Z",
+      "url": "https://gitlab.test/group/app/-/merge_requests/7",
+      "viewerReviewRequested": false
+    }
+  ],
+  "errors": [],
+  "nextCursors": {},
+  "providers": [
+    {
+      "actions": [
+        "merge",
+        "ready",
+        "draft",
+        "close",
+        "reopen",
+        "update-branch",
+        "enable-auto-merge",
+        "disable-auto-merge",
+        "revert",
+        "delete-branch"
+      ],
+      "configured": true,
+      "detail": null,
+      "host": "gitlab.example.com",
+      "kind": "gitlab",
+      "projectCount": 1,
+      "projectIds": [
+        "p1"
+      ],
+      "searchesOnHost": false
+    }
+  ],
+  "truncated": false,
+  "viewers": {
+    "gitlab.example.com": "ada"
+  }
+}

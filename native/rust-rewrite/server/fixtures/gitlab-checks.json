@@ -1,0 +1,12 @@
+{
+  "checks": [
+    {
+      "description": null,
+      "name": "Pipeline",
+      "status": "success",
+      "url": "https://gitlab.test/p/5"
+    }
+  ],
+  "observedAt": 1767312000000.0,
+  "state": "open"
+}

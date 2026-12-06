@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::gitlab;
 use super::hosts::{self, GITHUB, PUBLIC_GITHUB_HOST};
 use super::transport::{self, Response};
 use super::{Decoded, Payload, invalid_payload, remotes};
@@ -36,6 +37,12 @@ fn failure(provider: &str, operation: &str, detail: &str) -> Dispatch {
 
 /// `mapRepositoryError`'s fallback, which never quotes the forge's own words.
 const UNAVAILABLE: &str = "The source control operation could not be completed.";
+
+/// Driver choice by provider: the forges this family has a repository driver for. Every other
+/// provider is answered as unavailable, as the original's unimplemented drivers are.
+fn driven(provider: &str) -> bool {
+    matches!(provider, GITHUB | gitlab::KIND)
+}
 
 pub async fn dispatch(ctx: &ServiceContext, tag: &str, payload: &Value) -> Dispatch {
     let decoded = match tag {
@@ -309,6 +316,16 @@ async fn read_repository(
     host: &str,
     selector: &str,
 ) -> Result<CloneUrls, Dispatch> {
+    if provider == gitlab::KIND {
+        return match gitlab::clone_urls(operation, selector).await {
+            Ok((name_with_owner, url, ssh_url)) => Ok(CloneUrls {
+                name_with_owner,
+                url,
+                ssh_url,
+            }),
+            Err(error) => Err(Dispatch::Failure(error)),
+        };
+    }
     let bare = selector.trim().trim_end_matches(".git");
     let locator = match parse_selector(selector, host) {
         Some(locator) => locator,
@@ -365,7 +382,7 @@ async fn lookup(ctx: &ServiceContext, input: &LookupInput) -> Dispatch {
             "Choose a source control provider before continuing.",
         );
     }
-    if input.provider != GITHUB {
+    if !driven(&input.provider) {
         return failure(&input.provider, "lookupRepository", UNAVAILABLE);
     }
     let cwd = input
@@ -572,7 +589,7 @@ async fn prepare_clone(ctx: &ServiceContext, input: &CloneInput) -> Result<Prepa
                 "Choose a source control provider before continuing.",
             ));
         }
-        if provider_kind != GITHUB {
+        if !driven(provider_kind) {
             return Err(failure(provider_kind, "cloneRepository", UNAVAILABLE));
         }
         let host = fallback_host(&parent).await;
@@ -741,6 +758,16 @@ fn sentence(detail: &str) -> String {
 
 /// `createRepository`: the viewer's own namespace, or an organization's.
 async fn create_repository(input: &PublishInput) -> Result<CloneUrls, Dispatch> {
+    if input.provider == gitlab::KIND {
+        return match gitlab::create_repository(&input.repository, input.visibility).await {
+            Ok((name_with_owner, url, ssh_url)) => Ok(CloneUrls {
+                name_with_owner,
+                url,
+                ssh_url,
+            }),
+            Err(error) => Err(Dispatch::Failure(error)),
+        };
+    }
     let default_host = std::env::var("GH_HOST")
         .ok()
         .map(|host| host.trim().to_ascii_lowercase())
@@ -902,7 +929,7 @@ async fn publish(ctx: &ServiceContext, input: &PublishInput) -> Dispatch {
             "Choose a source control provider before continuing.",
         );
     }
-    if input.provider != GITHUB {
+    if !driven(&input.provider) {
         return failure(&input.provider, "publishRepository", UNAVAILABLE);
     }
     let cwd = resolve_destination(&ctx.workspace_root, &input.cwd);

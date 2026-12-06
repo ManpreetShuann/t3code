@@ -1,0 +1,88 @@
+{
+  "assignees": [
+    {
+      "avatarUrl": null,
+      "login": "bob",
+      "name": "Bob"
+    }
+  ],
+  "author": {
+    "avatarUrl": null,
+    "login": "ada",
+    "name": "Ada"
+  },
+  "body": "It breaks.",
+  "capabilities": {
+    "assignees": true,
+    "comment": true,
+    "create": true,
+    "edit": true,
+    "events": true,
+    "labels": true,
+    "linkedPullRequests": true,
+    "reactions": true,
+    "search": true,
+    "templates": true
+  },
+  "closedAt": null,
+  "commentCount": 0,
+  "comments": [
+    {
+      "author": {
+        "avatarUrl": null,
+        "login": "bob",
+        "name": "Bob"
+      },
+      "body": "Reproduced.",
+      "createdAt": "2026-01-03T00:00:00Z",
+      "id": "55",
+      "reactions": [],
+      "url": null
+    }
+  ],
+  "commentsCursor": null,
+  "createdAt": "2026-01-01T00:00:00Z",
+  "displayKey": "#3",
+  "events": [],
+  "host": "gitlab.example.com",
+  "key": "3",
+  "labels": [
+    {
+      "color": "#d9534f",
+      "description": null,
+      "name": "bug"
+    }
+  ],
+  "linkedPullRequests": [],
+  "projectId": "p1",
+  "projectTitle": "workspace",
+  "reactions": [],
+  "scope": "group/app",
+  "state": {
+    "category": "open",
+    "name": "Open"
+  },
+  "states": [
+    {
+      "category": "open",
+      "name": "Open"
+    },
+    {
+      "category": "closed",
+      "name": "Closed"
+    }
+  ],
+  "title": "A bug",
+  "tracker": "gitlab",
+  "updatedAt": "2026-01-02T00:00:00Z",
+  "url": "https://gitlab.example.com/group/app/-/issues/3",
+  "viewer": "ada",
+  "viewerPermissions": {
+    "assignees": true,
+    "comment": true,
+    "edit": true,
+    "labels": true,
+    "setState": true
+  },
+  "writable": true
+}

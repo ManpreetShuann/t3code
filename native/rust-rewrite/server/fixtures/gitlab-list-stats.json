@@ -1,0 +1,12 @@
+{
+  "stats": [
+    {
+      "additions": 12,
+      "deletions": 3,
+      "host": "gitlab.example.com",
+      "number": 7,
+      "projectId": "p1",
+      "repository": "group/app"
+    }
+  ]
+}

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::transport::{self, ToolFailure};
-use super::{Decoded, Payload, github, invalid_payload, issue_json, remotes, trackers};
+use super::{Decoded, Payload, github, gitlab, invalid_payload, issue_json, remotes, trackers};
 use crate::services::{Dispatch, ServiceContext};
 
 pub const GITHUB: &str = "github";
@@ -98,6 +98,15 @@ fn from_tool_failure(operation: &str, failure: &ToolFailure) -> Dispatch {
 }
 
 pub async fn dispatch(ctx: &ServiceContext, tag: &str, payload: &Value) -> Dispatch {
+    // Driver choice by tracker: a payload naming another tracker is served by that driver.
+    if payload
+        .get("tracker")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        == Some(gitlab::issues::KIND)
+    {
+        return gitlab::issues::dispatch(ctx, tag, payload).await;
+    }
     match tag {
         "issues.list" => match list_input(tag, payload) {
             Err(message) => invalid_payload(tag, message),

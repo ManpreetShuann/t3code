@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::github;
+use super::gitlab;
 use super::hosts::{self, APP_NAME, GITHUB, PUBLIC_GITHUB_HOST};
 use super::transport::{self, ToolFailure};
 use crate::services::ServiceContext;
@@ -371,6 +372,11 @@ pub async fn discover(ctx: &ServiceContext) -> Value {
         let probed = probe_version(probe, cwd).await;
         if probe.kind == GITHUB {
             providers.push(github_item(ctx, probe, &probed).await);
+            continue;
+        }
+        // Driver choice by provider: a forge with a driver reads its own sign-in.
+        if probe.kind == gitlab::KIND && probed.status == "available" {
+            providers.push(forge_item(probe, &probed, gitlab::cli_auth().await, false));
             continue;
         }
         // Only GitHub's sign-in is read here; another forge's installed CLI

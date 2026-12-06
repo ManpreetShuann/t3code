@@ -9,6 +9,7 @@ use super::convert;
 use super::decode::{FilterOptionsInput, ListFilters, ListInput, Reference};
 use super::errors;
 use super::gh::{self, Credential};
+use super::gitlab;
 use super::graphql;
 use super::projects::{self, Project, Target};
 
@@ -314,6 +315,8 @@ fn provider_detail(error: &Value) -> String {
 /// `pullRequests.list`.
 pub async fn list(state_dir: &std::path::Path, input: &ListInput) -> Result<Value, Value> {
     let scoped = projects::scoped(state_dir, &input.project_ids, input.host.as_deref());
+    // Driver choice by provider: a host whose projects are all one forge's is read by its driver.
+    let driven = gitlab::list(&scoped, input).await;
     let mut hosts: Vec<String> = Vec::new();
     for project in &scoped {
         if !hosts.contains(&project.host) {
@@ -324,6 +327,9 @@ pub async fn list(state_dir: &std::path::Path, input: &ListInput) -> Result<Valu
     let mut providers: Vec<Value> = Vec::new();
     let mut credentials: Vec<(String, Credential)> = Vec::new();
     for host in &hosts {
+        if driven.claims(host) {
+            continue;
+        }
         let on_host: Vec<&Project> = scoped.iter().filter(|one| &one.host == host).collect();
         let ids: Vec<String> = on_host.iter().map(|one| one.id.clone()).collect();
         let unsupported = on_host.iter().any(|one| one.provider != "github");
@@ -461,6 +467,14 @@ pub async fn list(state_dir: &std::path::Path, input: &ListInput) -> Result<Valu
             }
         }
     }
+    driven.merge(
+        &mut viewers,
+        &mut providers,
+        &mut entries,
+        &mut errors,
+        &mut next_cursors,
+        &mut truncated,
+    );
     // A repository whose host could not be read is retried from where it stopped.
     for project in &scoped {
         if viewers.contains_key(&project.host) {
@@ -541,6 +555,13 @@ pub async fn list_stats(state_dir: &std::path::Path, refs: &[Reference]) -> Resu
         let Ok(target) = projects::require(state_dir, reference) else {
             continue;
         };
+        if target.project.provider == gitlab::KIND {
+            // Driver choice by provider: that forge's own driver reads its counts.
+            if let Some(stat) = gitlab::list_stat(&target).await {
+                stats.push(stat);
+            }
+            continue;
+        }
         if target.project.provider != "github" {
             continue;
         }
@@ -583,6 +604,13 @@ pub async fn filter_options(
     input: &FilterOptionsInput,
 ) -> Result<Value, Value> {
     let scoped = projects::scoped(state_dir, &input.project_ids, input.host.as_deref());
+    // Driver choice by provider: with no GitHub project in scope, a forge with its own driver
+    // answers for its own.
+    if !scoped.iter().any(|one| one.provider == "github")
+        && let Some(project) = scoped.iter().find(|one| one.provider == gitlab::KIND)
+    {
+        return gitlab::filter_options(project, input).await;
+    }
     let Some(project) = scoped.iter().find(|one| one.provider == "github") else {
         return Err(errors::provider_unsupported());
     };

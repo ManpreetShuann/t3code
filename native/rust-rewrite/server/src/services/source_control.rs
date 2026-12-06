@@ -13,6 +13,9 @@
 mod discovery;
 #[path = "source_control/github.rs"]
 mod github;
+// Driver choice by provider: the GitLab driver of this family, and of `pull_requests`.
+#[path = "source_control/gitlab.rs"]
+pub mod gitlab;
 #[path = "source_control/hosts.rs"]
 mod hosts;
 #[path = "source_control/issue_json.rs"]
