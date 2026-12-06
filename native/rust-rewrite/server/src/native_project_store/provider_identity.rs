@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::{ProjectStore, StoreError, valid_id};
+use super::{ProjectStore, StoreError, safe_title_characters, valid_id};
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct ProviderInstanceKey(String);
@@ -26,6 +26,68 @@ impl ProviderInstanceKey {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+// Pinned providerPolicy.ts values. These are recorded facts, not permission
+// to launch an agent, elevate a sandbox, or fall back to an original default.
+macro_rules! admitted_mode {
+    ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
+        #[derive(Clone, Copy, Eq, PartialEq)]
+        pub enum $name { $($variant),+ }
+
+        impl $name {
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $label),+ }
+            }
+
+            fn from_stored(value: &str) -> Result<Self, StoreError> {
+                match value { $($label => Ok(Self::$variant),)+ _ => Err(StoreError::Storage) }
+            }
+        }
+    };
+}
+
+admitted_mode!(ProviderRuntimeMode {
+    ApprovalRequired => "approval-required",
+    AutoAcceptEdits => "auto-accept-edits",
+    Auto => "auto",
+    FullAccess => "full-access",
+});
+admitted_mode!(ProviderInteractionMode { Default => "default", Plan => "plan" });
+
+/// Explicit model/modes captured at an independently admitted open. Intentionally
+/// no serde, Debug, option payloads, or credentials. The provider instance is
+/// already carried by the matching admission scope; it cannot disagree here.
+#[derive(Clone, Eq, PartialEq)]
+pub struct AdmittedProviderModel {
+    model: String,
+    pub runtime_mode: ProviderRuntimeMode,
+    pub interaction_mode: ProviderInteractionMode,
+}
+
+impl AdmittedProviderModel {
+    pub fn new(
+        model: &str,
+        runtime_mode: ProviderRuntimeMode,
+        interaction_mode: ProviderInteractionMode,
+    ) -> Result<Self, StoreError> {
+        if model.is_empty()
+            || model.len() > 256
+            || model.trim() != model
+            || !safe_title_characters(model)
+        {
+            return Err(StoreError::Invalid);
+        }
+        Ok(Self {
+            model: model.to_owned(),
+            runtime_mode,
+            interaction_mode,
+        })
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
     }
 }
 
@@ -78,6 +140,27 @@ impl ProjectStore {
         scope: &ProviderSessionScope,
         session: OpaqueProviderSessionKey,
     ) -> Result<(), StoreError> {
+        self.record_opened_provider_binding(scope, session, None)
+    }
+
+    /// Record the bound model and modes together with a verified admission.
+    /// The same scope/session and exact binding are required on retry; old
+    /// binding-less rows cannot be guessed or promoted by this write.
+    pub fn record_opened_provider_model(
+        &self,
+        scope: &ProviderSessionScope,
+        session: OpaqueProviderSessionKey,
+        model: &AdmittedProviderModel,
+    ) -> Result<(), StoreError> {
+        self.record_opened_provider_binding(scope, session, Some(model))
+    }
+
+    fn record_opened_provider_binding(
+        &self,
+        scope: &ProviderSessionScope,
+        session: OpaqueProviderSessionKey,
+        model: Option<&AdmittedProviderModel>,
+    ) -> Result<(), StoreError> {
         if scope.store_file != self.file {
             return Err(StoreError::Conflict);
         }
@@ -86,7 +169,10 @@ impl ProjectStore {
         require_current(&tx, scope)?;
         let key = session.0.to_string();
         if let Some((provider, persisted)) = stored(&tx, scope)? {
-            return if provider == scope.provider && persisted == session {
+            return if provider == scope.provider
+                && persisted == session
+                && stored_model(&tx, scope)?.as_ref() == model
+            {
                 Ok(())
             } else {
                 Err(StoreError::Conflict)
@@ -116,8 +202,35 @@ impl ProjectStore {
         {
             return Err(StoreError::Conflict);
         }
+        if let Some(model) = model {
+            tx.execute(
+                "INSERT INTO native_provider_models (thread_id, generation, model, runtime_mode, interaction_mode)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![scope.thread_id, scope.generation, model.model(), model.runtime_mode.as_str(), model.interaction_mode.as_str()],
+            )?;
+        }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Read only a current exact admission. `None` is a known admission that
+    /// never recorded model/modes, distinct from a missing provider scope.
+    pub fn read_admitted_provider_model(
+        &self,
+        scope: &ProviderSessionScope,
+    ) -> Result<Option<AdmittedProviderModel>, StoreError> {
+        if scope.store_file != self.file {
+            return Err(StoreError::Conflict);
+        }
+        let mut conn = self.connect(true)?;
+        let tx = conn.transaction()?;
+        require_current(&tx, scope)?;
+        if !stored(&tx, scope)?.is_some_and(|(provider, _)| provider == scope.provider) {
+            return Err(StoreError::NotFound);
+        }
+        let model = stored_model(&tx, scope)?;
+        tx.commit()?;
+        Ok(model)
     }
 
     pub fn read_provider_session(
@@ -186,6 +299,50 @@ fn stored(
         Ok((provider, OpaqueProviderSessionKey(key)))
     })
     .transpose()
+}
+
+fn stored_model(
+    conn: &Connection,
+    scope: &ProviderSessionScope,
+) -> Result<Option<AdmittedProviderModel>, StoreError> {
+    let row: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT model, runtime_mode, interaction_mode FROM native_provider_models
+         WHERE thread_id = ?1 AND generation = ?2",
+            params![scope.thread_id, scope.generation],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(model, runtime, interaction)| {
+        AdmittedProviderModel::new(
+            &model,
+            ProviderRuntimeMode::from_stored(&runtime)?,
+            ProviderInteractionMode::from_stored(&interaction)?,
+        )
+        .map_err(|_| StoreError::Storage)
+    })
+    .transpose()
+}
+
+pub(super) fn migrate_model_binding(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(
+        "CREATE TABLE native_provider_models (
+             thread_id TEXT NOT NULL,
+             generation INTEGER NOT NULL CHECK (generation >= 0),
+             model TEXT NOT NULL CHECK (length(CAST(model AS BLOB)) BETWEEN 1 AND 256),
+             runtime_mode TEXT NOT NULL CHECK (runtime_mode IN ('approval-required', 'auto-accept-edits', 'auto', 'full-access')),
+             interaction_mode TEXT NOT NULL CHECK (interaction_mode IN ('default', 'plan')),
+             PRIMARY KEY (thread_id, generation),
+             FOREIGN KEY (thread_id, generation) REFERENCES native_provider_sessions(thread_id, generation)
+         ) STRICT, WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn remove_model_binding_for_migration_test(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch("DROP TABLE native_provider_models;")?;
+    Ok(())
 }
 
 pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
@@ -348,6 +505,130 @@ mod tests {
         let second = store.prepare_provider_session(&second, &provider).unwrap();
         assert_eq!(
             store.record_opened_provider_session(&second, key),
+            Err(StoreError::Conflict)
+        );
+    }
+
+    #[test]
+    fn admitted_model_is_exact_scoped_and_atomic_across_restarts() {
+        let (dir, store, thread) = setup();
+        let provider = ProviderInstanceKey::parse("acp").unwrap();
+        let scope = store.prepare_provider_session(&thread, &provider).unwrap();
+        let key = OpaqueProviderSessionKey::for_opened_session();
+        let selected = AdmittedProviderModel::new(
+            "provider/model α",
+            ProviderRuntimeMode::ApprovalRequired,
+            ProviderInteractionMode::Plan,
+        )
+        .unwrap();
+        let changed = AdmittedProviderModel::new(
+            selected.model(),
+            ProviderRuntimeMode::FullAccess,
+            ProviderInteractionMode::Plan,
+        )
+        .unwrap();
+        for invalid in ["", " model", "z\nt", "a\u{202e}b", &"𐐷".repeat(65)] {
+            assert!(matches!(
+                AdmittedProviderModel::new(
+                    invalid,
+                    ProviderRuntimeMode::Auto,
+                    ProviderInteractionMode::Default
+                ),
+                Err(StoreError::Invalid)
+            ));
+        }
+
+        assert!(matches!(
+            store.read_admitted_provider_model(&scope),
+            Err(StoreError::NotFound)
+        ));
+        store
+            .record_opened_provider_model(&scope, key, &selected)
+            .unwrap();
+        store
+            .record_opened_provider_model(&scope, key, &selected)
+            .unwrap();
+        assert_eq!(
+            store.record_opened_provider_session(&scope, key),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(
+            store.record_opened_provider_model(&scope, key, &changed),
+            Err(StoreError::Conflict)
+        );
+        let different_provider = ProviderInstanceKey::parse("ACP").unwrap();
+        let wrong = store
+            .prepare_provider_session(&thread, &different_provider)
+            .unwrap();
+        assert!(matches!(
+            store.read_admitted_provider_model(&wrong),
+            Err(StoreError::NotFound)
+        ));
+
+        drop(store);
+        let store = ProjectStore::open(dir.path()).unwrap();
+        let scope = store.prepare_provider_session(&thread, &provider).unwrap();
+        assert!(store.read_admitted_provider_model(&scope).unwrap() == Some(selected.clone()));
+        store
+            .dispatch(Command::ThreadArchive {
+                command_id: Uuid::new_v4().to_string(),
+                thread_id: thread.clone(),
+            })
+            .unwrap();
+        store
+            .dispatch(Command::ThreadUnarchive {
+                command_id: Uuid::new_v4().to_string(),
+                thread_id: thread.clone(),
+            })
+            .unwrap();
+        assert!(matches!(
+            store.read_admitted_provider_model(&scope),
+            Err(StoreError::Conflict)
+        ));
+        let fresh = store.prepare_provider_session(&thread, &provider).unwrap();
+        assert!(matches!(
+            store.read_admitted_provider_model(&fresh),
+            Err(StoreError::NotFound)
+        ));
+        assert_eq!(
+            store.record_opened_provider_model(&fresh, key, &selected),
+            Err(StoreError::Conflict)
+        );
+    }
+
+    #[test]
+    fn v12_migration_preserves_old_session_but_does_not_fill_unknown_fields() {
+        let (dir, store, thread) = setup();
+        let provider = ProviderInstanceKey::parse("acp").unwrap();
+        let scope = store.prepare_provider_session(&thread, &provider).unwrap();
+        let key = OpaqueProviderSessionKey::for_opened_session();
+        store.record_opened_provider_session(&scope, key).unwrap();
+        let snapshot = store.snapshot().unwrap();
+        let conn = store.connect(true).unwrap();
+        remove_model_binding_for_migration_test(&conn).unwrap();
+        conn.pragma_update(None, "user_version", super::super::THREAD_PIN_VERSION)
+            .unwrap();
+        drop(conn);
+        drop(store);
+
+        let store = ProjectStore::open(dir.path()).unwrap();
+        let scope = store.prepare_provider_session(&thread, &provider).unwrap();
+        assert!(
+            (store.read_provider_session(&scope).unwrap() == key)
+                && store
+                    .read_admitted_provider_model(&scope)
+                    .unwrap()
+                    .is_none()
+        );
+        assert_eq!(store.snapshot().unwrap(), snapshot);
+        let selected = AdmittedProviderModel::new(
+            "generated-model",
+            ProviderRuntimeMode::ApprovalRequired,
+            ProviderInteractionMode::Default,
+        )
+        .unwrap();
+        assert_eq!(
+            store.record_opened_provider_model(&scope, key, &selected),
             Err(StoreError::Conflict)
         );
     }

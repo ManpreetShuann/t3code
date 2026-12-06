@@ -28,7 +28,8 @@ const APPEARANCE_VERSION: u32 = 8;
 const COMPOSER_PREFERENCES_VERSION: u32 = 9;
 const COMPOSER_DRAFT_VERSION: u32 = 10;
 const WORKSPACE_IDENTITY_VERSION: u32 = 11;
-const VERSION: u32 = 12;
+const THREAD_PIN_VERSION: u32 = 12;
+const VERSION: u32 = 13;
 const MAX_PROJECTS: u64 = 32;
 const MAX_THREADS: u64 = 256;
 const MAX_COMMANDS: u64 = 4096;
@@ -66,7 +67,10 @@ pub use chat::{ChatPage, ChatPreparation, ChatRequest, ChatTurn};
 pub use dates::{MetadataDates, SnapshotWithDates, ThreadMetadataDates};
 pub use original_thread_projection::{OriginalThreadMetadata, OriginalThreadPin};
 pub use project_workspace::LinkedProjectShell;
-pub use provider_identity::{OpaqueProviderSessionKey, ProviderInstanceKey, ProviderSessionScope};
+pub use provider_identity::{
+    AdmittedProviderModel, OpaqueProviderSessionKey, ProviderInstanceKey, ProviderInteractionMode,
+    ProviderRuntimeMode, ProviderSessionScope,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoreError {
@@ -327,10 +331,12 @@ impl ProjectStore {
             composer_draft::migrate(&tx)?;
             project_workspace::migrate_identity(&tx)?;
             thread_pin::migrate(&tx)?;
+            provider_identity::migrate_model_binding(&tx)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else {
-            match identity(&tx)? {
-                (APPLICATION_ID, VERSION) => {}
+            let previous @ (_, version) = identity(&tx)?;
+            match previous {
+                (APPLICATION_ID, VERSION | THREAD_PIN_VERSION) => {}
                 (APPLICATION_ID, INITIAL_VERSION) => {
                     add_archive_column(&tx)?;
                     chat::create_schema(&tx)?;
@@ -343,7 +349,6 @@ impl ProjectStore {
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
                     thread_pin::migrate(&tx)?;
-                    tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, ARCHIVE_VERSION) => {
                     chat::create_schema(&tx)?;
@@ -356,7 +361,6 @@ impl ProjectStore {
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
                     thread_pin::migrate(&tx)?;
-                    tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, CHAT_VERSION) => {
                     chat::add_fixture_choices(&tx)?;
@@ -368,7 +372,6 @@ impl ProjectStore {
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
                     thread_pin::migrate(&tx)?;
-                    tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, FIXTURE_CHOICE_VERSION) => {
                     dates::migrate(&tx)?;
@@ -379,7 +382,6 @@ impl ProjectStore {
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
                     thread_pin::migrate(&tx)?;
-                    tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, DATES_VERSION) => {
                     provider_identity::migrate(&tx)?;
@@ -389,7 +391,6 @@ impl ProjectStore {
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
                     thread_pin::migrate(&tx)?;
-                    tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, PROVIDER_IDENTITY_VERSION) => {
                     project_workspace::migrate(&tx)?;
@@ -398,7 +399,6 @@ impl ProjectStore {
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
                     thread_pin::migrate(&tx)?;
-                    tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, PROJECT_WORKSPACE_VERSION) => {
                     appearance_preference::migrate(&tx)?;
@@ -406,31 +406,30 @@ impl ProjectStore {
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
                     thread_pin::migrate(&tx)?;
-                    tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, APPEARANCE_VERSION) => {
                     composer_preferences::migrate(&tx)?;
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
                     thread_pin::migrate(&tx)?;
-                    tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, COMPOSER_PREFERENCES_VERSION) => {
                     composer_draft::migrate(&tx)?;
                     project_workspace::migrate_identity(&tx)?;
                     thread_pin::migrate(&tx)?;
-                    tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, COMPOSER_DRAFT_VERSION) => {
                     project_workspace::migrate_identity(&tx)?;
                     thread_pin::migrate(&tx)?;
-                    tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 (APPLICATION_ID, WORKSPACE_IDENTITY_VERSION) => {
                     thread_pin::migrate(&tx)?;
-                    tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 _ => return Err(StoreError::Storage),
+            }
+            if version != VERSION {
+                provider_identity::migrate_model_binding(&tx)?;
+                tx.pragma_update(None, "user_version", VERSION)?;
             }
         }
         tx.commit()?;
@@ -674,6 +673,7 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
         || (header[60..64] != VERSION.to_be_bytes()
+            && header[60..64] != THREAD_PIN_VERSION.to_be_bytes()
             && header[60..64] != WORKSPACE_IDENTITY_VERSION.to_be_bytes()
             && header[60..64] != COMPOSER_DRAFT_VERSION.to_be_bytes()
             && header[60..64] != COMPOSER_PREFERENCES_VERSION.to_be_bytes()

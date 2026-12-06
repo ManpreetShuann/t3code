@@ -296,6 +296,14 @@ struct ChoiceThread {
     epoch: u64,
 }
 
+fn profile_focus_index(profile: ProjectAcpProfile) -> usize {
+    match profile {
+        ProjectAcpProfile::CurrentNew => 0,
+        ProjectAcpProfile::LegacyLoad => 1,
+        ProjectAcpProfile::CurrentResume => 2,
+    }
+}
+
 fn profile_label(profile: ProjectAcpProfile) -> &'static str {
     match profile {
         ProjectAcpProfile::CurrentNew => "Current New",
@@ -477,6 +485,7 @@ struct ProjectChat {
     thread_id: Option<String>,
     choice: AcpChoice,
     preference: ChoicePersistence,
+    options_open: bool,
     saved_draft: project_draft_ui::State,
     epoch: u64,
     turns: Vec<ChatTurn>,
@@ -748,6 +757,7 @@ struct ProjectView {
     chat: ProjectChat,
     chat_drafts: BTreeMap<String, String>,
     chat_preference_retry_focus: FocusHandle,
+    chat_options_focus: FocusHandle,
     chat_saved_draft_focus: [FocusHandle; 6],
     chat_send_focus: FocusHandle,
     chat_history_focus: FocusHandle,
@@ -1197,6 +1207,7 @@ impl ProjectView {
                     .is_some_and(|thread| thread.archived_sequence.is_some())
                 {
                     self.chat.preference.invalidate();
+                    self.chat.options_open = false;
                     self.chat.saved_draft.close();
                 } else if self.chat.preference.read == ChoiceRead::Idle {
                     self.load_chat_preferences(cx);
@@ -1479,6 +1490,7 @@ impl ProjectView {
             return;
         };
         self.chat.saved_message_target = None;
+        self.chat.options_open = false;
         self.chat_poll = None;
         self.chat.writing = true;
         self.chat.send_error = None;
@@ -1881,6 +1893,7 @@ impl ProjectView {
         if self.chat.epoch != epoch || self.chat.saved_draft.open || !self.can_use_saved_draft(cx) {
             return;
         }
+        self.chat.options_open = false;
         self.chat.saved_draft.open = true;
         self.chat_saved_draft_focus[1].focus(window);
         self.request_saved_draft(epoch, project_draft_ui::Action::Read, window, cx);
@@ -2201,6 +2214,34 @@ impl ProjectView {
         )
     }
 
+    fn can_open_chat_options(&self, cx: &App) -> bool {
+        self.can_configure_chat(cx)
+            && !self.chat_find.open
+            && !self.files_open
+            && !self.providers_open
+            && !self.transcript_search_open
+            && self.git_index.target().is_none()
+    }
+
+    fn toggle_chat_options(
+        &mut self,
+        epoch: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.chat.epoch != epoch || !self.can_open_chat_options(cx) {
+            return false;
+        }
+        self.chat.options_open = !self.chat.options_open;
+        if self.chat.options_open {
+            self.chat_profile_focus[profile_focus_index(self.chat.choice.profile)].focus(window);
+        } else {
+            self.chat_options_focus.focus(window);
+        }
+        cx.notify();
+        true
+    }
+
     fn render_chat_choices(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let palette = appearance::current(cx);
         let epoch = self.chat.epoch;
@@ -2214,7 +2255,8 @@ impl ProjectView {
                 self.chat.choice.label()
             ));
         let mut body = div().flex().flex_col().gap_1();
-        if self.chat.preference.read == ChoiceRead::Ready {
+        let can_open = self.can_open_chat_options(cx);
+        if self.chat.preference.read == ChoiceRead::Ready && !can_open {
             body = body.child(summary);
         }
         let notice = match self.chat.preference.read {
@@ -2272,15 +2314,32 @@ impl ProjectView {
                     })),
             );
         }
-        if self.can_configure_chat(cx) {
+        if can_open {
+            body = body.child(div().flex().child(control(
+                palette,
+                "project-chat-options",
+                if self.chat.options_open {
+                    "Hide ACP options".into()
+                } else {
+                    format!("ACP options · {}", self.chat.choice.label()).into()
+                },
+                &self.chat_options_focus,
+                window,
+                cx,
+                move |view, window, cx| {
+                    view.toggle_chat_options(epoch, window, cx);
+                },
+            )));
+        }
+        if can_open && self.chat.options_open {
             let profile_buttons = [
                 ProjectAcpProfile::CurrentNew,
                 ProjectAcpProfile::LegacyLoad,
                 ProjectAcpProfile::CurrentResume,
             ]
             .into_iter()
-            .enumerate()
-            .map(|(index, target)| {
+            .map(|target| {
+                let index = profile_focus_index(target);
                 let active = profile == target;
                 control(
                     palette,
@@ -2290,6 +2349,9 @@ impl ProjectView {
                     window,
                     cx,
                     move |view, _, cx| {
+                        if !view.chat.options_open || !view.can_open_chat_options(cx) {
+                            return;
+                        }
                         view.choose_chat_preference(
                             epoch,
                             AcpChoice {
@@ -2325,6 +2387,9 @@ impl ProjectView {
                         window,
                         cx,
                         move |view, _, cx| {
+                            if !view.chat.options_open || !view.can_open_chat_options(cx) {
+                                return;
+                            }
                             view.choose_chat_preference(
                                 epoch,
                                 AcpChoice {
@@ -2347,25 +2412,41 @@ impl ProjectView {
                     }))
                 })
                 .collect::<Vec<_>>();
-            body = body
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(div().text_xs().child("Synthetic session path"))
-                        .children(profile_buttons),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(div().text_xs().child("Synthetic model"))
-                        .children(model_buttons),
-                );
+            body = body.child(
+                div()
+                    .id("project-chat-acp-options-body")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                        if !event.is_held
+                            && event.keystroke.key == "escape"
+                            && event.keystroke.modifiers.number_of_modifiers() == 0
+                            && view.chat.options_open
+                            && view.toggle_chat_options(epoch, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(div().text_xs().child("Synthetic session path"))
+                            .children(profile_buttons),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(div().text_xs().child("Synthetic model"))
+                            .children(model_buttons),
+                    ),
+            );
         }
         body
     }
@@ -2485,6 +2566,7 @@ impl ProjectView {
         }
         if !self.chat_find.open {
             self.chat.saved_message_target = None;
+            self.chat.options_open = false;
             self.chat_find.open = true;
             self.chat_find.return_focus = window.focused(cx);
             self.refresh_chat_find(cx);
@@ -4599,6 +4681,7 @@ pub fn run(
                         chat: ProjectChat::default(),
                         chat_drafts: BTreeMap::new(),
                         chat_preference_retry_focus: cx.focus_handle(),
+                        chat_options_focus: cx.focus_handle(),
                         chat_saved_draft_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_send_focus: cx.focus_handle(),
                         chat_history_focus: cx.focus_handle(),
@@ -4924,6 +5007,14 @@ mod tests {
             ..prompt
         }));
         assert!(permission.active.is_none());
+    }
+
+    #[test]
+    fn chat_options_open_collapsed_and_focus_the_selected_profile_index() {
+        assert!(!ProjectChat::default().options_open);
+        assert_eq!(profile_focus_index(ProjectAcpProfile::CurrentNew), 0);
+        assert_eq!(profile_focus_index(ProjectAcpProfile::LegacyLoad), 1);
+        assert_eq!(profile_focus_index(ProjectAcpProfile::CurrentResume), 2);
     }
 
     #[test]

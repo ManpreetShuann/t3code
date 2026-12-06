@@ -231,6 +231,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
 
 #[cfg(test)]
 pub(super) fn remove_table_for_migration_test(conn: &Connection) -> Result<(), StoreError> {
+    super::provider_identity::remove_model_binding_for_migration_test(conn)?;
     conn.execute_batch("DROP TABLE native_thread_pins;")?;
     Ok(())
 }

@@ -978,3 +978,24 @@ not with a display, matched visual captures, or a live provider.
 
 These changes do not verify live providers, the original client's full
 thread display, the graphical clipboard interaction, or visual parity.
+
+### Exercise Preview modes and persist explicit provider bindings
+
+- Ordinary in-memory Preview runs now verify a fixed advertised nondefault
+  mode before prompting, after the existing model selection. The current
+  and legacy ACP handshakes use their own mode wire shapes. The separate
+  permission demonstration is unchanged. This is not a user-selectable
+  mode or a live provider.
+- Private provider admission can atomically record the explicitly bound
+  model, runtime mode, and interaction mode with its current session
+  reference. A retry must match the exact admission; legacy rows retain
+  unknown values. No wire projection or existing app state is imported.
+- Native Preview chat keeps its saved profile and model behind a compact
+  ACP options control. Opening moves focus to the selected profile; Escape
+  in the options closes them and returns focus to the control.
+- Native Files adds keyboard traversal of the loaded tree: Left/Right
+  collapse or enter folders and Home/End move to loaded edges. The sample
+  file's Content/Diff tabs retain a separate keyboard focus target.
+
+The graphical interactions, original thread projection, live-provider
+workflow, and measured desktop parity are not verified in this pass.

@@ -93,6 +93,7 @@ pub struct Panel {
     expand_all_focus: FocusHandle,
     compare_focus: FocusHandle,
     copy_path_focus: FocusHandle,
+    preview_tabs_focus: FocusHandle,
     git_compare_enabled: bool,
     breadcrumb_focus: [FocusHandle; MAX_DEPTH - 1],
     search_input: Entity<Composer>,
@@ -607,6 +608,49 @@ impl Tree {
         self.cursor = Some(next.to_owned());
     }
 
+    fn move_to_edge(&mut self, end: bool) {
+        let valid = |(_, node, _): &&(&str, &Node, usize)| {
+            self.filtered.is_none() || node.kind == Kind::File
+        };
+        let rows = self.visible();
+        let row = if end {
+            rows.iter().rfind(valid)
+        } else {
+            rows.iter().find(valid)
+        };
+        if let Some((path, _, _)) = row {
+            self.cursor = Some((*path).to_owned());
+        }
+    }
+
+    /// Move among already-loaded paths. Return true only if collapsing a
+    /// folder cleared the preview, so pure navigation never starts a read.
+    fn move_horizontally(&mut self, right: bool) -> bool {
+        if self.filtered.is_some() {
+            return false;
+        }
+        let Some(path) = self.cursor.clone() else {
+            return false;
+        };
+        let Some(node) = self.nodes.get(&path) else {
+            return false;
+        };
+        if right {
+            if let (Kind::Directory, Some(first)) = (node.kind, node.children.first()) {
+                if self.expanded.contains(&path) {
+                    self.cursor = Some(first.clone());
+                } else {
+                    self.expanded.insert(path);
+                }
+            }
+        } else if node.kind == Kind::Directory && self.expanded.contains(&path) {
+            return self.activate(&path);
+        } else if let Some((parent, _)) = path.rsplit_once('/') {
+            self.cursor = Some(parent.to_owned());
+        }
+        false
+    }
+
     fn activate_cursor(&mut self) -> bool {
         self.cursor.clone().is_some_and(|path| self.activate(&path))
     }
@@ -668,6 +712,7 @@ impl Panel {
             expand_all_focus: cx.focus_handle(),
             compare_focus: cx.focus_handle(),
             copy_path_focus: cx.focus_handle(),
+            preview_tabs_focus: cx.focus_handle(),
             git_compare_enabled: false,
             breadcrumb_focus: std::array::from_fn(|_| cx.focus_handle()),
             search_input,
@@ -1161,19 +1206,21 @@ impl Panel {
             cx.stop_propagation();
             return;
         }
-        if self.mode == WorkspaceMode::Sample
-            && !search_focused
-            && self.preview.selected.is_some()
-            && matches!(k.key.as_str(), "left" | "right")
-        {
-            if self.preview.set_tab(if k.key == "left" {
-                PreviewTab::Content
-            } else {
-                PreviewTab::Diff
-            }) {
-                cx.notify();
+        if self.mode == WorkspaceMode::Sample && self.preview_tabs_focus.is_focused(window) {
+            if self.preview.selected.is_some() && matches!(k.key.as_str(), "left" | "right") {
+                if self.preview.set_tab(if k.key == "left" {
+                    PreviewTab::Content
+                } else {
+                    PreviewTab::Diff
+                }) {
+                    cx.notify();
+                }
+                cx.stop_propagation();
             }
-            cx.stop_propagation();
+            return;
+        }
+        let tree_focused = self.focus.is_focused(window);
+        if !tree_focused && !search_focused {
             return;
         }
         let LoadState::Ready(tree) = &mut self.state else {
@@ -1182,7 +1229,13 @@ impl Panel {
         match k.key.as_str() {
             "up" => tree.move_cursor(false),
             "down" => tree.move_cursor(true),
-            "enter" | "space" if !search_focused => {
+            "home" | "end" if tree_focused => tree.move_to_edge(k.key == "end"),
+            "left" | "right" if tree_focused && tree.filtered.is_none() => {
+                if tree.move_horizontally(k.key == "right") {
+                    self.sync_preview(cx);
+                }
+            }
+            "enter" | "space" if tree_focused => {
                 if !event.is_held {
                     self.activate_cursor(cx);
                 }
@@ -1279,10 +1332,15 @@ fn preview_area(
     ignored: bool,
     breadcrumbs: gpui::Div,
     comparison: Option<gpui::Div>,
-    mode: WorkspaceMode,
     palette: Palette,
+    tabs_focus: Option<(&FocusHandle, bool)>,
     cx: &mut Context<Panel>,
 ) -> impl IntoElement {
+    let mode = if tabs_focus.is_some() {
+        WorkspaceMode::Sample
+    } else {
+        WorkspaceMode::Local
+    };
     let tab = mode.preview_tab(selected.tab);
     let body = match &selected.state {
         PreviewState::Loading => {
@@ -1338,13 +1396,21 @@ fn preview_area(
         }))
         .child(
             div()
+                .id("files-preview-tabs")
+                .when_some(tabs_focus, |tabs, (focus, _)| {
+                    tabs.track_focus(focus).tab_stop(true)
+                })
                 .flex()
                 .flex_shrink_0()
                 .gap_2()
                 .px_3()
                 .py_1()
                 .border_b_1()
-                .border_color(rgba(palette.border_rgba))
+                .border_color(if tabs_focus.is_some_and(|(_, focused)| focused) {
+                    rgb(palette.action)
+                } else {
+                    rgba(palette.border_rgba)
+                })
                 .children(
                     [
                         (PreviewTab::Content, "fixture-file-content-tab", "Content ‹"),
@@ -1377,7 +1443,7 @@ fn preview_area(
                             .hover(|el| el.bg(rgb(palette.sidebar_active)))
                             .child(name)
                             .on_click(cx.listener(move |view, _, window, cx| {
-                                view.focus(window);
+                                view.preview_tabs_focus.focus(window);
                                 if view.preview.set_tab(tab) {
                                     cx.notify();
                                 }
@@ -1570,8 +1636,11 @@ impl Render for Panel {
                         node.ignored,
                         breadcrumbs,
                         comparison,
-                        self.mode,
                         palette,
+                        (self.mode == WorkspaceMode::Sample).then_some((
+                            &self.preview_tabs_focus,
+                            self.preview_tabs_focus.is_focused(window),
+                        )),
                         cx,
                     )
                     .into_any_element()
@@ -1583,6 +1652,7 @@ impl Render for Panel {
         div()
             .id("fixture-files-panel")
             .track_focus(&self.focus)
+            .tab_stop(true)
             .on_key_down(cx.listener(Self::keydown))
             .flex()
             .flex_col()
@@ -1656,6 +1726,41 @@ mod tests {
             entry("README.md", Kind::File),
         ])
         .expect("valid fixture")
+    }
+
+    #[test]
+    fn tree_arrows_move_within_loaded_folders_without_activating_files() {
+        let mut tree = tree();
+        tree.move_to_edge(false);
+        assert_eq!(tree.cursor.as_deref(), Some("src"));
+        assert!(!tree.move_horizontally(true));
+        assert!(tree.is_expanded("src"));
+        assert_eq!(tree.cursor.as_deref(), Some("src"));
+        assert!(!tree.move_horizontally(true));
+        assert_eq!(tree.cursor.as_deref(), Some("src/lib.rs"));
+        assert!(tree.selected.is_none());
+        assert!(tree.activate_cursor());
+        assert!(!tree.move_horizontally(false));
+        assert_eq!(tree.cursor.as_deref(), Some("src"));
+        assert_eq!(tree.selected.as_deref(), Some("src/lib.rs"));
+        assert!(tree.move_horizontally(false));
+        assert!(!tree.is_expanded("src"));
+        assert!(tree.selected.is_none());
+        tree.move_to_edge(true);
+        assert_eq!(tree.cursor.as_deref(), Some("README.md"));
+    }
+
+    #[test]
+    fn tree_edges_keep_search_file_only_and_arrows_leave_search_expansion_alone() {
+        let mut tree = tree();
+        tree.set_filter("lib");
+        tree.move_to_edge(false);
+        assert_eq!(tree.cursor.as_deref(), Some("src/lib.rs"));
+        assert!(!tree.move_horizontally(false));
+        assert_eq!(tree.cursor.as_deref(), Some("src/lib.rs"));
+        assert!(tree.is_expanded("src"));
+        tree.set_filter("");
+        assert!(!tree.is_expanded("src"));
     }
 
     #[test]

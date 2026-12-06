@@ -27,6 +27,9 @@ const CHUNK_PAUSE: Duration = Duration::from_millis(160);
 const PROJECT_CHUNK_PAUSE: Duration = Duration::from_millis(650);
 const OPTION_TIMEOUT: Duration = Duration::from_secs(5);
 const FIXTURE_OPTION: &str = "model";
+const MODE_OPTION: &str = "fixture-mode";
+const INITIAL_MODE: &str = "fixture-default-mode";
+const SELECTED_MODE: &str = "fixture-selected-mode";
 const DEFAULT_MODEL: &str = "fixture-default";
 const ALT_MODEL: &str = "fixture-alternate";
 const SEEDED_HISTORY: &str = "Previously completed fixture introduction.";
@@ -120,6 +123,23 @@ impl FixtureProfile {
         };
         option[key] = json!(FIXTURE_OPTION);
         json!([option])
+    }
+
+    fn text_options(self, model: &str, mode: &str, asks_permission: bool) -> Value {
+        let mut options = self.config_options(model);
+        if self.generation() == ProtocolGeneration::V2
+            && !asks_permission
+            && let Some(options) = options.as_array_mut()
+        {
+            options.push(json!({
+                "configId": MODE_OPTION, "name": "Fixture mode", "category": "mode",
+                "type": "select", "currentValue": mode, "options": [
+                    {"value": INITIAL_MODE, "name": "Default"},
+                    {"value": SELECTED_MODE, "name": "Selected"}
+                ]
+            }));
+        }
+        options
     }
 
     fn initialize(self) -> Value {
@@ -338,6 +358,30 @@ async fn run_fixture_model_with_pause(
                     OptionValue::Select(model.value()),
                 )?;
                 match running
+                    .set_advertised_mode(SELECTED_MODE, cancel.as_mut())
+                    .await
+                {
+                    Ok(TextOptionOutcome::NotStarted)
+                    | Err(TextSessionError::OptionWriteInterrupted) => {
+                        return Ok((PromptStopReason::Cancelled, false));
+                    }
+                    Ok(TextOptionOutcome::Revised) => {}
+                    Ok(TextOptionOutcome::Unchanged) => {
+                        return Err(TransportError::InvalidSessionResult);
+                    }
+                    Err(error) => return Err(map_text_session_error(error)),
+                }
+                let options = running
+                    .option_snapshot()
+                    .ok_or(TransportError::InvalidSessionResult)?;
+                // A later mode write must not lose the verified model.
+                validate_fixture_option(
+                    options,
+                    FIXTURE_OPTION,
+                    OptionValue::Select(model.value()),
+                )?;
+                validate_fixture_mode(options, profile)?;
+                match running
                     .run_text(text, cancel.as_mut(), on_chunk)
                     .await
                     .map_err(map_text_session_error)?
@@ -368,7 +412,9 @@ fn map_text_session_error(error: TextSessionError) -> TransportError {
     match error {
         TextSessionError::Transport(inner) => inner,
         TextSessionError::InvalidText => TransportError::InvalidPromptRequest,
-        TextSessionError::InvalidOption(_) => TransportError::InvalidSessionRequest,
+        TextSessionError::InvalidOption(_) | TextSessionError::InvalidMode => {
+            TransportError::InvalidSessionRequest
+        }
         TextSessionError::OptionMetadataUnavailable | TextSessionError::InvalidOptionSnapshot => {
             TransportError::InvalidSessionResult
         }
@@ -436,11 +482,15 @@ fn validate_fixture_option(
     config_id: &str,
     value: OptionValue<'_>,
 ) -> Result<(), TransportError> {
-    let [option] = setup.config_options.as_slice() else {
-        return Err(TransportError::InvalidSessionResult);
-    };
+    let mut matching = setup
+        .config_options
+        .iter()
+        .filter(|option| option.id == config_id);
+    let option = matching
+        .next()
+        .ok_or(TransportError::InvalidSessionResult)?;
     if setup.session_id != SESSION
-        || option.id != config_id
+        || matching.next().is_some()
         || !matches!(
             (&option.value, value),
             (SessionConfigValue::Select { current, .. }, OptionValue::Select(next))
@@ -450,6 +500,27 @@ fn validate_fixture_option(
         return Err(TransportError::InvalidSessionResult);
     }
     Ok(())
+}
+
+fn validate_fixture_mode(
+    setup: &SessionSetup,
+    profile: FixtureProfile,
+) -> Result<(), TransportError> {
+    match profile.generation() {
+        ProtocolGeneration::V2 => {
+            validate_fixture_option(setup, MODE_OPTION, OptionValue::Select(SELECTED_MODE))
+        }
+        ProtocolGeneration::V1
+            if setup.session_id == SESSION
+                && setup
+                    .legacy_modes
+                    .as_ref()
+                    .is_some_and(|modes| modes.current_mode_id == SELECTED_MODE) =>
+        {
+            Ok(())
+        }
+        ProtocolGeneration::V1 => Err(TransportError::InvalidSessionResult),
+    }
 }
 
 async fn fixture_peer(
@@ -494,7 +565,17 @@ async fn fixture_peer(
         )
         .await?;
     }
-    let mut result = json!({"configOptions": profile.config_options(model.initial())});
+    let options = |model, mode| profile.text_options(model, mode, asks_permission);
+    let mut result = json!({"configOptions": options(model.initial(), INITIAL_MODE)});
+    if profile.generation() == ProtocolGeneration::V1 && !asks_permission {
+        result["modes"] = json!({
+            "currentModeId": INITIAL_MODE,
+            "availableModes": [
+                {"id": INITIAL_MODE, "name": "Default"},
+                {"id": SELECTED_MODE, "name": "Selected"}
+            ]
+        });
+    }
     if profile == FixtureProfile::CurrentNew {
         result["sessionId"] = json!(SESSION);
     }
@@ -515,7 +596,7 @@ async fn fixture_peer(
             &mut writer,
             json!({
                 "sessionUpdate":"config_option_update",
-                "configOptions":profile.config_options(model.value()),
+                "configOptions":options(model.value(), INITIAL_MODE),
             }),
         )
         .await?;
@@ -528,11 +609,34 @@ async fn fixture_peer(
     writer
         .write_frame(&Frame::Success {
             id,
-            result: json!({"configOptions": profile.config_options(response_model)}),
+            result: json!({"configOptions": options(response_model, INITIAL_MODE)}),
         })
         .await?;
+    if !asks_permission {
+        let (method, expected, update, result) = match profile.generation() {
+            ProtocolGeneration::V1 => (
+                "session/set_mode",
+                json!({"sessionId": SESSION, "modeId": SELECTED_MODE}),
+                json!({"sessionUpdate": "current_mode_update", "currentModeId": SELECTED_MODE}),
+                json!({}),
+            ),
+            ProtocolGeneration::V2 => (
+                "session/set_config_option",
+                json!({"sessionId": SESSION, "type": "id", "configId": MODE_OPTION, "value": SELECTED_MODE}),
+                json!({"sessionUpdate": "config_option_update", "configOptions": options(model.value(), SELECTED_MODE)}),
+                json!({"configOptions": options(model.value(), INITIAL_MODE)}),
+            ),
+        };
+        let (id, params) = expect_request(&mut reader, method).await?;
+        if params != expected || id != RequestId::Number((FIRST_TYPED_REQUEST_ID + 3).into()) {
+            return Err(TransportError::InvalidSessionRequest);
+        }
+        write_update(&mut writer, update).await?;
+        writer.write_frame(&Frame::Success { id, result }).await?;
+    }
     let (id, params) = expect_request(&mut reader, "session/prompt").await?;
-    if id != RequestId::Number((FIRST_TYPED_REQUEST_ID + 3).into()) {
+    let prompt_offset = if asks_permission { 3 } else { 4 };
+    if id != RequestId::Number((FIRST_TYPED_REQUEST_ID + prompt_offset).into()) {
         return Err(TransportError::UnexpectedPromptFrame);
     }
     let prompt = params["prompt"]
@@ -697,7 +801,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn configured_text_turn_uses_the_pushed_model_on_every_setup_path() {
+    async fn configured_text_turn_uses_the_pushed_model_and_mode_on_every_setup_path() {
         for profile in [
             FixtureProfile::CurrentNew,
             FixtureProfile::LegacyLoad,
@@ -717,7 +821,7 @@ mod tests {
             .unwrap();
             // The peer deliberately returns the old model in the write
             // response. The session must honor the effective pushed model
-            // or fail before the prompt. Replay must not leak into chunks.
+            // and mode before the ordered prompt. Replay must not leak into chunks.
             assert_eq!(
                 chunks,
                 [
@@ -727,6 +831,43 @@ mod tests {
             );
             assert_eq!(stop, PromptStopReason::EndTurn);
         }
+    }
+
+    #[test]
+    fn stale_effective_mode_cannot_satisfy_pre_prompt_check() {
+        for profile in [FixtureProfile::CurrentNew, FixtureProfile::CurrentResume] {
+            let decode = |mode| {
+                session_setup(
+                    json!({"sessionId": SESSION, "configOptions": profile.text_options(ALT_MODEL, mode, false)}),
+                    profile.generation(),
+                )
+                .unwrap()
+            };
+            assert!(matches!(
+                validate_fixture_mode(&decode(INITIAL_MODE), profile),
+                Err(TransportError::InvalidSessionResult)
+            ));
+            assert!(validate_fixture_mode(&decode(SELECTED_MODE), profile).is_ok());
+        }
+        let profile = FixtureProfile::LegacyLoad;
+        let decode = |mode| {
+            session_setup(
+                json!({"sessionId": SESSION, "modes": {
+                    "currentModeId": mode,
+                    "availableModes": [
+                        {"id": INITIAL_MODE, "name": "Default"},
+                        {"id": SELECTED_MODE, "name": "Selected"}
+                    ]
+                }}),
+                profile.generation(),
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            validate_fixture_mode(&decode(INITIAL_MODE), profile),
+            Err(TransportError::InvalidSessionResult)
+        ));
+        assert!(validate_fixture_mode(&decode(SELECTED_MODE), profile).is_ok());
     }
 
     #[tokio::test]
