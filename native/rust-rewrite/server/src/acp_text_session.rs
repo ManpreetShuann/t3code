@@ -7,7 +7,7 @@
 //! tools, filesystem, terminal, prompt attachments or reasoning.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt,
     future::{Future, poll_fn},
     path::Path,
@@ -18,7 +18,7 @@ use tokio::io::{AsyncBufRead, AsyncWrite};
 
 use crate::acp_transport::{
     AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, PromptStopReason, ProtocolGeneration,
-    RequestId, TransportError,
+    ReplayAuthor, RequestId, RestoreMode, RestoredSession, TransportError,
 };
 
 pub const MAX_TEXT_INPUT_BYTES: usize = 32 * 1024;
@@ -65,7 +65,16 @@ pub enum TextTurnOutcome {
     TerminalAfterStopRequested(PromptStopReason),
 }
 
-/// A single fresh session on one ordered ACP stream, with at most one prompt
+/// Restore a caller-known ID only on the expected negotiated generation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TextRestoreRequest<'a> {
+    pub cwd: &'a str,
+    pub session_id: &'a str,
+    pub mode: RestoreMode,
+    pub expected_generation: ProtocolGeneration,
+}
+
+/// A single ACP session on one ordered stream, with at most one prompt
 /// in flight. Use a new session after a failure, never try to resynchronize an
 /// uncertain stream. The wire does not carry a per-prompt ID on text or idle
 /// notifications: V1 has no text message IDs, and both generations require a
@@ -102,6 +111,100 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
             } => setup?,
         };
         Self::adopt_initialized(transport, generation, session_id, 2)
+    }
+
+    /// Resume or load an already-known session without spawning a process.
+    /// Only the typed, bounded pre-reply text replay is returned, never passed
+    /// to a subsequent prompt callback. V1 has no guaranteed message IDs;
+    /// its post-response ordering still relies on the provider's wire barrier.
+    pub async fn restore(
+        reader: R,
+        writer: W,
+        client: &ClientInfo,
+        request: TextRestoreRequest<'_>,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<(Self, RestoredSession), TextSessionError> {
+        let TextRestoreRequest {
+            cwd,
+            session_id,
+            mode,
+            expected_generation,
+        } = request;
+        if cwd.len() > 16 * 1024
+            || cwd.contains('\0')
+            || !Path::new(cwd).is_absolute()
+            || session_id.is_empty()
+            || session_id.contains('\0')
+        {
+            return Err(TransportError::InvalidSessionRequest.into());
+        }
+        let mut transport = AcpTransport::new(reader, writer);
+        let mut cancel = std::pin::pin!(cancel);
+        let initialized = tokio::select! {
+            biased;
+            () = cancel.as_mut() => return Err(TextSessionError::StartupCancelled),
+            result = transport.initialize(request_id(0), client) => result?,
+        };
+        if initialized.generation != expected_generation {
+            return Err(TransportError::UnsupportedProtocol.into());
+        }
+        // Recheck cancellation after initialization and before the first
+        // restore write, not merely when the overall setup future is polled.
+        let restored = tokio::select! {
+            biased;
+            () = cancel.as_mut() => return Err(TextSessionError::StartupCancelled),
+            result = transport.restore_session(request_id(1), session_id, cwd, mode) => result?,
+        };
+        let session = Self::adopt_restored(transport, expected_generation, &restored, 2)?;
+        Ok((session, restored))
+    }
+
+    /// Adopt a correlated restore on a trusted prepared transport, allowing
+    /// the caller to have completed separately authorized option setup.
+    pub(crate) fn adopt_restored(
+        transport: AcpTransport<R, W>,
+        generation: ProtocolGeneration,
+        restored: &RestoredSession,
+        first_prompt_counter: u64,
+    ) -> Result<Self, TextSessionError> {
+        let mut session = Self::adopt_initialized(
+            transport,
+            generation,
+            restored.setup.session_id.clone(),
+            first_prompt_counter,
+        )?;
+        if generation == ProtocolGeneration::V2 {
+            session.seed_replayed_ids(restored)?;
+        }
+        Ok(session)
+    }
+
+    fn seed_replayed_ids(&mut self, restored: &RestoredSession) -> Result<(), TextSessionError> {
+        let mut identities = HashMap::<&str, ReplayAuthor>::new();
+        for chunk in &restored.text_chunks {
+            let id = chunk
+                .message_id
+                .as_deref()
+                .filter(|id| !id.is_empty() && !id.contains('\0'))
+                .ok_or(TextSessionError::AssistantMessageCorrelation)?;
+            if let Some(previous) = identities.insert(id, chunk.author) {
+                if previous != chunk.author {
+                    return Err(TextSessionError::AssistantMessageCorrelation);
+                }
+                continue;
+            }
+            let id_bytes = self
+                .previous_id_bytes
+                .checked_add(id.len())
+                .filter(|bytes| *bytes <= MAX_ASSISTANT_ID_BYTES)
+                .ok_or(TextSessionError::AssistantMessageCorrelation)?;
+            if self.previous_ids.len() >= MAX_ASSISTANT_MESSAGES {
+                return Err(TextSessionError::AssistantMessageCorrelation);
+            }
+            self.previous_id_bytes = id_bytes;
+            self.previous_ids.insert(id.to_owned());
+        }
+        Ok(())
     }
 
     /// A trusted in-crate caller may adopt the same, fully prepared
@@ -179,7 +282,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
                 }
                 if let Some(id) = id.filter(|id| !current_ids.contains(*id)) {
                     // ACP v2 message IDs are unique per message. Reject a
-                    // previous-turn ID without forwarding stale text, but
+                    // restored or previous-turn ID without forwarding stale text, but
                     // allow multiple chunks with this turn's same ID.
                     let exceeds_budget = id_bytes + id.len() > MAX_ASSISTANT_ID_BYTES
                         || self.previous_ids.len() + current_ids.len() >= MAX_ASSISTANT_MESSAGES;

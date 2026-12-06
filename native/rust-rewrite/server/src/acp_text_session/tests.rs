@@ -424,3 +424,261 @@ async fn adoption_requires_the_negotiated_session_and_fresh_counter() {
             .unwrap();
     }
 }
+
+fn restore_request(
+    generation: ProtocolGeneration,
+    mode: RestoreMode,
+) -> TextRestoreRequest<'static> {
+    TextRestoreRequest {
+        cwd: cwd(),
+        session_id: SESSION,
+        mode,
+        expected_generation: generation,
+    }
+}
+
+fn restore_initialize_response(generation: ProtocolGeneration) -> Frame {
+    let result = match generation {
+        ProtocolGeneration::V1 => json!({
+            "protocolVersion":1,
+            "agentCapabilities": {"loadSession":true,"sessionCapabilities":{"resume":{}}},
+        }),
+        ProtocolGeneration::V2 => json!({
+            "protocolVersion":2,
+            "info":{"name":"generated-peer","version":"1"},
+            "capabilities":{"session":{}},
+        }),
+    };
+    Frame::Success {
+        id: request_id(0),
+        result,
+    }
+}
+
+async fn begin_restore(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    writer: &mut (impl AsyncWrite + Unpin),
+    generation: ProtocolGeneration,
+    mode: RestoreMode,
+) {
+    request(reader, "initialize", 0).await;
+    send(writer, restore_initialize_response(generation)).await;
+    let mut expected = json!({"sessionId":SESSION,"cwd":cwd(),"mcpServers":[]});
+    let method = match (generation, mode) {
+        (ProtocolGeneration::V1, RestoreMode::Load) => "session/load",
+        (ProtocolGeneration::V2, RestoreMode::Load) => {
+            expected["replayFrom"] = json!({"type":"start"});
+            "session/resume"
+        }
+        (_, RestoreMode::Resume) => "session/resume",
+    };
+    assert_eq!(request(reader, method, 1).await, expected);
+}
+
+async fn complete_restore(writer: &mut (impl AsyncWrite + Unpin)) {
+    send(
+        writer,
+        Frame::Success {
+            id: request_id(1),
+            result: json!({}),
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn typed_restore_keeps_generated_replay_outside_future_prompts() {
+    for (generation, mode) in [
+        (ProtocolGeneration::V1, RestoreMode::Load),
+        (ProtocolGeneration::V2, RestoreMode::Load),
+        (ProtocolGeneration::V2, RestoreMode::Resume),
+    ] {
+        let (client_stream, peer) = duplex(4096);
+        let local = async move {
+            let (reader, writer) = split(client_stream);
+            let (mut session, replay) = AcpTextSession::restore(
+                BufReader::new(reader),
+                writer,
+                &client(),
+                restore_request(generation, mode),
+                pending(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(session.generation(), generation);
+            assert_eq!(replay.setup.session_id, SESSION);
+            if mode == RestoreMode::Load {
+                assert_eq!(replay.text_chunks.len(), 2);
+                assert_eq!(replay.text_chunks[0].author, ReplayAuthor::Assistant);
+                assert_eq!(replay.text_chunks[0].text, "seeded one");
+                assert_eq!(replay.text_chunks[1].text, "seeded two");
+                assert_eq!(
+                    replay.text_chunks[0].message_id.as_deref(),
+                    (generation == ProtocolGeneration::V2).then_some("seed-id")
+                );
+            } else {
+                assert!(replay.text_chunks.is_empty());
+            }
+            let mut forwarded = Vec::new();
+            assert_eq!(
+                session
+                    .run_text("fresh prompt", pending(), |text, id| {
+                        forwarded.push((text.to_owned(), id.map(str::to_owned)));
+                    })
+                    .await,
+                Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))
+            );
+            assert_eq!(
+                forwarded,
+                vec![(
+                    "fresh output".into(),
+                    (generation == ProtocolGeneration::V2).then_some("fresh-id".into())
+                )]
+            );
+        };
+        let peer = async move {
+            let (read, mut write) = split(peer);
+            let mut read = BufReader::new(read);
+            begin_restore(&mut read, &mut write, generation, mode).await;
+            chunk(&mut write, generation, SESSION, "seed-id", "seeded one").await;
+            chunk(&mut write, generation, SESSION, "seed-id", "seeded two").await;
+            complete_restore(&mut write).await;
+            begin_prompt(&mut read, 2, "fresh prompt").await;
+            chunk(&mut write, generation, SESSION, "fresh-id", "fresh output").await;
+            terminal(&mut write, generation, 2, "end_turn").await;
+        };
+        timeout(TIME, async { tokio::join!(local, peer) })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn typed_restore_rejects_restored_ids_in_the_live_stream() {
+    let generation = ProtocolGeneration::V2;
+    let mode = RestoreMode::Load;
+    let (client_stream, peer) = duplex(4096);
+    let local = async move {
+        let (reader, writer) = split(client_stream);
+        let (mut session, replay) = AcpTextSession::restore(
+            BufReader::new(reader),
+            writer,
+            &client(),
+            restore_request(generation, mode),
+            pending(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay.text_chunks[0].author, ReplayAuthor::User);
+        assert_eq!(
+            session
+                .run_text("started", pending(), |_, _| panic!(
+                    "stale output forwarded"
+                ))
+                .await,
+            Err(TextSessionError::AssistantMessageCorrelation)
+        );
+        assert_eq!(
+            session.run_text("never sent", pending(), |_, _| {}).await,
+            Err(TextSessionError::Closed)
+        );
+    };
+    let peer = async move {
+        let (read, mut write) = split(peer);
+        let mut read = BufReader::new(read);
+        begin_restore(&mut read, &mut write, generation, mode).await;
+        update(
+            &mut write,
+            SESSION,
+            json!({
+                "sessionUpdate":"user_message_chunk","messageId":"restored",
+                "content":{"type":"text","text":"prior user text"},
+            }),
+        )
+        .await;
+        complete_restore(&mut write).await;
+        begin_prompt(&mut read, 2, "started").await;
+        chunk(&mut write, generation, SESSION, "restored", "late replay").await;
+        terminal(&mut write, generation, 2, "end_turn").await;
+        let mut eof = Vec::new();
+        assert_eq!(read.read_until(b'\n', &mut eof).await.unwrap(), 0);
+    };
+    timeout(TIME, async { tokio::join!(local, peer) })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn typed_restore_cancels_before_writing_and_refuses_generation_mismatch() {
+    let v2 = ProtocolGeneration::V2;
+    let v1 = ProtocolGeneration::V1;
+    let mode = RestoreMode::Load;
+    let frames = encode_frame(&restore_initialize_response(v2)).unwrap();
+    let mut output = Vec::new();
+    assert!(matches!(
+        AcpTextSession::restore(
+            BufReader::new(frames.as_slice()),
+            &mut output,
+            &client(),
+            restore_request(v2, mode),
+            async {},
+        )
+        .await,
+        Err(TextSessionError::StartupCancelled)
+    ));
+    assert!(output.is_empty());
+
+    let mut polls = 0;
+    let cancel_after_initialize = poll_fn(|_| {
+        polls += 1;
+        if polls == 1 {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    });
+    assert!(matches!(
+        AcpTextSession::restore(
+            BufReader::new(frames.as_slice()),
+            &mut output,
+            &client(),
+            restore_request(v2, mode),
+            cancel_after_initialize,
+        )
+        .await,
+        Err(TextSessionError::StartupCancelled)
+    ));
+    assert!(matches!(
+        decode_frame(output.strip_suffix(b"\n").unwrap()).unwrap(),
+        Frame::Request { method, .. } if method == "initialize"
+    ));
+
+    let (client_stream, peer) = duplex(4096);
+    let local = async move {
+        let (reader, writer) = split(client_stream);
+        assert!(matches!(
+            AcpTextSession::restore(
+                BufReader::new(reader),
+                writer,
+                &client(),
+                restore_request(v2, mode),
+                pending(),
+            )
+            .await,
+            Err(TextSessionError::Transport(
+                TransportError::UnsupportedProtocol
+            ))
+        ));
+    };
+    let peer = async move {
+        let (read, mut write) = split(peer);
+        let mut read = BufReader::new(read);
+        request(&mut read, "initialize", 0).await;
+        send(&mut write, restore_initialize_response(v1)).await;
+        let mut eof = Vec::new();
+        assert_eq!(read.read_until(b'\n', &mut eof).await.unwrap(), 0);
+    };
+    timeout(TIME, async { tokio::join!(local, peer) })
+        .await
+        .unwrap();
+}

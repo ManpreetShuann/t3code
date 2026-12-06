@@ -34,7 +34,7 @@ const MAX_TITLE_BYTES: usize = 160;
 mod chat;
 #[path = "native_project_store/compat_rename.rs"]
 mod compat_rename;
-pub use compat_rename::CompatThreadRename;
+pub use compat_rename::{CompatThreadArchive, CompatThreadRename};
 #[path = "native_project_store/appearance_preference.rs"]
 mod appearance_preference;
 #[path = "native_project_store/dates.rs"]

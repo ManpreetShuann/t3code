@@ -770,3 +770,21 @@ real T3 user state are not changed by these passes.
   values. Existing project rows, dates, roots, chat and sequence are
   unchanged, and no original settings or actual device theme are edited.
   The separate fixed demo remains session-only.
+
+### Share native archive state, fence ACP restore, and compare approved bytes
+
+- The original archive and restore commands now have an independent
+  opt-in RPC lane for native catalogs without running chat. Both wire
+  paths use the same thread record, archival timestamp and durable retry
+  receipt. Strict frame validation and ticket authorization stay in place;
+  unrelated execution and original orchestration commands are not enabled.
+- ACP text sessions can restore over caller-owned streams. V1 load and V2
+  resume are tied to the negotiated protocol. Replay remains separate
+  from new prompt output, cancellation can stop before sending a restore,
+  and a restored V2 message ID cannot reappear as new output. A launch
+  contract models the missing isolation gates without starting a provider
+  or treating this host as verified.
+- A separate opt-in Files endpoint compares one approved text file's
+  exact bytes with its regular Git index entry beneath the same pinned
+  directory. The API returns only a small comparison result. It does not
+  read other working files, start Git, apply filters or claim Git status.

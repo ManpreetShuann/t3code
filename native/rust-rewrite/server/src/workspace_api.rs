@@ -20,6 +20,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use t3_native_server::{
+    git_index_inventory::FileByteComparison,
     local_workspace::{ApprovedWorkspace, ReadError},
     workspace_tree::{EntryKind, FileTreeNode, ProjectEntry, build_file_tree},
 };
@@ -27,6 +28,7 @@ use tokio::{net::TcpListener, sync::Semaphore};
 
 const TREE_PATH: &str = "/api/native-workspace/tree";
 const PREVIEW_PATH: &str = "/api/native-workspace/preview";
+const GIT_COMPARE_PATH: &str = "/api/native-workspace/git-compare";
 const MAX_NODES: usize = 64;
 const MAX_PATH_BYTES: usize = 192;
 const MAX_ACTIVE_READS: usize = 2;
@@ -43,6 +45,7 @@ struct Workspace {
     source: Arc<ApprovedWorkspace>,
     entries: Arc<[TreeEntry]>,
     reads: Arc<Semaphore>,
+    git_compare: bool,
 }
 
 #[derive(Serialize)]
@@ -97,6 +100,7 @@ impl Workspace {
             source: Arc::new(workspace),
             entries: entries.into(),
             reads: Arc::new(Semaphore::new(MAX_ACTIVE_READS)),
+            git_compare: false,
         })
     }
 }
@@ -172,9 +176,15 @@ fn routes(workspace: Workspace, addr: SocketAddr, token_hash: [u8; 32]) -> Route
         origin: format!("http://{addr}"),
         token_hash,
     };
-    Router::new()
+    let router = Router::new()
         .route(TREE_PATH, get(tree))
-        .route(PREVIEW_PATH, get(preview))
+        .route(PREVIEW_PATH, get(preview));
+    let router = if workspace.git_compare {
+        router.route(GIT_COMPARE_PATH, get(git_compare))
+    } else {
+        router
+    };
+    router
         .with_state(workspace)
         .layer(middleware::from_fn_with_state(peer, guard))
 }
@@ -246,10 +256,47 @@ async fn preview(State(workspace): State<Workspace>, uri: Uri) -> Response {
     }
 }
 
+#[derive(Serialize)]
+struct GitCompareReply {
+    comparison: &'static str,
+}
+
+async fn git_compare(State(workspace): State<Workspace>, uri: Uri) -> Response {
+    let Some(path) = uri.query().and_then(decode_query) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !workspace.source.paths().any(|approved| approved == path) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(permit) = workspace.reads.try_acquire_owned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        workspace.source.compare_approved_index_bytes(&path)
+    })
+    .await;
+    let comparison = match result {
+        Ok(Ok(FileByteComparison::Match)) => "matches",
+        Ok(Ok(FileByteComparison::Modified)) => "different",
+        Ok(Ok(FileByteComparison::NotIndexed)) => "not_indexed",
+        Ok(Ok(
+            FileByteComparison::Unmerged
+            | FileByteComparison::Symlink
+            | FileByteComparison::Gitlink,
+        )) => "unsupported",
+        Ok(Err(ReadError::NotApproved)) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(_)) => return StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    Json(GitCompareReply { comparison }).into_response()
+}
+
 pub(super) async fn serve(
     addr: SocketAddr,
     root: &Path,
     files: &[String],
+    git_compare: bool,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     if !addr.ip().is_loopback() {
@@ -265,7 +312,8 @@ pub(super) async fn serve(
             io::ErrorKind::InvalidInput,
             "Workspace mode requires a nonzero 64-character lowercase hex token.",
         ))?;
-    let workspace = Workspace::open(root, files)?;
+    let mut workspace = Workspace::open(root, files)?;
+    workspace.git_compare = git_compare;
     let listener = TcpListener::bind(addr).await?;
     let addr = listener.local_addr()?;
     writeln!(io::stdout().lock(), "Workspace listening on {addr}")?;

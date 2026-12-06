@@ -165,3 +165,10 @@ The real project-only snapshot and title-edit loopback checks also passed
 their focused pinned Effect codec checks with the original dependencies
 available. Those checks verify the supported shapes, and do not load the
 unchanged browser or mobile application.
+
+The separate `--enable-project-rpc-archive-compat` listener option
+(launcher `--rpc-archive-compat`) accepts the original two-field
+thread archive and restore commands through the same strict raw frame
+decoder and one-use ticket boundary, without needing title compatibility.
+This option refuses synthetic chat at startup; it does not control an
+active provider or another concurrent server using the same state directory.

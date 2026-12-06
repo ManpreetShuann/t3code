@@ -40,6 +40,13 @@ struct Args {
     /// Enable the title-only native thread edit over the original dispatch RPC.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_rpc_title_compat: bool,
+    /// Enable archived-state commands on the original dispatch RPC in a non-chat native catalog.
+    #[arg(
+        long,
+        requires = "native_project_metadata",
+        conflicts_with = "enable_synthetic_project_chat"
+    )]
+    enable_project_rpc_archive_compat: bool,
     /// Disclose stored workspace paths on the original shell HTTP format for project-only catalogs.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_rpc_shell_compat: bool,
@@ -109,6 +116,9 @@ struct Args {
     /// Approve one relative source file. Repeat for each allowed file.
     #[arg(long, value_name = "RELATIVE_SOURCE_FILE", requires = "workspace_root")]
     workspace_file: Vec<String>,
+    /// Allow a literal byte comparison of an approved file with its Git index entry.
+    #[arg(long, requires = "workspace_root")]
+    workspace_git_compare: bool,
 }
 
 fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
@@ -168,11 +178,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
             args.state_dir
                 .as_deref()
                 .expect("clap requires a state directory"),
-            args.enable_synthetic_project_chat,
-            args.enable_project_acp_drafts,
-            args.enable_project_rpc_title_compat,
-            args.enable_project_rpc_shell_compat,
-            args.enable_project_git_index,
+            ProjectModes {
+                synthetic_chat: args.enable_synthetic_project_chat,
+                acp_drafts: args.enable_project_acp_drafts,
+                title_compat: args.enable_project_rpc_title_compat,
+                archive_compat: args.enable_project_rpc_archive_compat,
+                shell_compat: args.enable_project_rpc_shell_compat,
+                git_index: args.enable_project_git_index,
+            },
         )
         .await;
     }
@@ -182,7 +195,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         #[cfg(target_os = "linux")]
         {
-            workspace_api::serve(args.listen, root, &args.workspace_file, shutdown()).await?;
+            workspace_api::serve(
+                args.listen,
+                root,
+                &args.workspace_file,
+                args.workspace_git_compare,
+                shutdown(),
+            )
+            .await?;
             return Ok(());
         }
         #[cfg(not(target_os = "linux"))]
@@ -369,19 +389,24 @@ fn project_state_dir(path: &Path) -> io::Result<PathBuf> {
     Ok(root)
 }
 
+struct ProjectModes {
+    synthetic_chat: bool,
+    acp_drafts: bool,
+    title_compat: bool,
+    archive_compat: bool,
+    shell_compat: bool,
+    git_index: bool,
+}
+
 async fn serve_project_metadata(
     listen: SocketAddr,
     state_path: &Path,
-    synthetic_chat: bool,
-    project_acp_drafts: bool,
-    project_rpc_title_compat: bool,
-    project_rpc_shell_compat: bool,
-    project_git_index: bool,
+    modes: ProjectModes,
 ) -> Result<(), Box<dyn Error>> {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err("Native project metadata is supported on Linux and macOS.".into());
     }
-    if project_git_index && !cfg!(target_os = "linux") {
+    if modes.git_index && !cfg!(target_os = "linux") {
         return Err("Reading a linked workspace Git index currently requires Linux.".into());
     }
     let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
@@ -411,27 +436,32 @@ async fn serve_project_metadata(
     };
     let auth =
         BrowserAuth::new(listener.local_addr()?, id, Some(&nonce))?.with_project_metadata(store)?;
-    let auth = if synthetic_chat {
+    let auth = if modes.synthetic_chat {
         auth.with_synthetic_project_chat()?
     } else {
         auth
     };
-    let auth = if project_rpc_title_compat {
+    let auth = if modes.title_compat {
         auth.with_project_rpc_title_compat()?
     } else {
         auth
     };
-    let auth = if project_rpc_shell_compat {
+    let auth = if modes.archive_compat {
+        auth.with_project_rpc_archive_compat()?
+    } else {
+        auth
+    };
+    let auth = if modes.shell_compat {
         auth.with_project_rpc_shell_compat()?
     } else {
         auth
     };
-    let auth = if project_git_index {
+    let auth = if modes.git_index {
         auth.with_project_git_index()?
     } else {
         auth
     };
-    let auth = if project_acp_drafts {
+    let auth = if modes.acp_drafts {
         let drafts = AcpInstanceStore::open_project(&state_dir)
             .map_err(|_| "Could not open the dedicated native project ACP draft store.")?;
         auth.with_project_acp_drafts(drafts)?

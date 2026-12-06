@@ -71,7 +71,9 @@ pub struct BrowserAuth {
     test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
     test_web_startup: bool,
     project_metadata: Option<Arc<crate::native_project_store::ProjectStore>>,
-    project_rpc_title_compat: Option<Arc<rpc::native_metadata::Lane>>,
+    project_rpc_metadata_lane: Option<Arc<rpc::native_metadata::Lane>>,
+    project_rpc_title_compat: bool,
+    project_rpc_archive_compat: bool,
     project_rpc_shell_compat: Option<Arc<rpc::native_shell::Lane>>,
     project_git_index: bool,
     project_acp_drafts: Option<Arc<crate::acp_instance_store::AcpInstanceStore>>,
@@ -175,7 +177,9 @@ impl BrowserAuth {
             test_acp_drafts: None,
             test_web_startup: false,
             project_metadata: None,
-            project_rpc_title_compat: None,
+            project_rpc_metadata_lane: None,
+            project_rpc_title_compat: false,
+            project_rpc_archive_compat: false,
             project_rpc_shell_compat: None,
             project_git_index: false,
             project_acp_drafts: None,
@@ -229,11 +233,11 @@ impl BrowserAuth {
         Ok(self)
     }
 
-    pub fn with_project_rpc_title_compat(mut self) -> io::Result<Self> {
+    fn enable_project_rpc_metadata_lane(&mut self) -> io::Result<()> {
         let Some(store) = self.project_metadata.as_ref() else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Title RPC compatibility requires native metadata.",
+                "Metadata RPC compatibility requires native metadata.",
             ));
         };
         if self.test_thread.is_some()
@@ -244,11 +248,30 @@ impl BrowserAuth {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Title RPC compatibility requires a dedicated native metadata server.",
+                "Metadata RPC compatibility requires a dedicated native metadata server.",
             ));
         }
-        self.project_rpc_title_compat =
-            Some(Arc::new(rpc::native_metadata::Lane::new(store.clone())));
+        self.project_rpc_metadata_lane
+            .get_or_insert_with(|| Arc::new(rpc::native_metadata::Lane::new(store.clone())));
+        Ok(())
+    }
+
+    pub fn with_project_rpc_title_compat(mut self) -> io::Result<Self> {
+        self.enable_project_rpc_metadata_lane()?;
+        self.project_rpc_title_compat = true;
+        Ok(self)
+    }
+
+    /// Enable original archive/unarchive RPC for an inactive native catalog.
+    pub fn with_project_rpc_archive_compat(mut self) -> io::Result<Self> {
+        if self.synthetic_project_chat {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Archive RPC compatibility cannot be combined with synthetic project chat.",
+            ));
+        }
+        self.enable_project_rpc_metadata_lane()?;
+        self.project_rpc_archive_compat = true;
         Ok(self)
     }
 
@@ -305,6 +328,12 @@ impl BrowserAuth {
     }
 
     pub fn with_synthetic_project_chat(mut self) -> io::Result<Self> {
+        if self.project_rpc_archive_compat {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Synthetic project chat cannot be combined with archive RPC compatibility.",
+            ));
+        }
         if self.project_metadata.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -566,6 +595,60 @@ async fn create_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn archive_rpc_cannot_enable_synthetic_chat_in_either_order() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let base = || {
+            let store = crate::native_project_store::ProjectStore::open(directory.path()).unwrap();
+            BrowserAuth::new(
+                "127.0.0.1:1234".parse().unwrap(),
+                Uuid::new_v4(),
+                Some(&"a".repeat(64)),
+            )
+            .unwrap()
+            .with_project_metadata(store)
+            .unwrap()
+        };
+        assert!(
+            base()
+                .with_project_rpc_archive_compat()
+                .unwrap()
+                .with_synthetic_project_chat()
+                .is_err()
+        );
+        assert!(
+            base()
+                .with_synthetic_project_chat()
+                .unwrap()
+                .with_project_rpc_archive_compat()
+                .is_err()
+        );
+
+        let title = base().with_project_rpc_title_compat().unwrap();
+        assert!(!title.project_rpc_archive_compat);
+        let lane = title.project_rpc_metadata_lane.clone().unwrap();
+        let both = title.with_project_rpc_archive_compat().unwrap();
+        assert!(both.project_rpc_title_compat && both.project_rpc_archive_compat);
+        assert!(Arc::ptr_eq(
+            &lane,
+            both.project_rpc_metadata_lane.as_ref().unwrap()
+        ));
+
+        let archive = base().with_project_rpc_archive_compat().unwrap();
+        assert!(archive.project_rpc_archive_compat && !archive.project_rpc_title_compat);
+        assert!(
+            base()
+                .with_project_rpc_title_compat()
+                .unwrap()
+                .with_synthetic_project_chat()
+                .is_ok()
+        );
+    }
 
     #[tokio::test]
     async fn expired_bootstrap_nonce_cannot_create_a_session() {

@@ -250,8 +250,8 @@ async fn run_fixture_model_with_pause(
         if metadata.generation != profile.generation() {
             return Err(TransportError::UnsupportedProtocol);
         }
-        let session = match profile {
-            FixtureProfile::CurrentNew => client.new_session(next_id(1), cwd).await?,
+        let (session, replay) = match profile {
+            FixtureProfile::CurrentNew => (client.new_session(next_id(1), cwd).await?, None),
             FixtureProfile::LegacyLoad | FixtureProfile::CurrentResume => {
                 let mode = if profile == FixtureProfile::LegacyLoad {
                     RestoreMode::Load
@@ -272,7 +272,7 @@ async fn run_fixture_model_with_pause(
                 if profile == FixtureProfile::CurrentResume && !restored.text_chunks.is_empty() {
                     return Err(TransportError::UnexpectedSessionFrame);
                 }
-                restored.setup
+                (restored.setup.clone(), Some(restored))
             }
         };
         let updated = update_fixture_option(
@@ -298,12 +298,16 @@ async fn run_fixture_model_with_pause(
                 .await
                 .map(|reason| (reason, true)),
             None => {
-                let mut running = AcpTextSession::adopt_initialized(
-                    client,
-                    profile.generation(),
-                    updated.session_id,
-                    3,
-                )
+                let mut running = if let Some(restored) = replay.as_ref() {
+                    AcpTextSession::adopt_restored(client, profile.generation(), restored, 3)
+                } else {
+                    AcpTextSession::adopt_initialized(
+                        client,
+                        profile.generation(),
+                        updated.session_id,
+                        3,
+                    )
+                }
                 .map_err(map_text_session_error)?;
                 match running
                     .run_text(text, cancel, on_chunk)

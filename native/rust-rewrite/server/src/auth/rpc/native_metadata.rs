@@ -8,10 +8,14 @@ use tokio::sync::Semaphore;
 use uuid::{Uuid, Variant, Version};
 
 use super::{failure, rpc_id, success};
-use crate::native_project_store::{CompatThreadRename, ProjectStore, StoreError};
+use crate::native_project_store::{
+    CompatThreadArchive, CompatThreadRename, ProjectStore, Receipt, StoreError,
+};
 
 const METHOD: &str = "orchestration.dispatchCommand";
-const COMMAND: &str = "thread.metadata.update";
+const TITLE: &str = "thread.metadata.update";
+const ARCHIVE: &str = "thread.archive";
+const UNARCHIVE: &str = "thread.unarchive";
 const WRITE_LIMIT: usize = 4;
 
 pub(crate) struct Lane {
@@ -32,14 +36,14 @@ enum Method {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StrictFrame {
+struct StrictFrame<T> {
     #[serde(rename = "_tag")]
     _kind: RequestKind,
     #[serde(rename = "id")]
     _id: Value,
     #[serde(rename = "tag")]
     _method: Method,
-    payload: CompatThreadRename,
+    payload: T,
     #[serde(default, rename = "headers")]
     _headers: Vec<(String, String)>,
     // The original Effect RPC client may send tracing attributes. None
@@ -59,21 +63,56 @@ impl Lane {
             writes: Arc::new(Semaphore::new(WRITE_LIMIT)),
         }
     }
+}
 
-    pub(super) async fn handle(&self, raw: &str, expiry: Instant) -> Option<Result<Value, ()>> {
+pub(super) struct ConnectionLane {
+    lane: Arc<Lane>,
+    expiry: Instant,
+    title: bool,
+    archive: bool,
+}
+
+enum Mutation {
+    Rename(CompatThreadRename),
+    Archive(CompatThreadArchive),
+}
+
+impl Mutation {
+    fn dispatch(self, store: &ProjectStore) -> Result<Receipt, StoreError> {
+        match self {
+            Self::Rename(command) => command.dispatch(store),
+            Self::Archive(command) => command.dispatch(store),
+        }
+    }
+}
+
+impl ConnectionLane {
+    pub(super) fn new(lane: Arc<Lane>, expiry: Instant, title: bool, archive: bool) -> Self {
+        Self {
+            lane,
+            expiry,
+            title,
+            archive,
+        }
+    }
+
+    pub(super) async fn handle(&self, raw: &str) -> Option<Result<Value, ()>> {
         // Use this untyped view only to route/correlate the response. The
         // mutation is decoded from original bytes via the strict typed frame.
         let frame: Value = serde_json::from_str(raw).ok()?;
         if frame["_tag"] != "Request" || frame["tag"] != METHOD {
             return None;
         }
-        Some(self.dispatch(raw, &frame, expiry).await)
+        Some(self.dispatch(raw, &frame).await)
     }
 
-    async fn dispatch(&self, raw: &str, frame: &Value, expiry: Instant) -> Result<Value, ()> {
-        if frame["payload"]["type"] != COMMAND {
-            return Err(());
-        }
+    async fn dispatch(&self, raw: &str, frame: &Value) -> Result<Value, ()> {
+        let command_type = match frame["payload"]["type"].as_str() {
+            Some(TITLE) if self.title => TITLE,
+            Some(ARCHIVE) if self.archive => ARCHIVE,
+            Some(UNARCHIVE) if self.archive => UNARCHIVE,
+            _ => return Err(()),
+        };
         let id = rpc_id(frame, "id")?;
         if id.as_str().is_some_and(|value| {
             value.is_empty() || value.len() > 128 || value.chars().any(char::is_control)
@@ -84,21 +123,31 @@ impl Lane {
         if !canonical_uuid(command) {
             return Err(());
         }
-        let Ok(StrictFrame { payload, .. }) = serde_json::from_str::<StrictFrame>(raw) else {
-            return Ok(command_error(
-                id,
-                command,
-                "This native preview accepts only a thread title update.",
-            ));
+        let payload = if command_type == TITLE {
+            serde_json::from_str::<StrictFrame<CompatThreadRename>>(raw)
+                .map(|frame| Mutation::Rename(frame.payload))
+        } else {
+            serde_json::from_str::<StrictFrame<CompatThreadArchive>>(raw)
+                .map(|frame| Mutation::Archive(frame.payload))
         };
-        let Ok(permit) = self.writes.clone().try_acquire_owned() else {
+        let Ok(payload) = payload else {
+            let message = if command_type == TITLE {
+                "This native preview accepts only a thread title update."
+            } else {
+                "This native preview accepts only thread archive or unarchive metadata."
+            };
+            return Ok(command_error(id, command, command_type, message));
+        };
+        let Ok(permit) = self.lane.writes.clone().try_acquire_owned() else {
             return Ok(command_error(
                 id,
                 command,
+                command_type,
                 "The native metadata store is busy.",
             ));
         };
-        let store = self.store.clone();
+        let store = self.lane.store.clone();
+        let expiry = self.expiry;
         let result = tokio::task::spawn_blocking(move || {
             // Even if the socket goes away, keep the slot until the atomic
             // mutation finishes. An expired queued task cannot begin writing.
@@ -114,8 +163,12 @@ impl Lane {
             Ok(Err(error)) => command_error(
                 id,
                 command,
+                command_type,
                 match error {
-                    StoreError::Invalid => "The thread or title is not valid for native metadata.",
+                    StoreError::Invalid if command_type == TITLE => {
+                        "The thread or title is not valid for native metadata."
+                    }
+                    StoreError::Invalid => "The thread is not valid for native metadata.",
                     StoreError::NotFound => "The native project thread was not found.",
                     StoreError::Conflict => {
                         "The native metadata update conflicts with an existing command or thread state."
@@ -124,7 +177,12 @@ impl Lane {
                     StoreError::Storage => "The native metadata store is unavailable.",
                 },
             ),
-            Err(_) => command_error(id, command, "The native metadata store is unavailable."),
+            Err(_) => command_error(
+                id,
+                command,
+                command_type,
+                "The native metadata store is unavailable.",
+            ),
         })
     }
 }
@@ -138,7 +196,12 @@ fn canonical_uuid(value: &str) -> bool {
         })
 }
 
-fn command_error(id: &Value, command: &str, message: &'static str) -> Value {
+fn command_error(
+    id: &Value,
+    command: &str,
+    command_type: &'static str,
+    message: &'static str,
+) -> Value {
     // The pinned error requires commandId. Only echo the verified canonical
     // identifier and trusted constant command type/message, never raw input.
     failure(
@@ -146,7 +209,7 @@ fn command_error(id: &Value, command: &str, message: &'static str) -> Value {
         json!({
             "_tag": "OrchestrationV2DispatchCommandError",
             "commandId": command,
-            "commandType": COMMAND,
+            "commandType": command_type,
             "message": message,
         }),
     )
@@ -159,7 +222,7 @@ mod tests {
     #[test]
     fn checks_exact_original_rpc_shape_before_mutation() {
         let raw = r#"{"_tag":"Request","id":42,"tag":"orchestration.dispatchCommand","traceId":"00000000000000000000000000000000","spanId":"0000000000000000","sampled":true,"headers":[],"payload":{"type":"thread.metadata.update","commandId":"089b3477-88fc-4a46-bb6d-d7b662ab2a3e","threadId":"8af174af-8f7f-42fa-9fe7-fd369a565b1e","title":"Updated"}}"#;
-        assert!(serde_json::from_str::<StrictFrame>(raw).is_ok());
+        assert!(serde_json::from_str::<StrictFrame<CompatThreadRename>>(raw).is_ok());
         for altered in [
             raw.replace(
                 "\"title\":\"Updated\"",
@@ -174,7 +237,27 @@ mod tests {
             raw.replace("\"sampled\":true", "\"sampled\":\"yes\""),
             raw.replace("thread.metadata.update", "thread.archive"),
         ] {
-            assert!(serde_json::from_str::<StrictFrame>(&altered).is_err());
+            assert!(serde_json::from_str::<StrictFrame<CompatThreadRename>>(&altered).is_err());
+        }
+    }
+    #[test]
+    fn checks_raw_archive_or_unarchive_without_title_or_extra_fields() {
+        for command in [ARCHIVE, UNARCHIVE] {
+            let raw = format!(
+                r#"{{"_tag":"Request","id":"archive","tag":"orchestration.dispatchCommand","headers":[],"payload":{{"type":"{command}","commandId":"089b3477-88fc-4a46-bb6d-d7b662ab2a3e","threadId":"8af174af-8f7f-42fa-9fe7-fd369a565b1e"}}}}"#
+            );
+            assert!(serde_json::from_str::<StrictFrame<CompatThreadArchive>>(&raw).is_ok());
+            assert!(serde_json::from_str::<StrictFrame<CompatThreadRename>>(&raw).is_err());
+            for invalid in [
+                raw.replace(r#""type":"#, r#""title":null,"type":"#),
+                raw.replace(r#""type":"#, r#""branch":null,"type":"#),
+                raw.replace(r#""type":"#, r#""threadId":"duplicate","type":"#),
+                raw.replace(r#""id":"archive""#, r#""id":"dup","id":"archive""#),
+            ] {
+                assert!(
+                    serde_json::from_str::<StrictFrame<CompatThreadArchive>>(&invalid).is_err()
+                );
+            }
         }
     }
 }

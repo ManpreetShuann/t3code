@@ -66,3 +66,18 @@ in the dedicated preview state. Rename and confirmed removal require the
 current revision. This is not the pinned active-provider mutation: there
 is no registry installation, credential flow, activation, or live runtime.
 Never put tokens, passwords, or personal data in commands or arguments.
+
+### Restored text and disposable launch requirements
+
+The Rust text session can resume a previously named ACP session over
+already-owned streams. V1 load and V2 resume are generation-specific.
+Replay is bounded and is not emitted as new assistant output. V2
+duplicates can be rejected using known message IDs; V1 has no such IDs
+and relies on the ordered replay barrier. Tests use generated peers.
+
+The inert launch contract is not a provider runner or a host attestation.
+It can describe required immutable artifacts, project/workdir binding,
+resource limits, isolation and whole-tree cleanup, but this build has
+no independently qualifying backend and returns unsupported. Do not
+treat process environment clearing, an available sandbox binary or
+confirmed ACP cancellation as containment.

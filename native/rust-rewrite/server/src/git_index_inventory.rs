@@ -9,6 +9,7 @@ use serde::Serialize;
 use sha1::{Digest as _, Sha1};
 
 pub const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_COMPARE_FILE_BYTES: usize = 512 * 1024;
 const MAX_ENTRIES: usize = 32_768;
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_COMPONENT_BYTES: usize = 255;
@@ -41,6 +42,17 @@ pub enum IndexMode {
     #[serde(rename = "120000")]
     Symlink,
     #[serde(rename = "160000")]
+    Gitlink,
+}
+
+/// Equivalence of supplied literal bytes to a single regular index entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileByteComparison {
+    Match,
+    Modified,
+    NotIndexed,
+    Unmerged,
+    Symlink,
     Gitlink,
 }
 
@@ -77,6 +89,63 @@ impl std::error::Error for IndexError {}
 /// format/integrity, not authenticity. Return only ordered path/stage/mode
 /// metadata; neither object IDs nor raw bytes enter the public projection.
 pub fn parse_index_v2(raw: &[u8]) -> Result<Inventory, IndexError> {
+    let (payload, count) = checked_payload(raw)?;
+    let mut entries = Vec::with_capacity(count);
+    visit_entries(payload, count, |entry| {
+        entries.push(IndexEntry {
+            path: entry.path.to_owned(),
+            stage: entry.stage,
+            mode: entry.mode,
+        });
+    })?;
+    Ok(Inventory { entries })
+}
+
+/// Compare exact supplied bytes with a single regular index entry. The full
+/// index is still validated, including checksum, ordering, and extensions.
+/// No path is resolved; no filters, EOL conversion, file mode comparison, or
+/// Git/configuration/object store access takes place. This is not Git status.
+pub fn compare_regular_bytes(
+    index_bytes: &[u8],
+    exact_relative: &str,
+    file_bytes: &[u8],
+) -> Result<FileByteComparison, IndexError> {
+    if file_bytes.len() > MAX_COMPARE_FILE_BYTES || exact_relative.len() > MAX_PATH_BYTES {
+        return Err(IndexError::LimitExceeded);
+    }
+    safe_path(exact_relative.as_bytes())?;
+    let (payload, count) = checked_payload(index_bytes)?;
+    let mut selected = None;
+    visit_entries(payload, count, |entry| {
+        if entry.path == exact_relative {
+            selected = Some(entry);
+        }
+    })?;
+    let Some(selected) = selected else {
+        return Ok(FileByteComparison::NotIndexed);
+    };
+    if selected.stage != 0 {
+        return Ok(FileByteComparison::Unmerged);
+    }
+    match selected.mode {
+        IndexMode::Symlink => return Ok(FileByteComparison::Symlink),
+        IndexMode::Gitlink => return Ok(FileByteComparison::Gitlink),
+        IndexMode::Regular | IndexMode::Executable => {}
+    }
+
+    let mut digest = Sha1::new();
+    digest.update(b"blob ");
+    digest.update(file_bytes.len().to_string().as_bytes());
+    digest.update(b"\0");
+    digest.update(file_bytes);
+    Ok(if digest.finalize()[..] == selected.object_id[..] {
+        FileByteComparison::Match
+    } else {
+        FileByteComparison::Modified
+    })
+}
+
+fn checked_payload(raw: &[u8]) -> Result<(&[u8], usize), IndexError> {
     if raw.len() > MAX_INDEX_BYTES {
         return Err(IndexError::LimitExceeded);
     }
@@ -101,27 +170,42 @@ pub fn parse_index_v2(raw: &[u8]) -> Result<Inventory, IndexError> {
     if count > payload.len() / 64 {
         return Err(IndexError::Truncated);
     }
-    let mut remaining = payload;
-    let mut entries: Vec<IndexEntry> = Vec::with_capacity(count);
+    Ok((payload, count))
+}
+
+fn visit_entries<'index>(
+    mut remaining: &'index [u8],
+    count: usize,
+    mut visit: impl FnMut(ParsedEntry<'index>),
+) -> Result<(), IndexError> {
+    let mut previous: Option<(&str, u8)> = None;
     for _ in 0..count {
         let (entry, length) = parse_entry(remaining)?;
-        if let Some(previous) = entries.last()
-            && (previous.path.as_bytes() > entry.path.as_bytes()
-                || (previous.path == entry.path
-                    && (previous.stage == 0 || previous.stage >= entry.stage)))
+        if let Some((previous_path, previous_stage)) = previous
+            && (previous_path.as_bytes() > entry.path.as_bytes()
+                || (previous_path == entry.path
+                    && (previous_stage == 0 || previous_stage >= entry.stage)))
         {
             // The index is unsigned-byte sorted, with ascending merge stages
             // for an exact name. A stage-zero entry cannot coexist with them.
             return Err(IndexError::Malformed);
         }
-        entries.push(entry);
+        previous = Some((entry.path, entry.stage));
+        visit(entry);
         remaining = &remaining[length..];
     }
-    check_extensions(remaining)?;
-    Ok(Inventory { entries })
+    check_extensions(remaining)
 }
 
-fn parse_entry(raw: &[u8]) -> Result<(IndexEntry, usize), IndexError> {
+/// Private parser state. The index OID is never part of a public result.
+struct ParsedEntry<'index> {
+    path: &'index str,
+    stage: u8,
+    mode: IndexMode,
+    object_id: &'index [u8],
+}
+
+fn parse_entry(raw: &[u8]) -> Result<(ParsedEntry<'_>, usize), IndexError> {
     let header = raw.get(..FIXED_ENTRY_BYTES).ok_or(IndexError::Truncated)?;
     let flags = u16::from_be_bytes([header[60], header[61]]);
     if flags & 0x4000 != 0 {
@@ -161,10 +245,11 @@ fn parse_entry(raw: &[u8]) -> Result<(IndexEntry, usize), IndexError> {
     };
     let path = safe_path(&name_region[..name_length])?;
     Ok((
-        IndexEntry {
-            path: path.into(),
+        ParsedEntry {
+            path,
             stage,
             mode,
+            object_id: &header[40..60],
         },
         padded,
     ))
@@ -258,6 +343,90 @@ mod tests {
         raw.extend((data.len() as u32).to_be_bytes());
         raw.extend(data);
         raw
+    }
+
+    #[test]
+    fn compares_exact_git_blob_bytes_without_newline_or_filter_conversion() {
+        let mut tracked = entry(b"Readme", 0, 0o100_644);
+        let known = hex::decode("3b18e512dba79e4c8300dd08aeb37f8e728b8dad").unwrap();
+        tracked[40..60].copy_from_slice(&known);
+        let index = envelope(&[tracked], &[]);
+        assert_eq!(
+            compare_regular_bytes(&index, "Readme", b"hello world\n"),
+            Ok(FileByteComparison::Match),
+        );
+        for different in [
+            b"hello world\r\n".as_slice(),
+            b"hello world",
+            b"hello world\n\0",
+        ] {
+            assert_eq!(
+                compare_regular_bytes(&index, "Readme", different),
+                Ok(FileByteComparison::Modified),
+            );
+        }
+        assert_eq!(
+            compare_regular_bytes(&index, "readme", b"hello world\n"),
+            Ok(FileByteComparison::NotIndexed),
+        );
+        assert_eq!(
+            compare_regular_bytes(&index, "./Readme", b"hello world\n"),
+            Err(IndexError::UnsafePath),
+        );
+        assert_eq!(
+            compare_regular_bytes(&index, "Readme", &vec![0; MAX_COMPARE_FILE_BYTES + 1]),
+            Err(IndexError::LimitExceeded),
+        );
+        let inventory = serde_json::to_value(parse_index_v2(&index).unwrap()).unwrap();
+        assert_eq!(
+            inventory,
+            json!({"entries":[{"path":"Readme","stage":0,"mode":"100644"}]})
+        );
+    }
+
+    #[test]
+    fn classifies_nonregular_paths_without_comparing_candidate_bytes() {
+        let index = envelope(
+            &[
+                entry(b"conflict", 1, 0o100_644),
+                entry(b"conflict", 2, 0o120_000),
+                entry(b"link", 0, 0o120_000),
+                entry(b"module", 0, 0o160_000),
+            ],
+            &[],
+        );
+        for (path, expected) in [
+            ("conflict", FileByteComparison::Unmerged),
+            ("link", FileByteComparison::Symlink),
+            ("module", FileByteComparison::Gitlink),
+            ("unknown", FileByteComparison::NotIndexed),
+        ] {
+            assert_eq!(
+                compare_regular_bytes(&index, path, b"literal"),
+                Ok(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn exact_comparison_validates_the_whole_index_including_entries_after_a_match() {
+        let first = entry(b"a", 0, 0o100_644);
+        let bad = envelope(&[first.clone(), entry(b"b/../c", 0, 0o100_644)], &[]);
+        assert_eq!(
+            compare_regular_bytes(&bad, "a", b"file"),
+            Err(IndexError::UnsafePath)
+        );
+        let split = envelope(std::slice::from_ref(&first), &extension(b"link", &[]));
+        assert_eq!(
+            compare_regular_bytes(&split, "a", b"file"),
+            Err(IndexError::UnsupportedExtension)
+        );
+        let mut corrupt = envelope(&[first], &[]);
+        corrupt[20] ^= 1;
+        assert_eq!(
+            compare_regular_bytes(&corrupt, "a", b"file"),
+            Err(IndexError::InvalidChecksum)
+        );
     }
 
     #[test]

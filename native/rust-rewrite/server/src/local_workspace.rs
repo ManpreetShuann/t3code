@@ -106,42 +106,7 @@ impl ApprovedWorkspace {
     /// descriptor relative to the original root even if the root is renamed.
     pub fn read_text(&self, path: &str) -> Result<String, ReadError> {
         let path = self.manifest.get(path).ok_or(ReadError::NotApproved)?;
-        let target = fs::openat2(
-            &self.root,
-            path.as_str(),
-            OFlags::PATH | OFlags::CLOEXEC,
-            Mode::empty(),
-            WITHIN_ROOT,
-        )
-        .map_err(|_| ReadError::Unavailable)?;
-        // Opening the path directly O_RDONLY would let a special file cause
-        // I/O side effects before metadata could be checked.
-        let initial = checked_stat(&target)?;
-        let fd_name = target.as_raw_fd().to_string();
-        let content_fd = fs::openat(
-            &self.proc_fds,
-            fd_name.as_str(),
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
-            Mode::empty(),
-        )
-        .map_err(|_| ReadError::Unavailable)?;
-        let before = checked_stat(&content_fd)?;
-        if !same_snapshot(&initial, &before) {
-            return Err(ReadError::UnsafeFile);
-        }
-        let file = File::from(content_fd);
-        let mut buffer = Vec::new();
-        (&file)
-            .take((TEXT_LIMIT + 1) as u64)
-            .read_to_end(&mut buffer)
-            .map_err(|_| ReadError::Unavailable)?;
-        if buffer.len() > TEXT_LIMIT {
-            return Err(ReadError::TooLarge);
-        }
-        let after = checked_stat(&file)?;
-        if !same_snapshot(&before, &after) || after.st_size as usize != buffer.len() {
-            return Err(ReadError::UnsafeFile);
-        }
+        let (_, _, buffer) = self.read_confined_regular(path, TEXT_LIMIT)?;
         let text = String::from_utf8(buffer).map_err(|_| ReadError::NonText)?;
         if text.chars().any(|ch| {
             (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
@@ -151,15 +116,84 @@ impl ApprovedWorkspace {
         }
         Ok(text)
     }
+
+    /// Only the isolated, explicitly comparison-enabled Files listener uses
+    /// this method. Read an approved text file and the fixed Git index through
+    /// the same pinned root, without invoking Git or requesting other paths.
+    pub fn compare_approved_index_bytes(
+        &self,
+        path: &str,
+    ) -> Result<crate::git_index_inventory::FileByteComparison, ReadError> {
+        if !self.manifest.contains(path) {
+            return Err(ReadError::NotApproved);
+        }
+        let (index, before, bytes) =
+            self.read_confined_regular(".git/index", crate::git_index_inventory::MAX_INDEX_BYTES)?;
+        let text = self.read_text(path)?;
+        let comparison =
+            crate::git_index_inventory::compare_regular_bytes(&bytes, path, text.as_bytes())
+                .map_err(|_| ReadError::UnsafeFile)?;
+        // Prevent an optimistic comparison from mixing file bytes with an
+        // in-place rewrite of the index read earlier in the request.
+        let after = checked_stat(&index, crate::git_index_inventory::MAX_INDEX_BYTES)?;
+        if !same_snapshot(&before, &after) {
+            return Err(ReadError::UnsafeFile);
+        }
+        Ok(comparison)
+    }
+
+    fn read_confined_regular(
+        &self,
+        relative: &str,
+        limit: usize,
+    ) -> Result<(File, Stat, Vec<u8>), ReadError> {
+        let target = fs::openat2(
+            &self.root,
+            relative,
+            OFlags::PATH | OFlags::CLOEXEC,
+            Mode::empty(),
+            WITHIN_ROOT,
+        )
+        .map_err(|_| ReadError::Unavailable)?;
+        // Opening the path directly O_RDONLY would let a special file cause
+        // I/O side effects before metadata could be checked.
+        let initial = checked_stat(&target, limit)?;
+        let fd_name = target.as_raw_fd().to_string();
+        let content_fd = fs::openat(
+            &self.proc_fds,
+            fd_name.as_str(),
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+            Mode::empty(),
+        )
+        .map_err(|_| ReadError::Unavailable)?;
+        let before = checked_stat(&content_fd, limit)?;
+        if !same_snapshot(&initial, &before) {
+            return Err(ReadError::UnsafeFile);
+        }
+        let file = File::from(content_fd);
+        let mut buffer = Vec::new();
+        (&file)
+            .take((limit + 1) as u64)
+            .read_to_end(&mut buffer)
+            .map_err(|_| ReadError::Unavailable)?;
+        if buffer.len() > limit {
+            return Err(ReadError::TooLarge);
+        }
+        let after = checked_stat(&file, limit)?;
+        if !same_snapshot(&before, &after) || after.st_size as usize != buffer.len() {
+            return Err(ReadError::UnsafeFile);
+        }
+        Ok((file, after, buffer))
+    }
 }
 
-fn checked_stat(fd: impl std::os::fd::AsFd) -> Result<Stat, ReadError> {
+fn checked_stat(fd: impl std::os::fd::AsFd, limit: usize) -> Result<Stat, ReadError> {
     let st = fs::fstat(fd).map_err(|_| ReadError::Unavailable)?;
     if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile || st.st_nlink != 1 {
         return Err(ReadError::UnsafeFile);
     }
     match usize::try_from(st.st_size) {
-        Ok(size) if size <= TEXT_LIMIT => {}
+        Ok(size) if size <= limit => {}
         _ => return Err(ReadError::TooLarge),
     }
     Ok(st)

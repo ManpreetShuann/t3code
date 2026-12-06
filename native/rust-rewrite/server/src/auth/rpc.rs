@@ -199,13 +199,13 @@ fn incompatible() -> Response {
     ))
 }
 
-fn title_compat_origin(auth: &BrowserAuth, headers: &HeaderMap) -> bool {
-    auth.project_rpc_title_compat.is_none()
+fn metadata_compat_origin(auth: &BrowserAuth, headers: &HeaderMap) -> bool {
+    auth.project_rpc_metadata_lane.is_none()
         || super::unique_header(headers, header::ORIGIN) == Some(Some(auth.shared.origin.as_str()))
 }
 
 async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
-    if !auth.local_request(&headers) || !title_compat_origin(&auth, &headers) {
+    if !auth.local_request(&headers) || !metadata_compat_origin(&auth, &headers) {
         return no_store(StatusCode::FORBIDDEN);
     }
     let Ok(mut state) = auth.shared.state.lock() else {
@@ -216,7 +216,7 @@ async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
     else {
         return denied();
     };
-    if auth.project_rpc_title_compat.is_some() && !session.project_metadata_write {
+    if auth.project_rpc_metadata_lane.is_some() && !session.project_metadata_write {
         return no_store(StatusCode::FORBIDDEN);
     }
     let parent = session.id;
@@ -298,7 +298,7 @@ async fn upgrade(
     query: Result<Query<UpgradeQuery>, axum::extract::rejection::QueryRejection>,
     socket: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    if !auth.local_request(&headers) || !title_compat_origin(&auth, &headers) {
+    if !auth.local_request(&headers) || !metadata_compat_origin(&auth, &headers) {
         return no_store(StatusCode::FORBIDDEN);
     }
     let Ok(Query(query)) = query else {
@@ -324,7 +324,14 @@ async fn upgrade(
     // printed in the original descriptor or register any shortcut actions.
     let fixture_keybindings = auth.test_thread.is_some()
         && std::env::var_os("T3_NATIVE_TEST_KEYBINDINGS").is_some_and(|value| value == "1");
-    let (expiry, configuration, web_startup_environment, fixture_operate, can_read, title_compat) = {
+    let (
+        expiry,
+        configuration,
+        web_startup_environment,
+        fixture_operate,
+        can_read,
+        metadata_compat,
+    ) = {
         let Ok(mut state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
         };
@@ -340,11 +347,16 @@ async fn upgrade(
         let Some(session) = eligible else {
             return denied();
         };
-        let title_compat = if let Some(lane) = auth.project_rpc_title_compat.as_ref() {
+        let metadata_compat = if let Some(lane) = auth.project_rpc_metadata_lane.as_ref() {
             if ticket_digest.is_none() || !session.project_metadata_write {
                 return denied();
             }
-            Some((lane.clone(), session.deadline))
+            Some(native_metadata::ConnectionLane::new(
+                lane.clone(),
+                session.deadline,
+                auth.project_rpc_title_compat,
+                auth.project_rpc_archive_compat && !auth.synthetic_project_chat,
+            ))
         } else {
             None
         };
@@ -377,7 +389,7 @@ async fn upgrade(
             web_startup_environment,
             fixture_operate,
             can_read,
-            title_compat,
+            metadata_compat,
         )
     };
     let test_thread = auth.test_thread;
@@ -397,7 +409,7 @@ async fn upgrade(
                             fixture_operate,
                             can_read,
                             fixture_catalog,
-                            title_compat,
+                            metadata_compat,
                             ..Default::default()
                         },
                     ),
@@ -546,7 +558,7 @@ struct Connection {
     fixture_operate: bool,
     can_read: bool,
     fixture_catalog: bool,
-    title_compat: Option<(Arc<native_metadata::Lane>, Instant)>,
+    metadata_compat: Option<native_metadata::ConnectionLane>,
 }
 
 struct Subscription {
@@ -613,12 +625,12 @@ async fn serve(socket: &mut WebSocket, mut connection: Connection) -> Option<&'s
         };
         let message = match frame {
             Message::Text(text) => {
-                let title_reply = if let Some((lane, expiry)) = &connection.title_compat {
-                    lane.handle(text.as_str(), *expiry).await
+                let metadata_reply = if let Some(lane) = &connection.metadata_compat {
+                    lane.handle(text.as_str()).await
                 } else {
                     None
                 };
-                let reply = if let Some(reply) = title_reply {
+                let reply = if let Some(reply) = metadata_reply {
                     reply.map(Some)
                 } else if connection.test_thread.is_some() {
                     // A fixture request can touch SQLite and must not block the async reactor.

@@ -6,13 +6,15 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--rpc-title-compat] [--rpc-shell-compat] [--git-index] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files /absolute/project relative/source [relative/source ...]]
+Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-shell-compat] [--git-index] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files /absolute/project relative/source [relative/source ...]]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 Metadata never opens project directories or providers. --synthetic-chat
 sends plain text to an in-memory test peer, with local transcript storage.
 --rpc-title-compat allows only the original ticketed thread-title edit;
 it does not advertise full original-client or orchestration support.
+--rpc-archive-compat adds the original archive and restore commands in a
+non-chat catalog. It cannot be used with --synthetic-chat.
 --rpc-shell-compat discloses saved workspace paths to the signed-in
 same-origin client for linked project-only catalogs; no threads are served.
 --git-index allows reading the tracked-file index of explicitly linked
@@ -40,6 +42,7 @@ server_args=()
 synthetic_chat=0
 acp_drafts=0
 rpc_title_compat=0
+rpc_archive_compat=0
 rpc_shell_compat=0
 git_index=0
 git_index_args=()
@@ -55,6 +58,7 @@ while (($#)); do
         --synthetic-chat) synthetic_chat=1 ;;
         --acp-drafts) acp_drafts=1 ;;
         --rpc-title-compat) rpc_title_compat=1 ;;
+        --rpc-archive-compat) rpc_archive_compat=1 ;;
         --rpc-shell-compat) rpc_shell_compat=1 ;;
         --git-index) git_index=1 ;;
         --no-build) build=0 ;;
@@ -98,6 +102,13 @@ fi
 if ((synthetic_chat)); then server_args+=(--enable-synthetic-project-chat); fi
 if ((acp_drafts)); then server_args+=(--enable-project-acp-drafts); fi
 if ((rpc_title_compat)); then server_args+=(--enable-project-rpc-title-compat); fi
+if ((rpc_archive_compat)); then
+    if ((synthetic_chat)); then
+        echo 'Original archive commands require a catalog without running chat.' >&2
+        exit 2
+    fi
+    server_args+=(--enable-project-rpc-archive-compat)
+fi
 if ((rpc_shell_compat)); then server_args+=(--enable-project-rpc-shell-compat); fi
 if ((git_index)); then
     if [[ -z $state ]]; then
