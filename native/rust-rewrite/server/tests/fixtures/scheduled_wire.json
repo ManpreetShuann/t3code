@@ -1,0 +1,569 @@
+{
+  "scheduledTasks.delete": {
+    "id": "scheduled-task:cmd-daily"
+  },
+  "scheduledTasks.getWebhookDelivery": {
+    "delivery": {
+      "body": "{\"issue\":7}",
+      "bodyBytes": 11,
+      "bodyTruncated": false,
+      "contentType": "application/json",
+      "error": null,
+      "headers": {
+        "content-type": "application/json",
+        "x-github-event": "issues"
+      },
+      "id": "d-1",
+      "method": "POST",
+      "missingFields": [
+        "body.title"
+      ],
+      "outcome": "accepted",
+      "pendingWindow": true,
+      "query": "ref=main",
+      "receivedAt": "2026-03-01T12:01:00.000Z",
+      "renderedPrompt": "Triage issue 7",
+      "signatureVerified": true,
+      "taskId": "scheduled-task:cmd-hook"
+    }
+  },
+  "scheduledTasks.listWebhookDeliveries": {
+    "deliveries": [
+      {
+        "bodyBytes": 11,
+        "contentType": "application/json",
+        "error": null,
+        "id": "d-1",
+        "method": "POST",
+        "missingFields": [
+          "body.title"
+        ],
+        "outcome": "accepted",
+        "pendingWindow": true,
+        "receivedAt": "2026-03-01T12:01:00.000Z",
+        "signatureVerified": true,
+        "taskId": "scheduled-task:cmd-hook"
+      }
+    ]
+  },
+  "scheduledTasks.rotateWebhookToken": {
+    "task": {
+      "createdAt": "2026-03-01T12:00:00.000Z",
+      "createdBy": "user",
+      "creationSource": "web",
+      "enabled": true,
+      "id": "scheduled-task:cmd-hook",
+      "interactionMode": "default",
+      "lastRunAt": null,
+      "lastRunError": null,
+      "lastRunStatus": "never",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-5"
+      },
+      "nextRunAt": null,
+      "projectId": "project-1",
+      "prompt": "Summarize what changed.",
+      "runCount": 0,
+      "runtimeMode": "full-access",
+      "schedule": {
+        "filters": [
+          {
+            "op": "equals",
+            "path": "headers.x-github-event",
+            "value": "issues"
+          }
+        ],
+        "maxDeliveryAgeMinutes": 30,
+        "signature": {
+          "encoding": "hex",
+          "header": "x-hub-signature-256",
+          "prefix": "sha256="
+        },
+        "type": "webhook"
+      },
+      "threadId": null,
+      "threadMode": "new_thread",
+      "title": "Repo summary",
+      "updatedAt": "2026-03-01T12:00:00.000Z",
+      "webhook": {
+        "hasSecret": true,
+        "path": "/api/hooks/scheduled-task%3Acmd-hook/TOKEN",
+        "url": null
+      },
+      "workspaceStrategy": {
+        "type": "root"
+      }
+    }
+  },
+  "scheduledTasks.runNow": {
+    "task": {
+      "createdAt": "2026-03-01T12:00:00.000Z",
+      "createdBy": "agent",
+      "creationSource": "mcp",
+      "enabled": true,
+      "id": "scheduled-task:cmd-daily",
+      "interactionMode": "default",
+      "lastRunAt": "2026-03-01T12:00:00.000Z",
+      "lastRunError": "This server cannot start scheduled runs yet: it has no orchestration engine.",
+      "lastRunStatus": "failed",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-5",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "nextRunAt": "2026-03-02T14:30:00.000Z",
+      "projectId": "project-1",
+      "prompt": "Summarize what changed.",
+      "runCount": 1,
+      "runtimeMode": "full-access",
+      "schedule": {
+        "timeOfDay": "09:30",
+        "type": "fixed_time",
+        "weekdays": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      "threadId": null,
+      "threadMode": "continue",
+      "title": "Repo summary",
+      "updatedAt": "2026-03-01T12:00:00.000Z",
+      "workspaceStrategy": {
+        "baseRef": "main",
+        "branch": "t3/daily",
+        "type": "worktree"
+      }
+    }
+  },
+  "scheduledTasks.runNow#error": {
+    "_tag": "ScheduledTaskError",
+    "message": "Webhook tasks run when their URL receives a request.",
+    "taskId": "scheduled-task:cmd-hook"
+  },
+  "scheduledTasks.setEnabled": {
+    "task": {
+      "createdAt": "2026-03-01T12:00:00.000Z",
+      "createdBy": "agent",
+      "creationSource": "mcp",
+      "enabled": false,
+      "id": "scheduled-task:cmd-daily",
+      "interactionMode": "default",
+      "lastRunAt": null,
+      "lastRunError": null,
+      "lastRunStatus": "never",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-5",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "nextRunAt": null,
+      "projectId": "project-1",
+      "prompt": "Summarize what changed.",
+      "runCount": 0,
+      "runtimeMode": "full-access",
+      "schedule": {
+        "timeOfDay": "09:30",
+        "type": "fixed_time",
+        "weekdays": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      "threadId": null,
+      "threadMode": "continue",
+      "title": "Repo summary",
+      "updatedAt": "2026-03-01T12:00:00.000Z",
+      "workspaceStrategy": {
+        "baseRef": "main",
+        "branch": "t3/daily",
+        "type": "worktree"
+      }
+    }
+  },
+  "scheduledTasks.subscribe": {
+    "tasks": [
+      {
+        "createdAt": "2026-03-01T12:00:00.000Z",
+        "createdBy": "agent",
+        "creationSource": "mcp",
+        "enabled": true,
+        "id": "scheduled-task:cmd-daily",
+        "interactionMode": "default",
+        "lastRunAt": "2026-03-01T12:00:00.000Z",
+        "lastRunError": "This server cannot start scheduled runs yet: it has no orchestration engine.",
+        "lastRunStatus": "failed",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5",
+          "options": [
+            {
+              "id": "effort",
+              "value": "high"
+            }
+          ]
+        },
+        "nextRunAt": "2026-03-02T14:30:00.000Z",
+        "projectId": "project-1",
+        "prompt": "Summarize what changed.",
+        "runCount": 1,
+        "runtimeMode": "full-access",
+        "schedule": {
+          "timeOfDay": "09:30",
+          "type": "fixed_time",
+          "weekdays": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        },
+        "threadId": null,
+        "threadMode": "continue",
+        "title": "Repo summary",
+        "updatedAt": "2026-03-01T12:00:00.000Z",
+        "workspaceStrategy": {
+          "baseRef": "main",
+          "branch": "t3/daily",
+          "type": "worktree"
+        }
+      },
+      {
+        "createdAt": "2026-03-01T12:00:00.000Z",
+        "createdBy": "user",
+        "creationSource": "web",
+        "enabled": true,
+        "id": "scheduled-task:cmd-hook",
+        "interactionMode": "default",
+        "lastRunAt": null,
+        "lastRunError": null,
+        "lastRunStatus": "never",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5"
+        },
+        "nextRunAt": null,
+        "projectId": "project-1",
+        "prompt": "Summarize what changed.",
+        "runCount": 0,
+        "runtimeMode": "full-access",
+        "schedule": {
+          "filters": [
+            {
+              "op": "equals",
+              "path": "headers.x-github-event",
+              "value": "issues"
+            }
+          ],
+          "maxDeliveryAgeMinutes": 30,
+          "signature": {
+            "encoding": "hex",
+            "header": "x-hub-signature-256",
+            "prefix": "sha256="
+          },
+          "type": "webhook"
+        },
+        "threadId": null,
+        "threadMode": "new_thread",
+        "title": "Repo summary",
+        "updatedAt": "2026-03-01T12:00:00.000Z",
+        "webhook": {
+          "hasSecret": true,
+          "path": "/api/hooks/scheduled-task%3Acmd-hook/TOKEN",
+          "url": null
+        },
+        "workspaceStrategy": {
+          "type": "root"
+        }
+      }
+    ],
+    "timeZone": "America/New_York"
+  },
+  "scheduledTasks.subscribe#read": {
+    "tasks": [
+      {
+        "createdAt": "2026-03-01T12:00:00.000Z",
+        "createdBy": "agent",
+        "creationSource": "mcp",
+        "enabled": true,
+        "id": "scheduled-task:cmd-daily",
+        "interactionMode": "default",
+        "lastRunAt": "2026-03-01T12:00:00.000Z",
+        "lastRunError": "This server cannot start scheduled runs yet: it has no orchestration engine.",
+        "lastRunStatus": "failed",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5",
+          "options": [
+            {
+              "id": "effort",
+              "value": "high"
+            }
+          ]
+        },
+        "nextRunAt": "2026-03-02T14:30:00.000Z",
+        "projectId": "project-1",
+        "prompt": "Summarize what changed.",
+        "runCount": 1,
+        "runtimeMode": "full-access",
+        "schedule": {
+          "timeOfDay": "09:30",
+          "type": "fixed_time",
+          "weekdays": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        },
+        "threadId": null,
+        "threadMode": "continue",
+        "title": "Repo summary",
+        "updatedAt": "2026-03-01T12:00:00.000Z",
+        "workspaceStrategy": {
+          "baseRef": "main",
+          "branch": "t3/daily",
+          "type": "worktree"
+        }
+      },
+      {
+        "createdAt": "2026-03-01T12:00:00.000Z",
+        "createdBy": "user",
+        "creationSource": "web",
+        "enabled": true,
+        "id": "scheduled-task:cmd-hook",
+        "interactionMode": "default",
+        "lastRunAt": null,
+        "lastRunError": null,
+        "lastRunStatus": "never",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5"
+        },
+        "nextRunAt": null,
+        "projectId": "project-1",
+        "prompt": "Summarize what changed.",
+        "runCount": 0,
+        "runtimeMode": "full-access",
+        "schedule": {
+          "filters": [
+            {
+              "op": "equals",
+              "path": "headers.x-github-event",
+              "value": "issues"
+            }
+          ],
+          "maxDeliveryAgeMinutes": 30,
+          "signature": {
+            "encoding": "hex",
+            "header": "x-hub-signature-256",
+            "prefix": "sha256="
+          },
+          "type": "webhook"
+        },
+        "threadId": null,
+        "threadMode": "new_thread",
+        "title": "Repo summary",
+        "updatedAt": "2026-03-01T12:00:00.000Z",
+        "workspaceStrategy": {
+          "type": "root"
+        }
+      }
+    ],
+    "timeZone": "America/New_York"
+  },
+  "scheduledTasks.upsert": {
+    "task": {
+      "createdAt": "2026-03-01T12:00:00.000Z",
+      "createdBy": "agent",
+      "creationSource": "mcp",
+      "enabled": true,
+      "id": "scheduled-task:cmd-daily",
+      "interactionMode": "default",
+      "lastRunAt": null,
+      "lastRunError": null,
+      "lastRunStatus": "never",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-5",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "nextRunAt": "2026-03-02T14:30:00.000Z",
+      "projectId": "project-1",
+      "prompt": "Summarize what changed.",
+      "runCount": 0,
+      "runtimeMode": "full-access",
+      "schedule": {
+        "timeOfDay": "09:30",
+        "type": "fixed_time",
+        "weekdays": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      "threadId": null,
+      "threadMode": "continue",
+      "title": "Repo summary",
+      "updatedAt": "2026-03-01T12:00:00.000Z",
+      "workspaceStrategy": {
+        "baseRef": "main",
+        "branch": "t3/daily",
+        "type": "worktree"
+      }
+    }
+  },
+  "scheduledTasks.upsert#denied": {
+    "_tag": "EnvironmentAuthorizationError",
+    "message": "The authenticated token is missing required scope: orchestration:operate.",
+    "requiredPermission": "orchestration:operate",
+    "requiredScope": "orchestration:operate"
+  },
+  "scheduledTasks.upsert#webhook": {
+    "task": {
+      "createdAt": "2026-03-01T12:00:00.000Z",
+      "createdBy": "user",
+      "creationSource": "web",
+      "enabled": true,
+      "id": "scheduled-task:cmd-hook",
+      "interactionMode": "default",
+      "lastRunAt": null,
+      "lastRunError": null,
+      "lastRunStatus": "never",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-5"
+      },
+      "nextRunAt": null,
+      "projectId": "project-1",
+      "prompt": "Summarize what changed.",
+      "runCount": 0,
+      "runtimeMode": "full-access",
+      "schedule": {
+        "filters": [
+          {
+            "op": "equals",
+            "path": "headers.x-github-event",
+            "value": "issues"
+          }
+        ],
+        "maxDeliveryAgeMinutes": 30,
+        "signature": {
+          "encoding": "hex",
+          "header": "x-hub-signature-256",
+          "prefix": "sha256="
+        },
+        "type": "webhook"
+      },
+      "threadId": null,
+      "threadMode": "new_thread",
+      "title": "Repo summary",
+      "updatedAt": "2026-03-01T12:00:00.000Z",
+      "webhook": {
+        "hasSecret": true,
+        "path": "/api/hooks/scheduled-task%3Acmd-hook/FIRST_TOKEN",
+        "url": null
+      },
+      "workspaceStrategy": {
+        "type": "root"
+      }
+    }
+  },
+  "workflows.about": {
+    "questions": [],
+    "runs": []
+  },
+  "workflows.counts": {
+    "active": 0,
+    "needsYou": 0,
+    "total": 0
+  },
+  "workflows.deleteDefinition": {
+    "changed": true,
+    "problems": []
+  },
+  "workflows.get#error": {
+    "_tag": "WorkflowRequestError",
+    "message": "Workflows are off on this server. Turn them on in its Settings → Labs → Workflows, or without a desktop, set \"workflowsEnabled\": true in userdata/settings.json in its T3 home (~/.t3 by default)."
+  },
+  "workflows.getDefinition": {
+    "directory": "/state/workflows",
+    "files": [
+      {
+        "name": "release.ts",
+        "problems": [
+          {
+            "file": "release.ts",
+            "message": "This server cannot load workflow definitions yet: it has no workflow engine."
+          }
+        ],
+        "source": "export default []",
+        "workflows": []
+      }
+    ],
+    "problem": "release.ts: This server cannot load workflow definitions yet: it has no workflow engine.",
+    "problems": [],
+    "revision": 1,
+    "single": false
+  },
+  "workflows.getDefinition#off": {
+    "directory": "/state/workflows",
+    "files": [],
+    "problem": null,
+    "problems": [
+      {
+        "message": "Workflows are off on this server. Turn them on in its Settings → Labs → Workflows, or without a desktop, set \"workflowsEnabled\": true in userdata/settings.json in its T3 home (~/.t3 by default)."
+      }
+    ],
+    "revision": 0,
+    "single": false
+  },
+  "workflows.saveDefinition": {
+    "changed": false,
+    "problems": [
+      {
+        "file": "new.ts",
+        "message": "This server cannot load workflow definitions yet: it has no workflow engine."
+      }
+    ]
+  },
+  "workflows.subscribe": {
+    "definition": {
+      "problem": "release.ts: This server cannot load workflow definitions yet: it has no workflow engine.",
+      "revision": 1
+    },
+    "questions": [],
+    "runs": [],
+    "workflows": []
+  },
+  "workflows.subscribe#off": {
+    "questions": [],
+    "runs": [],
+    "workflows": []
+  }
+}
