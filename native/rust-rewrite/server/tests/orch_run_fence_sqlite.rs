@@ -2,7 +2,7 @@ use rusqlite::{Transaction, params};
 use serde_json::json;
 use services::orch_engine::{
     ids::{RunAttemptId, RunId, ThreadId},
-    run_fence_sqlite::require_current_running_attempt,
+    run_fence_sqlite::{require_current_running_attempt, require_current_starting_attempt},
 };
 use services::orchestration::db::Store;
 use t3_native_server::services;
@@ -140,4 +140,79 @@ fn ordinary_finalization_does_not_treat_a_pending_stop_signal_as_settlement() {
     )
     .unwrap();
     assert_eq!(fence(&tx, "thread-1", "run-1", "attempt-1"), Ok(()));
+}
+
+fn startup_fence(
+    tx: &Transaction<'_>,
+    thread: &str,
+    run: &str,
+    attempt: &str,
+) -> Result<(), String> {
+    require_current_starting_attempt(
+        tx,
+        &ThreadId::new(thread),
+        &RunId::new(run),
+        &RunAttemptId::new(attempt),
+    )
+    .map_err(|error| error.0)
+}
+
+#[test]
+fn startup_accepts_only_the_exact_starting_run_attempt() {
+    let store = Store::open_memory().unwrap();
+    let tx = store.connection().unchecked_transaction().unwrap();
+    let stale = || Err("run startup fence conflict".to_owned());
+    assert_eq!(
+        startup_fence(&tx, "thread-1", "run-1", "attempt-1"),
+        stale()
+    );
+    seed(&tx, "starting", &run_payload("starting", "attempt-1"));
+    assert_eq!(startup_fence(&tx, "thread-1", "run-1", "attempt-1"), Ok(()));
+    assert_eq!(
+        fence(&tx, "thread-1", "run-1", "attempt-1"),
+        Err(CONFLICT.into())
+    );
+    for (thread, run, attempt) in [
+        ("other-thread", "run-1", "attempt-1"),
+        ("thread-1", "other-run", "attempt-1"),
+        ("thread-1", "run-1", "other-attempt"),
+    ] {
+        assert_eq!(startup_fence(&tx, thread, run, attempt), stale());
+    }
+    for status in ["preparing", "running", "completed", "failed", "interrupted"] {
+        tx.execute(
+            "UPDATE orchestration_v2_projection_runs SET status=?1,payload_json=?2",
+            params![status, run_payload(status, "attempt-1")],
+        )
+        .unwrap();
+        assert_eq!(
+            startup_fence(&tx, "thread-1", "run-1", "attempt-1"),
+            stale(),
+            "{status}"
+        );
+        if status == "running" {
+            assert_eq!(fence(&tx, "thread-1", "run-1", "attempt-1"), Ok(()));
+        }
+    }
+}
+
+#[test]
+fn startup_refuses_denormalized_status_disagreement_in_both_directions() {
+    let store = Store::open_memory().unwrap();
+    let tx = store.connection().unchecked_transaction().unwrap();
+    seed(&tx, "starting", &run_payload("running", "attempt-1"));
+    let corrupt = || Err("invalid run projection for startup fence".to_owned());
+    assert_eq!(
+        startup_fence(&tx, "thread-1", "run-1", "attempt-1"),
+        corrupt()
+    );
+    tx.execute(
+        "UPDATE orchestration_v2_projection_runs SET status='running',payload_json=?1",
+        [run_payload("starting", "attempt-1")],
+    )
+    .unwrap();
+    assert_eq!(
+        startup_fence(&tx, "thread-1", "run-1", "attempt-1"),
+        corrupt()
+    );
 }

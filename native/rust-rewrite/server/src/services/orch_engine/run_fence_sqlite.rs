@@ -1,6 +1,6 @@
-//! Read-side portion of EventSink.writeIfRunCurrent for ordinary completion.
+//! Read-side portion of EventSink.writeIfRunCurrent for ordinary startup/completion.
 //!
-//! Run this on the same transaction as the finalization writes. A caller
+//! Run this on the same transaction as the corresponding writes. A caller
 //! using a read-only or expired transaction must not treat the result as a
 //! durable claim. No optional interrupt-marker or handoff-specific gate is
 //! applied here; a Stop request does not by itself settle a running attempt.
@@ -22,6 +22,38 @@ struct RunFenceRecord {
     active_attempt_id: Option<String>,
 }
 
+enum FencePhase {
+    Starting,
+    Running,
+}
+
+impl FencePhase {
+    fn status(&self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Running => "running",
+        }
+    }
+
+    fn purpose(&self) -> &'static str {
+        match self {
+            Self::Starting => "startup",
+            Self::Running => "finalization",
+        }
+    }
+
+    fn conflict(&self) -> StoreError {
+        StoreError(format!("run {} fence conflict", self.purpose()))
+    }
+
+    fn corrupt(&self) -> StoreError {
+        StoreError(format!(
+            "invalid run projection for {} fence",
+            self.purpose()
+        ))
+    }
+}
+
 /// Refuses if the exact thread/run row no longer contains the requested
 /// running attempt. An invalid or contradictory projection also fails closed.
 /// Callers must propagate the error so the enclosing writes roll back.
@@ -31,11 +63,35 @@ pub fn require_current_running_attempt(
     run: &RunId,
     attempt: &RunAttemptId,
 ) -> Stored<()> {
+    require_current_attempt(transaction, thread, run, attempt, FencePhase::Running)
+}
+
+/// Exact precondition for ProviderTurnStartService's starting → running
+/// write. The caller may not substitute a status outside this pinned phase.
+pub fn require_current_starting_attempt(
+    transaction: &Transaction<'_>,
+    thread: &ThreadId,
+    run: &RunId,
+    attempt: &RunAttemptId,
+) -> Stored<()> {
+    require_current_attempt(transaction, thread, run, attempt, FencePhase::Starting)
+}
+
+fn require_current_attempt(
+    transaction: &Transaction<'_>,
+    thread: &ThreadId,
+    run: &RunId,
+    attempt: &RunAttemptId,
+    phase: FencePhase,
+) -> Stored<()> {
     if ![thread.as_str(), run.as_str(), attempt.as_str()]
         .into_iter()
         .all(entity)
     {
-        return Err(StoreError("invalid run finalization fence identity".into()));
+        return Err(StoreError(format!(
+            "invalid run {} fence identity",
+            phase.purpose()
+        )));
     }
     let row = transaction
         .query_row(
@@ -48,10 +104,10 @@ pub fn require_current_running_attempt(
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
         )
         .optional()
-        .map_err(|_| StoreError("could not read run finalization fence".into()))?;
-    let (status, payload) = row.ok_or_else(conflict)?;
-    let payload = payload.ok_or_else(corrupt)?;
-    let record: RunFenceRecord = serde_json::from_str(&payload).map_err(|_| corrupt())?;
+        .map_err(|_| StoreError(format!("could not read run {} fence", phase.purpose())))?;
+    let (status, payload) = row.ok_or_else(|| phase.conflict())?;
+    let payload = payload.ok_or_else(|| phase.corrupt())?;
+    let record: RunFenceRecord = serde_json::from_str(&payload).map_err(|_| phase.corrupt())?;
     if record.id != run.as_str()
         || record.thread_id != thread.as_str()
         || record.status != status
@@ -60,10 +116,10 @@ pub fn require_current_running_attempt(
             .as_deref()
             .is_some_and(|id| !entity(id))
     {
-        return Err(corrupt());
+        return Err(phase.corrupt());
     }
-    if status != "running" || record.active_attempt_id.as_deref() != Some(attempt.as_str()) {
-        return Err(conflict());
+    if status != phase.status() || record.active_attempt_id.as_deref() != Some(attempt.as_str()) {
+        return Err(phase.conflict());
     }
     Ok(())
 }
@@ -73,12 +129,4 @@ fn entity(value: &str) -> bool {
         && value.len() <= 4_096
         && value.trim() == value
         && !value.chars().any(char::is_control)
-}
-
-fn conflict() -> StoreError {
-    StoreError("run finalization fence conflict".into())
-}
-
-fn corrupt() -> StoreError {
-    StoreError("invalid run projection for finalization fence".into())
 }
