@@ -160,6 +160,11 @@ control to copy its original text, not the rendered formatting.
 In a thread, Ctrl/Cmd+F searches the loaded saved messages. Load older
 messages to include them in Find. Escape closes Find and returns focus.
 
+In the project view, **Search saved messages** searches across saved
+synthetic chat threads, including messages not already loaded. Archived
+threads are opt-in. Select a match to open its thread. This does not
+search drafts, live replies, providers or files.
+
 ### Save a disabled local ACP draft
 
 ```sh

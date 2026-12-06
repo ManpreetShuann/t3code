@@ -17,6 +17,9 @@ mod project_git_index;
 #[path = "project_runs.rs"]
 mod project_runs;
 
+#[path = "project_transcript_search.rs"]
+mod project_transcript_search;
+
 use std::{
     collections::HashSet,
     future::pending,
@@ -62,6 +65,7 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .merge(project_appearance::routes())
         .merge(project_composer_preferences::routes())
         .merge(project_composer_draft::routes())
+        .merge(project_transcript_search::routes())
         .layer(Extension(Arc::new(project_runs::Runs::new())))
         .layer(Extension(Arc::new(ActiveThreads::default())))
         .layer(Extension(Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS))))

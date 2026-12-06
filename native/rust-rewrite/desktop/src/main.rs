@@ -85,6 +85,9 @@ struct Args {
     /// Check an explicitly saved preview draft without printing it.
     #[arg(long, value_name = "THREAD_UUID", value_parser = native_files_project_id, requires = "check_native_projects", conflicts_with_all = ["check_native_project_composer_preferences", "check_native_project_appearance", "check_native_project_chat", "check_native_project_acp_drafts", "check_native_project_git_index", "approved_files_server"])]
     check_native_project_composer_draft: Option<String>,
+    /// Verify a literal search of completed Preview messages without printing matches.
+    #[arg(long, value_name = "GENERATED_QUERY", requires = "check_native_projects", conflicts_with_all = ["check_native_project_composer_preferences", "check_native_project_appearance", "check_native_project_composer_draft", "check_native_project_chat", "check_native_project_acp_drafts", "check_native_project_git_index", "approved_files_server"])]
+    check_native_project_transcript_search: Option<String>,
     /// Override the native theme for this launch without saving.
     #[arg(long, value_enum)]
     appearance: Option<Appearance>,
@@ -4153,7 +4156,16 @@ fn main() {
             if args.check_native_project_run {
                 project_run_check::check(&session)?;
             } else if args.check_native_projects {
-                if let Some(thread_id) = args.check_native_project_composer_draft.as_deref() {
+                if let Some(query) = args.check_native_project_transcript_search.as_deref() {
+                    let results = session.search_project_transcript(query, false)?;
+                    if results.hits.is_empty() {
+                        return Err(
+                            "The generated query did not match a completed Preview message.",
+                        );
+                    }
+                    println!("Searched completed Preview messages.");
+                } else if let Some(thread_id) = args.check_native_project_composer_draft.as_deref()
+                {
                     session
                         .project_composer_draft(thread_id)?
                         .ok_or("The native preview thread has no saved unsent draft.")?;

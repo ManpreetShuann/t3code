@@ -56,6 +56,8 @@ mod project_files;
 mod project_git_view;
 #[path = "project_providers.rs"]
 mod project_providers;
+#[path = "project_transcript_search_ui.rs"]
+mod project_transcript_search_ui;
 
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 enum Selection {
@@ -586,6 +588,9 @@ struct ProjectView {
     providers: Option<Entity<project_providers::View>>,
     providers_open: bool,
     providers_focus: FocusHandle,
+    transcript_search: Option<Entity<project_transcript_search_ui::View>>,
+    transcript_search_open: bool,
+    transcript_search_focus: FocusHandle,
     git_index_enabled: bool,
     git_index: project_git_view::View,
     git_open_focus: FocusHandle,
@@ -697,6 +702,7 @@ impl ProjectView {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         if self.busy
+            || self.transcript_search_open
             || self.edit.is_some()
             || self.pending.is_some()
             || self.chat.writing
@@ -733,6 +739,7 @@ impl ProjectView {
         self.snapshot.is_some()
             && self.session.can_edit_projects()
             && !self.busy
+            && !self.transcript_search_open
             && !self.stale
             && self.edit.is_none()
             && self.pending.is_none()
@@ -1152,6 +1159,7 @@ impl ProjectView {
         if self.files_open
             || self.providers_open
             || self.git_index.target().is_some()
+            || self.transcript_search_open
             || self.busy
             || self.stale
             || self.edit.is_some()
@@ -2188,6 +2196,7 @@ impl ProjectView {
             && !self.picker.open
             && !self.chat.saved_draft.open
             && !self.busy
+            && !self.transcript_search_open
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat_input.read(cx).is_composing()
@@ -2659,6 +2668,7 @@ impl ProjectView {
             && self.snapshot.is_some()
             && !self.stale
             && !self.busy
+            && !self.transcript_search_open
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
@@ -2953,7 +2963,7 @@ impl ProjectView {
     }
 
     fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        if self.git_index.target().is_some() {
+        if self.git_index.target().is_some() || self.transcript_search_open {
             return;
         }
         if self.selection.as_ref() != Some(&selection) {
@@ -3191,6 +3201,7 @@ impl ProjectView {
             && !self.picker.open
             && !self.chat_find.open
             && !self.busy
+            && !self.transcript_search_open
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
@@ -3236,6 +3247,7 @@ impl ProjectView {
             && !self.picker.open
             && !self.chat_find.open
             && !self.busy
+            && !self.transcript_search_open
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
@@ -3288,6 +3300,7 @@ impl ProjectView {
             && !self.providers_open
             && !self.chat_find.open
             && !self.busy
+            && !self.transcript_search_open
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
@@ -3509,6 +3522,82 @@ impl ProjectView {
             }))
     }
 
+    fn transcript_search_context(&self, cx: &App) -> bool {
+        self.session.can_chat_projects()
+            && self.transcript_search.is_some()
+            && self.snapshot.is_some()
+            && !self.stale
+            && !self.busy
+            && self.edit.is_none()
+            && self.pending.is_none()
+            && !self.files_open
+            && !self.providers_open
+            && self.git_index.target().is_none()
+            && !self.picker.open
+            && !self.chat_find.open
+            && !self.chat.writing
+            && self.chat.pending.is_none()
+            && self.chat.preference.active.is_none()
+            && !matches!(self.chat.preference.read, ChoiceRead::Loading(_))
+            && !self.chat.saved_draft.open
+            && !self.input.read(cx).is_composing()
+            && !self.chat_input.read(cx).is_composing()
+    }
+
+    fn open_transcript_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.transcript_search_open || !self.transcript_search_context(cx) {
+            return;
+        }
+        if let Some(search) = &self.transcript_search {
+            self.transcript_search_open = true;
+            search.update(cx, |search, cx| search.open(window, cx));
+            cx.notify();
+        }
+    }
+
+    fn close_transcript_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.transcript_search_open {
+            return;
+        }
+        self.transcript_search_open = false;
+        if let Some(search) = &self.transcript_search {
+            search.update(cx, |search, cx| search.close(cx));
+        }
+        self.transcript_search_focus.focus(window);
+        cx.notify();
+    }
+
+    fn open_transcript_hit(
+        &mut self,
+        hit: &project_transcript_search_ui::OpenThread,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.transcript_search_open || !self.transcript_search_context(cx) {
+            return;
+        }
+        let Some(search) = &self.transcript_search else {
+            return;
+        };
+        if !search.read(cx).is_current_open(hit, cx) {
+            return;
+        }
+        let target = Selection::Thread(hit.thread_id.clone());
+        if !self.snapshot.as_ref().is_some_and(|snapshot| {
+            transcript_catalog_matches(snapshot, &hit.project_id, &hit.thread_id, hit.archived)
+        }) || !self.row_focus.contains_key(&target)
+        {
+            search.update(cx, |search, cx| search.reject_open(cx));
+            return;
+        }
+        self.close_transcript_search(window, cx);
+        self.select(target, cx);
+        self.focus_catalog_selection(&self.transcript_search_focus, window);
+        // The matching row may be on an older history page. Selecting the
+        // thread is intentional; no claim or attempt to jump to it.
+        cx.notify();
+    }
+
     fn render_catalog(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = appearance::current(cx);
         let can_edit = self.can_edit();
@@ -3577,6 +3666,21 @@ impl ProjectView {
                             view.open_picker(window, cx);
                         },
                     ))
+                    .children(
+                        (!self.transcript_search_open && self.transcript_search_context(cx)).then(
+                            || {
+                                control(
+                                    palette,
+                                    "native-catalog-search-saved-messages",
+                                    "Search saved messages".into(),
+                                    &self.transcript_search_focus,
+                                    window,
+                                    cx,
+                                    |view, window, cx| view.open_transcript_search(window, cx),
+                                )
+                            },
+                        ),
+                    )
                     .children(self.can_open_providers(cx).then(|| {
                         control(
                             palette,
@@ -3806,7 +3910,11 @@ impl ProjectView {
 
 impl Render for ProjectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.git_index.target().is_some()
+        let body = if self.transcript_search_open
+            && let Some(search) = &self.transcript_search
+        {
+            search.clone().into_any_element()
+        } else if self.git_index.target().is_some()
             && self.git_index.target() == self.known_git_selection()
         {
             self.render_git(window, cx).into_any_element()
@@ -3826,6 +3934,9 @@ impl Render for ProjectView {
         div()
             .size_full()
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if view.transcript_search_open {
+                    return;
+                }
                 if view.git_index.target().is_some() {
                     if view.git_filter.read(cx).is_composing() {
                         return;
@@ -3869,6 +3980,23 @@ impl Render for ProjectView {
             }))
             .child(body)
     }
+}
+
+fn transcript_catalog_matches(
+    snapshot: &Snapshot,
+    project_id: &str,
+    thread_id: &str,
+    archived: bool,
+) -> bool {
+    snapshot
+        .projects
+        .iter()
+        .any(|project| project.id == project_id)
+        && snapshot.threads.iter().any(|thread| {
+            thread.id == thread_id
+                && thread.project_id == project_id
+                && thread.archived_sequence.is_some() == archived
+        })
 }
 
 fn files_scope_matches(bound: Option<&str>, selection: Option<&str>) -> bool {
@@ -4001,6 +4129,35 @@ pub fn run(
                         }
                     })
                     .detach();
+                    let transcript_search = session.can_chat_projects().then(|| {
+                        let search = cx
+                            .new(|cx| project_transcript_search_ui::View::new(session.clone(), cx));
+                        cx.subscribe_in(
+                            &search,
+                            window,
+                            |view: &mut ProjectView,
+                             _,
+                             _: &project_transcript_search_ui::Dismiss,
+                             window,
+                             cx| {
+                                view.close_transcript_search(window, cx);
+                            },
+                        )
+                        .detach();
+                        cx.subscribe_in(
+                            &search,
+                            window,
+                            |view: &mut ProjectView,
+                             _,
+                             hit: &project_transcript_search_ui::OpenThread,
+                             window,
+                             cx| {
+                                view.open_transcript_hit(hit, window, cx);
+                            },
+                        )
+                        .detach();
+                        search
+                    });
                     let mut view = ProjectView {
                         session,
                         approved_files,
@@ -4010,6 +4167,9 @@ pub fn run(
                         providers,
                         providers_open: false,
                         providers_focus: cx.focus_handle(),
+                        transcript_search,
+                        transcript_search_open: false,
+                        transcript_search_focus: cx.focus_handle(),
                         git_index_enabled,
                         git_index: project_git_view::View::default(),
                         git_open_focus: cx.focus_handle(),
@@ -4384,6 +4544,38 @@ mod tests {
         assert_eq!(state.finish_write(last, Err("failed")), None);
         assert_eq!(state.error, Some("failed"));
         assert_eq!(state.begin_write(resumed).unwrap().choice, resumed);
+    }
+
+    #[test]
+    fn transcript_search_open_requires_exact_known_catalog_identity_and_archive_state() {
+        let snapshot = Snapshot {
+            sequence: 1,
+            projects: vec![project_data::Project {
+                id: "project".into(),
+                title: "Same name".into(),
+            }],
+            threads: vec![project_data::Thread {
+                id: "thread".into(),
+                project_id: "project".into(),
+                title: "Same name".into(),
+                archived_sequence: Some(1),
+            }],
+        };
+        assert!(transcript_catalog_matches(
+            &snapshot, "project", "thread", true
+        ));
+        assert!(!transcript_catalog_matches(
+            &snapshot, "project", "thread", false
+        ));
+        assert!(!transcript_catalog_matches(
+            &snapshot, "wrong", "thread", true
+        ));
+        assert!(!transcript_catalog_matches(
+            &snapshot,
+            "project",
+            "Same name",
+            true
+        ));
     }
 
     #[test]

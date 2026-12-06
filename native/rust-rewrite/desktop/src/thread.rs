@@ -28,6 +28,10 @@ pub use project_git_data::{ProjectGitEntry, ProjectGitInventory};
 #[path = "project_provider_data.rs"]
 mod project_provider_data;
 
+#[path = "project_transcript_search_data.rs"]
+mod project_transcript_search_data;
+pub use project_transcript_search_data::{TranscriptSearchResults, TranscriptSearchRole};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tungstenite::{

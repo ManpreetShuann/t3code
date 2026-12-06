@@ -42,6 +42,9 @@ pub use compat_rename::{CompatThreadArchive, CompatThreadRename};
 mod appearance_preference;
 #[path = "native_project_store/composer_draft.rs"]
 mod composer_draft;
+#[path = "native_project_store/transcript_search.rs"]
+mod transcript_search;
+pub use transcript_search::{SearchTranscriptRequest, SearchTranscriptResults};
 #[path = "native_project_store/composer_preferences.rs"]
 mod composer_preferences;
 pub use composer_draft::ComposerDraft;

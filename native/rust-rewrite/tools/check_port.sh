@@ -86,6 +86,7 @@ if (( ! run_desktop )); then
     python3 tools/smoke_native_project_appearance.py "$server"
     python3 tools/smoke_native_composer_preferences.py "$server"
     python3 tools/smoke_native_composer_draft.py "$server"
+    python3 tools/smoke_native_transcript_search.py "$server"
     python3 tools/smoke_native_project_chat.py "$server"
     python3 tools/smoke_native_project_acp_drafts.py "$server"
 fi
@@ -124,6 +125,7 @@ if (( run_desktop )); then
     python3 tools/smoke_native_project_appearance.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_composer_preferences.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_composer_draft.py "$server" --desktop "$desktop"
+    python3 tools/smoke_native_transcript_search.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_project_chat.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_project_acp_drafts.py "$server" --desktop "$desktop"
     python3 tools/smoke_native_project_runs.py "$server" --desktop "$desktop"

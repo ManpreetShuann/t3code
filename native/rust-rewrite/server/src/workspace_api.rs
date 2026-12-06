@@ -6,6 +6,7 @@ use std::{
     net::SocketAddr,
     path::Path,
     sync::Arc,
+    time::Duration,
 };
 
 use axum::{
@@ -24,7 +25,11 @@ use t3_native_server::{
     local_workspace::{ApprovedWorkspace, ReadError},
     workspace_tree::{EntryKind, FileTreeNode, ProjectEntry, build_file_tree},
 };
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::{
+    net::TcpListener,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::timeout,
+};
 
 const TREE_PATH: &str = "/api/native-workspace/tree";
 const PREVIEW_PATH: &str = "/api/native-workspace/preview";
@@ -32,6 +37,7 @@ const GIT_COMPARE_PATH: &str = "/api/native-workspace/git-compare";
 const MAX_NODES: usize = 64;
 const MAX_PATH_BYTES: usize = 192;
 const MAX_ACTIVE_READS: usize = 2;
+const GIT_COMPARE_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 struct Peer {
@@ -271,11 +277,28 @@ async fn git_compare(State(workspace): State<Workspace>, uri: Uri) -> Response {
     let Ok(permit) = workspace.reads.try_acquire_owned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let result = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+    wait_for_git_comparison(GIT_COMPARE_WAIT, permit, move || {
         workspace.source.compare_approved_index_bytes(&path)
     })
-    .await;
+    .await
+}
+
+async fn wait_for_git_comparison(
+    budget: Duration,
+    permit: OwnedSemaphorePermit,
+    compare: impl FnOnce() -> Result<FileByteComparison, ReadError> + Send + 'static,
+) -> Response {
+    let task = tokio::task::spawn_blocking(move || {
+        // The permit belongs to the worker even after the client leaves.
+        let _permit = permit;
+        compare()
+    });
+    // A timeout drops only the join handle. This does not stop synchronous
+    // I/O or free its slot. Any later result is discarded without logging.
+    let result = match timeout(budget, task).await {
+        Ok(result) => result,
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
     let comparison = match result {
         Ok(Ok(FileByteComparison::Match)) => "matches",
         Ok(Ok(FileByteComparison::Modified)) => "different",
@@ -556,5 +579,106 @@ mod tests {
             )
             .await;
         }
+    }
+
+    #[tokio::test]
+    async fn timed_out_comparison_keeps_the_read_slot_until_worker_returns() {
+        use std::sync::mpsc;
+        use tokio::sync::oneshot;
+
+        let slots = Arc::new(Semaphore::new(1));
+        let permit = slots.clone().try_acquire_owned().unwrap();
+        let (started, started_rx) = oneshot::channel();
+        let (finish, finished_rx) = mpsc::channel();
+        let response = tokio::spawn(wait_for_git_comparison(
+            Duration::from_millis(30),
+            permit,
+            move || {
+                started.send(()).unwrap();
+                // The generated worker cannot finish until the test releases
+                // it (or the test unwinds and drops the sender).
+                finished_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(FileByteComparison::Modified)
+            },
+        ));
+        timeout(Duration::from_secs(2), started_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let response = timeout(Duration::from_secs(2), response)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        assert!(to_bytes(response.into_body(), 32).await.unwrap().is_empty());
+        assert!(slots.clone().try_acquire_owned().is_err());
+        finish.send(()).unwrap();
+        let _released = timeout(Duration::from_secs(2), slots.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn comparison_error_mapping_stays_empty_and_distinguishes_unapproved_from_unsafe() {
+        let slots = Arc::new(Semaphore::new(1));
+        for (result, status) in [
+            (ReadError::NotApproved, StatusCode::NOT_FOUND),
+            (ReadError::UnsafeFile, StatusCode::UNPROCESSABLE_ENTITY),
+            (ReadError::Unavailable, StatusCode::UNPROCESSABLE_ENTITY),
+        ] {
+            let permit = slots.clone().try_acquire_owned().unwrap();
+            let response =
+                wait_for_git_comparison(GIT_COMPARE_WAIT, permit, move || Err(result)).await;
+            assert_eq!(response.status(), status);
+            assert!(to_bytes(response.into_body(), 32).await.unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn comparison_denials_do_not_acquire_or_wait_for_a_file_read_slot() {
+        let root = tempfile::tempdir().unwrap();
+        let mut workspace = Workspace::open(root.path(), &["generated.rs".into()]).unwrap();
+        let held = workspace
+            .reads
+            .clone()
+            .try_acquire_many_owned(MAX_ACTIVE_READS as u32)
+            .unwrap();
+        let addr = ADDRESS.parse().unwrap();
+        let proof = token_hash(TOKEN.as_bytes()).unwrap();
+        let approved = format!("{GIT_COMPARE_PATH}?path=generated.rs");
+        let disabled = routes(workspace.clone(), addr, proof);
+        send(&disabled, request(&approved), StatusCode::NOT_FOUND).await;
+
+        workspace.git_compare = true;
+        let enabled = routes(workspace, addr, proof);
+        send(
+            &enabled,
+            request(&approved).header(header::COOKIE, "not-used=1"),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        send(
+            &enabled,
+            request(&approved).method(Method::HEAD),
+            StatusCode::METHOD_NOT_ALLOWED,
+        )
+        .await;
+        send(
+            &enabled,
+            request(&format!("{GIT_COMPARE_PATH}?path=outside.rs")),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        send(&enabled, request(GIT_COMPARE_PATH), StatusCode::BAD_REQUEST).await;
+        send(
+            &enabled,
+            request(&approved),
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await;
+        // The existing tree endpoint does not use the compare wait budget.
+        send(&enabled, request(TREE_PATH), StatusCode::OK).await;
+        drop(held);
     }
 }

@@ -836,3 +836,14 @@ real T3 user state are not changed by these passes.
   remain metadata-only for other features. The read also rechecks current
   authorization before returning and bounds waiting without claiming
   cancellation of a blocking read.
+
+### Search saved synthetic messages across preview threads
+
+- **Search saved messages** performs a bounded literal search over completed,
+  saved synthetic chat messages from the native project catalog. It excludes
+  unsent drafts, in-flight replies, provider sessions and files. The request
+  is explicit, and results can open the exact matching thread. Archived
+  matches are opt-in. Search does not scroll to a message within a thread.
+- Approved Files comparison now limits how long the client waits for the
+  separate index-read operation. A blocking read continues holding its slot
+  until it finishes; timeout does not make it safe to start another read.
