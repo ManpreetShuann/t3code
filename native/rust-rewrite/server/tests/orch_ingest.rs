@@ -148,7 +148,7 @@ fn normalized_text_and_provider_binding_survive_append_and_bounded_replay() {
     let command = ServerCommand::decode_client(&json!({
         "type": "message.dispatch", "commandId": "fixture-command", "threadId": "thread-1",
         "messageId": "user-msg-1", "text": "Test prompt", "createdBy": "user",
-        "creationSource": "app", "attachments": [], "dispatchMode": {"type":"start_immediately"}
+        "creationSource": "web", "attachments": [], "dispatchMode": {"type":"start_immediately"}
     }))
     .unwrap();
     let result = commit_single_thread(

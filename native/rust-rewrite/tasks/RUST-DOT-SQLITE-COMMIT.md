@@ -23,3 +23,10 @@ The accepted event, receipt, and original-schema projection survive reopen
 and decode through bounded command replay. These helpers remain disconnected
 from RPC and the generic engine Store. The replay adapter caps event count
 but does not cap individual payload sizes in the older EventStore reader.
+
+The scripted roundtrip test resolves a synthetic provider session and checks
+the first-turn adapter envelope. It starts the fake, normalizes two ordered
+assistant text updates, commits their events, and reopens SQLite to verify the
+final transcript after replay. It exercises the seams together but does not
+wire session acquisition, an effect worker, GUI chat, Stop, or a live provider
+through the new engine.
