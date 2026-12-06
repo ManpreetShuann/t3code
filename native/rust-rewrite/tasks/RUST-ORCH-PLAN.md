@@ -556,6 +556,15 @@ Every slice: own files only, own test file, own fixture file, own verify script,
 `tasks/RUST-SWARM-<ID>.md`. No slice edits `orch_engine/dispatch.rs`,
 `services/mod.rs`, `main.rs`, `auth/`, `Cargo.toml`, or another slice's file.
 
+That rule holds because Stage A removes the need for it, not because this document
+states it. Telling nine workers to be careful with one `dispatch.rs` is an
+instruction, and instructions are not concurrency control. Stage A writes every
+Stage-B file as a compiling stub and every registration line in advance, so a
+Stage-B worker that followed no rule at all would still find nothing shared to
+write. The engine also takes no new crate: the `Store` and `ProviderAdapter` traits
+use the local `BoxFut` alias instead of `async_trait`, so `Cargo.toml` stays
+untouched and nine workers cannot collide in it.
+
 **ORCH-THREAD.** The 20 thread-lifecycle commands: `thread.archive`, `.unarchive`,
 `.delete`, `.settle`, `.auto-settle`, `.auto-settle.set`, `.unsettle`, `.snooze`,
 `.unsnooze`, `.pin`, `.unpin`, `.pin.reorder`, `.active.reorder`, `.tag.set`,
