@@ -1105,3 +1105,168 @@ async fn malformed_legacy_mode_update_closes_uncertain_session() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn plan_observer_delivers_only_active_typed_plans_without_changing_reply() {
+    use crate::acp_transport::{PlanContent, PlanEntry, PlanIdentity, PlanStepStatus};
+
+    for generation in [ProtocolGeneration::V1, ProtocolGeneration::V2] {
+        let (client, peer) = duplex(4096);
+        let plan = |step: &str| {
+            let entries = json!([
+                {"content": step, "status":"in_progress", "priority":"high"},
+                {"content":"  ", "status":"completed", "priority":"low"}
+            ]);
+            match generation {
+                ProtocolGeneration::V1 => json!({"sessionUpdate":"plan","entries":entries}),
+                ProtocolGeneration::V2 => json!({
+                    "sessionUpdate":"plan_update",
+                    "plan":{"planId":" legacy ","type":"items","entries":entries}
+                }),
+            }
+        };
+        let session_side = async move {
+            let mut session = open(client).await;
+            let mut reply = String::new();
+            let mut plans = Vec::new();
+            assert_eq!(
+                session
+                    .run_text_with_plan_updates(
+                        "start",
+                        pending(),
+                        |text, _| reply.push_str(text),
+                        |plan| plans.push(plan),
+                    )
+                    .await,
+                Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))
+            );
+            assert_eq!(reply, "first second");
+            assert_eq!(
+                plans,
+                [PlanUpdate {
+                    identity: match generation {
+                        ProtocolGeneration::V1 => PlanIdentity::Legacy,
+                        ProtocolGeneration::V2 => PlanIdentity::Native("legacy".into()),
+                    },
+                    content: PlanContent::Items(vec![
+                        PlanEntry {
+                            step: "prepare".into(),
+                            status: PlanStepStatus::InProgress,
+                        },
+                        PlanEntry {
+                            step: "Step 2".into(),
+                            status: PlanStepStatus::Completed,
+                        },
+                    ]),
+                }]
+            );
+            assert_eq!(
+                session.run_text("no observer", pending(), |_, _| {}).await,
+                Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))
+            );
+        };
+        let peer_side = async move {
+            let (read, mut writer) = split(peer);
+            let mut read = BufReader::new(read);
+            setup_peer(&mut read, &mut writer, generation).await;
+            begin_prompt(&mut read, 2, "start").await;
+            update(&mut writer, "foreign", plan("foreign")).await;
+            chunk(&mut writer, generation, SESSION, "turn-1", "first ").await;
+            update(&mut writer, SESSION, plan("  prepare ")).await;
+            chunk(&mut writer, generation, SESSION, "turn-1", "second").await;
+            if generation == ProtocolGeneration::V2 {
+                update(
+                    &mut writer,
+                    SESSION,
+                    json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+                )
+                .await;
+                update(&mut writer, SESSION, plan("after idle")).await;
+                send(
+                    &mut writer,
+                    Frame::Success {
+                        id: request_id(2),
+                        result: json!({}),
+                    },
+                )
+                .await;
+            } else {
+                terminal(&mut writer, generation, 2, "end_turn").await;
+            }
+            begin_prompt(&mut read, 3, "no observer").await;
+            let mut invalid = plan("never rendered");
+            match generation {
+                ProtocolGeneration::V1 => invalid["entries"] = json!({"invalid":true}),
+                ProtocolGeneration::V2 => invalid["plan"]["entries"] = json!({"invalid":true}),
+            }
+            update(&mut writer, SESSION, invalid).await;
+            terminal(&mut writer, generation, 3, "end_turn").await;
+        };
+        timeout(TIME, async {
+            tokio::join!(session_side, peer_side);
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn plan_budget_never_starves_reply_and_does_not_resume_after_overspend() {
+    let (client, peer) = duplex(4096);
+    let generation = ProtocolGeneration::V2;
+    let session_side = async move {
+        let mut session = open(client).await;
+        let mut reply = String::new();
+        let mut plan_count = 0;
+        assert_eq!(
+            session
+                .run_text_with_plan_updates(
+                    "start",
+                    pending(),
+                    |text, _| reply.push_str(text),
+                    |_| plan_count += 1
+                )
+                .await,
+            Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))
+        );
+        assert_eq!(reply, "after plan flood");
+        assert_eq!(plan_count, 4);
+    };
+    let peer_side = async move {
+        let (read, mut writer) = split(peer);
+        let mut read = BufReader::new(read);
+        setup_peer(&mut read, &mut writer, generation).await;
+        begin_prompt(&mut read, 2, "start").await;
+        for _ in 0..5 {
+            update(
+                &mut writer,
+                SESSION,
+                json!({
+                    "sessionUpdate":"plan_update",
+                    "plan":{"planId":"p","type":"markdown","content":"a".repeat(31 * 1024)}
+                }),
+            )
+            .await;
+        }
+        update(
+            &mut writer,
+            SESSION,
+            json!({"sessionUpdate":"plan_removed","planId":"p"}),
+        )
+        .await;
+        chunk(
+            &mut writer,
+            generation,
+            SESSION,
+            "reply",
+            "after plan flood",
+        )
+        .await;
+        terminal(&mut writer, generation, 2, "end_turn").await;
+    };
+    timeout(TIME, async {
+        tokio::join!(session_side, peer_side);
+    })
+    .await
+    .unwrap();
+}

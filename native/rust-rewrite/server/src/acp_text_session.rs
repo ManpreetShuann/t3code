@@ -1,11 +1,11 @@
-//! A bounded, sequential text-only ACP session over caller-owned streams.
+//! A bounded, sequential ACP text session over caller-owned streams.
 //!
 //! This does not start, contain or authenticate an agent. The caller is
 //! responsible for provisioning trusted, ordered streams and a safe working
 //! directory. Explicit option writes use only that caller-owned stream.
 //! Inbound requests are rejected, not answered. Prompt output is limited to
 //! plain assistant text chunks, not upserts, tools, filesystem, terminal,
-//! prompt attachments or reasoning.
+//! prompt attachments or reasoning. A distinct opt-in observer can receive inert plan data.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -19,8 +19,9 @@ use tokio::io::{AsyncBufRead, AsyncWrite};
 
 use crate::acp_option_update::OptionUpdateError;
 use crate::acp_transport::{
-    AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, PromptStopReason, ProtocolGeneration,
-    ReplayAuthor, RequestId, RestoreMode, RestoredSession, SessionSetup, TransportError,
+    AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, PlanObserver, PlanUpdate, PromptStopReason,
+    ProtocolGeneration, ReplayAuthor, RequestId, RestoreMode, RestoredSession, SessionSetup,
+    TransportError,
 };
 
 mod option_exchange;
@@ -279,7 +280,32 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
         &mut self,
         text: &str,
         cancel: impl Future<Output = ()>,
+        on_chunk: impl FnMut(&str, Option<&str>),
+    ) -> Result<TextTurnOutcome, TextSessionError> {
+        self.run_text_observing(text, cancel, on_chunk, None).await
+    }
+
+    /// Observe bounded snapshots from the active prompt in wire order,
+    /// separately from assistant text. Updates are provisional if the
+    /// exchange later fails. No plans are restored, persisted or opened.
+    /// Callbacks must be quick, nonblocking, and treat all strings as data.
+    pub async fn run_text_with_plan_updates(
+        &mut self,
+        text: &str,
+        cancel: impl Future<Output = ()>,
+        on_chunk: impl FnMut(&str, Option<&str>),
+        mut on_plan: impl FnMut(PlanUpdate) + Send,
+    ) -> Result<TextTurnOutcome, TextSessionError> {
+        self.run_text_observing(text, cancel, on_chunk, Some(&mut on_plan))
+            .await
+    }
+
+    async fn run_text_observing(
+        &mut self,
+        text: &str,
+        cancel: impl Future<Output = ()>,
         mut on_chunk: impl FnMut(&str, Option<&str>),
+        mut on_plan: Option<PlanObserver<'_>>,
     ) -> Result<TextTurnOutcome, TextSessionError> {
         if self.transport.is_none() {
             return Err(TextSessionError::Closed);
@@ -310,29 +336,46 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
         };
         let mut current_ids = HashSet::new();
         let mut id_bytes = self.previous_id_bytes;
-        let mut invalid_message = false;
+        let invalid_message = std::sync::atomic::AtomicBool::new(false);
+        let observe_plans = on_plan.is_some();
+        let mut plan_sink = |plan| {
+            if !invalid_message.load(std::sync::atomic::Ordering::Relaxed)
+                && let Some(on_plan) = on_plan.as_mut()
+            {
+                on_plan(plan);
+            }
+        };
+        let plan_observer = observe_plans.then_some(&mut plan_sink as PlanObserver<'_>);
         let reason = transport
-            .prompt_text_cancellable(id, &self.session_id, text, observed_stop, |chunk, id| {
-                if invalid_message {
-                    return;
-                }
-                if let Some(id) = id.filter(|id| !current_ids.contains(*id)) {
-                    // ACP v2 message IDs are unique per message. Reject a
-                    // restored or previous-turn ID without forwarding stale text, but
-                    // allow multiple chunks with this turn's same ID.
-                    let exceeds_budget = id_bytes + id.len() > MAX_ASSISTANT_ID_BYTES
-                        || self.previous_ids.len() + current_ids.len() >= MAX_ASSISTANT_MESSAGES;
-                    if exceeds_budget || self.previous_ids.contains(id) {
-                        invalid_message = true;
+            .prompt_text_observing(
+                id,
+                &self.session_id,
+                text,
+                observed_stop,
+                |chunk, id| {
+                    if invalid_message.load(std::sync::atomic::Ordering::Relaxed) {
                         return;
                     }
-                    id_bytes += id.len();
-                    current_ids.insert(id.to_owned());
-                }
-                on_chunk(chunk, id);
-            })
+                    if let Some(id) = id.filter(|id| !current_ids.contains(*id)) {
+                        // ACP v2 message IDs are unique per message. Reject a
+                        // restored or previous-turn ID without forwarding stale text, but
+                        // allow multiple chunks with this turn's same ID.
+                        let exceeds_budget = id_bytes + id.len() > MAX_ASSISTANT_ID_BYTES
+                            || self.previous_ids.len() + current_ids.len()
+                                >= MAX_ASSISTANT_MESSAGES;
+                        if exceeds_budget || self.previous_ids.contains(id) {
+                            invalid_message.store(true, std::sync::atomic::Ordering::Relaxed);
+                            return;
+                        }
+                        id_bytes += id.len();
+                        current_ids.insert(id.to_owned());
+                    }
+                    on_chunk(chunk, id);
+                },
+                plan_observer,
+            )
             .await?;
-        if invalid_message {
+        if invalid_message.into_inner() {
             return Err(TextSessionError::AssistantMessageCorrelation);
         }
         self.previous_ids.extend(current_ids);

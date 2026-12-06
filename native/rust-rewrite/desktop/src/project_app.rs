@@ -1,6 +1,6 @@
 //! Native workspace-free catalog of app-owned project and thread metadata.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -595,11 +595,15 @@ enum CatalogRow<'a> {
 
 fn catalog_rows<'a>(
     snapshot: &'a Snapshot,
+    expanded: impl Fn(&str) -> bool,
     pinned_groups: impl Fn(&str) -> project_thread_pins_ui::PinnedGroups<'a>,
 ) -> Vec<CatalogRow<'a>> {
     let mut rows = Vec::with_capacity(snapshot.projects.len() + snapshot.threads.len());
     for project in &snapshot.projects {
         rows.push(CatalogRow::Project(project));
+        if !expanded(&project.id) {
+            continue;
+        }
         let pinned = pinned_groups(&project.id);
         if !pinned.active.is_empty() {
             rows.push(CatalogRow::Heading("Pinned threads"));
@@ -745,6 +749,8 @@ struct ProjectView {
     min_sequence: u64,
     selection: Option<Selection>,
     row_focus: BTreeMap<Selection, FocusHandle>,
+    project_disclosure_focus: BTreeMap<String, FocusHandle>,
+    collapsed_projects: BTreeSet<String>,
     sidebar_visible: bool,
     sidebar_focus: FocusHandle,
     sidebar_toggle_focus: FocusHandle,
@@ -825,6 +831,19 @@ impl ProjectView {
                     .map(|thread| Selection::Thread(thread.id.clone())),
             )
             .collect::<Vec<_>>();
+        self.collapsed_projects
+            .retain(|id| snapshot.projects.iter().any(|project| &project.id == id));
+        let mut old_disclosures = std::mem::take(&mut self.project_disclosure_focus);
+        self.project_disclosure_focus = snapshot
+            .projects
+            .iter()
+            .map(|project| {
+                let focus = old_disclosures
+                    .remove(&project.id)
+                    .unwrap_or_else(|| cx.focus_handle());
+                (project.id.clone(), focus)
+            })
+            .collect();
         let mut old_focus = std::mem::take(&mut self.row_focus);
         self.row_focus = ids
             .into_iter()
@@ -1192,6 +1211,7 @@ impl ProjectView {
                             view.stale = true;
                             view.chat.saved_message_target = None;
                         }
+                        view.reveal_and_scroll_selected_project();
                         view.focus_catalog_selection(&view.reload_focus, window);
                     }
                 }
@@ -3207,6 +3227,7 @@ impl ProjectView {
         }
         self.close_picker(window, cx);
         self.select(selection, cx);
+        self.reveal_and_scroll_selected_project();
         self.focus_catalog_selection(&self.picker_open_focus, window);
     }
 
@@ -3477,12 +3498,46 @@ impl ProjectView {
         }))
     }
 
-    fn catalog_rows(&self) -> Vec<CatalogRow<'_>> {
+    fn catalog_rows(&self, visible_only: bool) -> Vec<CatalogRow<'_>> {
         self.snapshot.as_ref().map_or_else(Vec::new, |snapshot| {
-            catalog_rows(snapshot, |project| {
-                self.thread_pins.groups(snapshot, project)
-            })
+            catalog_rows(
+                snapshot,
+                |project| !visible_only || !self.collapsed_projects.contains(project),
+                |project| self.thread_pins.groups(snapshot, project),
+            )
         })
+    }
+
+    fn toggle_project_disclosure(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.sidebar_visible
+            || !self.can_toggle_sidebar(cx)
+            || self.transcript_search_open
+            || self.chat.saved_draft.open
+            || !self.project_disclosure_focus.contains_key(id)
+        {
+            return;
+        }
+        if !self.collapsed_projects.remove(id) {
+            self.collapsed_projects.insert(id.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn reveal_and_scroll_selected_project(&mut self) {
+        let Some((project_id, thread_id)) = self
+            .selected_thread()
+            .map(|thread| (thread.project_id.clone(), thread.id.clone()))
+        else {
+            return;
+        };
+        self.collapsed_projects.remove(&project_id);
+        if self.sidebar_visible
+            && let Some(index) = self.catalog_rows(true).iter().position(
+                |row| matches!(row, CatalogRow::Thread(thread, _) if thread.id == thread_id),
+            )
+        {
+            self.sidebar_scroll.scroll_to_item(index);
+        }
     }
 
     fn step_thread(
@@ -3498,38 +3553,58 @@ impl ProjectView {
             return false;
         }
         let candidate = {
-            let rows = self.catalog_rows();
+            let rows = self.catalog_rows(false);
             let current = self.selected_thread().map(|thread| thread.id.as_str());
             adjacent_catalog_thread(&rows, current, previous)
-                .map(|(index, thread)| (index, Selection::Thread(thread.id.clone())))
+                .map(|(_, thread)| Selection::Thread(thread.id.clone()))
         };
-        let Some((index, selection)) = candidate else {
+        let Some(selection) = candidate else {
             return false;
         };
         self.select(selection.clone(), cx);
         if self.selection.as_ref() != Some(&selection) {
             return false;
         }
-        if self.sidebar_visible {
-            self.sidebar_scroll.scroll_to_item(index);
-        }
+        self.reveal_and_scroll_selected_project();
         self.focus_catalog_selection(&self.picker_open_focus, window);
         true
     }
 
     fn list(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let palette = appearance::current(cx);
-        self.catalog_rows()
+        self.catalog_rows(true)
             .into_iter()
             .map(|row| match row {
-                CatalogRow::Project(project) => self
-                    .row(
-                        Selection::Project(project.id.clone()),
-                        &project.title,
-                        window,
-                        cx,
-                    )
-                    .into_any_element(),
+                CatalogRow::Project(project) => {
+                    let expanded = !self.collapsed_projects.contains(&project.id);
+                    let id = project.id.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .min_w_0()
+                        .child(
+                            control(
+                                palette,
+                                SharedString::from(format!(
+                                    "native-catalog-project-disclosure-{id}"
+                                )),
+                                if expanded { "▾" } else { "▸" }.into(),
+                                &self.project_disclosure_focus[&id],
+                                window,
+                                cx,
+                                move |view, _, cx| view.toggle_project_disclosure(&id, cx),
+                            )
+                            .flex_shrink_0(),
+                        )
+                        .child(div().flex_1().min_w_0().child(self.row(
+                            Selection::Project(project.id.clone()),
+                            &project.title,
+                            window,
+                            cx,
+                        )))
+                        .into_any_element()
+                }
                 CatalogRow::Heading(title) => div()
                     .pl(px(20.))
                     .pt_1()
@@ -3630,7 +3705,14 @@ impl ProjectView {
         let focus = if self.sidebar_visible {
             self.selection
                 .as_ref()
-                .and_then(|item| self.row_focus.get(item))
+                .and_then(|item| {
+                    if let Some(thread) = self.selected_thread()
+                        && self.collapsed_projects.contains(&thread.project_id)
+                    {
+                        return self.project_disclosure_focus.get(&thread.project_id);
+                    }
+                    self.row_focus.get(item)
+                })
                 .unwrap_or(visible_fallback)
         } else {
             &self.sidebar_toggle_focus
@@ -4107,6 +4189,7 @@ impl ProjectView {
         }
         self.close_transcript_search(window, cx);
         self.select(target, cx);
+        self.reveal_and_scroll_selected_project();
         self.focus_catalog_selection(&self.transcript_search_focus, window);
         let saved_target = SavedMessageTarget {
             project_id: hit.project_id.clone(),
@@ -4765,6 +4848,8 @@ pub fn run(
                         min_sequence: 0,
                         selection: approved_files_project.clone().map(Selection::Project),
                         row_focus: BTreeMap::new(),
+                        project_disclosure_focus: BTreeMap::new(),
+                        collapsed_projects: BTreeSet::new(),
                         sidebar_visible: true,
                         sidebar_focus: cx.focus_handle(),
                         sidebar_toggle_focus: cx.focus_handle(),
@@ -4920,13 +5005,17 @@ mod tests {
             ],
         };
         use project_thread_pins_ui::PinnedGroups;
-        let rows = catalog_rows(&snapshot, |project| match project {
-            "a" => PinnedGroups {
-                active: vec![&snapshot.threads[1]],
-                archived: vec![&snapshot.threads[2]],
+        let rows = catalog_rows(
+            &snapshot,
+            |_| true,
+            |project| match project {
+                "a" => PinnedGroups {
+                    active: vec![&snapshot.threads[1]],
+                    archived: vec![&snapshot.threads[2]],
+                },
+                _ => PinnedGroups::default(),
             },
-            _ => PinnedGroups::default(),
-        });
+        );
         assert_eq!(rows.len(), 8);
         assert!(matches!(rows[5], CatalogRow::Thread(thread, true) if thread.id == "a-dormant"));
         let step = |id, previous| {
@@ -4943,6 +5032,22 @@ mod tests {
         assert_eq!(step(Some("a-dormant"), false), None);
         assert_eq!(step(Some("missing"), true), None);
         assert!(adjacent_catalog_thread(&[], None, false).is_none());
+        let collapsed = catalog_rows(
+            &snapshot,
+            |project| project != "a",
+            |project| {
+                assert_eq!(project, "b", "collapsed group must not load children");
+                PinnedGroups::default()
+            },
+        );
+        assert_eq!(collapsed.len(), 3);
+        assert!(matches!(collapsed[0], CatalogRow::Project(project) if project.id == "a"));
+        assert!(matches!(collapsed[1], CatalogRow::Project(project) if project.id == "b"));
+        assert_eq!(
+            adjacent_catalog_thread(&collapsed, None, false)
+                .map(|(index, thread)| (index, thread.id.as_str())),
+            Some((2, "b-active"))
+        );
     }
 
     #[test]

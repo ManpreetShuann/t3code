@@ -1015,3 +1015,31 @@ workflow, and measured desktop parity are not verified in this pass.
 
 This is a synthetic loopback workflow, not a graphical acceptance check or
 evidence of a live provider integration.
+
+### Refine native chat browsing and prepare original thread reads
+
+- GPUI chat drafts wrap at the available width without inserting or changing
+  newlines. Vertical movement, line edges, mouse placement and IME bounds use
+  the visual rows, with a five-row viewport. Single-line fields do not wrap.
+  The wrapping and offset logic has headless coverage; bidirectional layout
+  and real graphical interaction still need acceptance.
+- The project sidebar can collapse individual project sections by mouse or
+  keyboard without changing the open chat. Quick Switch, saved-message search,
+  and next/previous thread navigation can reveal the selected thread again.
+  The fold state is window-local, not imported from or saved to original T3.
+- Native transcript blockquotes group adjacent marked lines and display the five
+  standard GitHub alert markers as inert callouts. Copy still preserves the
+  original source. Nested Markdown and exact visual styling are not ported.
+- An opt-in ACP observer can read bounded inert plan notifications during a
+  prompt: the V1 singleton, and V2 item, Markdown, file reference, and removal
+  updates. Generated peers check the wire paths. No file reference is opened,
+  and no existing transcript, UI, or live-provider capability is enabled.
+- The native catalog (schema 15) can record explicitly supplied creation facts
+  for a new dormant root and read them atomically when there is no Preview
+  transcript or admitted provider history. Existing catalogs are not
+  backfilled. Trusted provenance ingress and the original projection route
+  still need to be wired; no catalog ordinal is an original stream cursor.
+
+Next: wire only the authorized dormant-root subset to the original projection
+schema and separately advance native provider setup and chat lifecycle. This
+pass does not verify live providers, screenshot similarity, or performance.

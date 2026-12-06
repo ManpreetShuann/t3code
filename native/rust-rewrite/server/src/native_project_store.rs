@@ -30,7 +30,8 @@ const COMPOSER_DRAFT_VERSION: u32 = 10;
 const WORKSPACE_IDENTITY_VERSION: u32 = 11;
 const THREAD_PIN_VERSION: u32 = 12;
 const PROVIDER_MODEL_VERSION: u32 = 13;
-const VERSION: u32 = 14;
+const PREVIEW_MODE_VERSION: u32 = 14;
+const VERSION: u32 = 15;
 const MAX_PROJECTS: u64 = 32;
 const MAX_THREADS: u64 = 256;
 const MAX_COMMANDS: u64 = 4096;
@@ -66,7 +67,10 @@ mod original_thread_projection;
 mod provider_identity;
 pub use chat::{ChatPage, ChatPreparation, ChatRequest, ChatTurn};
 pub use dates::{MetadataDates, SnapshotWithDates, ThreadMetadataDates};
-pub use original_thread_projection::{OriginalThreadMetadata, OriginalThreadPin};
+pub use original_thread_projection::{
+    OriginalCreationSource, OriginalDormantRoot, OriginalDormantRootFacts, OriginalThreadActor,
+    OriginalThreadMetadata, OriginalThreadPin,
+};
 pub use project_workspace::LinkedProjectShell;
 pub use provider_identity::{
     AdmittedProviderModel, OpaqueProviderSessionKey, ProviderInstanceKey, ProviderInteractionMode,
@@ -335,11 +339,15 @@ impl ProjectStore {
             provider_identity::migrate_model_binding(&tx)?;
             chat::migrate_mode(&tx)?;
             composer_preferences::migrate_mode(&tx)?;
+            original_thread_projection::migrate(&tx)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else {
             let previous @ (_, version) = identity(&tx)?;
             match previous {
-                (APPLICATION_ID, VERSION | PROVIDER_MODEL_VERSION | THREAD_PIN_VERSION) => {}
+                (
+                    APPLICATION_ID,
+                    VERSION | PREVIEW_MODE_VERSION | PROVIDER_MODEL_VERSION | THREAD_PIN_VERSION,
+                ) => {}
                 (APPLICATION_ID, INITIAL_VERSION) => {
                     add_archive_column(&tx)?;
                     chat::create_schema(&tx)?;
@@ -433,9 +441,12 @@ impl ProjectStore {
             if version < PROVIDER_MODEL_VERSION {
                 provider_identity::migrate_model_binding(&tx)?;
             }
-            if version < VERSION {
+            if version < PREVIEW_MODE_VERSION {
                 chat::migrate_mode(&tx)?;
                 composer_preferences::migrate_mode(&tx)?;
+            }
+            if version < VERSION {
+                original_thread_projection::migrate(&tx)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
             }
         }
@@ -530,11 +541,28 @@ impl ProjectStore {
 
     fn dispatch_with_clock(
         &self,
+        command: Command,
+        read_clock: impl FnOnce() -> OffsetDateTime,
+    ) -> Result<Receipt, StoreError> {
+        self.dispatch_with_creation_facts(command, None, read_clock)
+    }
+
+    fn dispatch_with_creation_facts(
+        &self,
         mut command: Command,
+        original: Option<&OriginalDormantRootFacts>,
         read_clock: impl FnOnce() -> OffsetDateTime,
     ) -> Result<Receipt, StoreError> {
         command.normalize()?;
-        let normalized = serde_json::to_vec(&command).map_err(|_| StoreError::Invalid)?;
+        let normalized = match original {
+            None => serde_json::to_vec(&command),
+            // The array namespace cannot collide with the ordinary object fingerprint.
+            Some(facts) if matches!(&command, Command::ThreadCreate { .. }) => {
+                serde_json::to_vec(&("original-dormant-root-v1", &command, facts.fields()))
+            }
+            Some(_) => return Err(StoreError::Invalid),
+        }
+        .map_err(|_| StoreError::Invalid)?;
         let mut conn = self.connect(true)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sequence = match reserve_receipt(&tx, command.id(), &normalized)? {
@@ -598,6 +626,9 @@ impl ProjectStore {
                 )? != 1
                 {
                     return Err(StoreError::Conflict);
+                }
+                if let Some(facts) = original {
+                    facts.insert(&tx, thread_id)?;
                 }
             }
             Command::ThreadArchive { thread_id, .. }
@@ -699,6 +730,7 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
         || (header[60..64] != VERSION.to_be_bytes()
+            && header[60..64] != PREVIEW_MODE_VERSION.to_be_bytes()
             && header[60..64] != PROVIDER_MODEL_VERSION.to_be_bytes()
             && header[60..64] != THREAD_PIN_VERSION.to_be_bytes()
             && header[60..64] != WORKSPACE_IDENTITY_VERSION.to_be_bytes()

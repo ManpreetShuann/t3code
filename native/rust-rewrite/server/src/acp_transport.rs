@@ -19,6 +19,7 @@ use crate::fixture_acp_permission::{self, FixturePermissionDecision, PendingFixt
 struct PromptControl<'a> {
     cancel_grace: Duration,
     fixture_permission: Option<PendingFixturePermission<'a>>,
+    on_plan: Option<PlanObserver<'a>>,
 }
 
 impl PromptControl<'_> {
@@ -26,6 +27,7 @@ impl PromptControl<'_> {
         Self {
             cancel_grace,
             fixture_permission: None,
+            on_plan: None,
         }
     }
 }
@@ -44,6 +46,149 @@ const PROMPT_FRAME_LIMIT: usize = 4096;
 const PROMPT_INPUT_BYTES: usize = 32 * 1024;
 const PROMPT_OUTPUT_BYTES: usize = 1024 * 1024;
 const SESSION_ID_BYTES: usize = 4096;
+const PLAN_ID_BYTES: usize = 512;
+const PLAN_MAX_ENTRIES: usize = 128;
+const PLAN_STEP_BYTES: usize = 4096;
+const PLAN_SNAPSHOT_BYTES: usize = 32 * 1024;
+const PLAN_PROMPT_BYTES: usize = 128 * 1024;
+const PLAN_PROMPT_LIMIT: usize = 64;
+
+pub(crate) type PlanObserver<'a> = &'a mut (dyn FnMut(PlanUpdate) + Send);
+
+/// Keep the legacy singleton separate from arbitrary native plan IDs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PlanIdentity {
+    Legacy,
+    Native(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlanStepStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlanEntry {
+    pub step: String,
+    pub status: PlanStepStatus,
+}
+
+/// Data only. A file URI is an opaque label, not authority or a request to
+/// open, resolve, or fetch anything. Markdown is raw text, not rendered HTML.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PlanContent {
+    Items(Vec<PlanEntry>),
+    Markdown(String),
+    FileUri(String),
+    UnknownType(String),
+    Removed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlanUpdate {
+    pub identity: PlanIdentity,
+    pub content: PlanContent,
+}
+
+fn parse_plan(
+    generation: ProtocolGeneration,
+    method: &str,
+    update: &Value,
+) -> Option<(PlanUpdate, usize)> {
+    // ACP V1's optional extension for native PlanIds is not advertised by
+    // this transport. The standard V1 singleton has no plan identity.
+    let (identity, body, kind) = match (generation, method) {
+        (ProtocolGeneration::V1, "plan") => (PlanIdentity::Legacy, update, "items"),
+        (ProtocolGeneration::V2, "plan_update") => {
+            let body = &update["plan"];
+            let identity = PlanIdentity::Native(plan_id(&body["planId"])?);
+            (identity, body, body["type"].as_str()?)
+        }
+        (ProtocolGeneration::V2, "plan_removed") => (
+            PlanIdentity::Native(plan_id(&update["planId"])?),
+            update,
+            // Not a file, markdown, or future content variant.
+            "",
+        ),
+        _ => return None,
+    };
+    let mut remaining = PLAN_SNAPSHOT_BYTES;
+    if let PlanIdentity::Native(id) = &identity {
+        remaining = remaining.checked_sub(id.len())?;
+    }
+    let mut charge = |text: &str, limit| {
+        if text.len() > limit || text.contains('\0') {
+            return None;
+        }
+        remaining = remaining.checked_sub(text.len())?;
+        Some(())
+    };
+    let content = match kind {
+        "items" => {
+            let entries = body["entries"].as_array()?;
+            if entries.len() > PLAN_MAX_ENTRIES {
+                return None;
+            }
+            let mut plan = Vec::with_capacity(entries.len());
+            for (index, entry) in entries.iter().enumerate() {
+                let raw = entry["content"].as_str()?;
+                charge(raw, PLAN_STEP_BYTES)?;
+                let status = match entry["status"].as_str()? {
+                    "in_progress" | "inProgress" => PlanStepStatus::InProgress,
+                    "completed" => PlanStepStatus::Completed,
+                    "cancelled" if generation == ProtocolGeneration::V2 => {
+                        PlanStepStatus::Cancelled
+                    }
+                    _ => PlanStepStatus::Pending,
+                };
+                // Drop a malformed snapshot atomically: silently removing a
+                // row is unsafe for replace semantics. Keep the original
+                // display fallback for a well-formed blank step.
+                let step = if raw.trim().is_empty() {
+                    let label = format!("Step {}", index + 1);
+                    charge(&label, PLAN_STEP_BYTES)?;
+                    label
+                } else {
+                    raw.trim().to_owned()
+                };
+                plan.push(PlanEntry { step, status });
+            }
+            PlanContent::Items(plan)
+        }
+        "markdown" => {
+            let text = body["content"].as_str()?;
+            charge(text, PLAN_SNAPSHOT_BYTES)?;
+            PlanContent::Markdown(text.to_owned())
+        }
+        "file" => {
+            let uri = body["uri"].as_str()?;
+            charge(uri, PLAN_STEP_BYTES)?;
+            PlanContent::FileUri(uri.to_owned())
+        }
+        "" if method == "plan_removed" => PlanContent::Removed,
+        unknown if !unknown.is_empty() && !unknown.chars().any(char::is_control) => {
+            charge(unknown, 128)?;
+            PlanContent::UnknownType(unknown.to_owned())
+        }
+        _ => return None,
+    };
+    Some((
+        PlanUpdate { identity, content },
+        PLAN_SNAPSHOT_BYTES - remaining,
+    ))
+}
+
+fn plan_id(raw: &Value) -> Option<String> {
+    let raw = raw.as_str()?;
+    if raw.len() > PLAN_ID_BYTES || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let id = raw.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -606,18 +751,26 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         session_id: &str,
         text: &str,
         cancel: impl Future<Output = ()>,
+        on_chunk: impl FnMut(&str, Option<&str>),
+    ) -> TransportResult<PromptStopReason> {
+        self.prompt_text_observing(id, session_id, text, cancel, on_chunk, None)
+            .await
+    }
+
+    pub(crate) async fn prompt_text_observing(
+        &mut self,
+        id: RequestId,
+        session_id: &str,
+        text: &str,
+        cancel: impl Future<Output = ()>,
         mut on_chunk: impl FnMut(&str, Option<&str>),
+        on_plan: Option<PlanObserver<'_>>,
     ) -> TransportResult<PromptStopReason> {
         let cancel = std::pin::pin!(cancel);
-        self.exchange_prompt(
-            id,
-            session_id,
-            text,
-            cancel,
-            &mut on_chunk,
-            PromptControl::without_permission(CANCEL_GRACE),
-        )
-        .await
+        let mut control = PromptControl::without_permission(CANCEL_GRACE);
+        control.on_plan = on_plan;
+        self.exchange_prompt(id, session_id, text, cancel, &mut on_chunk, control)
+            .await
     }
 
     pub(crate) async fn prompt_text_fixture_permission(
@@ -639,6 +792,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
             PromptControl {
                 cancel_grace: CANCEL_GRACE,
                 fixture_permission: Some(decision),
+                on_plan: None,
             },
         )
         .await
@@ -681,6 +835,8 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
             let mut ack = false;
             let mut idle = None;
             let mut budget = PROMPT_OUTPUT_BYTES;
+            let mut plan_budget = PLAN_PROMPT_BYTES;
+            let mut plan_limit = PLAN_PROMPT_LIMIT;
             let mut cancel_deadline = None;
             let mut permission_cancelled = false;
             let mut remaining_frames = PROMPT_FRAME_LIMIT;
@@ -773,6 +929,23 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
                                     .checked_sub(text.len())
                                     .ok_or(TransportError::PromptLimitReached)?;
                                 on_chunk(text, message_id);
+                            }
+                            Some(kind @ ("plan" | "plan_update" | "plan_removed")) => {
+                                if let Some(on_plan) = control.on_plan.as_mut()
+                                    && plan_limit > 0
+                                    && let Some((plan, size)) = parse_plan(generation, kind, update)
+                                {
+                                    if let Some(remaining) = plan_budget.checked_sub(size) {
+                                        plan_budget = remaining;
+                                        plan_limit -= 1;
+                                        on_plan(plan);
+                                    } else {
+                                        // Stop forwarding plan events only, so
+                                        // a partial plan history never resumes
+                                        // and assistant text is not starved.
+                                        plan_limit = 0;
+                                    }
+                                }
                             }
                             Some("state_update")
                                 if generation == ProtocolGeneration::V2
@@ -1709,6 +1882,62 @@ mod prompt_tests {
         tokio::time::timeout(Duration::from_secs(2), f)
             .await
             .expect("test peer stalled")
+    }
+
+    #[test]
+    fn plan_variants_preserve_only_bounded_inert_data() {
+        let v2 = ProtocolGeneration::V2;
+        for (wire, expected) in [
+            (
+                json!({"type":"file","uri":"file:///never-read.md","_meta":{"irrelevant":true}}),
+                PlanContent::FileUri("file:///never-read.md".into()),
+            ),
+            (
+                json!({"type":"markdown","content":"<script>Untrusted</script>"}),
+                PlanContent::Markdown("<script>Untrusted</script>".into()),
+            ),
+            (
+                json!({"type":"diagram","nodes":["discarded"]}),
+                PlanContent::UnknownType("diagram".into()),
+            ),
+        ] {
+            let mut wire = wire;
+            wire["planId"] = json!(" p ");
+            let (plan, size) = parse_plan(v2, "plan_update", &json!({"plan":wire})).unwrap();
+            assert_eq!(plan.identity, PlanIdentity::Native("p".into()));
+            assert_eq!(plan.content, expected);
+            assert!(size > 1 && size < 128);
+        }
+        assert_eq!(
+            parse_plan(v2, "plan_removed", &json!({"planId":"p"}))
+                .unwrap()
+                .0
+                .content,
+            PlanContent::Removed
+        );
+        for invalid in [
+            json!({"type":"file","planId":" ","uri":"literal"}),
+            json!({"type":"file","planId":"invalid\u{0000}","uri":"literal"}),
+            json!({"type":"file","planId":"p","uri":true}),
+            json!({"type":"markdown","planId":"p","content":"a".repeat(PLAN_SNAPSHOT_BYTES)}),
+            json!({"type":"items","planId":"p","entries":[
+                {"content":"valid","priority":"high","status":"in_progress"}, true
+            ]}),
+            json!({"type":"items","planId":"p","entries":
+                vec![json!({"content":"rows","status":"pending"}); PLAN_MAX_ENTRIES + 1]
+            }),
+        ] {
+            assert!(parse_plan(v2, "plan_update", &json!({"plan":invalid})).is_none());
+        }
+        assert!(parse_plan(v2, "plan", &json!({"entries":[]})).is_none());
+        assert!(
+            parse_plan(
+                ProtocolGeneration::V1,
+                "plan_removed",
+                &json!({"planId":"p"})
+            )
+            .is_none()
+        );
     }
 
     #[tokio::test]

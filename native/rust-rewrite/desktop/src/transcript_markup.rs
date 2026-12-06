@@ -29,12 +29,51 @@ enum Alignment {
     Right,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuoteAlert {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
+impl QuoteAlert {
+    // Match the pinned remarkGithubAlerts marker on its own first line.
+    // A label is presentation only, not a trusted system or provider alert.
+    fn parse(marker: &str) -> Option<Self> {
+        let kind = marker.strip_prefix("[!")?.strip_suffix(']')?;
+        [
+            ("NOTE", Self::Note),
+            ("TIP", Self::Tip),
+            ("IMPORTANT", Self::Important),
+            ("WARNING", Self::Warning),
+            ("CAUTION", Self::Caution),
+        ]
+        .into_iter()
+        .find_map(|(name, alert)| kind.eq_ignore_ascii_case(name).then_some(alert))
+    }
+
+    fn presentation(self, palette: Palette) -> (&'static str, u32) {
+        match self {
+            Self::Note => ("Note", palette.info),
+            Self::Tip => ("Tip", palette.positive),
+            Self::Important => ("Important", palette.action),
+            Self::Warning => ("Warning", palette.warning),
+            Self::Caution => ("Caution", palette.error),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Block<'a> {
     Text(&'a str),
     Blank,
     Divider,
-    Quote(&'a str),
+    Quote {
+        alert: Option<QuoteAlert>,
+        lines: Vec<&'a str>,
+    },
     Heading {
         level: usize,
         text: &'a str,
@@ -200,11 +239,6 @@ fn block_line(line: &str) -> Block<'_> {
     if !rest.starts_with('\t') && thematic_break(rest) {
         return Block::Divider;
     }
-    if let Some(quote) = rest.strip_prefix('>')
-        && !quote.starts_with('>')
-    {
-        return Block::Quote(quote.strip_prefix(' ').unwrap_or(quote));
-    }
     let heading = marker_run(rest, b'#');
     if (1..=6).contains(&heading)
         && let Some(text) = rest[heading..].strip_prefix([' ', '\t'])
@@ -247,6 +281,19 @@ fn block_line(line: &str) -> Block<'_> {
         };
     }
     Block::Text(line)
+}
+
+/// One explicitly marked quote row. Nested quote markers and unmarked
+/// continuation lines are unsupported and stay as separate literal text.
+fn quote_remainder(line: &str) -> Option<&str> {
+    let (rest, _) = left_indented(line)?;
+    rest.strip_prefix('>')
+}
+
+fn quote_line(line: &str) -> Option<&str> {
+    let rest = quote_remainder(line)?;
+    let text = rest.strip_prefix([' ', '\t']).unwrap_or(rest);
+    (!text.trim_start_matches([' ', '\t']).starts_with('>')).then_some(text)
 }
 
 /// Only leading GFM task markers in supported list items; never an action.
@@ -318,6 +365,26 @@ fn parse(input: &str) -> Vec<Block<'_>> {
     let mut lines = input.lines().peekable();
     while let Some(line) = lines.next() {
         let Some((indent, marker, count, info)) = fence(line) else {
+            if let Some(first) = quote_line(line) {
+                let alert = QuoteAlert::parse(first);
+                let mut quoted = Vec::new();
+                if alert.is_none() {
+                    quoted.push(first);
+                }
+                while let Some(text) = lines.peek().and_then(|line| quote_line(line)) {
+                    quoted.push(text);
+                    lines.next();
+                }
+                blocks.push(Block::Quote {
+                    alert,
+                    lines: quoted,
+                });
+                continue;
+            }
+            if quote_remainder(line).is_some() {
+                blocks.push(Block::Text(line));
+                continue;
+            }
             let block = block_line(line);
             if matches!(block, Block::Text(_))
                 && let Some((label, _)) = left_indented(line)
@@ -348,7 +415,10 @@ fn parse(input: &str) -> Vec<Block<'_>> {
                 lines.next();
                 let mut rows = Vec::new();
                 while let Some(line) = lines.peek() {
-                    if fence(line).is_some() || !matches!(block_line(line), Block::Text(_)) {
+                    if fence(line).is_some()
+                        || quote_remainder(line).is_some()
+                        || !matches!(block_line(line), Block::Text(_))
+                    {
                         break;
                     }
                     let Some(mut row) = table_cells(line) else {
@@ -799,14 +869,40 @@ pub(crate) fn render(input: &str, palette: Palette) -> AnyElement {
                 Block::Text(text) => div()
                     .child(InlineLine(text.to_owned(), palette.composer_surface))
                     .into_any_element(),
-                Block::Quote(text) => div()
-                    .my_1()
-                    .pl_3()
-                    .border_l_2()
-                    .border_color(rgba(palette.border_rgba))
-                    .text_color(rgb(palette.muted))
-                    .child(InlineLine(text.to_owned(), palette.composer_surface))
-                    .into_any_element(),
+                Block::Quote { alert, lines } => {
+                    let heading = alert.map(|alert| alert.presentation(palette));
+                    div()
+                        .my_1()
+                        .pl_3()
+                        .border_l_2()
+                        .border_color(heading.map_or_else(
+                            || rgba(palette.border_rgba),
+                            |(_, color)| rgba((color << 8) | 0xff),
+                        ))
+                        .text_color(rgb(if alert.is_some() {
+                            palette.foreground
+                        } else {
+                            palette.muted
+                        }))
+                        .when_some(heading, |quote, (label, color)| {
+                            quote.child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(color))
+                                    .child(label),
+                            )
+                        })
+                        .children(lines.into_iter().map(|text| {
+                            if text.trim().is_empty() {
+                                div().h(px(6.)).into_any_element()
+                            } else {
+                                div()
+                                    .child(InlineLine(text.to_owned(), palette.composer_surface))
+                                    .into_any_element()
+                            }
+                        }))
+                        .into_any_element()
+                }
                 Block::Blank => div().h(px(6.)).into_any_element(),
                 Block::Divider => div()
                     .w_full()
@@ -1198,13 +1294,103 @@ mod tests {
         assert_eq!(
             parse("> **quoted**\n```\n> code\n```"),
             [
-                Block::Quote("**quoted**"),
+                Block::Quote {
+                    alert: None,
+                    lines: vec!["**quoted**"]
+                },
                 Block::Code {
                     language: None,
                     title: None,
                     lines: vec!["> code"]
                 }
             ],
+        );
+    }
+
+    #[test]
+    fn groups_explicit_quote_rows_without_consuming_the_next_block() {
+        assert_eq!(
+            parse("> first\n  > second\n>\n> fourth\n# Outside\n\n> independently"),
+            [
+                Block::Quote {
+                    alert: None,
+                    lines: vec!["first", "second", "", "fourth"],
+                },
+                Block::Heading {
+                    level: 1,
+                    text: "Outside",
+                },
+                Block::Blank,
+                Block::Quote {
+                    alert: None,
+                    lines: vec!["independently"],
+                },
+            ]
+        );
+        assert_eq!(
+            parse("a | b\n- | -\n> x | y"),
+            [
+                Block::Table {
+                    header: vec!["a", "b"],
+                    alignments: vec![Alignment::Left, Alignment::Left],
+                    rows: vec![],
+                },
+                Block::Quote {
+                    alert: None,
+                    lines: vec!["x | y"],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn standalone_alert_markers_are_case_insensitive_and_keep_the_body_inert() {
+        for (kind, alert) in [
+            ("note", QuoteAlert::Note),
+            ("TiP", QuoteAlert::Tip),
+            ("IMPORTANT", QuoteAlert::Important),
+            ("WARNING", QuoteAlert::Warning),
+            ("CAUTION", QuoteAlert::Caution),
+        ] {
+            let source = format!("> [!{kind}]\r\n> **Body**\r\n> <script>literal</script>");
+            assert_eq!(
+                parse(&source),
+                [Block::Quote {
+                    alert: Some(alert),
+                    lines: vec!["**Body**", "<script>literal</script>"],
+                }]
+            );
+            // The rendered title/normalization do not change the exact message copy.
+            assert_eq!(
+                crate::transcript_actions::CopyFeedback::payload(&source),
+                Some(source.as_str())
+            );
+        }
+        for text in [
+            "[!UNSUPPORTED]",
+            "[!NOTE] suffix",
+            "[!NOTE][label]",
+            "[!NOTE] ",
+            "prefix [!NOTE]",
+        ] {
+            assert_eq!(
+                parse(&format!("> {text}")),
+                [Block::Quote {
+                    alert: None,
+                    lines: vec![text],
+                }]
+            );
+        }
+        assert_eq!(
+            parse("> first\n> [!NOTE]\n> > [!NOTE]\n[!NOTE]"),
+            [
+                Block::Quote {
+                    alert: None,
+                    lines: vec!["first", "[!NOTE]"],
+                },
+                Block::Text("> > [!NOTE]"),
+                Block::Text("[!NOTE]"),
+            ]
         );
     }
 

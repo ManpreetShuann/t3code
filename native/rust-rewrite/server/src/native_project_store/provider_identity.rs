@@ -41,7 +41,7 @@ macro_rules! admitted_mode {
                 match self { $(Self::$variant => $label),+ }
             }
 
-            fn from_stored(value: &str) -> Result<Self, StoreError> {
+            pub(super) fn from_stored(value: &str) -> Result<Self, StoreError> {
                 match value { $($label => Ok(Self::$variant),)+ _ => Err(StoreError::Storage) }
             }
         }

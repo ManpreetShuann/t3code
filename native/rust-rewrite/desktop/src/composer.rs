@@ -1,4 +1,4 @@
-//! Focusable GPUI editor with opt-in hard-line chat and platform text input.
+//! Focusable GPUI editor with opt-in wrapped chat and platform text input.
 
 use crate::appearance::{self, LAYOUT};
 use std::{collections::VecDeque, ops::Range};
@@ -161,6 +161,8 @@ pub struct Composer {
     history: DraftHistory,
     layout: Option<ComposerLayout>,
     first_visible_line: usize,
+    display_rows: usize,
+    upstream_caret: bool,
     vertical_column: Option<VerticalColumn>,
     pointer_selecting: bool,
     locked: bool,
@@ -197,6 +199,8 @@ impl Composer {
             history: DraftHistory::default(),
             layout: None,
             first_visible_line: 0,
+            display_rows: 1,
+            upstream_caret: false,
             vertical_column: None,
             pointer_selecting: false,
             locked: false,
@@ -227,8 +231,10 @@ impl Composer {
         self.marked = None;
         self.history = DraftHistory::default();
         self.layout = None;
+        self.upstream_caret = false;
         self.pointer_selecting = false;
         self.first_visible_line = 0;
+        self.display_rows = 1;
         self.vertical_column = None;
         cx.notify();
     }
@@ -254,7 +260,9 @@ impl Composer {
             self.marked = None;
             self.history = DraftHistory::default();
             self.layout = None;
+            self.upstream_caret = false;
             self.first_visible_line = 0;
+            self.display_rows = 1;
             self.vertical_column = None;
         }
         cx.notify();
@@ -268,7 +276,17 @@ impl Composer {
         if self.locked {
             return;
         }
+        self.move_to_row((position, false), extend, cx);
+    }
+
+    fn move_to_row(
+        &mut self,
+        (position, upstream): (usize, bool),
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) {
         (self.anchor, self.caret) = moved_selection(self.anchor, position, extend);
+        self.upstream_caret = upstream;
         self.vertical_column = None;
         cx.notify();
     }
@@ -287,25 +305,28 @@ impl Composer {
         let Some(layout) = self.layout.as_ref() else {
             return;
         };
-        let offset = layout.offset_at(event.position);
+        let (offset, upstream) = layout.offset_at(event.position);
         match pointer_click(self.multiline, event.modifiers.shift, event.click_count) {
             PointerClick::Caret => {
-                self.move_to(offset, event.modifiers.shift, cx);
+                self.move_to_row((offset, upstream), event.modifiers.shift, cx);
                 self.pointer_selecting = self.multiline;
             }
             kind => {
                 let line = layout.line_at(event.position.y);
+                let hard = hard_lines(&self.text, true);
+                let paragraph = &hard[line_index(&hard, line.bytes.start)];
                 let range = match kind {
                     PointerClick::Token => {
                         let x = event.position.x - layout.origin_x;
                         let byte = line.shaped.index_for_x(x).unwrap_or(line.bytes.len());
-                        token_range(&self.text[line.bytes.clone()], byte)
-                            .map(|range| {
-                                line.bytes.start + range.start..line.bytes.start + range.end
-                            })
-                            .unwrap_or(offset..offset)
+                        token_range(
+                            &self.text[paragraph.clone()],
+                            line.bytes.start + byte - paragraph.start,
+                        )
+                        .map(|range| paragraph.start + range.start..paragraph.start + range.end)
+                        .unwrap_or(offset..offset)
                     }
-                    PointerClick::Line => line_selection(&self.text, line.bytes.clone()),
+                    PointerClick::Line => line_selection(&self.text, paragraph.clone()),
                     PointerClick::Caret => unreachable!(),
                 };
                 self.move_to(range.start, false, cx);
@@ -331,9 +352,9 @@ impl Composer {
             return;
         }
         if let Some(layout) = &self.layout {
-            let offset = layout.offset_at(event.position);
-            if offset != self.caret {
-                self.move_to(offset, true, cx);
+            let target = layout.offset_at(event.position);
+            if target != (self.caret, self.upstream_caret) {
+                self.move_to_row(target, true, cx);
             }
         }
     }
@@ -354,11 +375,22 @@ impl Composer {
         if !self.take_selection_shortcut(cx) {
             return;
         }
-        self.move_to(
-            line_target(&self.text, self.caret, self.multiline, end),
-            extend,
-            cx,
-        );
+        if let Some(layout) = &self.layout {
+            let row = layout.row_for_offset(self.caret, self.upstream_caret);
+            let line = &layout.lines[row];
+            let position = if end {
+                line.bytes.end
+            } else {
+                line.bytes.start
+            };
+            self.move_to_row((position, end && line.soft_end), extend, cx);
+        } else {
+            self.move_to(
+                line_target(&self.text, self.caret, self.multiline, end),
+                extend,
+                cx,
+            );
+        }
     }
 
     fn draft_edge(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
@@ -376,6 +408,7 @@ impl Composer {
     fn select_entire_draft(&mut self, cx: &mut Context<Self>) {
         self.anchor = 0;
         self.caret = self.text.len();
+        self.upstream_caret = false;
         self.vertical_column = None;
         cx.notify();
     }
@@ -416,11 +449,24 @@ impl Composer {
         if !self.take_selection_shortcut(cx) {
             return;
         }
-        let lines = hard_lines(&self.text, true);
-        let current = line_index(&lines, self.caret);
-        let Some(next) = adjacent_line(current, lines.len(), down) else {
-            // Match native text-editing behavior at the top/bottom boundary.
+        let hard = self.layout.is_none().then(|| hard_lines(&self.text, true));
+        let layout = self.layout.as_ref();
+        let (current, total) = match (layout, &hard) {
+            (Some(layout), _) => (
+                layout.row_for_offset(self.caret, self.upstream_caret),
+                layout.lines.len(),
+            ),
+            (_, Some(hard)) => (line_index(hard, self.caret), hard.len()),
+            _ => return,
+        };
+        let Some(next) = adjacent_line(current, total, down) else {
             self.move_to(if down { self.text.len() } else { 0 }, extend, cx);
+            return;
+        };
+        let row_range = layout
+            .map(|layout| layout.lines[current].bytes.clone())
+            .or_else(|| hard.as_ref().map(|hard| hard[current].clone()));
+        let Some(row_range) = row_range else {
             return;
         };
         let column = self.vertical_column.unwrap_or_else(|| VerticalColumn {
@@ -431,22 +477,32 @@ impl Composer {
                 .map(|layout| {
                     layout.lines[current]
                         .shaped
-                        .x_for_index(self.caret - lines[current].start)
+                        .x_for_index(self.caret - row_range.start)
                 }),
-            grapheme: self.text[lines[current].start..self.caret]
+            grapheme: self.text[row_range.start..self.caret]
                 .graphemes(true)
                 .count(),
         });
-        let target = match (self.layout.as_ref(), column.x) {
-            (Some(layout), Some(x)) if layout.shaped_range.contains(&next) => {
-                layout.lines[next].offset_for_x(x)
-            }
-            _ => {
-                let line = &lines[next];
-                line.start + grapheme_position(&self.text[line.clone()], column.grapheme)
-            }
+        let (target, upstream) = if let Some(layout) = &self.layout {
+            let line = &layout.lines[next];
+            let target = if let Some(x) = column.x
+                && layout.shaped_range.contains(&next)
+            {
+                line.offset_for_x(x)
+            } else {
+                line.bytes.start
+                    + grapheme_position(&self.text[line.bytes.clone()], column.grapheme)
+            };
+            (target, line.soft_end && target == line.bytes.end)
+        } else {
+            let Some(hard) = hard else { return };
+            let line = &hard[next];
+            (
+                line.start + grapheme_position(&self.text[line.clone()], column.grapheme),
+                false,
+            )
         };
-        self.move_to(target, extend, cx);
+        self.move_to_row((target, upstream), extend, cx);
         self.vertical_column = Some(column);
     }
 
@@ -500,6 +556,7 @@ impl Composer {
         self.anchor = snapshot.anchor;
         self.caret = snapshot.caret;
         self.layout = None;
+        self.upstream_caret = false;
         self.vertical_column = None;
         cx.notify();
     }
@@ -528,6 +585,7 @@ impl Composer {
         self.caret = end;
         self.anchor = end;
         self.layout = None;
+        self.upstream_caret = false;
         self.vertical_column = None;
         self.marked = None;
         cx.notify();
@@ -668,6 +726,8 @@ struct VerticalColumn {
 
 struct ComposerLine {
     bytes: Range<usize>,
+    soft_end: bool,
+    hard_end: bool,
     shaped: ShapedLine,
 }
 
@@ -702,9 +762,16 @@ impl ComposerLayout {
         &self.lines[index]
     }
 
-    fn offset_at(&self, position: Point<Pixels>) -> usize {
-        self.line_at(position.y)
-            .offset_for_x(position.x - self.origin_x)
+    fn offset_at(&self, position: Point<Pixels>) -> (usize, bool) {
+        let line = self.line_at(position.y);
+        let byte = line.offset_for_x(position.x - self.origin_x);
+        (byte, line.soft_end && byte == line.bytes.end)
+    }
+
+    fn row_for_offset(&self, byte: usize, upstream: bool) -> usize {
+        row_for_offset(&self.lines, byte, upstream, |line| {
+            (&line.bytes, line.soft_end)
+        })
     }
 
     fn x_for_offset(&self, line: &ComposerLine, byte: usize) -> Pixels {
@@ -769,6 +836,40 @@ fn hard_lines(text: &str, multiline: bool) -> Vec<Range<usize>> {
             bytes
         })
         .collect()
+}
+
+fn row_for_offset<T>(
+    rows: &[T],
+    byte: usize,
+    upstream: bool,
+    row: impl Fn(&T) -> (&Range<usize>, bool),
+) -> usize {
+    rows.partition_point(|value| {
+        let (bytes, soft_end) = row(value);
+        bytes.end < byte || (bytes.end == byte && soft_end && !upstream)
+    })
+    .min(rows.len() - 1)
+}
+
+fn wrapped_ranges(
+    line: &str,
+    start: usize,
+    candidates: impl IntoIterator<Item = usize>,
+) -> Vec<Range<usize>> {
+    // A platform's glyph cluster boundary may fall inside a Unicode
+    // grapheme. Keep graphemes intact, and guard against duplicate or
+    // non-monotonic glyph indices from the shaping backend.
+    let graphemes: Vec<_> = line.grapheme_indices(true).map(|(i, _)| i).collect();
+    let mut current = 0;
+    let mut ranges = Vec::new();
+    for next in candidates {
+        if next > current && next < line.len() && graphemes.binary_search(&next).is_ok() {
+            ranges.push(start + current..start + next);
+            current = next;
+        }
+    }
+    ranges.push(start + current..start + line.len());
+    ranges
 }
 
 fn line_index(lines: &[Range<usize>], byte: usize) -> usize {
@@ -952,11 +1053,23 @@ impl EntityInputHandler for Composer {
         let range = self.bytes_for_utf16(range);
         // An IME candidate window anchors to the first visible row in its
         // request, never to a box spanning unrelated rows.
-        let (index, line) = layout.visible_indices().find_map(|index| {
-            let line = &layout.lines[index];
-            (line.bytes.end >= range.start && line.bytes.start <= range.end)
-                .then_some((index, line))
-        })?;
+        let (index, line) = if range.is_empty() {
+            let index = layout.row_for_offset(
+                range.start,
+                range.start == self.caret && self.upstream_caret,
+            );
+            layout
+                .visible_indices()
+                .contains(&index)
+                .then_some((index, &layout.lines[index]))?
+        } else {
+            layout.visible_indices().find_map(|index| {
+                let line = &layout.lines[index];
+                let content = line.bytes.end > range.start && line.bytes.start < range.end;
+                let hard_end = line.hard_end && range.contains(&line.bytes.end);
+                (content || hard_end).then_some((index, line))
+            })?
+        };
         let a = layout.x_for_offset(line, range.start.max(line.bytes.start));
         let b = layout.x_for_offset(line, range.end.min(line.bytes.end));
         let top = layout.row_top(index);
@@ -978,7 +1091,7 @@ impl EntityInputHandler for Composer {
         let layout = self.layout.as_ref()?;
         layout.bounds.localize(&position)?;
         Some(
-            self.text[..layout.offset_at(position)]
+            self.text[..layout.offset_at(position).0]
                 .encode_utf16()
                 .count(),
         )
@@ -990,10 +1103,7 @@ impl Render for Composer {
         let palette = appearance::current(cx);
         let entity = cx.entity();
         let paint_entity = entity.clone();
-        let visible_lines = hard_lines(&self.text, self.multiline)
-            .len()
-            .min(VISIBLE_CHAT_LINES);
-        let extra_height = window.line_height() * (visible_lines - 1);
+        let extra_height = window.line_height() * (self.display_rows - 1);
         div()
             .id("test-composer")
             .key_context(if self.multiline {
@@ -1119,9 +1229,66 @@ impl Render for Composer {
                     move |bounds, window, cx| {
                         let input = entity.read(cx);
                         let style = window.text_style();
-                        let ranges = hard_lines(&input.text, input.multiline);
-                        let active_line = line_index(&ranges, input.caret);
-                        let visible_rows = ranges.len().min(VISIBLE_CHAT_LINES);
+                        let font_size = style.font_size.to_pixels(window.rem_size());
+                        let font = style.font();
+                        let run_for = |text: &str, placeholder| TextRun {
+                            len: text.len(),
+                            font: font.clone(),
+                            color: if placeholder {
+                                rgb(palette.muted).into()
+                            } else {
+                                style.color
+                            },
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let mut ranges = Vec::new();
+                        for hard in hard_lines(&input.text, input.multiline) {
+                            let content = &input.text[hard.clone()];
+                            let mut soft = if input.multiline && !content.is_empty() {
+                                let text = shaped_chat_line(content);
+                                let run = run_for(text.as_ref(), false);
+                                let lines = window.text_system().shape_text(
+                                    text,
+                                    font_size,
+                                    &[run],
+                                    Some((bounds.size.width - px(2.)).max(px(1.))),
+                                    None,
+                                );
+                                let candidates = lines
+                                    .as_ref()
+                                    .ok()
+                                    .and_then(|lines| lines.first())
+                                    .into_iter()
+                                    .flat_map(|line| {
+                                        line.wrap_boundaries().iter().map(|boundary| {
+                                            line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix]
+                                                .index
+                                        })
+                                    });
+                                wrapped_ranges(content, hard.start, candidates)
+                            } else {
+                                std::iter::once(hard.clone()).collect()
+                            };
+                            let last = soft.len() - 1;
+                            ranges.extend(soft.drain(..).enumerate().map(|(i, bytes)| {
+                                let soft_end = i < last;
+                                let hard_end = !soft_end
+                                    && input.text.as_bytes().get(bytes.end) == Some(&b'\n');
+                                (bytes, soft_end, hard_end)
+                            }));
+                        }
+                        let active_line = row_for_offset(
+                            &ranges,
+                            input.caret,
+                            input.upstream_caret,
+                            |(bytes, soft_end, _)| (bytes, *soft_end),
+                        );
+                        let desired_rows = ranges.len().min(VISIBLE_CHAT_LINES);
+                        // The outer height changes next frame. Until then, follow
+                        // the caret and expose hit/IME bounds only for allocated rows.
+                        let visible_rows = desired_rows.min(input.display_rows);
                         let first_visible = first_visible_line(
                             input.first_visible_line,
                             active_line,
@@ -1136,10 +1303,12 @@ impl Render for Composer {
                         let lines: Vec<_> = ranges
                             .into_iter()
                             .enumerate()
-                            .map(|(index, bytes)| {
+                            .map(|(index, (bytes, soft_end, hard_end))| {
                                 if !shaped_range.contains(&index) {
                                     return ComposerLine {
                                         bytes,
+                                        soft_end,
+                                        hard_end,
                                         shaped: ShapedLine::default(),
                                     };
                                 }
@@ -1153,33 +1322,30 @@ impl Render for Composer {
                                 let shaped = if text.is_empty() {
                                     ShapedLine::default()
                                 } else {
-                                    let runs = [TextRun {
-                                        len: text.len(),
-                                        font: style.font(),
-                                        color: if input.text.is_empty() {
-                                            rgb(palette.muted).into()
-                                        } else {
-                                            style.color
-                                        },
-                                        background_color: None,
-                                        underline: None,
-                                        strikethrough: None,
-                                    }];
-                                    window.text_system().shape_line(
-                                        text,
-                                        style.font_size.to_pixels(window.rem_size()),
-                                        &runs,
-                                        None,
-                                    )
+                                    let run = run_for(text.as_ref(), input.text.is_empty());
+                                    window
+                                        .text_system()
+                                        .shape_line(text, font_size, &[run], None)
                                 };
-                                ComposerLine { bytes, shaped }
+                                ComposerLine {
+                                    bytes,
+                                    soft_end,
+                                    hard_end,
+                                    shaped,
+                                }
                             })
                             .collect();
                         let caret_x = lines[active_line]
                             .shaped
                             .x_for_index(input.caret - lines[active_line].bytes.start);
                         let scroll = (caret_x - bounds.size.width + px(2.)).max(px(0.));
-                        let row_height = bounds.size.height * (1.0 / visible_rows as f32);
+                        // Keep normal line height on the first frame after wrapping
+                        // changes. The next frame adjusts the outer composer height.
+                        let row_height = if input.multiline {
+                            window.line_height()
+                        } else {
+                            bounds.size.height
+                        };
                         let layout = ComposerLayout {
                             lines,
                             shaped_range,
@@ -1195,9 +1361,13 @@ impl Render for Composer {
                             input.caret,
                             active_line,
                             input.focus.clone(),
+                            desired_rows,
                         )
                     },
-                    move |bounds, (layout, selected, caret, active_line, focus), window, cx| {
+                    move |bounds,
+                          (layout, selected, caret, active_line, focus, desired_rows),
+                          window,
+                          cx| {
                         window.handle_input(
                             &focus,
                             ElementInputHandler::new(bounds, paint_entity.clone()),
@@ -1211,8 +1381,8 @@ impl Render for Composer {
                             if focused && !selected.is_empty() {
                                 let start = selected.start.max(line.bytes.start);
                                 let end = selected.end.min(line.bytes.end);
-                                let newline_selected = index + 1 < layout.lines.len()
-                                    && selected.contains(&line.bytes.end);
+                                let newline_selected =
+                                    line.hard_end && selected.contains(&line.bytes.end);
                                 if start < end || newline_selected {
                                     let a = layout.x_for_offset(line, start);
                                     let b = layout.x_for_offset(line, end);
@@ -1244,10 +1414,19 @@ impl Render for Composer {
                                 ));
                             }
                         }
-                        paint_entity.update(cx, |input, _| {
+                        let resize = paint_entity.update(cx, |input, _| {
+                            let resize = input.display_rows != desired_rows;
+                            input.display_rows = desired_rows;
                             input.first_visible_line = layout.first_visible;
                             input.layout = Some(layout);
+                            resize
                         });
+                        if resize {
+                            let entity = paint_entity.downgrade();
+                            window.on_next_frame(move |_, cx| {
+                                let _ = entity.update(cx, |_, cx| cx.notify());
+                            });
+                        }
                     },
                 )
                 .size_full(),
@@ -1261,8 +1440,8 @@ mod tests {
         DRAFT_HISTORY_LIMIT, DraftHistory, DraftSnapshot, PointerClick, SelectionShortcut,
         adjacent_line, clipboard_text, draft_target, first_visible_line, from_utf16,
         grapheme_position, hard_lines, input_text, line_index, line_selection, line_target,
-        moved_selection, pointer_click, selection_shortcut, shaped_chat_line, token_range,
-        word_target,
+        moved_selection, pointer_click, row_for_offset, selection_shortcut, shaped_chat_line,
+        token_range, word_target, wrapped_ranges,
     };
 
     fn snapshot(text: &str, anchor: usize, caret: usize) -> DraftSnapshot {
@@ -1485,6 +1664,35 @@ mod tests {
             assert_eq!(word_target(text, 0, true, false), text.len());
             assert_eq!(word_target(text, 0, true, true), text.len());
         }
+    }
+
+    #[test]
+    fn soft_wrap_ranges_reject_split_graphemes_duplicate_and_reversed_offsets() {
+        let line = "Aé👩‍💻B";
+        let b = line.len() - 1;
+        let ranges = wrapped_ranges(line, 10, [0, 1, 2, 4, 5, 8, b, 4, b, line.len()]);
+        assert_eq!(
+            ranges,
+            [10..11, 11..14, 14..10 + b, 10 + b..10 + line.len()]
+        );
+        let rebuilt: String = ranges
+            .iter()
+            .map(|row| &line[row.start - 10..row.end - 10])
+            .collect();
+        assert_eq!(rebuilt, line);
+    }
+
+    #[test]
+    fn soft_wrap_boundary_affinity_does_not_create_or_consume_hard_breaks() {
+        let visual = [(0..2, true), (2..4, false), (5..5, false)];
+        let row = |byte, upstream| {
+            row_for_offset(&visual, byte, upstream, |(bytes, soft)| (bytes, *soft))
+        };
+        assert_eq!(row(2, true), 0);
+        assert_eq!(row(2, false), 1);
+        assert_eq!(row(4, true), 1);
+        assert_eq!(row(4, false), 1);
+        assert_eq!(row(5, false), 2);
     }
 
     #[test]
