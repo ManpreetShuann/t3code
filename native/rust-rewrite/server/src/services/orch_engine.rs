@@ -43,6 +43,7 @@ pub mod outbox;
 pub mod outbox_sqlite;
 pub mod plan;
 pub mod project_run_completion_sqlite;
+pub mod project_text_sqlite;
 pub mod project_thread_lifecycle_sqlite;
 pub mod projector;
 pub mod provider;

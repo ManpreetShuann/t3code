@@ -3,18 +3,21 @@
 //! This test drives the steps explicitly. It does not start an RPC handler,
 //! effect worker, real provider process, checkpoint capture, or Git command.
 //! The running projection and completed provider-turn snapshot are seeded;
-//! message visibility below is checked by event-log replay, not a live UI.
+//! message visibility is checked by SQLite projection and event-log replay,
+//! not a live UI.
 
 use rusqlite::{Transaction, params};
 use serde_json::{Map, Value, json};
 use t3_native_server::services::{
     orch_engine::{
         command::ServerCommand,
+        command_replay_sqlite::read_early_thread_replay,
         effect::EffectStatus,
         fake::FakeAdapter,
         ids::{
-            CheckpointScopeId, EventId, IdAllocator, NodeId, ProviderInstanceId, ProviderSessionId,
-            ProviderThreadId, ProviderTurnId, RawEventId, RunAttemptId, RunId, ThreadId, Timestamp,
+            CheckpointScopeId, CommandId, EffectId, EventId, IdAllocator, NodeId,
+            ProviderInstanceId, ProviderSessionId, ProviderThreadId, ProviderTurnId, RawEventId,
+            RunAttemptId, RunId, ThreadId, Timestamp,
         },
         ingest::{
             PendingNativeInputCounts, TextBinding, normalize_assistant_text,
@@ -22,10 +25,11 @@ use t3_native_server::services::{
         },
         outbox::Outbox,
         outbox_sqlite::SqliteOutbox,
+        project_text_sqlite::project_plain_assistant_messages,
         projector,
         provider::{AdapterEvent, OpenSessionInput, ProviderAdapter},
-        run_completion::{RootCompletionScope, plan_completed_root_run},
-        run_completion_sqlite::persist_ordinary_root_completion,
+        run_completion::RootCompletionScope,
+        run_completion_sqlite::settle_ordinary_root_completion,
         state::ThreadState,
         store::CommitInput,
         store_read_sqlite::{decode_stored_event, read_command_events},
@@ -358,13 +362,13 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
             effects: &[],
             cancel_unsettled: None,
         },
-        |_, _| Ok(()),
+        |tx, events| project_plain_assistant_messages(tx, &ids.text_binding(), events),
     )
     .unwrap();
     assert!(text_commit.result.committed);
-    let plan = plan_completed_root_run(
-        &snapshot,
-        ids.completion_scope(),
+    let persisted = settle_ordinary_root_completion(
+        &db,
+        &ids.completion_scope(),
         &ids.provider,
         &terminal,
         &Timestamp::new(END),
@@ -376,7 +380,6 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         ]),
     )
     .unwrap();
-    let persisted = persist_ordinary_root_completion(&db, &ids.completion_scope(), &plan).unwrap();
     assert_eq!(persisted.len(), 4);
     drop(db);
 
@@ -385,6 +388,21 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         read_command_events(&EventStore::new(&db), send.command_id()).unwrap(),
         text_commit.result.stored_events,
     );
+    let early = read_early_thread_replay(&db, &send).unwrap().unwrap();
+    assert!(early.replayed);
+    assert_eq!(early.stored_events, text_commit.result.stored_events);
+    let message: String = db
+        .connection()
+        .query_row(
+            "SELECT payload_json FROM orchestration_v2_projection_messages
+         WHERE thread_id=?1 AND message_id='fixture-reply'",
+            [THREAD],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let message: Value = serde_json::from_str(&message).unwrap();
+    assert_eq!(message, text_events[1].payload);
+
     let replay = EventStore::new(&db)
         .read_agent_events(&ReadQuery {
             thread_id: Some(THREAD.into()),
@@ -439,7 +457,16 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
         );
     }
     assert_eq!(persisted[1].event.payload["checkpointId"], Value::Null);
-    let duplicate = persist_ordinary_root_completion(&db, &ids.completion_scope(), &plan);
+    let mut retry_ids = IdAllocator::seeded(["never-allocated"]);
+    let duplicate = settle_ordinary_root_completion(
+        &db,
+        &ids.completion_scope(),
+        &ids.provider,
+        &terminal,
+        &Timestamp::new(END),
+        &mut retry_ids,
+    );
+    assert_eq!(retry_ids.issued(), 0);
     assert!(matches!(duplicate, Err(error) if error.0 == "run finalization fence conflict"));
     assert_eq!(
         EventStore::new(&db)
@@ -460,13 +487,23 @@ async fn scripted_root_turn_text_and_completion_survive_reopen_without_executing
     let outbox =
         SqliteOutbox::new(rusqlite::Connection::open(dir.path().join(DATABASE_FILE)).unwrap());
     let pending = outbox
-        .list_by_command_id(&plan.checkpoint.command_id)
+        .list_by_command_id(&CommandId::new(format!(
+            "command:effect:checkpoint.capture:{RUN}"
+        )))
         .await
         .unwrap();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].id, plan.checkpoint.id);
+    assert_eq!(
+        pending[0].id,
+        EffectId::new(format!("effect:checkpoint.capture:{RUN}"))
+    );
     assert_eq!(pending[0].status, EffectStatus::Pending);
     assert_eq!(pending[0].attempt_count, 0);
-    assert_eq!(pending[0].request.to_wire(), plan.checkpoint.request);
+    assert_eq!(
+        pending[0].request.to_wire(),
+        json!({
+            "type":"checkpoint.capture","runId":RUN,"scopeId":CHECKPOINT_SCOPE
+        })
+    );
     assert_eq!(calls.names(), ["open_session", "start_turn"]);
 }
