@@ -1,0 +1,248 @@
+{
+  "error:review.getDiffPreview": {
+    "_tag": "VcsRepositoryDetectionError",
+    "cwd": "/",
+    "detail": "Review diff preview cwd must stay within the configured workspace root.",
+    "operation": "ReviewService.getDiffPreview"
+  },
+  "error:vcs.createRef": {
+    "_tag": "GitCommandError",
+    "argumentCount": 3,
+    "command": "git",
+    "cwd": "/tmp/.tmpv8qCLD/workspace/repo",
+    "detail": "git branch create failed",
+    "exitCode": 128,
+    "operation": "GitVcsDriver.createRef",
+    "reason": "branch_already_exists",
+    "stderrLength": 46,
+    "stdoutLength": 0
+  },
+  "error:vcs.init": {
+    "_tag": "VcsUnsupportedOperationError",
+    "detail": "No jj VCS driver is registered.",
+    "kind": "jj",
+    "operation": "VcsDriverRegistry.get"
+  },
+  "error:vcs.pull": {
+    "_tag": "EnvironmentAuthorizationError",
+    "message": "The authenticated token is missing required scope: source-control:write.",
+    "requiredPermission": "source-control:write",
+    "requiredScope": "source-control:write"
+  },
+  "error:vcs.refreshStatus": {
+    "_tag": "GitManagerError",
+    "cwd": "/tmp/.tmpv8qCLD/workspace/repo",
+    "detail": "Invalid vcs.refreshStatus payload: `localOnly` must be a boolean.",
+    "operation": "VcsStatusBroadcaster.refreshStatus"
+  },
+  "review.getBranchCommits": {
+    "commits": [
+      {
+        "committedAt": "2026-12-06T06:23:00+00:00",
+        "sha": "b9efd34c775667e7c264f81824bedef07d27c422",
+        "subject": "Second feature commit"
+      },
+      {
+        "committedAt": "2026-12-06T06:23:00+00:00",
+        "sha": "3387c6406e6302834f88aca98b6ffbaeacccdf51",
+        "subject": "First feature commit"
+      }
+    ],
+    "truncated": false
+  },
+  "review.getDiffFileContents": {
+    "newContents": "two\n",
+    "oldContents": ""
+  },
+  "review.getDiffPreview": {
+    "cwd": "/tmp/.tmpv8qCLD/workspace/repo",
+    "generatedAt": "2026-12-06T06:23:01.164Z",
+    "sources": [
+      {
+        "baseRef": "HEAD",
+        "diff": "diff --git a/one.txt b/one.txt\nindex 5626abf..9a72323 100644\n--- a/one.txt\n+++ b/one.txt\n@@ -1 +1,2 @@\n one\n+more\ndiff --git a/three.txt b/three.txt\nnew file mode 100644\nindex 0000000..2bdf67a\n--- /dev/null\n+++ b/three.txt\n@@ -0,0 +1 @@\n+three\ndiff --git a/untracked.txt b/untracked.txt\nnew file mode 100644\nindex 0000000..92d5444\n--- /dev/null\n+++ b/untracked.txt\n@@ -0,0 +1 @@\n+fresh\n",
+        "diffHash": "072892d7768204d1d9519faa213b8ae29385c6e8c94a34c85175e18755e04529",
+        "headRef": null,
+        "id": "working-tree",
+        "kind": "working-tree",
+        "title": "Uncommitted",
+        "truncated": false
+      },
+      {
+        "baseRef": "main",
+        "diff": "diff --git a/one.txt b/one.txt\nnew file mode 100644\nindex 0000000..9a72323\n--- /dev/null\n+++ b/one.txt\n@@ -0,0 +1,2 @@\n+one\n+more\ndiff --git a/three.txt b/three.txt\nnew file mode 100644\nindex 0000000..2bdf67a\n--- /dev/null\n+++ b/three.txt\n@@ -0,0 +1 @@\n+three\ndiff --git a/two.txt b/two.txt\nnew file mode 100644\nindex 0000000..f719efd\n--- /dev/null\n+++ b/two.txt\n@@ -0,0 +1 @@\n+two\ndiff --git a/untracked.txt b/untracked.txt\nnew file mode 100644\nindex 0000000..92d5444\n--- /dev/null\n+++ b/untracked.txt\n@@ -0,0 +1 @@\n+fresh\n",
+        "diffHash": "6da71fb3063b411ce07ba79838960e914996b0ef5face052f01cfd7da72c1722",
+        "headRef": "feature",
+        "id": "branch-range",
+        "kind": "branch-range",
+        "mergeBase": "e77fbeda2f571bb7a194dfc4c59860b728528994",
+        "title": "Changes vs main",
+        "truncated": false
+      }
+    ]
+  },
+  "review.getDiffPreview#commit": {
+    "cwd": "/tmp/.tmpv8qCLD/workspace/repo",
+    "generatedAt": "2026-12-06T06:23:01.174Z",
+    "sources": [
+      {
+        "baseRef": "3387c6406e6302834f88aca98b6ffbaeacccdf51",
+        "commitSubject": "Second feature commit",
+        "diff": "diff --git a/two.txt b/two.txt\nnew file mode 100644\nindex 0000000..f719efd\n--- /dev/null\n+++ b/two.txt\n@@ -0,0 +1 @@\n+two\n",
+        "diffHash": "4db79de924fc50bb54c6e2e7964270e54d3af3d4db2a43c424d1146638b5a7cb",
+        "headRef": "b9efd34c775667e7c264f81824bedef07d27c422",
+        "id": "b9efd34c775667e7c264f81824bedef07d27c422",
+        "kind": "commit",
+        "title": "Commit b9efd34",
+        "truncated": false
+      }
+    ]
+  },
+  "subscribeVcsBranch": {
+    "isRepo": true,
+    "refName": "feature"
+  },
+  "subscribeVcsStatus": {
+    "_tag": "snapshot",
+    "local": {
+      "hasPrimaryRemote": true,
+      "hasWorkingTreeChanges": true,
+      "isDefaultRef": false,
+      "isRepo": true,
+      "refName": "feature",
+      "workingTree": {
+        "deletions": 0,
+        "files": [
+          {
+            "deletions": 0,
+            "insertions": 0,
+            "path": "one.txt"
+          },
+          {
+            "deletions": 0,
+            "insertions": 0,
+            "path": "untracked.txt"
+          }
+        ],
+        "insertions": 0,
+        "rootPath": "/tmp/.tmpv8qCLD/workspace/repo"
+      }
+    },
+    "remote": {
+      "aheadCount": 0,
+      "aheadOfDefaultCount": 2,
+      "behindCount": 0,
+      "hasUpstream": true,
+      "pr": null
+    }
+  },
+  "subscribeVcsStatus#localUpdated": {
+    "_tag": "localUpdated",
+    "local": {
+      "hasPrimaryRemote": true,
+      "hasWorkingTreeChanges": true,
+      "isDefaultRef": false,
+      "isRepo": true,
+      "refName": "feature",
+      "workingTree": {
+        "deletions": 0,
+        "files": [
+          {
+            "deletions": 0,
+            "insertions": 0,
+            "path": "one.txt"
+          },
+          {
+            "deletions": 0,
+            "insertions": 0,
+            "path": "three.txt"
+          },
+          {
+            "deletions": 0,
+            "insertions": 0,
+            "path": "untracked.txt"
+          }
+        ],
+        "insertions": 0,
+        "rootPath": "/tmp/.tmpv8qCLD/workspace/repo"
+      }
+    }
+  },
+  "subscribeVcsStatus#remoteUpdated": {
+    "_tag": "remoteUpdated",
+    "remote": {
+      "aheadCount": 1,
+      "aheadOfDefaultCount": 2,
+      "behindCount": 0,
+      "hasUpstream": true,
+      "pr": null
+    }
+  },
+  "vcs.createRef": {
+    "refName": "sample"
+  },
+  "vcs.createWorktree": {
+    "worktree": {
+      "path": "/tmp/.tmpv8qCLD/state/worktrees/repo/t3-sample-324dde36e3de3e22",
+      "refName": "t3/sample"
+    }
+  },
+  "vcs.init": null,
+  "vcs.listRefs": {
+    "hasPrimaryRemote": true,
+    "isAtRepositoryRoot": true,
+    "isRepo": true,
+    "nextCursor": 1,
+    "refs": [
+      {
+        "current": true,
+        "isDefault": false,
+        "isRemote": false,
+        "name": "feature",
+        "upstreamRef": "refs/remotes/origin/feature",
+        "worktreePath": "/tmp/.tmpv8qCLD/workspace/repo"
+      }
+    ],
+    "totalCount": 2
+  },
+  "vcs.pull": {
+    "refName": "feature",
+    "status": "skipped_up_to_date",
+    "upstreamRef": "origin/feature"
+  },
+  "vcs.refreshBranch": null,
+  "vcs.refreshStatus": {
+    "aheadCount": 0,
+    "aheadOfDefaultCount": 2,
+    "behindCount": 0,
+    "hasPrimaryRemote": true,
+    "hasUpstream": true,
+    "hasWorkingTreeChanges": true,
+    "isDefaultRef": false,
+    "isRepo": true,
+    "pr": null,
+    "refName": "feature",
+    "refsDigest": "40e68dc1b1b31258738a93cc380f25aa",
+    "workingTree": {
+      "deletions": 0,
+      "files": [
+        {
+          "deletions": 0,
+          "insertions": 0,
+          "path": "one.txt"
+        },
+        {
+          "deletions": 0,
+          "insertions": 0,
+          "path": "untracked.txt"
+        }
+      ],
+      "insertions": 0,
+      "rootPath": "/tmp/.tmpv8qCLD/workspace/repo"
+    }
+  },
+  "vcs.removeWorktree": null,
+  "vcs.switchRef": {
+    "refName": "sample"
+  }
+}
