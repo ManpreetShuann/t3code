@@ -1,0 +1,479 @@
+{
+  "archivedShellSnapshot": {
+    "kind": "success",
+    "method": "orchestration.getArchivedShellSnapshot",
+    "reply": {
+      "projects": [
+        {
+          "archivedAt": null,
+          "autoPull": false,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "defaultModelSelection": null,
+          "defaultThreadEnvMode": null,
+          "faviconPath": null,
+          "hasCustomTitle": true,
+          "id": "p1",
+          "pinnedAt": null,
+          "projectIcon": null,
+          "repositoryIdentity": null,
+          "scripts": [],
+          "title": "Demo",
+          "trackedFolders": [],
+          "updatedAt": "2026-01-02T00:00:00.000Z",
+          "workspaceRoot": "/work/demo"
+        }
+      ],
+      "schemaVersion": 1,
+      "snapshotSequence": 0,
+      "threads": [
+        {
+          "activeProviderThreadId": null,
+          "activeRunId": null,
+          "activityRunStartedAt": null,
+          "activityRunStatus": null,
+          "archivedAt": "2026-01-04T00:00:00.000Z",
+          "autoSettleDisabledAt": null,
+          "blockedOnThreadWait": false,
+          "branch": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "deletedAt": null,
+          "forkedFrom": null,
+          "goal": null,
+          "hasActionableProposedPlan": false,
+          "id": "t2",
+          "interactionMode": "default",
+          "itemCount": 0,
+          "lastError": null,
+          "lastErrorClass": null,
+          "lastErrorCode": null,
+          "lastTitleRegeneration": null,
+          "lastVisitedAt": null,
+          "latestRunBackgroundWake": false,
+          "latestRunCompletedAt": null,
+          "latestRunId": null,
+          "latestRunRequestedAt": null,
+          "latestRunStartedAt": null,
+          "latestRunStopRequested": false,
+          "latestUserAuthoredMessageAt": null,
+          "latestUserMessageAt": null,
+          "latestVisibleMessage": null,
+          "limitRecovery": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "t2"
+          },
+          "modelSelection": {
+            "instanceId": "i1",
+            "model": "sonnet"
+          },
+          "opens": null,
+          "pendingBackgroundTasks": [],
+          "pendingGuestMessageCount": 0,
+          "pendingRuntimeRequest": null,
+          "pinOrderKey": null,
+          "pinnedAt": null,
+          "projectId": "p1",
+          "providerInstanceHistory": [],
+          "providerInstanceId": "i1",
+          "pullRequests": [],
+          "runtimeMode": "approval-required",
+          "settledAt": null,
+          "settledOverride": null,
+          "snoozedAt": null,
+          "snoozedUntil": null,
+          "status": "idle",
+          "title": "Old thread",
+          "titleRegeneration": null,
+          "unsettledAt": null,
+          "updatedAt": "2026-01-02T00:00:00.000Z",
+          "usageLimitResetAt": null,
+          "visibleItemCount": 0,
+          "worktreePath": "/work/demo"
+        }
+      ]
+    }
+  },
+  "olderSettledCounts": {
+    "kind": "success",
+    "method": "orchestration.getOlderSettledThreads",
+    "reply": {
+      "counts": [
+        {
+          "count": 1,
+          "projectId": "p1"
+        }
+      ],
+      "snapshotSequence": 0,
+      "threads": []
+    }
+  },
+  "olderSettledThreads": {
+    "kind": "success",
+    "method": "orchestration.getOlderSettledThreads",
+    "reply": {
+      "counts": [],
+      "snapshotSequence": 0,
+      "threads": [
+        {
+          "activeProviderThreadId": null,
+          "activeRunId": null,
+          "activityRunStartedAt": null,
+          "activityRunStatus": null,
+          "archivedAt": null,
+          "autoSettleDisabledAt": null,
+          "blockedOnThreadWait": false,
+          "branch": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "deletedAt": null,
+          "forkedFrom": null,
+          "goal": null,
+          "hasActionableProposedPlan": false,
+          "id": "s1",
+          "interactionMode": "default",
+          "itemCount": 0,
+          "lastError": null,
+          "lastErrorClass": null,
+          "lastErrorCode": null,
+          "lastTitleRegeneration": null,
+          "lastVisitedAt": null,
+          "latestRunBackgroundWake": false,
+          "latestRunCompletedAt": null,
+          "latestRunId": null,
+          "latestRunRequestedAt": null,
+          "latestRunStartedAt": null,
+          "latestRunStopRequested": false,
+          "latestUserAuthoredMessageAt": null,
+          "latestUserMessageAt": null,
+          "latestVisibleMessage": null,
+          "limitRecovery": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "s1"
+          },
+          "modelSelection": {
+            "instanceId": "i1",
+            "model": "sonnet"
+          },
+          "opens": null,
+          "pendingBackgroundTasks": [],
+          "pendingGuestMessageCount": 0,
+          "pendingRuntimeRequest": null,
+          "pinOrderKey": null,
+          "pinnedAt": null,
+          "projectId": "p1",
+          "providerInstanceHistory": [],
+          "providerInstanceId": "i1",
+          "pullRequests": [],
+          "runtimeMode": "approval-required",
+          "settledAt": "2026-01-02T00:00:00.000Z",
+          "settledOverride": "settled",
+          "snoozedAt": null,
+          "snoozedUntil": null,
+          "status": "idle",
+          "title": "Settled one",
+          "titleRegeneration": null,
+          "unsettledAt": null,
+          "updatedAt": "2026-01-02T00:00:00.000Z",
+          "usageLimitResetAt": null,
+          "visibleItemCount": 0,
+          "worktreePath": "/work/demo"
+        }
+      ]
+    }
+  },
+  "shellSnapshotError": {
+    "kind": "error",
+    "method": "orchestration.getThreadTitles",
+    "reply": {
+      "_tag": "OrchestrationV2GetShellSnapshotError",
+      "message": "threadIds[0]: expected a string"
+    }
+  },
+  "threadFamily": {
+    "kind": "success",
+    "method": "orchestration.getThreadFamily",
+    "reply": {
+      "snapshotSequence": 0,
+      "threads": [
+        {
+          "activeProviderThreadId": null,
+          "activeRunId": null,
+          "activityRunStartedAt": null,
+          "activityRunStatus": null,
+          "archivedAt": null,
+          "autoSettleDisabledAt": null,
+          "blockedOnThreadWait": false,
+          "branch": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "deletedAt": null,
+          "forkedFrom": null,
+          "goal": null,
+          "hasActionableProposedPlan": false,
+          "id": "t1",
+          "interactionMode": "default",
+          "itemCount": 1,
+          "lastError": null,
+          "lastErrorClass": null,
+          "lastErrorCode": null,
+          "lastTitleRegeneration": null,
+          "lastVisitedAt": null,
+          "latestRunBackgroundWake": false,
+          "latestRunCompletedAt": "2026-01-02T00:01:00.000Z",
+          "latestRunId": "r1",
+          "latestRunRequestedAt": "2026-01-02T00:00:00.000Z",
+          "latestRunStartedAt": "2026-01-02T00:00:30.000Z",
+          "latestRunStopRequested": false,
+          "latestUserAuthoredMessageAt": "2026-01-02T00:00:00.000Z",
+          "latestUserMessageAt": "2026-01-02T00:00:00.000Z",
+          "latestVisibleMessage": null,
+          "limitRecovery": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "t1"
+          },
+          "modelSelection": {
+            "instanceId": "i1",
+            "model": "sonnet"
+          },
+          "opens": null,
+          "pendingBackgroundTasks": [],
+          "pendingGuestMessageCount": 0,
+          "pendingRuntimeRequest": null,
+          "pinOrderKey": null,
+          "pinnedAt": null,
+          "projectId": "p1",
+          "providerInstanceHistory": [],
+          "providerInstanceId": "i1",
+          "pullRequests": [],
+          "runtimeMode": "approval-required",
+          "settledAt": null,
+          "settledOverride": null,
+          "snoozedAt": null,
+          "snoozedUntil": null,
+          "status": "completed",
+          "title": "Live thread",
+          "titleRegeneration": null,
+          "unsettledAt": null,
+          "updatedAt": "2026-01-03T00:00:00.000Z",
+          "usageLimitResetAt": null,
+          "visibleItemCount": 1,
+          "worktreePath": "/work/demo"
+        }
+      ]
+    }
+  },
+  "threadLinkMetadata": {
+    "kind": "success",
+    "method": "orchestration.getThreadLinkMetadata",
+    "reply": {
+      "t1": {
+        "projectId": "p1",
+        "title": "Live thread"
+      }
+    }
+  },
+  "threadProjection": {
+    "kind": "success",
+    "method": "orchestration.getThreadProjection",
+    "reply": {
+      "attempts": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "messages": [
+        {
+          "attachments": [],
+          "createdAt": "2026-01-02T00:00:00.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "m1",
+          "nodeId": null,
+          "role": "user",
+          "runId": "r1",
+          "streaming": false,
+          "text": "ship it",
+          "threadId": "t1",
+          "updatedAt": "2026-01-02T00:00:00.000Z"
+        }
+      ],
+      "nodes": [],
+      "plans": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runs": [
+        {
+          "activeAttemptId": null,
+          "checkpointId": null,
+          "completedAt": "2026-01-02T00:01:00.000Z",
+          "contextHandoffId": null,
+          "id": "r1",
+          "modelSelection": {
+            "instanceId": "i1",
+            "model": "sonnet"
+          },
+          "ordinal": 1,
+          "providerInstanceId": "i1",
+          "providerThreadId": null,
+          "requestedAt": "2026-01-02T00:00:00.000Z",
+          "rootNodeId": null,
+          "startedAt": "2026-01-02T00:00:30.000Z",
+          "status": "completed",
+          "threadId": "t1",
+          "userMessageId": "m1"
+        }
+      ],
+      "runtimeRequests": [],
+      "subagents": [],
+      "thread": {
+        "activeProviderThreadId": null,
+        "archivedAt": null,
+        "branch": null,
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "createdBy": "user",
+        "creationSource": "web",
+        "deletedAt": null,
+        "forkedFrom": null,
+        "id": "t1",
+        "interactionMode": "default",
+        "lastVisitedAt": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "t1"
+        },
+        "modelSelection": {
+          "instanceId": "i1",
+          "model": "sonnet"
+        },
+        "projectId": "p1",
+        "providerInstanceId": "i1",
+        "pullRequests": [],
+        "runtimeMode": "approval-required",
+        "settledAt": null,
+        "settledOverride": null,
+        "title": "Live thread",
+        "updatedAt": "2026-01-03T00:00:00.000Z",
+        "worktreePath": "/work/demo"
+      },
+      "turnItems": [
+        {
+          "attachments": [],
+          "completedAt": "2026-01-02T00:00:00.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "i1",
+          "inputIntent": "turn_start",
+          "messageId": "m1",
+          "nativeItemRef": null,
+          "nodeId": null,
+          "ordinal": 1,
+          "parentItemId": null,
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "runId": "r1",
+          "startedAt": "2026-01-02T00:00:00.000Z",
+          "status": "completed",
+          "text": "ship it",
+          "threadId": "t1",
+          "title": null,
+          "type": "user_message",
+          "updatedAt": "2026-01-02T00:00:00.000Z"
+        }
+      ],
+      "updatedAt": "2026-01-03T00:00:00.000Z",
+      "visibleTurnItems": []
+    }
+  },
+  "threadProjectionError": {
+    "kind": "error",
+    "method": "orchestration.getThreadProjection",
+    "reply": {
+      "_tag": "OrchestrationV2GetThreadProjectionError",
+      "message": "Failed to load orchestration V2 thread t3",
+      "threadId": "t3"
+    }
+  },
+  "threadTitles": {
+    "kind": "success",
+    "method": "orchestration.getThreadTitles",
+    "reply": {
+      "t1": "Live thread",
+      "t2": "Old thread"
+    }
+  },
+  "turnItem": {
+    "kind": "success",
+    "method": "orchestration.getTurnItem",
+    "reply": {
+      "item": {
+        "attachments": [],
+        "completedAt": "2026-01-02T00:00:00.000Z",
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "i1",
+        "inputIntent": "turn_start",
+        "messageId": "m1",
+        "nativeItemRef": null,
+        "nodeId": null,
+        "ordinal": 1,
+        "parentItemId": null,
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "runId": "r1",
+        "startedAt": "2026-01-02T00:00:00.000Z",
+        "status": "completed",
+        "text": "ship it",
+        "threadId": "t1",
+        "title": null,
+        "type": "user_message",
+        "updatedAt": "2026-01-02T00:00:00.000Z"
+      }
+    }
+  },
+  "turnItemAbsent": {
+    "kind": "success",
+    "method": "orchestration.getTurnItem",
+    "reply": {
+      "item": null
+    }
+  },
+  "workflowScript": {
+    "kind": "success",
+    "method": "orchestration.getWorkflowScript",
+    "reply": {
+      "contents": "export const run = () => 1;\n",
+      "scriptPath": "/home/example/.claude/projects/demo/step.js",
+      "truncated": false
+    }
+  },
+  "workflowScriptError": {
+    "kind": "error",
+    "method": "orchestration.getWorkflowScript",
+    "reply": {
+      "_tag": "OrchestrationGetWorkflowScriptError",
+      "reason": "invalid-path",
+      "scriptPath": "step.js"
+    }
+  },
+  "worktreeThreadIds": {
+    "kind": "success",
+    "method": "orchestration.getWorktreeThreadIds",
+    "reply": {
+      "threadIds": [
+        "s1",
+        "t1"
+      ]
+    }
+  }
+}
