@@ -8,6 +8,7 @@ pub mod files;
 pub mod pull_requests;
 pub mod preview;
 pub mod scheduled;
+pub mod server_misc;
 pub mod settings;
 pub mod source_control;
 pub mod terminal;
@@ -149,6 +150,7 @@ pub async fn route(
     if let Some(reply) = pull_requests::dispatch(ctx, tag, payload).await {
     if let Some(reply) = preview::dispatch(ctx, tag, payload).await {
     if let Some(reply) = workspace::dispatch(ctx, tag, payload).await {
+    if let Some(reply) = server_misc::dispatch_for_viewer(ctx, viewer, tag, payload).await {
         return Some(reply);
     }
     scheduled::dispatch(ctx, tag, payload).await
