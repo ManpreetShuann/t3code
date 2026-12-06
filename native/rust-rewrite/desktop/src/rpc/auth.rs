@@ -41,6 +41,10 @@ pub(crate) struct Scopes(Vec<String>);
 
 #[allow(dead_code)]
 impl Scopes {
+    pub(crate) fn is_read_only_orchestration(&self) -> bool {
+        self.0.len() == 1 && self.holds("orchestration:read")
+    }
+
     pub(crate) fn holds(&self, scope: &str) -> bool {
         self.0.iter().any(|held| held == scope)
     }

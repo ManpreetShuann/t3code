@@ -92,6 +92,7 @@ see [the approved local workspace preview](LOCAL-WORKSPACE.md#try-the-separate-l
 ```sh
 bash tools/run_preview.sh --app
 bash tools/run_preview.sh --app-screen=settings-appearance --appearance=system
+bash tools/run_preview.sh --app --headless
 ```
 
 This opens the registered **Home**, **General Settings**, and **Appearance**
@@ -99,8 +100,9 @@ screens in the newer GPUI shell. It always uses the disposable read-only
 server. Local controls can change the window's state, but this mode does not
 enable chat writes, real workspace access, real providers, or preference
 persistence. Use the default launcher above for the older synthetic chat and
-Stop demo. The newer shell needs a desktop window; its visual parity has not
-been verified.
+Stop demo. Add `--headless` to check the same native client's read-only
+connection and screen probes without rendering. Visual parity has not been
+verified.
 
 ## Standalone project and thread browser
 

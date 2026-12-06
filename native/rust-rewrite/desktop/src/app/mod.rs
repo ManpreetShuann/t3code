@@ -31,6 +31,39 @@ pub(crate) fn screen_ids() -> Vec<&'static str> {
     screens::ids()
 }
 
+/// Use the same desktop bootstrap and RPC transport as the shell without
+/// opening a window. Never print settings, connection details, or credentials.
+pub(crate) fn check_read_only_fixture(
+    server: SocketAddr,
+    credential: &str,
+) -> Result<(), &'static str> {
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+    let client = Client::connect(server, credential)
+        .map_err(|_| "Could not connect to the disposable app shell server.")?;
+    if !client.scopes().is_read_only_orchestration() {
+        return Err("The app shell check requires a read-only fixture session.");
+    }
+    let titles = client.request("orchestration.getThreadTitles", json!({"threadIds": []}));
+    let settings = client.request("server.getSettings", json!({}));
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let read = |call: crate::rpc::Call| {
+        loop {
+            if let Some(result) = call.try_recv() {
+                return result.map_err(|_| "A read-only app shell probe was refused.");
+            }
+            if Instant::now() >= deadline {
+                return Err("The disposable app shell server did not answer in time.");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    if read(titles)? != json!({}) || !read(settings)?.is_object() {
+        return Err("The app shell fixture returned an unexpected response.");
+    }
+    Ok(())
+}
+
 /// Open the app window on one screen.
 pub(crate) fn run(server: SocketAddr, credential: &str, appearance: Appearance, screen: String) {
     let client = match Client::connect(server, credential) {
@@ -47,7 +80,10 @@ pub(crate) fn run(server: SocketAddr, credential: &str, appearance: Appearance, 
         crate::appearance::install(cx, appearance);
         // Until a window exists, System resolves the way the rest of the
         // preview resolves it. The window reinstalls what it actually shows.
-        theme::install(cx, theme::Theme::of(appearance, gpui::WindowAppearance::Dark));
+        theme::install(
+            cx,
+            theme::Theme::of(appearance, gpui::WindowAppearance::Dark),
+        );
         let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
         let opened = cx.open_window(
             WindowOptions {

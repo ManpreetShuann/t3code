@@ -172,9 +172,12 @@ struct Args {
     /// Send synthetic plain text before printing the updated transcript.
     #[arg(long, requires = "print_test_thread")]
     send_test_message: Option<String>,
-    /// Open the port of the original web app against a `--workspace-services` server.
+    /// Open the native app shell.
     #[arg(long, conflicts_with_all = ["native_projects", "local_workspace", "test_thread", "print_test_thread"])]
     app: bool,
+    /// Check the read-only shell fixture without opening a window.
+    #[arg(long, requires = "app", conflicts_with_all = ["check_appearance", "check_native_projects", "check_native_project_run", "check_local_workspace", "check_approved_files_chat", "check_test_acp_chat"])]
+    check_app: bool,
     /// Open the app straight on one screen. See tasks/UI-APP-CONTRACT.md.
     #[arg(long, value_name = "SCREEN_ID", requires = "app")]
     app_screen: Option<String>,
@@ -4138,6 +4141,14 @@ fn main() {
             std::process::exit(1);
         }
         let credential = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP").unwrap_or_default();
+        if args.check_app {
+            if let Err(error) = app::check_read_only_fixture(args.server, &credential) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            println!("Native app shell fixture passed: read-only settings and empty title probes.");
+            return;
+        }
         app::run(args.server, &credential, legacy_appearance, screen);
         return;
     }

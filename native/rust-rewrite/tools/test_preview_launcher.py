@@ -49,6 +49,8 @@ flag = "--print-test-thread" if os.environ.get("HARNESS_READ_ONLY") else "--chec
 expected = ["--server", "127.0.0.1:32329"]
 if os.environ.get("HARNESS_APP"):
     expected += ["--app"]
+    if os.environ.get("HARNESS_CHECK_APP"):
+        expected += ["--check-app"]
     if screen := os.environ.get("HARNESS_APP_SCREEN"):
         expected += ["--app-screen", screen]
     if appearance := os.environ.get("HARNESS_APPEARANCE"):
@@ -162,12 +164,19 @@ class PreviewLauncherTest(unittest.TestCase):
         self.assertIn("read-only disposable server", out)
         self.assert_clean("server.pid", "desktop.pid")
 
-    def test_app_conflict_and_bad_screen_do_not_start_children(self):
-        for option in ["--app", "--app-screen=../unsafe", "--app-screen="]:
+    def test_app_shell_headless_checks_same_read_fixture(self):
+        self.command += ["--app"]
+        status, out, err = self.run_launcher(HARNESS_APP="1", HARNESS_CHECK_APP="1")
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn("read-only disposable server", out)
+        self.assert_clean("server.pid", "desktop.pid")
+
+    def test_bad_app_screen_does_not_start_children(self):
+        for option in ["--app-screen=../unsafe", "--app-screen="]:
             self.command.append(option)
             status, _, err = self.run_launcher()
             self.assertEqual(status, 2)
-            self.assertTrue("shell needs a window" in err or "screen ID" in err)
+            self.assertIn("screen ID", err)
             self.assertFalse((self.root / "server.pid").exists())
             self.assertFalse((self.root / "desktop.pid").exists())
             self.assert_clean()

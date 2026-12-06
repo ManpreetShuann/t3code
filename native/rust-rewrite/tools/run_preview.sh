@@ -5,8 +5,8 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_preview.sh [--headless | --app [--app-screen=ID]] [--read-only] [--appearance=dark|light|system] [--offline] [--no-build]
-  --headless  Check the same desktop client without opening a window.
+Usage: bash tools/run_preview.sh [--headless] [--app [--app-screen=ID]] [--read-only] [--appearance=dark|light|system] [--offline] [--no-build]
+  --headless  Check the desktop client (or --app read probes) without a window.
   --app       Open the native app shell on a read-only disposable fixture.
   --app-screen=ID Start on a registered shell screen (implies --app).
   --read-only Browse the sample thread and Providers without test writes.
@@ -49,10 +49,6 @@ for arg in "$@"; do
         *) usage >&2; exit 2 ;;
     esac
 done
-if (( headless && app )); then
-    printf '%s\n' 'The app shell needs a window. Drop --headless, or omit --app and --app-screen for the headless chat fixture.' >&2
-    exit 2
-fi
 
 case "$(uname -s)" in
     Linux)
@@ -123,6 +119,7 @@ if (( app )); then
     # Reuse the constrained read-only test server, not the workspace-services
     # lane. No native project, local file inspection, or send/draft enables.
     desktop_args=(--app)
+    if (( headless )); then desktop_args+=(--check-app); fi
     if [[ -n "$app_screen" ]]; then desktop_args+=(--app-screen "$app_screen"); fi
     preview_label='T3 native app shell: read-only disposable server. Screen controls may change local window state.'
 elif (( read_only )); then
