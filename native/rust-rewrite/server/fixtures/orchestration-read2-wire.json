@@ -1,0 +1,232 @@
+{
+  "full_thread_diff_failure": {
+    "kind": "error",
+    "method": "orchestration.getFullThreadDiff",
+    "reply": {
+      "_tag": "OrchestrationGetFullThreadDiffError",
+      "message": "Failed to load full thread diff"
+    }
+  },
+  "full_thread_diff_from_baseline": {
+    "kind": "success",
+    "method": "orchestration.getFullThreadDiff",
+    "reply": {
+      "diff": "diff --git a/base.txt b/base.txt\nnew file mode 100644\nindex 0000000..5626abf\n--- /dev/null\n+++ b/base.txt\n@@ -0,0 +1 @@\n+one\n",
+      "fromTurnCount": 0,
+      "threadId": "t1",
+      "toTurnCount": 1
+    }
+  },
+  "native_child_work_failure": {
+    "kind": "error",
+    "method": "orchestration.getNativeChildWork",
+    "reply": {
+      "_tag": "OrchestrationV2GetNativeChildWorkError",
+      "threadId": "missing"
+    }
+  },
+  "native_child_work_none": {
+    "kind": "success",
+    "method": "orchestration.getNativeChildWork",
+    "reply": {
+      "children": []
+    }
+  },
+  "search_thread_failure": {
+    "kind": "error",
+    "method": "orchestration.searchThread",
+    "reply": {
+      "_tag": "OrchestrationV2SearchThreadError",
+      "cause": "thread not found"
+    }
+  },
+  "search_thread_find_bar": {
+    "kind": "success",
+    "method": "orchestration.searchThread",
+    "reply": {
+      "activeIndex": 0,
+      "match": {
+        "entryId": "m1",
+        "occurrence": 0,
+        "runId": null
+      },
+      "navigation": [
+        {
+          "count": 1,
+          "entryId": "m1",
+          "runId": null,
+          "startIndex": 0
+        },
+        {
+          "count": 1,
+          "entryId": "m2",
+          "runId": null,
+          "startIndex": 1
+        }
+      ],
+      "snapshotSequence": 0,
+      "totalMatches": 2
+    }
+  },
+  "search_threads_failure": {
+    "kind": "error",
+    "method": "orchestration.searchThreads",
+    "reply": {
+      "_tag": "OrchestrationSearchThreadsError",
+      "message": "Failed to search threads"
+    }
+  },
+  "search_threads_message_hits": {
+    "kind": "success",
+    "method": "orchestration.searchThreads",
+    "reply": {
+      "matches": [
+        {
+          "hits": 2,
+          "messageCreatedAt": "2026-02-01T00:00:00.000Z",
+          "messageId": "m1",
+          "projectId": "p1",
+          "quality": 1.0,
+          "snippet": "Please fix the sidebar before the release lands.",
+          "source": "user",
+          "threadId": "t1"
+        }
+      ]
+    }
+  },
+  "search_threads_older_settled": {
+    "kind": "success",
+    "method": "orchestration.searchThreads",
+    "reply": {
+      "matches": [
+        {
+          "hits": 2,
+          "messageCreatedAt": "2026-02-01T00:00:00.000Z",
+          "messageId": "m1",
+          "projectId": "p1",
+          "quality": 1.0,
+          "snippet": "Please fix the sidebar before the release lands.",
+          "source": "user",
+          "threadId": "t1"
+        }
+      ],
+      "snapshotSequence": 0,
+      "threads": [
+        {
+          "activeProviderThreadId": null,
+          "activeRunId": null,
+          "activityRunStartedAt": null,
+          "activityRunStatus": null,
+          "archivedAt": null,
+          "autoSettleDisabledAt": null,
+          "blockedOnThreadWait": false,
+          "branch": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "deletedAt": null,
+          "forkedFrom": null,
+          "goal": null,
+          "hasActionableProposedPlan": false,
+          "id": "t1",
+          "interactionMode": "default",
+          "itemCount": 2,
+          "lastError": null,
+          "lastErrorClass": null,
+          "lastErrorCode": null,
+          "lastTitleRegeneration": null,
+          "lastVisitedAt": null,
+          "latestRunBackgroundWake": false,
+          "latestRunCompletedAt": null,
+          "latestRunId": null,
+          "latestRunRequestedAt": null,
+          "latestRunStartedAt": null,
+          "latestRunStopRequested": false,
+          "latestUserAuthoredMessageAt": null,
+          "latestUserMessageAt": "2026-02-01T00:00:00.000Z",
+          "latestVisibleMessage": null,
+          "limitRecovery": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "t1"
+          },
+          "modelSelection": {
+            "instanceId": "claude",
+            "model": "sonnet",
+            "options": []
+          },
+          "opens": null,
+          "pendingBackgroundTasks": [],
+          "pendingGuestMessageCount": 0,
+          "pendingRuntimeRequest": null,
+          "pinOrderKey": null,
+          "pinnedAt": null,
+          "projectId": "p1",
+          "providerInstanceHistory": [],
+          "providerInstanceId": "claude",
+          "pullRequests": [],
+          "runtimeMode": "approval-required",
+          "settledAt": "2026-01-15T00:00:00.000Z",
+          "settledOverride": "settled",
+          "snoozedAt": null,
+          "snoozedUntil": null,
+          "status": "idle",
+          "title": "A thread",
+          "titleRegeneration": null,
+          "unsettledAt": null,
+          "updatedAt": "2026-01-01T00:00:00.000Z",
+          "usageLimitResetAt": null,
+          "visibleItemCount": 2,
+          "worktreePath": null
+        }
+      ]
+    }
+  },
+  "turn_diff_between_turns": {
+    "kind": "success",
+    "method": "orchestration.getTurnDiff",
+    "reply": {
+      "diff": "diff --git a/base.txt b/base.txt\nindex 5626abf..814f4a4 100644\n--- a/base.txt\n+++ b/base.txt\n@@ -1 +1,2 @@\n one\n+two\n",
+      "fromTurnCount": 1,
+      "threadId": "t1",
+      "toTurnCount": 2
+    }
+  },
+  "turn_diff_failure": {
+    "kind": "error",
+    "method": "orchestration.getTurnDiff",
+    "reply": {
+      "_tag": "OrchestrationGetTurnDiffError",
+      "message": "Failed to load turn diff"
+    }
+  },
+  "turn_diff_tracked_repository": {
+    "kind": "success",
+    "method": "orchestration.getTurnDiff",
+    "reply": {
+      "diff": "diff --git a/base.txt b/base.txt\nindex 5626abf..814f4a4 100644\n--- a/base.txt\n+++ b/base.txt\n@@ -1 +1,2 @@\n one\n+two\n",
+      "fromTurnCount": 1,
+      "repositories": [
+        {
+          "diff": "diff --git a/inner.txt b/inner.txt\nindex 4a58007..fbbee86 100644\n--- a/inner.txt\n+++ b/inner.txt\n@@ -1 +1,2 @@\n alpha\n+beta\n",
+          "name": "inner",
+          "relativePath": "packages/inner",
+          "repositoryPath": "/t3/state/work/packages/inner"
+        }
+      ],
+      "threadId": "t1",
+      "toTurnCount": 2
+    }
+  },
+  "turn_diff_unchanged_range": {
+    "kind": "success",
+    "method": "orchestration.getTurnDiff",
+    "reply": {
+      "diff": "",
+      "fromTurnCount": 2,
+      "threadId": "t1",
+      "toTurnCount": 2
+    }
+  }
+}

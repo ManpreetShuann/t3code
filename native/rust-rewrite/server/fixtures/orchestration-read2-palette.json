@@ -1,0 +1,1212 @@
+{
+  "grades": [
+    {
+      "query": "rust",
+      "text": "the rust port",
+      "foldedQuery": "rust",
+      "pickedQuery": "rust",
+      "tokens": {
+        "long": [
+          "rust"
+        ],
+        "short": [],
+        "words": [
+          "rust"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "rust",
+      "text": "Rust, rust and RUST",
+      "foldedQuery": "rust",
+      "pickedQuery": "rust",
+      "tokens": {
+        "long": [
+          "rust"
+        ],
+        "short": [],
+        "words": [
+          "rust"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 0
+      }
+    },
+    {
+      "query": "mode",
+      "text": "the model port",
+      "foldedQuery": "mode",
+      "pickedQuery": "mode",
+      "tokens": {
+        "long": [
+          "mode"
+        ],
+        "short": [],
+        "words": [
+          "mode"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 0.8,
+        "offset": 4
+      }
+    },
+    {
+      "query": "rust",
+      "text": "we Trusted it",
+      "foldedQuery": "rust",
+      "pickedQuery": "rust",
+      "tokens": {
+        "long": [
+          "rust"
+        ],
+        "short": [],
+        "words": [
+          "rust"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 0.3,
+        "offset": 4
+      }
+    },
+    {
+      "query": "fts",
+      "text": "many drafts",
+      "foldedQuery": "fts",
+      "pickedQuery": "fts",
+      "tokens": {
+        "long": [
+          "fts"
+        ],
+        "short": [],
+        "words": [
+          "fts"
+        ],
+        "exact": false
+      },
+      "match": null
+    },
+    {
+      "query": "fts",
+      "text": "the fts5 index",
+      "foldedQuery": "fts",
+      "pickedQuery": "fts",
+      "tokens": {
+        "long": [
+          "fts"
+        ],
+        "short": [],
+        "words": [
+          "fts"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "fts5",
+      "text": "many drafts5",
+      "foldedQuery": "fts5",
+      "pickedQuery": "fts5",
+      "tokens": {
+        "long": [
+          "fts5"
+        ],
+        "short": [],
+        "words": [
+          "fts5"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 0.3,
+        "offset": 8
+      }
+    },
+    {
+      "query": "port",
+      "text": "the rust port",
+      "foldedQuery": "port",
+      "pickedQuery": "port",
+      "tokens": {
+        "long": [
+          "port"
+        ],
+        "short": [],
+        "words": [
+          "port"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 9
+      }
+    },
+    {
+      "query": "json",
+      "text": "the JSONSchema file",
+      "foldedQuery": "json",
+      "pickedQuery": "json",
+      "tokens": {
+        "long": [
+          "json"
+        ],
+        "short": [],
+        "words": [
+          "json"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "json schema",
+      "text": "the JSONSchema file",
+      "foldedQuery": "json schema",
+      "pickedQuery": "json schema",
+      "tokens": {
+        "long": [
+          "json",
+          "schema"
+        ],
+        "short": [],
+        "words": [
+          "json",
+          "schema"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1.1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "schema json",
+      "text": "the JSONSchema file",
+      "foldedQuery": "schema json",
+      "pickedQuery": "schema json",
+      "tokens": {
+        "long": [
+          "schema",
+          "json"
+        ],
+        "short": [],
+        "words": [
+          "schema",
+          "json"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1.1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "fix sidebar",
+      "text": "please fix sidebar now",
+      "foldedQuery": "fix sidebar",
+      "pickedQuery": "fix sidebar",
+      "tokens": {
+        "long": [
+          "fix",
+          "sidebar"
+        ],
+        "short": [],
+        "words": [
+          "fix",
+          "sidebar"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1.25,
+        "offset": 7
+      }
+    },
+    {
+      "query": "fix sidebar",
+      "text": "fix the sidebar",
+      "foldedQuery": "fix sidebar",
+      "pickedQuery": "fix sidebar",
+      "tokens": {
+        "long": [
+          "fix",
+          "sidebar"
+        ],
+        "short": [],
+        "words": [
+          "fix",
+          "sidebar"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1.1,
+        "offset": 0
+      }
+    },
+    {
+      "query": "fix sidebar",
+      "text": "fix                                                                                          sidebar",
+      "foldedQuery": "fix sidebar",
+      "pickedQuery": "fix sidebar",
+      "tokens": {
+        "long": [
+          "fix",
+          "sidebar"
+        ],
+        "short": [],
+        "words": [
+          "fix",
+          "sidebar"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1.25,
+        "offset": 0
+      }
+    },
+    {
+      "query": "fix  sidebar",
+      "text": "please fix sidebar now",
+      "foldedQuery": "fix sidebar",
+      "pickedQuery": "fix sidebar",
+      "tokens": {
+        "long": [
+          "fix",
+          "sidebar"
+        ],
+        "short": [],
+        "words": [
+          "fix",
+          "sidebar"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1.25,
+        "offset": 7
+      }
+    },
+    {
+      "query": "\"fix sidebar\"",
+      "text": "please fix sidebar now",
+      "foldedQuery": "\"fix sidebar\"",
+      "pickedQuery": "fix sidebar",
+      "tokens": {
+        "long": [
+          "fix",
+          "sidebar"
+        ],
+        "short": [],
+        "words": [
+          "fix",
+          "sidebar"
+        ],
+        "exact": true
+      },
+      "match": {
+        "quality": 1.25,
+        "offset": 7
+      }
+    },
+    {
+      "query": "\"fix sidebar\"",
+      "text": "fix the sidebar",
+      "foldedQuery": "\"fix sidebar\"",
+      "pickedQuery": "fix sidebar",
+      "tokens": {
+        "long": [
+          "fix",
+          "sidebar"
+        ],
+        "short": [],
+        "words": [
+          "fix",
+          "sidebar"
+        ],
+        "exact": true
+      },
+      "match": null
+    },
+    {
+      "query": "\"fix sidebar\"",
+      "text": "fix\n      sidebar",
+      "foldedQuery": "\"fix sidebar\"",
+      "pickedQuery": "fix sidebar",
+      "tokens": {
+        "long": [
+          "fix",
+          "sidebar"
+        ],
+        "short": [],
+        "words": [
+          "fix",
+          "sidebar"
+        ],
+        "exact": true
+      },
+      "match": {
+        "quality": 1.25,
+        "offset": 0
+      }
+    },
+    {
+      "query": "\"fix sidebar\"",
+      "text": "fix                    sidebar",
+      "foldedQuery": "\"fix sidebar\"",
+      "pickedQuery": "fix sidebar",
+      "tokens": {
+        "long": [
+          "fix",
+          "sidebar"
+        ],
+        "short": [],
+        "words": [
+          "fix",
+          "sidebar"
+        ],
+        "exact": true
+      },
+      "match": null
+    },
+    {
+      "query": "\"rust\"",
+      "text": "the rust port",
+      "foldedQuery": "\"rust\"",
+      "pickedQuery": "rust",
+      "tokens": {
+        "long": [
+          "rust"
+        ],
+        "short": [],
+        "words": [
+          "rust"
+        ],
+        "exact": true
+      },
+      "match": {
+        "quality": 1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "\"rust\"",
+      "text": "we Trusted it",
+      "foldedQuery": "\"rust\"",
+      "pickedQuery": "rust",
+      "tokens": {
+        "long": [
+          "rust"
+        ],
+        "short": [],
+        "words": [
+          "rust"
+        ],
+        "exact": true
+      },
+      "match": null
+    },
+    {
+      "query": "cafe",
+      "text": "the Café opens",
+      "foldedQuery": "cafe",
+      "pickedQuery": "cafe",
+      "tokens": {
+        "long": [
+          "cafe"
+        ],
+        "short": [],
+        "words": [
+          "cafe"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "café",
+      "text": "the cafe opens",
+      "foldedQuery": "cafe",
+      "pickedQuery": "cafe",
+      "tokens": {
+        "long": [
+          "café"
+        ],
+        "short": [],
+        "words": [
+          "café"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "cafe",
+      "text": "the cafeteria opens",
+      "foldedQuery": "cafe",
+      "pickedQuery": "cafe",
+      "tokens": {
+        "long": [
+          "cafe"
+        ],
+        "short": [],
+        "words": [
+          "cafe"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 0.8,
+        "offset": 4
+      }
+    },
+    {
+      "query": "cafe open",
+      "text": "Café open today",
+      "foldedQuery": "cafe open",
+      "pickedQuery": "cafe open",
+      "tokens": {
+        "long": [
+          "cafe",
+          "open"
+        ],
+        "short": [],
+        "words": [
+          "cafe",
+          "open"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1.25,
+        "offset": 0
+      }
+    },
+    {
+      "query": "cafe",
+      "text": "a café here",
+      "foldedQuery": "cafe",
+      "pickedQuery": "cafe",
+      "tokens": {
+        "long": [
+          "cafe"
+        ],
+        "short": [],
+        "words": [
+          "cafe"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 2
+      }
+    },
+    {
+      "query": "istanbul",
+      "text": "İstanbul today",
+      "foldedQuery": "istanbul",
+      "pickedQuery": "istanbul",
+      "tokens": {
+        "long": [
+          "istanbul"
+        ],
+        "short": [],
+        "words": [
+          "istanbul"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 0
+      }
+    },
+    {
+      "query": "odos",
+      "text": "ΟΔΟΣ sign",
+      "foldedQuery": "odos",
+      "pickedQuery": "odos",
+      "tokens": {
+        "long": [
+          "odos"
+        ],
+        "short": [],
+        "words": [
+          "odos"
+        ],
+        "exact": false
+      },
+      "match": null
+    },
+    {
+      "query": "lodz",
+      "text": "Łódź today",
+      "foldedQuery": "lodz",
+      "pickedQuery": "lodz",
+      "tokens": {
+        "long": [
+          "lodz"
+        ],
+        "short": [],
+        "words": [
+          "lodz"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 0
+      }
+    },
+    {
+      "query": "its",
+      "text": "it’s here",
+      "foldedQuery": "its",
+      "pickedQuery": "its",
+      "tokens": {
+        "long": [
+          "its"
+        ],
+        "short": [],
+        "words": [
+          "its"
+        ],
+        "exact": false
+      },
+      "match": null
+    },
+    {
+      "query": "it’s",
+      "text": "it's here",
+      "foldedQuery": "it's",
+      "pickedQuery": "it's",
+      "tokens": {
+        "long": [
+          "it's"
+        ],
+        "short": [],
+        "words": [
+          "it's"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 0
+      }
+    },
+    {
+      "query": "cafe",
+      "text": "sha 7cafe52bb8 landed",
+      "foldedQuery": "cafe",
+      "pickedQuery": "cafe",
+      "tokens": {
+        "long": [
+          "cafe"
+        ],
+        "short": [],
+        "words": [
+          "cafe"
+        ],
+        "exact": false
+      },
+      "match": null
+    },
+    {
+      "query": "7cafe52",
+      "text": "sha 7cafe52bb8 landed",
+      "foldedQuery": "7cafe52",
+      "pickedQuery": "7cafe52",
+      "tokens": {
+        "long": [
+          "7cafe52"
+        ],
+        "short": [],
+        "words": [
+          "7cafe52"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "cafe",
+      "text": "7cafe52bb8 and the cafe",
+      "foldedQuery": "cafe",
+      "pickedQuery": "cafe",
+      "tokens": {
+        "long": [
+          "cafe"
+        ],
+        "short": [],
+        "words": [
+          "cafe"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 19
+      }
+    },
+    {
+      "query": "dead",
+      "text": "deadbeef1 is not hex-id enough",
+      "foldedQuery": "dead",
+      "pickedQuery": "dead",
+      "tokens": {
+        "long": [
+          "dead"
+        ],
+        "short": [],
+        "words": [
+          "dead"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 0.8,
+        "offset": 0
+      }
+    },
+    {
+      "query": "ошибка",
+      "text": "ОШИБКА в коде",
+      "foldedQuery": "ошибка",
+      "pickedQuery": "ошибка",
+      "tokens": {
+        "long": [
+          "ошибка"
+        ],
+        "short": [],
+        "words": [
+          "ошибка"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 0
+      }
+    },
+    {
+      "query": "ошибка",
+      "text": "ошибка в коде",
+      "foldedQuery": "ошибка",
+      "pickedQuery": "ошибка",
+      "tokens": {
+        "long": [
+          "ошибка"
+        ],
+        "short": [],
+        "words": [
+          "ошибка"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 0
+      }
+    },
+    {
+      "query": "中文",
+      "text": "这是中文文件",
+      "foldedQuery": "中文",
+      "pickedQuery": "中文",
+      "tokens": {
+        "long": [
+          "中文"
+        ],
+        "short": [],
+        "words": [
+          "中文"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 2
+      }
+    },
+    {
+      "query": "中",
+      "text": "这是中文文件",
+      "foldedQuery": "中",
+      "pickedQuery": "中",
+      "tokens": {
+        "long": [],
+        "short": [
+          "中"
+        ],
+        "words": [
+          "中"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 2
+      }
+    },
+    {
+      "query": "nvme s",
+      "text": "the nvme drive is slow",
+      "foldedQuery": "nvme s",
+      "pickedQuery": "nvme s",
+      "tokens": {
+        "long": [
+          "nvme"
+        ],
+        "short": [
+          "s"
+        ],
+        "words": [
+          "nvme",
+          "s"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "nvme s",
+      "text": "the nvme drive                                                                                s",
+      "foldedQuery": "nvme s",
+      "pickedQuery": "nvme s",
+      "tokens": {
+        "long": [
+          "nvme"
+        ],
+        "short": [
+          "s"
+        ],
+        "words": [
+          "nvme",
+          "s"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "lakebed perf",
+      "text": "lakebed and perf together",
+      "foldedQuery": "lakebed perf",
+      "pickedQuery": "lakebed perf",
+      "tokens": {
+        "long": [
+          "lakebed",
+          "perf"
+        ],
+        "short": [],
+        "words": [
+          "lakebed",
+          "perf"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1.1,
+        "offset": 0
+      }
+    },
+    {
+      "query": "release",
+      "text": "",
+      "foldedQuery": "release",
+      "pickedQuery": "release",
+      "tokens": {
+        "long": [
+          "release"
+        ],
+        "short": [],
+        "words": [
+          "release"
+        ],
+        "exact": false
+      },
+      "match": null
+    },
+    {
+      "query": "release",
+      "text": "RELEASE",
+      "foldedQuery": "release",
+      "pickedQuery": "release",
+      "tokens": {
+        "long": [
+          "release"
+        ],
+        "short": [],
+        "words": [
+          "release"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 0
+      }
+    },
+    {
+      "query": " release ",
+      "text": "the release lands",
+      "foldedQuery": "release",
+      "pickedQuery": "release",
+      "tokens": {
+        "long": [
+          "release"
+        ],
+        "short": [],
+        "words": [
+          "release"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "side",
+      "text": "🐈 sidebar",
+      "foldedQuery": "side",
+      "pickedQuery": "side",
+      "tokens": {
+        "long": [
+          "side"
+        ],
+        "short": [],
+        "words": [
+          "side"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 0.8,
+        "offset": 3
+      }
+    },
+    {
+      "query": "sidebar",
+      "text": "🇫🇷🇩🇪 sidebar",
+      "foldedQuery": "sidebar",
+      "pickedQuery": "sidebar",
+      "tokens": {
+        "long": [
+          "sidebar"
+        ],
+        "short": [],
+        "words": [
+          "sidebar"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 9
+      }
+    },
+    {
+      "query": "a b",
+      "text": "a b",
+      "foldedQuery": "a b",
+      "pickedQuery": "a b",
+      "tokens": {
+        "long": [],
+        "short": [
+          "a",
+          "b"
+        ],
+        "words": [
+          "a",
+          "b"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1.25,
+        "offset": 0
+      }
+    },
+    {
+      "query": "xyz",
+      "text": "the rust port",
+      "foldedQuery": "xyz",
+      "pickedQuery": "xyz",
+      "tokens": {
+        "long": [
+          "xyz"
+        ],
+        "short": [],
+        "words": [
+          "xyz"
+        ],
+        "exact": false
+      },
+      "match": null
+    },
+    {
+      "query": "rust port",
+      "text": "rust\tport",
+      "foldedQuery": "rust port",
+      "pickedQuery": "rust port",
+      "tokens": {
+        "long": [
+          "rust",
+          "port"
+        ],
+        "short": [],
+        "words": [
+          "rust",
+          "port"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1.25,
+        "offset": 0
+      }
+    },
+    {
+      "query": "rust-port",
+      "text": "the rust-port name",
+      "foldedQuery": "rust-port",
+      "pickedQuery": "rust-port",
+      "tokens": {
+        "long": [
+          "rust-port"
+        ],
+        "short": [],
+        "words": [
+          "rust-port"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 4
+      }
+    },
+    {
+      "query": ".ts",
+      "text": "open index.ts now",
+      "foldedQuery": ".ts",
+      "pickedQuery": ".ts",
+      "tokens": {
+        "long": [
+          ".ts"
+        ],
+        "short": [],
+        "words": [
+          ".ts"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 10
+      }
+    },
+    {
+      "query": "JSONSchema",
+      "text": "the JSONSchema file",
+      "foldedQuery": "jsonschema",
+      "pickedQuery": "jsonschema",
+      "tokens": {
+        "long": [
+          "jsonschema"
+        ],
+        "short": [],
+        "words": [
+          "jsonschema"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 4
+      }
+    },
+    {
+      "query": "straße",
+      "text": "Straße 12",
+      "foldedQuery": "straße",
+      "pickedQuery": "straße",
+      "tokens": {
+        "long": [
+          "straße"
+        ],
+        "short": [],
+        "words": [
+          "straße"
+        ],
+        "exact": false
+      },
+      "match": {
+        "quality": 1,
+        "offset": 0
+      }
+    },
+    {
+      "query": "strasse",
+      "text": "Straße 12",
+      "foldedQuery": "strasse",
+      "pickedQuery": "strasse",
+      "tokens": {
+        "long": [
+          "strasse"
+        ],
+        "short": [],
+        "words": [
+          "strasse"
+        ],
+        "exact": false
+      },
+      "match": null
+    }
+  ],
+  "snippets": [
+    {
+      "text": "We should fix the sidebar before the release lands this week.",
+      "at": 18,
+      "snippet": "We should fix the sidebar before the release lands this week."
+    },
+    {
+      "text": "fix the sidebar",
+      "at": 8,
+      "snippet": "fix the sidebar"
+    },
+    {
+      "text": "**bold**  and\n`code`  here",
+      "at": 0,
+      "snippet": "bold and code here"
+    },
+    {
+      "text": "start word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+      "at": 0,
+      "snippet": "start word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word wo…"
+    },
+    {
+      "text": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word sidebar",
+      "at": 1000,
+      "snippet": "…word word word word sidebar"
+    },
+    {
+      "text": "🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸 sidebar",
+      "at": 480,
+      "snippet": "…🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪🇪🇸🇫🇷🇩🇪…"
+    },
+    {
+      "text": "🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛🐈‍⬛ sidebar",
+      "at": 400,
+      "snippet": "…"
+    },
+    {
+      "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé sidebar",
+      "at": 400,
+      "snippet": "…éééééééééééé sidebar"
+    },
+    {
+      "text": "one\r\ntwo\r\nthree",
+      "at": 9,
+      "snippet": "one two three"
+    },
+    {
+      "text": "中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文sidebar",
+      "at": 800,
+      "snippet": "…"
+    },
+    {
+      "text": "word word word word word word word word word word    tail",
+      "at": 50,
+      "snippet": "…word word word word tail"
+    },
+    {
+      "text": "a**********b sidebar",
+      "at": 12,
+      "snippet": "ab sidebar"
+    }
+  ],
+  "counts": [
+    {
+      "text": "the rust port and rust again",
+      "query": "rust",
+      "count": 2
+    },
+    {
+      "text": "RUST and rust",
+      "query": "rust",
+      "count": 2
+    },
+    {
+      "text": "it’s and it's",
+      "query": "it's",
+      "count": 2
+    },
+    {
+      "text": "ΟΔΟΣ and οδος",
+      "query": "οδοσ",
+      "count": 2
+    },
+    {
+      "text": "İstanbul",
+      "query": "istanbul",
+      "count": 1
+    },
+    {
+      "text": "aaaa",
+      "query": "aa",
+      "count": 2
+    },
+    {
+      "text": "",
+      "query": "rust",
+      "count": 0
+    },
+    {
+      "text": "rust",
+      "query": "",
+      "count": 0
+    }
+  ]
+}

@@ -185,6 +185,49 @@ pub fn turn_item(payload: &Value) -> Decoded<TurnItemRef> {
     Ok(item)
 }
 
+pub fn boolean(value: &Value, path: &str) -> Decoded<bool> {
+    match value {
+        Value::Bool(flag) => Ok(*flag),
+        _ => invalid(path, "a boolean"),
+    }
+}
+
+/// `OrchestrationGetTurnDiffInput`, and `OrchestrationGetFullThreadDiffInput`
+/// with `from_turn_count` 0.
+pub struct TurnDiff {
+    pub thread_id: String,
+    pub from_turn_count: i64,
+    pub to_turn_count: i64,
+    /// `ignoreWhitespace ?? true` is applied by the query, not the schema.
+    pub ignore_whitespace: Option<bool>,
+}
+
+pub fn turn_diff(payload: &Value) -> Decoded<TurnDiff> {
+    let map = object(payload, "")?;
+    let range = TurnDiff {
+        thread_id: required(map, "", "threadId", trimmed)?,
+        from_turn_count: required(map, "", "fromTurnCount", non_negative_int)?,
+        to_turn_count: required(map, "", "toTurnCount", non_negative_int)?,
+        ignore_whitespace: optional(map, "", "ignoreWhitespace", boolean)?,
+    };
+    // `TurnCountRange`'s own filter.
+    if range.from_turn_count > range.to_turn_count {
+        return invalid("", "fromTurnCount less than or equal to toTurnCount");
+    }
+    Ok(range)
+}
+
+/// `OrchestrationGetFullThreadDiffInput`, which names only the range's end.
+pub fn full_thread_diff(payload: &Value) -> Decoded<TurnDiff> {
+    let map = object(payload, "")?;
+    Ok(TurnDiff {
+        thread_id: required(map, "", "threadId", trimmed)?,
+        from_turn_count: 0,
+        to_turn_count: required(map, "", "toTurnCount", non_negative_int)?,
+        ignore_whitespace: optional(map, "", "ignoreWhitespace", boolean)?,
+    })
+}
+
 /// `OrchestrationV2GetOlderSettledThreadsInput`.
 pub struct OlderSettled {
     pub settled_at: String,
@@ -203,5 +246,76 @@ pub fn older_settled(payload: &Value) -> Decoded<OlderSettled> {
         limit: required(map, "", "limit", |value, path| {
             bounded_int(value, path, 0, 50)
         })?,
+    })
+}
+
+/// `OrchestrationSearchThreadsInput`'s own query check, shared by both
+/// searches: trimmed, and between 2 and `THREAD_SEARCH_QUERY_MAX_LENGTH`
+/// characters. The bounds count UTF-16 units, as the original's checks do.
+fn bounded_query(value: &Value, path: &str, minimum: usize) -> Decoded<String> {
+    let text = js_trim(&string(value, path)?).to_owned();
+    let length = text.encode_utf16().count();
+    if length < minimum || length > 200 {
+        return invalid(path, "a query of 2 to 200 characters");
+    }
+    Ok(text)
+}
+
+/// `OrchestrationV2SearchThreadsInput`.
+pub struct SearchThreads {
+    pub query: String,
+    pub limit: Option<i64>,
+    pub older_settled_before: Option<String>,
+    pub project_ids: Option<Vec<String>>,
+    pub titles_only: bool,
+}
+
+pub fn search_threads(payload: &Value) -> Decoded<SearchThreads> {
+    let map = object(payload, "")?;
+    Ok(SearchThreads {
+        query: required(map, "", "query", |value, path| {
+            bounded_query(value, path, 2)
+        })?,
+        limit: optional(map, "", "limit", |value, path| {
+            bounded_int(value, path, 1, 50)
+        })?,
+        older_settled_before: optional(map, "", "olderSettledBefore", iso_date_time)?,
+        project_ids: optional(map, "", "projectIds", id_array)?,
+        // `environmentLabel` only reaches the title ranking this slice does
+        // not port, and `skills`/`theme` only the renderer find approximates,
+        // so neither is kept past the check that the payload is well formed.
+        titles_only: optional(map, "", "titlesOnly", boolean)?.unwrap_or(false),
+    })
+}
+
+/// `OrchestrationV2SearchThreadInput`.
+pub struct SearchThread {
+    pub thread_id: String,
+    pub query: String,
+    pub index: Option<i64>,
+    pub offset: Option<i64>,
+    pub start: Option<(String, i64)>,
+}
+
+pub fn search_thread(payload: &Value) -> Decoded<SearchThread> {
+    let map = object(payload, "")?;
+    let start = optional(map, "", "start", object)?;
+    Ok(SearchThread {
+        thread_id: required(map, "", "threadId", trimmed)?,
+        // The in-thread query is `TrimmedNonEmptyString`, so one character is
+        // enough here where the thread list wants two.
+        query: required(map, "", "query", |value, path| {
+            bounded_query(value, path, 1)
+        })?,
+        index: optional(map, "", "index", non_negative_int)?,
+        offset: optional(map, "", "offset", int)?,
+        start: match start {
+            None => None,
+            Some(start) => Some((
+                required(start, "start", "entryId", trimmed)?,
+                required(start, "start", "occurrence", non_negative_int)?,
+            )),
+        },
+        // `theme` and `skills` are the renderer's, as above.
     })
 }
