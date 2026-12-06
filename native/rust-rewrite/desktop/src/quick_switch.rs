@@ -29,16 +29,16 @@ pub enum Direction {
 #[derive(Default)]
 pub struct State {
     // Key movement belongs to this query; editing starts at the highest-ranked match.
-    moved: Option<(String, Item)>,
+    moved: Option<(Query, Item)>,
 }
 
 impl State {
     pub fn matching(query: &str, thread_title: Option<&str>) -> Vec<Item> {
-        query_key(query).map_or_else(Vec::new, |query| matches(&query, thread_title))
+        Query::parse(query).map_or_else(Vec::new, |query| matches(&query, thread_title))
     }
 
     pub fn selection(&self, query: &str, thread_title: Option<&str>) -> Option<Item> {
-        let key = query_key(query)?;
+        let key = Query::parse(query)?;
         selected(self.moved.as_ref(), &key, &matches(&key, thread_title))
     }
 
@@ -48,7 +48,7 @@ impl State {
         thread_title: Option<&str>,
         direction: Direction,
     ) {
-        let Some(key) = query_key(query) else {
+        let Some(key) = Query::parse(query) else {
             self.reset();
             return;
         };
@@ -70,7 +70,7 @@ impl State {
     }
 }
 
-fn selected(moved: Option<&(String, Item)>, key: &str, items: &[Item]) -> Option<Item> {
+fn selected(moved: Option<&(Query, Item)>, key: &Query, items: &[Item]) -> Option<Item> {
     moved
         .filter(|(query, item)| query == key && items.contains(item))
         .map(|(_, item)| *item)
@@ -85,48 +85,110 @@ fn title(thread_title: Option<&str>) -> Option<&str> {
     })
 }
 
-fn query_key(query: &str) -> Option<String> {
-    if query.len() > MAX_QUERY_BYTES
-        || query
-            .chars()
-            .any(|ch| ch.is_control() && !ch.is_whitespace())
-    {
-        return None;
-    }
-    Some(
-        query
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase(),
-    )
+/// The bounded subset of the pinned palette's title search: unquoted words
+/// may occur out of order; a quoted phrase must be adjacent and whole. Native
+/// search does not combine fields or search filenames, IDs or message text.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Query {
+    text: String,
+    exact_phrase: bool,
 }
 
-fn matches(key: &str, thread_title: Option<&str>) -> Vec<Item> {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Rank {
+    Exact,
+    Prefix,
+    Phrase,
+    WordStarts,
+    ContainsTerms,
+}
+
+pub(crate) fn fold_label(label: &str) -> String {
+    label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+impl Query {
+    pub(crate) fn parse(query: &str) -> Option<Self> {
+        if query.len() > MAX_QUERY_BYTES
+            || query
+                .chars()
+                .any(|ch| ch.is_control() && !ch.is_whitespace())
+        {
+            return None;
+        }
+        let query = query.trim();
+        let quoted = query
+            .strip_prefix('"')
+            .and_then(|body| body.strip_suffix('"'));
+        let text = fold_label(quoted.unwrap_or(query));
+        Some(Self {
+            exact_phrase: quoted.is_some() && !text.is_empty(),
+            text,
+        })
+    }
+
+    /// The caller folds a label once if it also needs a folded sort key.
+    pub(crate) fn rank(&self, label: &str) -> Option<Rank> {
+        let needle = self.text.as_str();
+        if needle.is_empty() || label == needle {
+            return Some(Rank::Exact);
+        }
+        if self.exact_phrase {
+            return word_start_offsets(label, needle)
+                .any(|start| {
+                    label[start + needle.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|next| !next.is_alphanumeric())
+                })
+                .then_some(Rank::Phrase);
+        }
+        if label.starts_with(needle) {
+            return Some(Rank::Prefix);
+        }
+        if label.contains(needle) {
+            return Some(Rank::Phrase);
+        }
+        if needle
+            .split_whitespace()
+            .all(|word| word_start_offsets(label, word).next().is_some())
+        {
+            return Some(Rank::WordStarts);
+        }
+        needle
+            .split_whitespace()
+            .all(|word| label.contains(word))
+            .then_some(Rank::ContainsTerms)
+    }
+}
+
+fn word_start_offsets<'a>(label: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
+    label.char_indices().filter_map(move |(index, _)| {
+        let starts_word = label[..index]
+            .chars()
+            .next_back()
+            .is_none_or(|previous| !previous.is_alphanumeric());
+        (starts_word && label[index..].starts_with(needle)).then_some(index)
+    })
+}
+
+fn matches(key: &Query, thread_title: Option<&str>) -> Vec<Item> {
     let mut ranked = Vec::with_capacity(2);
     if let Some(title) = title(thread_title)
-        && let Some(rank) = rank(&title.to_lowercase(), key)
+        && let Some(rank) = key.rank(&fold_label(title))
     {
         ranked.push((rank, Item::Thread));
     }
-    if let Some(rank) = rank("providers", key) {
+    if let Some(rank) = key.rank("providers") {
         ranked.push((rank, Item::Providers));
     }
-    // Exact and prefix results beat contains; keep the current thread first on ties.
+    // Keep the current fixture thread first on ties.
     ranked.sort_by_key(|(score, _)| *score);
     ranked.into_iter().map(|(_, item)| item).collect()
-}
-
-fn rank(label: &str, key: &str) -> Option<u8> {
-    if label == key {
-        Some(0)
-    } else if label.starts_with(key) {
-        Some(1)
-    } else if key.split_whitespace().all(|word| label.contains(word)) {
-        Some(2)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -159,6 +221,26 @@ mod tests {
         );
         assert_eq!(
             State::matching("prov", Some("Providers thread")),
+            [Item::Thread, Item::Providers]
+        );
+    }
+
+    #[test]
+    fn quoted_queries_match_adjacent_whole_words_and_preserve_unicode() {
+        assert_eq!(
+            State::matching(r#""launch    check""#, TITLE),
+            [Item::Thread]
+        );
+        assert!(State::matching(r#""check launch""#, TITLE).is_empty());
+        assert!(State::matching(r#""launch che""#, TITLE).is_empty());
+        assert!(State::matching(r#""aunch check""#, TITLE).is_empty());
+        assert_eq!(
+            State::matching(r#""école vérifie""#, Some("L’École Vérifie")),
+            [Item::Thread]
+        );
+        assert_eq!(State::matching(r#""a.a""#, Some("ba.a.a!")), [Item::Thread]);
+        assert_eq!(
+            State::matching(r#""""#, TITLE),
             [Item::Thread, Item::Providers]
         );
     }

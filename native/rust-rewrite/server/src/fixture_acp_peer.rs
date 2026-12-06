@@ -13,7 +13,7 @@ use tokio::{
 
 use crate::{
     acp_option_update::{LegacyBooleanSupport, OptionValue, prepare_option_update},
-    acp_text_session::{AcpTextSession, TextSessionError, TextTurnOutcome},
+    acp_text_session::{AcpTextSession, TextOptionOutcome, TextSessionError, TextTurnOutcome},
     acp_transport::{
         AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, Frame, PromptStopReason,
         ProtocolGeneration, ReplayAuthor, RequestId, RestoreMode, SessionConfigValue, SessionSetup,
@@ -275,42 +275,70 @@ async fn run_fixture_model_with_pause(
                 (restored.setup.clone(), Some(restored))
             }
         };
-        let updated = update_fixture_option(
-            &mut client,
-            profile.generation(),
-            &session,
-            next_id(2),
-            FIXTURE_OPTION,
-            OptionValue::Select(model.value()),
-        )
-        .await?;
         let on_chunk = |chunk: &str, _: Option<&str>| on_chunk(chunk);
         match permission {
-            Some(decision) => client
-                .prompt_text_fixture_permission(
-                    next_id(3),
-                    &updated.session_id,
-                    text,
-                    cancel,
-                    on_chunk,
-                    decision,
+            Some(decision) => {
+                // Keep the exact generated permission callback on its separate
+                // fixture-only path; normal text sessions never answer callbacks.
+                let updated = update_permission_fixture_option(
+                    &mut client,
+                    profile.generation(),
+                    &session,
+                    next_id(2),
+                    FIXTURE_OPTION,
+                    OptionValue::Select(model.value()),
                 )
-                .await
-                .map(|reason| (reason, true)),
+                .await?;
+                client
+                    .prompt_text_fixture_permission(
+                        next_id(3),
+                        &updated.session_id,
+                        text,
+                        cancel,
+                        on_chunk,
+                        decision,
+                    )
+                    .await
+                    .map(|reason| (reason, true))
+            }
             None => {
                 let mut running = if let Some(restored) = replay.as_ref() {
-                    AcpTextSession::adopt_restored(client, profile.generation(), restored, 3)
+                    AcpTextSession::adopt_restored(client, profile.generation(), restored, 2)
                 } else {
-                    AcpTextSession::adopt_initialized(
-                        client,
-                        profile.generation(),
-                        updated.session_id,
-                        3,
-                    )
+                    AcpTextSession::adopt_setup(client, profile.generation(), session, 2)
                 }
                 .map_err(map_text_session_error)?;
+                let mut cancel = std::pin::pin!(cancel);
                 match running
-                    .run_text(text, cancel, on_chunk)
+                    .set_advertised_option(
+                        FIXTURE_OPTION,
+                        OptionValue::Select(model.value()),
+                        cancel.as_mut(),
+                    )
+                    .await
+                {
+                    Ok(TextOptionOutcome::NotStarted)
+                    | Err(TextSessionError::OptionWriteInterrupted) => {
+                        return Ok((PromptStopReason::Cancelled, false));
+                    }
+                    Ok(TextOptionOutcome::Revised) => {}
+                    // A model-changing request must be sent in this generated
+                    // flow, even though the reusable writer can return Unchanged.
+                    Ok(TextOptionOutcome::Unchanged) => {
+                        return Err(TransportError::InvalidSessionResult);
+                    }
+                    Err(error) => return Err(map_text_session_error(error)),
+                }
+                let options = running
+                    .option_snapshot()
+                    .ok_or(TransportError::InvalidSessionResult)?;
+                validate_fixture_option(
+                    options,
+                    FIXTURE_OPTION,
+                    OptionValue::Select(model.value()),
+                )?;
+                match running
+                    .run_text(text, cancel.as_mut(), on_chunk)
                     .await
                     .map_err(map_text_session_error)?
                 {
@@ -331,8 +359,8 @@ async fn run_fixture_model_with_pause(
     if started {
         peer_result?;
     }
-    // Already-requested Stop intentionally drops the stream before the
-    // fixture peer can receive session/prompt. Nothing was dispatched.
+    // A pre-prompt Stop may close the fixture stream before the peer finishes
+    // its model exchange. There is no prompt to drain or partial answer to save.
     Ok(stop)
 }
 
@@ -340,13 +368,21 @@ fn map_text_session_error(error: TextSessionError) -> TransportError {
     match error {
         TextSessionError::Transport(inner) => inner,
         TextSessionError::InvalidText => TransportError::InvalidPromptRequest,
+        TextSessionError::InvalidOption(_) => TransportError::InvalidSessionRequest,
+        TextSessionError::OptionMetadataUnavailable | TextSessionError::InvalidOptionSnapshot => {
+            TransportError::InvalidSessionResult
+        }
+        TextSessionError::OptionWriteTimedOut => TransportError::SessionCreationTimedOut,
+        TextSessionError::OptionWriteRejected
+        | TextSessionError::UnexpectedOptionFrame
+        | TextSessionError::OptionWriteLimit => TransportError::UnexpectedSessionFrame,
         _ => TransportError::UnexpectedPromptFrame,
     }
 }
 
-// This adapter is private to the deterministic peer. It is not a production
-// provider option RPC, and nothing from a submitted prompt reaches it.
-async fn update_fixture_option<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+// This raw adapter is only for the exact generated permission preview. The
+// ordinary fixture path uses the same bounded writer as any text-only session.
+async fn update_permission_fixture_option<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     client: &mut AcpTransport<R, W>,
     generation: ProtocolGeneration,
     setup: &SessionSetup,
@@ -387,23 +423,33 @@ async fn update_fixture_option<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
             json!({"sessionId": setup.session_id, "configOptions": config}),
             generation,
         )?;
-        let [option] = updated.config_options.as_slice() else {
-            return Err(TransportError::InvalidSessionResult);
-        };
-        let matches = match (&option.value, value) {
-            (SessionConfigValue::Select { current, .. }, OptionValue::Select(next)) => {
-                current == next
-            }
-            _ => false,
-        };
-        if option.id != config_id || !matches {
-            return Err(TransportError::InvalidSessionResult);
-        }
+        validate_fixture_option(&updated, config_id, value)?;
         updated.legacy_modes.clone_from(&setup.legacy_modes);
         Ok(updated)
     })
     .await
     .unwrap_or(Err(TransportError::SessionCreationTimedOut))
+}
+
+fn validate_fixture_option(
+    setup: &SessionSetup,
+    config_id: &str,
+    value: OptionValue<'_>,
+) -> Result<(), TransportError> {
+    let [option] = setup.config_options.as_slice() else {
+        return Err(TransportError::InvalidSessionResult);
+    };
+    if setup.session_id != SESSION
+        || option.id != config_id
+        || !matches!(
+            (&option.value, value),
+            (SessionConfigValue::Select { current, .. }, OptionValue::Select(next))
+                if current == next
+        )
+    {
+        return Err(TransportError::InvalidSessionResult);
+    }
+    Ok(())
 }
 
 async fn fixture_peer(
@@ -459,16 +505,36 @@ async fn fixture_peer(
     if profile.generation() == ProtocolGeneration::V2 {
         expected["type"] = json!("id");
     }
-    if params != expected {
+    if params != expected || id != RequestId::Number((FIRST_TYPED_REQUEST_ID + 2).into()) {
         return Err(TransportError::InvalidSessionRequest);
     }
+    // The ordinary fixture exercises the provider race in which a pushed
+    // configuration arrives before the write's pre-update response snapshot.
+    if !asks_permission {
+        write_update(
+            &mut writer,
+            json!({
+                "sessionUpdate":"config_option_update",
+                "configOptions":profile.config_options(model.value()),
+            }),
+        )
+        .await?;
+    }
+    let response_model = if asks_permission {
+        model.value()
+    } else {
+        model.initial()
+    };
     writer
         .write_frame(&Frame::Success {
             id,
-            result: json!({"configOptions": profile.config_options(model.value())}),
+            result: json!({"configOptions": profile.config_options(response_model)}),
         })
         .await?;
     let (id, params) = expect_request(&mut reader, "session/prompt").await?;
+    if id != RequestId::Number((FIRST_TYPED_REQUEST_ID + 3).into()) {
+        return Err(TransportError::UnexpectedPromptFrame);
+    }
     let prompt = params["prompt"]
         .as_array()
         .filter(|values| values.len() == 1 && values[0]["type"] == "text")
@@ -631,6 +697,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn configured_text_turn_uses_the_pushed_model_on_every_setup_path() {
+        for profile in [
+            FixtureProfile::CurrentNew,
+            FixtureProfile::LegacyLoad,
+            FixtureProfile::CurrentResume,
+        ] {
+            let mut chunks = Vec::new();
+            let stop = run_fixture_model_with_pause(
+                profile,
+                FixtureModel::Baseline,
+                Duration::ZERO,
+                "generated answer",
+                pending(),
+                |chunk| chunks.push(chunk.to_owned()),
+                None,
+            )
+            .await
+            .unwrap();
+            // The peer deliberately returns the old model in the write
+            // response. The session must honor the effective pushed model
+            // or fail before the prompt. Replay must not leak into chunks.
+            assert_eq!(
+                chunks,
+                [
+                    format!("{}[Baseline] ", profile.reply_prefix()),
+                    "generated answer".to_owned(),
+                ]
+            );
+            assert_eq!(stop, PromptStopReason::EndTurn);
+        }
+    }
+
+    #[tokio::test]
     async fn cancellation_after_first_chunk_receives_terminal_confirmation() {
         for profile in [
             FixtureProfile::CurrentNew,
@@ -774,7 +873,7 @@ mod tests {
             (FIXTURE_OPTION, OptionValue::Select("not\0an-id")),
         ] {
             assert_eq!(
-                update_fixture_option(
+                update_permission_fixture_option(
                     &mut client,
                     profile.generation(),
                     &setup,
@@ -787,7 +886,7 @@ mod tests {
             );
         }
         assert_eq!(
-            update_fixture_option(
+            update_permission_fixture_option(
                 &mut client,
                 profile.generation(),
                 &setup,
@@ -834,7 +933,7 @@ mod tests {
                 .unwrap();
             };
             let (result, ()) = tokio::join!(
-                update_fixture_option(
+                update_permission_fixture_option(
                     &mut client,
                     profile.generation(),
                     &setup,

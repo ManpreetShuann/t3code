@@ -125,10 +125,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
                 Ok::<_, TransportError>((agent.generation, session))
             } => setup?,
         };
-        let mut session =
-            Self::adopt_initialized(transport, generation, setup.session_id.clone(), 2)?;
-        session.retain_option_snapshot(setup);
-        Ok(session)
+        Self::adopt_setup(transport, generation, setup, 2)
     }
 
     /// Resume or load an already-known session without spawning a process.
@@ -177,21 +174,37 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
         Ok((session, restored))
     }
 
-    /// Adopt a correlated restore on a trusted prepared transport, allowing
-    /// the caller to have completed separately authorized option setup.
+    /// Adopt a freshly negotiated configuration on the same trusted transport.
+    /// The caller owns and supplies the next unused typed request offset.
+    pub(crate) fn adopt_setup(
+        transport: AcpTransport<R, W>,
+        generation: ProtocolGeneration,
+        setup: SessionSetup,
+        next_request_counter: u64,
+    ) -> Result<Self, TextSessionError> {
+        let mut session = Self::adopt_initialized(
+            transport,
+            generation,
+            setup.session_id.clone(),
+            next_request_counter,
+        )?;
+        session.retain_option_snapshot(setup);
+        Ok(session)
+    }
+
+    /// Adopt a correlated restore and its option metadata on the same transport.
     pub(crate) fn adopt_restored(
         transport: AcpTransport<R, W>,
         generation: ProtocolGeneration,
         restored: &RestoredSession,
         first_prompt_counter: u64,
     ) -> Result<Self, TextSessionError> {
-        let mut session = Self::adopt_initialized(
+        let mut session = Self::adopt_setup(
             transport,
             generation,
-            restored.setup.session_id.clone(),
+            restored.setup.clone(),
             first_prompt_counter,
         )?;
-        session.retain_option_snapshot(restored.setup.clone());
         if generation == ProtocolGeneration::V2 {
             session.seed_replayed_ids(restored)?;
         }

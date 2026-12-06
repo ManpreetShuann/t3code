@@ -907,3 +907,17 @@ real T3 user state are not changed by these passes.
 Live provider, graphical interaction, and matched visual capture checks
 are still open. The next wire step needs an atomic original thread
 projection and real event cursors, not synthesized pin events.
+
+### Navigate and edit native chats, reuse ACP option writes
+
+- Previous/next thread shortcuts follow the native sidebar's active rows,
+  including pinned threads, without wrapping or leaving a pending send.
+  Both Quick Switch views now match unordered terms and quoted whole phrases.
+- Project chat supports drag selection across visible rows, double-click
+  token selection, and triple-click hard-line selection. Graphics and
+  physical input remain unverified; no auto-scroll or soft wrap is included.
+- Synthetic New, Load, and Resume runs now use the shared advertised ACP
+  option writer. The generated peer sends a newer option notification before
+  a deliberately stale reply, so the normal fixture checks precedence before
+  prompting. The generated permission case remains separately fenced, and
+  none of these paths launches a provider process.

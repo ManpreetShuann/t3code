@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use crate::project_data::Snapshot;
+use crate::{
+    project_data::Snapshot,
+    quick_switch::{Query, Rank, fold_label},
+};
 
 pub const MAX_RESULTS: usize = 16;
 
@@ -38,40 +41,30 @@ struct Ranked<'a> {
     parent: Option<&'a str>,
     folded_parent: Option<&'a str>,
     archived: bool,
-    relevance: (u8, u8),
-}
-
-fn match_rank(haystack: &str, needle: &str) -> Option<u8> {
-    if needle.is_empty() || haystack == needle {
-        Some(0)
-    } else if haystack.starts_with(needle) {
-        Some(1)
-    } else if haystack.contains(needle) {
-        Some(2)
-    } else {
-        None
-    }
+    relevance: (Rank, u8),
 }
 
 /// Projects and threads are matched by name, and threads by parent name.
-/// An exact match takes precedence over prefix or substring matches, and
+/// Quoted phrases stay in one field. Exact and prefix matches rank first;
 /// a title match wins over a parent-name match of the same class.
 pub fn results(snapshot: &Snapshot, query: &str, include_archived: bool) -> Vec<ResultRow> {
-    let query = query.trim().to_lowercase();
+    let Some(query) = Query::parse(query) else {
+        return Vec::new();
+    };
     let projects: HashMap<_, _> = snapshot
         .projects
         .iter()
         .map(|project| {
             (
                 project.id.as_str(),
-                (project.title.as_str(), project.title.to_lowercase()),
+                (project.title.as_str(), fold_label(&project.title)),
             )
         })
         .collect();
 
     let project_rows = snapshot.projects.iter().filter_map(|project| {
         let (_, folded_title) = projects.get(project.id.as_str())?;
-        let rank = match_rank(folded_title, &query)?;
+        let rank = query.rank(folded_title)?;
         Some(Ranked {
             kind: 0,
             id: &project.id,
@@ -89,11 +82,12 @@ pub fn results(snapshot: &Snapshot, query: &str, include_archived: bool) -> Vec<
             return None;
         }
         let (parent, folded_parent) = projects.get(thread.project_id.as_str())?;
-        let folded_title = thread.title.to_lowercase();
-        let relevance = match_rank(&folded_title, &query)
+        let folded_title = fold_label(&thread.title);
+        let relevance = query
+            .rank(&folded_title)
             .map(|rank| (rank, 0))
             .into_iter()
-            .chain(match_rank(folded_parent, &query).map(|rank| (rank, 1)))
+            .chain(query.rank(folded_parent).map(|rank| (rank, 1)))
             .min()?;
         Some(Ranked {
             kind: 1,
@@ -206,6 +200,37 @@ mod tests {
         assert_eq!(by_parent[0].target, Target::Project("cafe".into()));
         assert_eq!(by_parent[0].detail, None);
         assert!(results(&snapshot, "orphan", false).is_empty());
+    }
+
+    #[test]
+    fn finds_out_of_order_words_but_ranks_an_adjacent_phrase_first() {
+        let mut snapshot = example();
+        for (id, title) in [
+            ("phrase", "Operating prod deploy safely"),
+            ("split", "Deploy the production app"),
+        ] {
+            snapshot.threads.push(Thread {
+                id: id.into(),
+                project_id: "infra".into(),
+                title: title.into(),
+                archived_sequence: None,
+            });
+        }
+        assert_eq!(
+            ids(&results(&snapshot, "prod deploy", false)),
+            ["s", "phrase", "split"]
+        );
+        assert_eq!(
+            ids(&results(&snapshot, "deploy prod", false)),
+            ["split", "phrase", "s"]
+        );
+        assert_eq!(
+            ids(&results(&snapshot, r#""prod deploy""#, false)),
+            ["s", "phrase"]
+        );
+        assert!(results(&snapshot, r#""prod   dep""#, false).is_empty());
+        assert!(results(&snapshot, "café deploy", false).is_empty());
+        assert!(results(&snapshot, &"x".repeat(257), false).is_empty());
     }
 
     #[test]

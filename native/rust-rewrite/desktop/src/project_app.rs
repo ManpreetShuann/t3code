@@ -539,6 +539,97 @@ impl SidebarRoute {
     }
 }
 
+enum CatalogRow<'a> {
+    Project(&'a project_data::Project),
+    Heading(&'static str),
+    /// The boolean marks a dormant pin shown in the archived section.
+    Thread(&'a project_data::Thread, bool),
+}
+
+fn catalog_rows<'a>(
+    snapshot: &'a Snapshot,
+    pinned_groups: impl Fn(&str) -> project_thread_pins_ui::PinnedGroups<'a>,
+) -> Vec<CatalogRow<'a>> {
+    let mut rows = Vec::with_capacity(snapshot.projects.len() + snapshot.threads.len());
+    for project in &snapshot.projects {
+        rows.push(CatalogRow::Project(project));
+        let pinned = pinned_groups(&project.id);
+        if !pinned.active.is_empty() {
+            rows.push(CatalogRow::Heading("Pinned threads"));
+            rows.extend(
+                pinned
+                    .active
+                    .iter()
+                    .map(|thread| CatalogRow::Thread(thread, false)),
+            );
+        }
+        let mut archived = Vec::new();
+        for thread in snapshot
+            .threads
+            .iter()
+            .filter(|thread| thread.project_id == project.id)
+        {
+            if thread.archived_sequence.is_some() {
+                archived.push(thread);
+            } else if !pinned.active.iter().any(|item| item.id == thread.id) {
+                rows.push(CatalogRow::Thread(thread, false));
+            }
+        }
+        if !archived.is_empty() {
+            archived.sort_by_key(|thread| std::cmp::Reverse(thread.archived_sequence));
+            rows.push(CatalogRow::Heading("Archived threads"));
+            rows.extend(archived.into_iter().map(|thread| {
+                let dormant_pin = pinned.archived.iter().any(|item| item.id == thread.id);
+                CatalogRow::Thread(thread, dormant_pin)
+            }));
+        }
+    }
+    rows
+}
+
+fn adjacent_catalog_thread<'a>(
+    rows: &[CatalogRow<'a>],
+    current: Option<&str>,
+    previous: bool,
+) -> Option<(usize, &'a project_data::Thread)> {
+    let mut ordered = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| match row {
+            CatalogRow::Thread(thread, _) if thread.archived_sequence.is_none() => {
+                Some((index, *thread))
+            }
+            _ => None,
+        });
+    if previous {
+        if let Some(key) = current {
+            ordered.rfind(|(_, thread)| thread.id == key)?;
+        }
+        ordered.next_back()
+    } else {
+        if let Some(key) = current {
+            ordered.find(|(_, thread)| thread.id == key)?;
+        }
+        ordered.next()
+    }
+}
+
+fn thread_step_chord(event: &KeyDownEvent) -> Option<bool> {
+    let modifiers = &event.keystroke.modifiers;
+    if event.is_held
+        || !modifiers.secondary()
+        || !modifiers.shift
+        || modifiers.number_of_modifiers() != 2
+    {
+        return None;
+    }
+    match event.keystroke.key.as_str() {
+        "[" | "{" => Some(true),
+        "]" | "}" => Some(false),
+        _ => None,
+    }
+}
+
 fn project_sidebar_chord(event: &KeyDownEvent) -> bool {
     !event.is_held
         && event.keystroke.key == "b"
@@ -3148,95 +3239,78 @@ impl ProjectView {
         }))
     }
 
-    fn list(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let Some(snapshot) = &self.snapshot else {
-            return Vec::new();
+    fn catalog_rows(&self) -> Vec<CatalogRow<'_>> {
+        self.snapshot.as_ref().map_or_else(Vec::new, |snapshot| {
+            catalog_rows(snapshot, |project| {
+                self.thread_pins.groups(snapshot, project)
+            })
+        })
+    }
+
+    fn step_thread(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(previous) = thread_step_chord(event) else {
+            return false;
         };
-        let palette = appearance::current(cx);
-        let mut rows = Vec::with_capacity(snapshot.projects.len() + snapshot.threads.len());
-        for project in &snapshot.projects {
-            rows.push(
-                self.row(
-                    Selection::Project(project.id.clone()),
-                    &project.title,
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-            );
-            let pinned = self.thread_pins.groups(snapshot, &project.id);
-            if !pinned.active.is_empty() {
-                rows.push(
-                    div()
-                        .pl(px(20.))
-                        .pt_1()
-                        .text_xs()
-                        .text_color(rgb(palette.sidebar_muted))
-                        .child("Pinned threads")
-                        .into_any_element(),
-                );
-                for thread in &pinned.active {
-                    rows.push(
-                        self.row(
-                            Selection::Thread(thread.id.clone()),
-                            &thread.title,
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    );
-                }
-            }
-            let threads = snapshot
-                .threads
-                .iter()
-                .filter(|thread| thread.project_id == project.id);
-            let mut archived = Vec::new();
-            for thread in threads {
-                if thread.archived_sequence.is_some() {
-                    archived.push(thread);
-                } else if !pinned.active.iter().any(|item| item.id == thread.id) {
-                    rows.push(
-                        self.row(
-                            Selection::Thread(thread.id.clone()),
-                            &thread.title,
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    );
-                }
-            }
-            if !archived.is_empty() {
-                archived.sort_by_key(|thread| std::cmp::Reverse(thread.archived_sequence));
-                rows.push(
-                    div()
-                        .pl(px(20.))
-                        .pt_1()
-                        .text_xs()
-                        .text_color(rgb(palette.sidebar_muted))
-                        .child("Archived threads")
-                        .into_any_element(),
-                );
-                for thread in archived {
-                    let archived_title = pinned
-                        .archived
-                        .iter()
-                        .any(|item| item.id == thread.id)
-                        .then(|| format!("{} (pinned)", thread.title));
-                    rows.push(
-                        self.row(
-                            Selection::Thread(thread.id.clone()),
-                            archived_title.as_deref().unwrap_or(&thread.title),
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    );
-                }
-            }
+        if !self.can_open_picker(cx) || !self.can_toggle_sidebar(cx) || self.chat.saved_draft.open {
+            return false;
         }
-        rows
+        let candidate = {
+            let rows = self.catalog_rows();
+            let current = self.selected_thread().map(|thread| thread.id.as_str());
+            adjacent_catalog_thread(&rows, current, previous)
+                .map(|(index, thread)| (index, Selection::Thread(thread.id.clone())))
+        };
+        let Some((index, selection)) = candidate else {
+            return false;
+        };
+        self.select(selection.clone(), cx);
+        if self.selection.as_ref() != Some(&selection) {
+            return false;
+        }
+        if self.sidebar_visible {
+            self.sidebar_scroll.scroll_to_item(index);
+        }
+        self.focus_catalog_selection(&self.picker_open_focus, window);
+        true
+    }
+
+    fn list(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let palette = appearance::current(cx);
+        self.catalog_rows()
+            .into_iter()
+            .map(|row| match row {
+                CatalogRow::Project(project) => self
+                    .row(
+                        Selection::Project(project.id.clone()),
+                        &project.title,
+                        window,
+                        cx,
+                    )
+                    .into_any_element(),
+                CatalogRow::Heading(title) => div()
+                    .pl(px(20.))
+                    .pt_1()
+                    .text_xs()
+                    .text_color(rgb(palette.sidebar_muted))
+                    .child(title)
+                    .into_any_element(),
+                CatalogRow::Thread(thread, dormant_pin) => {
+                    let archived_title = dormant_pin.then(|| format!("{} (pinned)", thread.title));
+                    self.row(
+                        Selection::Thread(thread.id.clone()),
+                        archived_title.as_deref().unwrap_or(&thread.title),
+                        window,
+                        cx,
+                    )
+                    .into_any_element()
+                }
+            })
+            .collect()
     }
 }
 
@@ -4186,6 +4260,7 @@ impl Render for ProjectView {
                 }
                 if view.find_keydown(event, window, cx)
                     || (project_sidebar_chord(event) && view.toggle_sidebar(window, cx))
+                    || view.step_thread(event, window, cx)
                 {
                     cx.stop_propagation();
                 } else {
@@ -4554,6 +4629,79 @@ mod tests {
         assert_eq!(picker_step(0, 3, true), 2);
         assert_eq!(picker_step(2, 3, false), 0);
         assert_eq!(picker_step(4, 0, true), 0);
+    }
+
+    #[test]
+    fn native_thread_step_uses_sidebar_order_and_stops_at_edges() {
+        let project = |id: &str| project_data::Project {
+            id: id.into(),
+            title: id.into(),
+        };
+        let thread = |id: &str, parent: &str, archived_sequence| project_data::Thread {
+            id: id.into(),
+            title: id.into(),
+            project_id: parent.into(),
+            archived_sequence,
+        };
+        let snapshot = Snapshot {
+            sequence: 6,
+            projects: vec![project("a"), project("b")],
+            threads: vec![
+                thread("a-regular", "a", None),
+                thread("a-pinned", "a", None),
+                thread("a-dormant", "a", Some(6)),
+                thread("b-active", "b", None),
+            ],
+        };
+        use project_thread_pins_ui::PinnedGroups;
+        let rows = catalog_rows(&snapshot, |project| match project {
+            "a" => PinnedGroups {
+                active: vec![&snapshot.threads[1]],
+                archived: vec![&snapshot.threads[2]],
+            },
+            _ => PinnedGroups::default(),
+        });
+        assert_eq!(rows.len(), 8);
+        assert!(matches!(rows[5], CatalogRow::Thread(thread, true) if thread.id == "a-dormant"));
+        let step = |id, previous| {
+            adjacent_catalog_thread(&rows, id, previous)
+                .map(|(index, thread)| (index, thread.id.as_str()))
+        };
+        assert_eq!(step(None, false), Some((2, "a-pinned")));
+        assert_eq!(step(None, true), Some((7, "b-active")));
+        assert_eq!(step(Some("a-pinned"), false), Some((3, "a-regular")));
+        assert_eq!(step(Some("a-regular"), false), Some((7, "b-active")));
+        assert_eq!(step(Some("b-active"), true), Some((3, "a-regular")));
+        assert_eq!(step(Some("a-pinned"), true), None);
+        assert_eq!(step(Some("b-active"), false), None);
+        assert_eq!(step(Some("a-dormant"), false), None);
+        assert_eq!(step(Some("missing"), true), None);
+        assert!(adjacent_catalog_thread(&[], None, false).is_none());
+    }
+
+    #[test]
+    fn thread_step_chord_requires_secondary_shift_and_a_fresh_bracket_press() {
+        let event = |key, is_held| KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held,
+        };
+        assert_eq!(
+            thread_step_chord(&event("secondary-shift-[", false)),
+            Some(true)
+        );
+        assert_eq!(
+            thread_step_chord(&event("secondary-shift-}", false)),
+            Some(false)
+        );
+        assert_eq!(thread_step_chord(&event("secondary-shift-]", true)), None);
+        for key in [
+            "shift-[",
+            "secondary-[",
+            "secondary-shift-alt-[",
+            "secondary-shift-f",
+        ] {
+            assert_eq!(thread_step_chord(&event(key, false)), None, "{key}");
+        }
     }
 
     #[test]

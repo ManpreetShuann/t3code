@@ -138,6 +138,7 @@ pub struct Composer {
     layout: Option<ComposerLayout>,
     first_visible_line: usize,
     vertical_column: Option<VerticalColumn>,
+    pointer_selecting: bool,
     locked: bool,
 }
 
@@ -173,6 +174,7 @@ impl Composer {
             layout: None,
             first_visible_line: 0,
             vertical_column: None,
+            pointer_selecting: false,
             locked: false,
         }
     }
@@ -201,6 +203,7 @@ impl Composer {
         self.marked = None;
         self.history = DraftHistory::default();
         self.layout = None;
+        self.pointer_selecting = false;
         self.first_visible_line = 0;
         self.vertical_column = None;
         cx.notify();
@@ -219,6 +222,7 @@ impl Composer {
 
     pub fn set_pending(&mut self, pending: bool, clear: bool, cx: &mut Context<Self>) {
         self.locked = pending;
+        self.pointer_selecting = false;
         if clear {
             self.text.clear();
             self.caret = 0;
@@ -243,6 +247,71 @@ impl Composer {
         (self.anchor, self.caret) = moved_selection(self.anchor, position, extend);
         self.vertical_column = None;
         cx.notify();
+    }
+
+    fn pointer_down(
+        &mut self,
+        event: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window);
+        self.pointer_selecting = false;
+        if selection_shortcut(self.locked, self.marked.is_some()) != SelectionShortcut::Edit {
+            return;
+        }
+        let Some(layout) = self.layout.as_ref() else {
+            return;
+        };
+        let offset = layout.offset_at(event.position);
+        match pointer_click(self.multiline, event.modifiers.shift, event.click_count) {
+            PointerClick::Caret => {
+                self.move_to(offset, event.modifiers.shift, cx);
+                self.pointer_selecting = self.multiline;
+            }
+            kind => {
+                let line = layout.line_at(event.position.y);
+                let range = match kind {
+                    PointerClick::Token => {
+                        let x = event.position.x - layout.origin_x;
+                        let byte = line.shaped.index_for_x(x).unwrap_or(line.bytes.len());
+                        token_range(&self.text[line.bytes.clone()], byte)
+                            .map(|range| {
+                                line.bytes.start + range.start..line.bytes.start + range.end
+                            })
+                            .unwrap_or(offset..offset)
+                    }
+                    PointerClick::Line => line_selection(&self.text, line.bytes.clone()),
+                    PointerClick::Caret => unreachable!(),
+                };
+                self.move_to(range.start, false, cx);
+                self.move_to(range.end, true, cx);
+            }
+        }
+    }
+
+    fn pointer_move(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pointer_selecting {
+            return;
+        }
+        if !event.dragging()
+            || !self.focus.is_focused(window)
+            || selection_shortcut(self.locked, self.marked.is_some()) != SelectionShortcut::Edit
+        {
+            self.pointer_selecting = false;
+            return;
+        }
+        if let Some(layout) = &self.layout {
+            let offset = layout.offset_at(event.position);
+            if offset != self.caret {
+                self.move_to(offset, true, cx);
+            }
+        }
     }
 
     fn take_selection_shortcut(&self, cx: &mut Context<Self>) -> bool {
@@ -396,6 +465,7 @@ impl Composer {
         let Some(snapshot) = self.history.step(current, redo) else {
             return;
         };
+        self.pointer_selecting = false;
         self.text = snapshot.text;
         self.anchor = snapshot.anchor;
         self.caret = snapshot.caret;
@@ -416,6 +486,7 @@ impl Composer {
         text: &str,
         cx: &mut Context<Self>,
     ) -> Range<usize> {
+        self.pointer_selecting = false;
         let text = input_text(text, self.multiline);
         let room = MAX_DRAFT_BYTES.saturating_sub(self.text.len() - range.len());
         let mut bytes = room.min(text.len());
@@ -591,15 +662,56 @@ impl ComposerLayout {
         self.bounds.top() + self.row_height * (index - self.first_visible)
     }
 
-    fn offset_at(&self, position: Point<Pixels>) -> usize {
-        let row = ((position.y - self.bounds.top()) / self.row_height).floor() as usize;
+    fn line_at(&self, y: Pixels) -> &ComposerLine {
+        let row = ((y - self.bounds.top()) / self.row_height).floor() as usize;
         let index = self.first_visible + row.min(self.visible_rows - 1);
-        self.lines[index].offset_for_x(position.x - self.origin_x)
+        &self.lines[index]
+    }
+
+    fn offset_at(&self, position: Point<Pixels>) -> usize {
+        self.line_at(position.y)
+            .offset_for_x(position.x - self.origin_x)
     }
 
     fn x_for_offset(&self, line: &ComposerLine, byte: usize) -> Pixels {
         self.origin_x + line.shaped.x_for_index(byte - line.bytes.start)
     }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum PointerClick {
+    Caret,
+    Token,
+    Line,
+}
+
+fn pointer_click(multiline: bool, shift: bool, count: usize) -> PointerClick {
+    match (multiline, shift, count) {
+        (true, false, 2) => PointerClick::Token,
+        (true, false, 3..) => PointerClick::Line,
+        _ => PointerClick::Caret,
+    }
+}
+
+fn token_range(line: &str, byte: usize) -> Option<Range<usize>> {
+    // A click beyond the rendered text places the caret instead of
+    // unexpectedly selecting the last word on the row.
+    if byte >= line.len() {
+        return None;
+    }
+    // UAX #29 also recognizes punctuation and whitespace fragments. Using
+    // the enclosing fragment retains whole emoji/combining sequences.
+    line.split_word_bound_indices().find_map(|(start, token)| {
+        let end = start + token.len();
+        (start <= byte && byte < end).then_some(start..end)
+    })
+}
+
+fn line_selection(text: &str, line: Range<usize>) -> Range<usize> {
+    // Include the hard break, if there is one, so copying/deleting the
+    // selected row does the same thing even when its contents are empty.
+    let end = line.end + usize::from(text.as_bytes().get(line.end) == Some(&b'\n'));
+    line.start..end
 }
 
 fn input_text(text: &str, multiline: bool) -> String {
@@ -860,10 +972,24 @@ impl Render for Composer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|input, event: &gpui::MouseDownEvent, window, cx| {
-                    input.focus.focus(window);
-                    if let Some(layout) = &input.layout {
-                        input.move_to(layout.offset_at(event.position), event.modifiers.shift, cx);
-                    }
+                    input.pointer_down(event, window, cx);
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(|input, event: &gpui::MouseMoveEvent, window, cx| {
+                    input.pointer_move(event, window, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|input, _: &gpui::MouseUpEvent, _, _| {
+                    input.pointer_selecting = false;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|input, _: &gpui::MouseUpEvent, _, _| {
+                    input.pointer_selecting = false;
                 }),
             )
             .on_action(cx.listener(|input, _: &Submit, _, cx| {
@@ -1071,9 +1197,10 @@ impl Render for Composer {
 #[cfg(test)]
 mod tests {
     use super::{
-        DRAFT_HISTORY_LIMIT, DraftHistory, DraftSnapshot, SelectionShortcut, adjacent_line,
-        first_visible_line, from_utf16, grapheme_position, hard_lines, input_text, line_index,
-        line_target, moved_selection, selection_shortcut, word_target,
+        DRAFT_HISTORY_LIMIT, DraftHistory, DraftSnapshot, PointerClick, SelectionShortcut,
+        adjacent_line, first_visible_line, from_utf16, grapheme_position, hard_lines, input_text,
+        line_index, line_selection, line_target, moved_selection, pointer_click,
+        selection_shortcut, token_range, word_target,
     };
 
     fn snapshot(text: &str, anchor: usize, caret: usize) -> DraftSnapshot {
@@ -1084,6 +1211,40 @@ mod tests {
             anchor,
             caret,
         }
+    }
+
+    #[test]
+    fn pointer_clicks_leave_forms_and_shift_in_caret_mode() {
+        assert_eq!(pointer_click(false, false, 2), PointerClick::Caret);
+        assert_eq!(pointer_click(true, true, 2), PointerClick::Caret);
+        assert_eq!(pointer_click(true, false, 1), PointerClick::Caret);
+        assert_eq!(pointer_click(true, false, 2), PointerClick::Token);
+        assert_eq!(pointer_click(true, false, 3), PointerClick::Line);
+    }
+
+    #[test]
+    fn pointer_token_selection_preserves_combining_and_emoji_fragments() {
+        let line = "cafe\u{301}, 👩‍💻";
+        let accents = line.find('\u{301}').unwrap();
+        let emoji = line.find('👩').unwrap();
+        assert_eq!(&line[token_range(line, accents).unwrap()], "cafe\u{301}");
+        assert_eq!(&line[token_range(line, emoji).unwrap()], "👩‍💻");
+        assert_eq!(
+            &line[token_range(line, line.find(',').unwrap()).unwrap()],
+            ","
+        );
+        assert_eq!(token_range(line, line.len()), None);
+        assert_eq!(token_range("", 0), None);
+    }
+
+    #[test]
+    fn pointer_line_selection_includes_hard_break_but_not_next_word() {
+        let text = "é\n\n😀";
+        assert_eq!(&text[line_selection(text, 0..2)], "é\n");
+        assert_eq!(&text[line_selection(text, 3..3)], "\n");
+        assert_eq!(&text[line_selection(text, 4..8)], "😀");
+        let text = "\n";
+        assert_eq!(line_selection(text, 1..1), 1..1);
     }
 
     #[test]

@@ -146,11 +146,18 @@ This history is local to the current editor; loading a different draft or
 clearing after a confirmed send starts fresh.
 In the project chat composer, Shift+Enter inserts a new line and Enter
 sends. Titles and search fields remain single-line.
+Drag to select across visible chat lines, double-click a word, or
+triple-click to select the hard line.
 
 Use Ctrl/Cmd+K to switch between existing projects or threads by title.
 The picker highlights matching text in the result and its project name.
+Quick Switch accepts search words in any order within a title, or a
+quoted phrase for adjacent whole words.
 Use Ctrl/Cmd+B or **Toggle Sidebar** to hide or show the project list.
 Archived threads are excluded unless you check **Include archived**.
+Use Ctrl/Cmd+Shift+[ or Ctrl/Cmd+Shift+] to move to the previous or next
+active thread in sidebar order, including pinned threads. These shortcuts
+do not wrap at the ends or navigate away from an in-flight send.
 
 The synthetic thread composer can also select a session path (Current
 New, Legacy Load, or Current Resume) and a fixture model before sending.
