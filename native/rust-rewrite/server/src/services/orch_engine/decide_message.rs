@@ -1,25 +1,265 @@
-//! `thread.create`, `message.dispatch`, the prepared-run and queued-run
-//! commands, the queue, and the runtime-request response.
-//!
-//! Stage-B stub, owned by ORCH-MESSAGE. ORCH-CORE wrote this file so that the
-//! slice's worker edits nothing shared: the module is declared, the routing
-//! already points here, and every signature compiles. Until the worker fills
-//! it in, it answers nothing and the existing lane keeps the behaviour it has.
+//! Pure queued-message decisions. Dispatch remains gated on all command
+//! slices; this module does not change the existing RPC path on its own.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::Value;
 
 use super::decider::DecideInput;
-use super::plan::Decided;
+use super::errors::Rejection;
+use super::event::{DomainEvent, EventKind};
+use super::ids::{NodeId, ProviderInstanceId, RunId};
+use super::plan::{Decided, Plan};
+use super::state::{field, record_id};
 
-/// The commands this slice decides, as `dispatch.rs` routes them.
-///
-/// Empty while the slice is a stub. `dispatch::command_path_ready` is the
-/// union of the eight slices' lists, and the engine answers
-/// `orchestration.dispatchCommand` only once that union covers every
-/// command. So filling this in is the whole of this slice's wiring, and
-/// nothing outside this file changes.
-pub const OWNED_COMMANDS: &[&str] = &[];
+pub const OWNED_COMMANDS: &[&str] = &["queued-run.reorder", "queued-run.edit"];
 
-/// `None` while the slice is a stub, which keeps the engine silent on
-/// this command and leaves the existing lane answering it.
-pub fn decide(_input: DecideInput<'_>) -> Option<Decided> {
-    None
+pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
+    match input.command.type_tag() {
+        "queued-run.reorder" => Some(reorder(input)),
+        "queued-run.edit" => Some(edit(input)),
+        _ => None,
+    }
+}
+
+struct Queued<'a> {
+    id: &'a str,
+    provider: &'a str,
+    node: Option<&'a str>,
+    ordinal: u64,
+    position: Option<u64>,
+    completion: bool,
+    notification: bool,
+    record: &'a Value,
+}
+
+fn reorder(mut input: DecideInput<'_>) -> Decided {
+    let command = input.command;
+    let reject = || Rejection::Dispatch {
+        command_id: command.command_id().clone(),
+        command_type: command.type_tag().to_owned(),
+    };
+    let thread_id = command.thread_id().as_str();
+    if input.state.thread.as_ref().and_then(record_id) != Some(thread_id) || input.state.deleted() {
+        return Err(reject());
+    }
+    let moving_id = command.str_field("runId").map_err(|_| reject())?;
+    let before = match command.body().get("beforeRunId") {
+        Some(Value::Null) => None,
+        Some(Value::String(id)) if !id.is_empty() => Some(id.as_str()),
+        _ => return Err(reject()),
+    };
+    let positive = |n: &Value| n.as_u64().filter(|n| *n > 0);
+    let mut messages = HashMap::new();
+    for message in &input.state.messages {
+        if field(message, "role") == Some("user")
+            && let Some(id) = record_id(message)
+            && messages.insert(id, message).is_some()
+        {
+            return Err(reject());
+        }
+    }
+
+    let mut runs = Vec::new();
+    let mut ids = HashSet::new();
+    for run in &input.state.runs {
+        if field(run, "status") != Some("queued") {
+            continue;
+        }
+        let id = record_id(run)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(reject)?;
+        if field(run, "threadId") != Some(thread_id) || !ids.insert(id) {
+            return Err(reject());
+        }
+        // The original loads the user messages needed to distinguish ordinary
+        // runs from automatic deliveries. Never guess when state is incomplete.
+        let message = field(run, "userMessageId")
+            .and_then(|id| messages.get(id))
+            .ok_or_else(reject)?;
+        let ordinal = run.get("ordinal").and_then(positive).ok_or_else(reject)?;
+        let position = match run.get("queuePosition") {
+            Some(value) if !value.is_null() => Some(positive(value).ok_or_else(reject)?),
+            _ => None,
+        };
+        let provider = field(run, "providerInstanceId")
+            .filter(|id| !id.is_empty())
+            .ok_or_else(reject)?;
+        let node = match run.get("rootNodeId") {
+            Some(Value::Null) => None,
+            Some(Value::String(id)) if !id.is_empty() => Some(id.as_str()),
+            _ => return Err(reject()),
+        };
+        runs.push(Queued {
+            id,
+            provider,
+            node,
+            ordinal,
+            position,
+            completion: message.get("delegatedCompletion").is_some(),
+            notification: message.get("notification").is_some(),
+            record: run,
+        });
+    }
+
+    // QueuedRunOrder.ts sorts by position then ordinal. Its time-based
+    // interleave preserves both partitions' internal order; the reorder
+    // command immediately separates those partitions again. Sorting once and
+    // partitioning here preserves the exact order without parsing timestamps.
+    runs.sort_by_key(|run| (run.position.unwrap_or(run.ordinal), run.ordinal));
+    let (automatic, mut ordinary): (Vec<_>, Vec<_>) =
+        runs.into_iter().partition(|run| run.completion);
+    let moving = ordinary
+        .iter()
+        .position(|run| run.id == moving_id && !run.notification)
+        .ok_or_else(reject)?;
+    let moving = ordinary.remove(moving);
+    let index = if let Some(before) = before {
+        ordinary
+            .iter()
+            .position(|run| run.id == before)
+            .ok_or_else(reject)?
+    } else {
+        ordinary.len()
+    };
+    ordinary.insert(index, moving);
+
+    let mut plan = Plan::accepted();
+    for (index, run) in automatic.into_iter().chain(ordinary).enumerate() {
+        let position = index as u64 + 1;
+        if run.position == Some(position) {
+            continue;
+        }
+        let mut payload = run.record.clone();
+        payload["queuePosition"] = Value::from(position);
+        let mut base = input.base().with_run(RunId::new(run.id));
+        base.provider_instance_id = Some(ProviderInstanceId::new(run.provider));
+        if let Some(node) = run.node {
+            base = base.with_node(NodeId::new(node));
+        }
+        plan.events.push(DomainEvent::new(
+            base,
+            EventKind::parse("run.updated").expect("catalogued run update"),
+            payload,
+        ));
+    }
+    Ok(plan)
+}
+
+/// Plain owner-authored queued text edits, preserving all attached files.
+fn edit(mut input: DecideInput<'_>) -> Decided {
+    let command = input.command;
+    let reject = || Rejection::Dispatch {
+        command_id: command.command_id().clone(),
+        command_type: command.type_tag().to_owned(),
+    };
+    let thread = command.thread_id().as_str();
+    if input.state.thread.as_ref().and_then(record_id) != Some(thread) || input.state.deleted() {
+        return Err(reject());
+    }
+
+    let text = command
+        .body()
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(reject)?;
+    // Until the original goal parser and provider policy are ported, leave
+    // slash edits unavailable. Preserve untrimmed text in the actual event.
+    let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || ["modelSelection", "context", "attachments"]
+            .iter()
+            .any(|key| command.body().get(*key).is_some())
+    {
+        return Err(reject());
+    }
+    let run_id = command.str_field("runId").map_err(|_| reject())?;
+    let run = unique(
+        input
+            .state
+            .runs
+            .iter()
+            .filter(|run| record_id(run) == Some(run_id)),
+    )
+    .ok_or_else(reject)?;
+    if field(run, "threadId") != Some(thread)
+        || field(run, "status") != Some("queued")
+        || run.get("outputSchema").is_some()
+        || run.get("steerWhenReadyRunId").is_some()
+    {
+        return Err(reject());
+    }
+    let provider = field(run, "providerInstanceId")
+        .filter(|id| !id.is_empty())
+        .ok_or_else(reject)?;
+    let node = match run.get("rootNodeId") {
+        Some(Value::Null) => None,
+        Some(Value::String(id)) if !id.is_empty() => Some(id.as_str()),
+        _ => return Err(reject()),
+    };
+    let message_id = field(run, "userMessageId")
+        .filter(|id| !id.is_empty())
+        .ok_or_else(reject)?;
+    let message = unique(
+        input
+            .state
+            .messages
+            .iter()
+            .filter(|message| record_id(message) == Some(message_id)),
+    )
+    .ok_or_else(reject)?;
+    let is_editable_row = |record: &Value| {
+        field(record, "threadId") == Some(thread)
+            && field(record, "runId") == Some(run_id)
+            && record.get("attachments").is_some_and(Value::is_array)
+            && record
+                .get("context")
+                .is_none_or(|context| context.is_object() && context.get("guest").is_none())
+            && record
+                .get("workflowScript")
+                .is_none_or(|value| value.as_bool() == Some(false))
+    };
+    if !is_editable_row(message)
+        || field(message, "role") != Some("user")
+        || message.get("notification").is_some()
+        || message.get("delegatedCompletion").is_some()
+    {
+        return Err(reject());
+    }
+    let mut candidates = input.state.turn_items.iter().filter(|item| {
+        field(item, "type") == Some("user_message") && field(item, "messageId") == Some(message_id)
+    });
+    let item = candidates.next();
+    if candidates.next().is_some()
+        || item
+            .is_some_and(|item| !is_editable_row(item) || record_id(item).is_none_or(str::is_empty))
+    {
+        return Err(reject());
+    }
+
+    let mut plan = Plan::accepted();
+    for (kind, row) in std::iter::once(("message.updated", message))
+        .chain(item.map(|item| ("turn-item.updated", item)))
+    {
+        let mut payload = row.clone();
+        payload["text"] = Value::from(text);
+        payload["updatedAt"] = Value::from(input.now.as_str());
+        let mut base = input.base().with_run(RunId::new(run_id));
+        base.provider_instance_id = Some(ProviderInstanceId::new(provider));
+        if let Some(node) = node {
+            base = base.with_node(NodeId::new(node));
+        }
+        plan.events.push(DomainEvent::new(
+            base,
+            EventKind::parse(kind).expect("catalogued edit update"),
+            payload,
+        ));
+    }
+    Ok(plan)
+}
+
+fn unique<T>(mut records: impl Iterator<Item = T>) -> Option<T> {
+    let first = records.next()?;
+    records.next().is_none().then_some(first)
 }

@@ -5,4 +5,5 @@
 crate::app::registry::screens! {
     home,
     settings_general,
+    settings_appearance,
 }

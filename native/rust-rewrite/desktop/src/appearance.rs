@@ -149,6 +149,11 @@ fn active(cx: &App) -> ActiveAppearance {
         .unwrap_or_default()
 }
 
+/// Selected device mode, including System even when it resolves to Dark or Light.
+pub(crate) fn selected(cx: &App) -> Appearance {
+    active(cx).selected
+}
+
 pub(crate) fn current(cx: &App) -> Palette {
     active(cx).palette
 }

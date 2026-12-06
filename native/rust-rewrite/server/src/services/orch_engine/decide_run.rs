@@ -1,17 +1,14 @@
-//! Stopping and interrupting: `thread.stop`, `run.interrupt`,
-//! `subagent.stop`, the unresponsive interrupt, background-work settlement,
-//! and the `orchestration.forceStopThread` RPC.
-//!
-//! Stage-B stub, owned by ORCH-RUN. ORCH-CORE wrote this file so that the
-//! slice's worker edits nothing shared: the module is declared, the routing
-//! already points here, and every signature compiles. Until the worker fills
-//! it in, it answers nothing and the existing lane keeps the behaviour it has.
+//! Stop and interrupt decisions. Transport remains unclaimed while the
+//! runtime-facing stop and settlement paths are incomplete.
+
+#[path = "stop.rs"]
+pub mod stop;
 
 use serde_json::Value;
 
 use super::super::{Dispatch, ServiceContext};
 use super::decider::DecideInput;
-use super::plan::Decided;
+use super::plan::{Decided, Plan};
 
 /// The commands this slice decides, as `dispatch.rs` routes them.
 ///
@@ -22,10 +19,13 @@ use super::plan::Decided;
 /// nothing outside this file changes.
 pub const OWNED_COMMANDS: &[&str] = &[];
 
-/// `None` while the slice is a stub, which keeps the engine silent on
-/// this command and leaves the existing lane answering it.
-pub fn decide(_input: DecideInput<'_>) -> Option<Decided> {
-    None
+/// The original `thread.stop` is a receipt-only no-op for a deleted thread.
+/// Other stateful paths remain deliberately unclaimed.
+pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
+    (input.command.type_tag() == "thread.stop"
+        && input.state.thread_id().as_ref() == Some(input.command.thread_id())
+        && input.state.deleted())
+    .then(|| Ok(Plan::accepted()))
 }
 
 /// The RPC tags this slice answers. Empty while it is a stub, so

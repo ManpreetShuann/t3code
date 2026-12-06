@@ -7,20 +7,28 @@
 //! the screen's business, and screen files never edit this one.
 
 use gpui::{
-    AnyElement, App, Context, FontWeight, Render, SharedString, Window, div, prelude::*, px, rgba,
+    AnyElement, Context, FocusHandle, FontWeight, KeyDownEvent, Render, SharedString, Subscription,
+    Window, div, prelude::*, px, rgba,
 };
 
-use crate::appearance::LAYOUT;
+use crate::appearance::{self, Appearance, LAYOUT};
 
 use super::{
-    AppState,
+    AppState, DEFAULT_SCREEN, Screen,
     registry::OpenScreen,
     screens,
     theme::{self, METRICS, Theme},
     widgets,
 };
 
+const APPEARANCE_SCREEN: &str = screens::settings_appearance::View::ID;
+
 pub(crate) struct Shell {
+    app: AppState,
+    appearance_screen: Option<OpenScreen>,
+    showing_appearance: bool,
+    settings_focus: FocusHandle,
+    _appearance_observer: Subscription,
     screen: Option<OpenScreen>,
     unknown: Option<String>,
     /// Resolved once here so that no render reads the machine's font list.
@@ -34,24 +42,62 @@ impl Shell {
         app: &AppState,
         id: &str,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<Self>,
     ) -> Self {
         let sans = theme::family(cx, theme::SANS_STACK);
-        match screens::open(id, app, window, cx) {
-            Some(screen) => Self {
-                screen: Some(screen),
-                unknown: None,
-                sans,
-            },
-            None => Self {
-                screen: None,
-                unknown: Some(id.to_owned()),
-                sans,
-            },
+        let showing_appearance = id == APPEARANCE_SCREEN;
+        let primary_id = if showing_appearance {
+            DEFAULT_SCREEN
+        } else {
+            id
+        };
+        let screen = screens::open(primary_id, app, window, cx);
+        let unknown = screen.is_none().then(|| primary_id.to_owned());
+        let appearance_screen = if showing_appearance {
+            screens::open(APPEARANCE_SCREEN, app, window, cx)
+        } else {
+            None
+        };
+        let observer = cx.observe_window_appearance(window, |_, window, cx| {
+            if appearance::selected(cx) == Appearance::System {
+                theme::install(cx, Theme::of(Appearance::System, window.appearance()));
+                window.refresh();
+                cx.notify();
+            }
+        });
+        let settings_focus = cx.focus_handle();
+        window.focus(&settings_focus);
+
+        Self {
+            app: app.clone(),
+            screen,
+            unknown,
+            appearance_screen,
+            showing_appearance,
+            settings_focus,
+            _appearance_observer: observer,
+            sans,
         }
     }
 
-    fn sidebar(&self, theme: Theme) -> impl IntoElement {
+    fn current(&self) -> Option<&OpenScreen> {
+        if self.showing_appearance {
+            self.appearance_screen.as_ref()
+        } else {
+            self.screen.as_ref()
+        }
+    }
+
+    fn toggle_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.appearance_screen.is_none() {
+            self.appearance_screen = screens::open(APPEARANCE_SCREEN, &self.app, window, cx);
+        }
+        self.showing_appearance = !self.showing_appearance && self.appearance_screen.is_some();
+        window.focus(&self.settings_focus);
+        cx.notify();
+    }
+
+    fn sidebar(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let icon_button = |glyph: &str| {
             div()
                 .flex()
@@ -117,13 +163,54 @@ impl Shell {
                             .child("No threads yet"),
                     ),
             )
+            .child(
+                div()
+                    .p(px(LAYOUT.sidebar_inset))
+                    .border_t_1()
+                    .border_color(rgba(theme.sidebar_border))
+                    .child(
+                        div()
+                            .id("sidebar-appearance")
+                            .track_focus(&self.settings_focus)
+                            .tab_stop(true)
+                            .flex()
+                            .items_center()
+                            .h(px(32.))
+                            .px_2()
+                            .rounded(px(METRICS.radius_md))
+                            .border_1()
+                            .border_color(rgba(if self.settings_focus.is_focused(window) {
+                                theme.ring
+                            } else {
+                                0
+                            }))
+                            .text_size(px(METRICS.text_sm))
+                            .hover(|style| style.bg(rgba(theme.accent)))
+                            .cursor_pointer()
+                            .child(if self.showing_appearance {
+                                match self.screen.as_ref().map(|screen| screen.title) {
+                                    Some(screens::home::View::TITLE) => "Back to chat".to_owned(),
+                                    Some(title) => format!("Back to {title}"),
+                                    None => "Back".to_owned(),
+                                }
+                            } else {
+                                "Appearance".to_owned()
+                            })
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.toggle_appearance(window, cx);
+                            }))
+                            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
+                                if key_intent(event) == Some(KeyIntent::Activate) {
+                                    shell.toggle_appearance(window, cx);
+                                    cx.stop_propagation();
+                                }
+                            })),
+                    ),
+            )
     }
 
     fn topbar(&self, theme: Theme) -> impl IntoElement {
-        let title = self
-            .screen
-            .as_ref()
-            .map_or("T3 Code", |screen| screen.title);
+        let title = self.current().map_or("T3 Code", |screen| screen.title);
         div()
             .flex()
             .flex_shrink_0()
@@ -139,11 +226,14 @@ impl Shell {
     }
 
     fn body(&self, theme: Theme) -> AnyElement {
-        match &self.screen {
+        match self.current() {
             Some(screen) => screen.view.clone().into_any_element(),
             None => widgets::empty_hero(
                 theme,
-                &format!("No screen is registered as {}", self.unknown.as_deref().unwrap_or("")),
+                &format!(
+                    "No screen is registered as {}",
+                    self.unknown.as_deref().unwrap_or("")
+                ),
                 &format!("The registry holds {}.", screens::ids().join(", ")),
                 Vec::new(),
             )
@@ -153,7 +243,7 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::current(cx);
         div()
             .id("app-shell")
@@ -163,7 +253,15 @@ impl Render for Shell {
             .bg(rgba(theme.background))
             .text_color(rgba(theme.foreground))
             .when_some(self.sans.clone(), |shell, sans| shell.font_family(sans))
-            .child(self.sidebar(theme))
+            .on_key_down(|event: &KeyDownEvent, window, cx| {
+                match key_intent(event) {
+                    Some(KeyIntent::Next) => window.focus_next(),
+                    Some(KeyIntent::Previous) => window.focus_prev(),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            })
+            .child(self.sidebar(theme, window, cx))
             .child(
                 div()
                     .flex()
@@ -174,5 +272,55 @@ impl Render for Shell {
                     .child(self.topbar(theme))
                     .child(self.body(theme)),
             )
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum KeyIntent {
+    Activate,
+    Next,
+    Previous,
+}
+
+fn key_intent(event: &KeyDownEvent) -> Option<KeyIntent> {
+    let key = &event.keystroke;
+    if event.is_held {
+        return None;
+    }
+    match (
+        key.key.as_str(),
+        key.modifiers.number_of_modifiers(),
+        key.modifiers.shift,
+    ) {
+        ("space" | "enter", 0, false) => Some(KeyIntent::Activate),
+        ("tab", 0, false) => Some(KeyIntent::Next),
+        ("tab", 1, true) => Some(KeyIntent::Previous),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_navigation_preserves_modified_shortcuts() {
+        for (input, expected) in [
+            ("enter", Some(KeyIntent::Activate)),
+            ("space", Some(KeyIntent::Activate)),
+            ("tab", Some(KeyIntent::Next)),
+            ("shift-tab", Some(KeyIntent::Previous)),
+            ("ctrl-tab", None),
+            ("cmd-enter", None),
+            ("shift-space", None),
+        ] {
+            let mut event = KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(input).unwrap(),
+                is_held: false,
+            };
+            assert_eq!(key_intent(&event), expected, "{input}");
+            event.is_held = true;
+            assert_eq!(key_intent(&event), None);
+        }
     }
 }

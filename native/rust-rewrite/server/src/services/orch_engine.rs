@@ -37,6 +37,7 @@ pub mod event;
 pub mod fake;
 pub mod ids;
 pub mod outbox;
+pub mod outbox_sqlite;
 pub mod plan;
 pub mod projector;
 pub mod provider;
@@ -45,6 +46,7 @@ pub mod reactor;
 pub mod state;
 pub mod store;
 pub mod turn_item;
+pub mod worker;
 
 // Stage-B slices. Each one is a stub ORCH-CORE wrote and its own worker fills
 // in; none of them is edited by another slice.

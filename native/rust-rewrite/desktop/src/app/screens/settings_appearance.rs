@@ -1,0 +1,261 @@
+//! Device-only Color scheme setting from `/_chat/settings/appearance`.
+//!
+//! This first slice applies the native light/dark palette to this window.
+//! Theme-library and device-preference persistence are not implemented here.
+
+use gpui::{
+    AnyElement, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent, Render, Window, div,
+    prelude::*, px, rgba,
+};
+
+use crate::{
+    app::{
+        AppState, Screen,
+        theme::{self, DARK, LIGHT, METRICS, Theme},
+        widgets,
+    },
+    appearance::{self, Appearance},
+};
+
+const MODES: [(Appearance, &str, &str); 3] = [
+    (Appearance::System, "appearance-follow-system", "System"),
+    (Appearance::Light, "appearance-use-light", "Light"),
+    (Appearance::Dark, "appearance-use-dark", "Dark"),
+];
+
+pub(crate) struct View {
+    focus: [FocusHandle; 3],
+}
+
+impl Screen for View {
+    const ID: &'static str = "settings-appearance";
+    const TITLE: &'static str = "Appearance";
+
+    fn open(_: &AppState, _: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus: std::array::from_fn(|_| cx.focus_handle()),
+        }
+    }
+}
+
+impl View {
+    fn choose(&mut self, mode: Appearance, window: &mut Window, cx: &mut Context<Self>) {
+        appearance::select(cx, window, mode);
+        theme::install(cx, Theme::of(mode, window.appearance()));
+        window.refresh();
+        cx.notify();
+    }
+
+    fn tile(&self, i: usize, active: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (mode, id, caption) = MODES[i];
+        let focus = &self.focus[i];
+        let click_focus = focus.clone();
+        let selected = appearance::selected(cx) == mode;
+        let focused = focus.is_focused(window);
+        let border = if focused {
+            active.foreground
+        } else if selected {
+            active.ring
+        } else {
+            active.border
+        };
+
+        div()
+            .id(id)
+            .track_focus(focus)
+            .tab_stop(true)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(6.))
+            .rounded(px(12.))
+            .border(if selected || focused { px(2.) } else { px(1.) })
+            .border_color(rgba(border))
+            .p(px(8.))
+            .bg(rgba(if selected { active.accent } else { active.card }))
+            .hover(|style| style.bg(rgba(active.accent)))
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .h(px(140.))
+                    .rounded(px(METRICS.radius_md))
+                    .border_1()
+                    .border_color(rgba(active.border))
+                    .overflow_hidden()
+                    .children(preview_palettes(mode).iter().copied().map(wireframe)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(METRICS.text_xs))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgba(if selected {
+                        active.foreground
+                    } else {
+                        active.muted_foreground
+                    }))
+                    .child(caption),
+            )
+            .on_click(cx.listener(move |view, _, window, cx| {
+                window.focus(&click_focus);
+                view.choose(mode, window, cx);
+            }))
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                if activation_key(
+                    &event.keystroke.key,
+                    event.is_held,
+                    event.keystroke.modifiers.number_of_modifiers() != 0,
+                ) {
+                    view.choose(mode, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .into_any_element()
+    }
+}
+
+fn activation_key(key: &str, held: bool, modified: bool) -> bool {
+    !held && !modified && matches!(key, "enter" | "space")
+}
+
+fn preview_palettes(mode: Appearance) -> &'static [Theme] {
+    match mode {
+        Appearance::System => &[LIGHT, DARK],
+        Appearance::Light => &[LIGHT],
+        Appearance::Dark => &[DARK],
+    }
+}
+
+fn wireframe(theme: Theme) -> impl IntoElement {
+    let line = |width, color| div().h(px(4.)).w(px(width)).rounded_full().bg(rgba(color));
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .bg(rgba(theme.background))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .w_1_3()
+                .flex_shrink_0()
+                .min_w_0()
+                .overflow_hidden()
+                .gap(px(8.))
+                .p(px(7.))
+                .border_r_1()
+                .border_color(rgba(theme.sidebar_border))
+                .bg(rgba(theme.sidebar))
+                .children([
+                    line(19., theme.sidebar_muted_foreground),
+                    line(12., theme.sidebar_control_surface),
+                    line(16., theme.sidebar_control_surface),
+                ]),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .gap(px(10.))
+                .p(px(8.))
+                .child(line(26., theme.muted_foreground))
+                .child(
+                    div().flex().justify_end().child(
+                        div()
+                            .h(px(18.))
+                            .w_2_3()
+                            .rounded_md()
+                            .bg(rgba(theme.message_surface)),
+                    ),
+                )
+                .child(line(19., theme.muted_foreground))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .h(px(19.))
+                        .w_full()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgba(theme.input))
+                        .bg(rgba(theme.surface_raised)),
+                ),
+        )
+}
+
+impl Render for View {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = theme::current(cx);
+        let group = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .px_4()
+                    .text_size(px(METRICS.text_base))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Color scheme"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .gap(px(12.))
+                    .children((0..MODES.len()).map(|i| self.tile(i, active, window, cx))),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .text_size(px(METRICS.text_xs))
+                    .text_color(rgba(active.muted_foreground))
+                    .child("Applies to this window. Theme library and other appearance settings are not available in this build."),
+            )
+            .into_any_element();
+        widgets::settings_page(active, vec![group])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::WindowAppearance;
+
+    #[test]
+    fn modes_follow_original_order_and_system_previews_both_halves() {
+        assert!(crate::app::screen_ids().contains(&View::ID));
+        assert_eq!(
+            MODES.map(|(mode, _, _)| mode),
+            [Appearance::System, Appearance::Light, Appearance::Dark,]
+        );
+        assert_eq!(preview_palettes(Appearance::System), &[LIGHT, DARK]);
+        assert_eq!(preview_palettes(Appearance::Light), &[LIGHT]);
+        assert_eq!(preview_palettes(Appearance::Dark), &[DARK]);
+    }
+
+    #[test]
+    fn only_unmodified_initial_enter_and_space_activate() {
+        assert!(activation_key("enter", false, false));
+        assert!(activation_key("space", false, false));
+        assert!(!activation_key("space", true, false));
+        assert!(!activation_key("enter", false, true));
+        assert!(!activation_key("tab", false, false));
+    }
+
+    #[test]
+    fn system_resolves_os_changes_without_overriding_explicit_modes() {
+        assert_eq!(
+            Theme::of(Appearance::System, WindowAppearance::Light),
+            LIGHT
+        );
+        assert_eq!(Theme::of(Appearance::System, WindowAppearance::Dark), DARK);
+        assert_eq!(Theme::of(Appearance::Dark, WindowAppearance::Light), DARK);
+        assert_eq!(Theme::of(Appearance::Light, WindowAppearance::Dark), LIGHT);
+    }
+}

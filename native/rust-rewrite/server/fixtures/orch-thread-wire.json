@@ -1,0 +1,746 @@
+[
+  {
+    "label": "disable automatic settlement",
+    "command": {
+      "enabled": false,
+      "type": "thread.auto-settle.set",
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.auto-settle-set",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "updatedAt": "2026-01-04T00:00:00.000Z",
+        "autoSettleDisabledAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "disable again retains timestamps",
+    "command": {
+      "enabled": false,
+      "type": "thread.auto-settle.set",
+      "commandId": "cmd-2",
+      "threadId": "t1"
+    },
+    "thread": {
+      "autoSettleDisabledAt": "2026-01-03T00:00:00.000Z"
+    },
+    "event": {
+      "type": "thread.auto-settle-set",
+      "id": "event-2",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {}
+    }
+  },
+  {
+    "label": "enable automatic settlement",
+    "command": {
+      "enabled": true,
+      "type": "thread.auto-settle.set",
+      "commandId": "cmd-3",
+      "threadId": "t1"
+    },
+    "thread": {
+      "autoSettleDisabledAt": "2026-01-03T00:00:00.000Z"
+    },
+    "event": {
+      "type": "thread.auto-settle-set",
+      "id": "event-3",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "updatedAt": "2026-01-04T00:00:00.000Z",
+        "autoSettleDisabledAt": null
+      }
+    }
+  },
+  {
+    "label": "plan interaction on archived thread",
+    "command": {
+      "interactionMode": "plan",
+      "type": "thread.interaction-mode.set",
+      "commandId": "cmd-4",
+      "threadId": "t1"
+    },
+    "thread": {
+      "archivedAt": "2026-01-03T00:00:00.000Z"
+    },
+    "event": {
+      "type": "thread.interaction-mode-updated",
+      "id": "event-4",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "interactionMode": "plan",
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "pin clears snooze and promotes forced settlement",
+    "command": {
+      "orderKey": "before:abc",
+      "type": "thread.pin",
+      "commandId": "cmd-5",
+      "threadId": "t1"
+    },
+    "thread": {
+      "settledAt": "2026-01-03T00:00:00.000Z",
+      "settledOverride": "settled",
+      "snoozedUntil": "2026-02-01T00:00:00.000Z",
+      "snoozedAt": "2026-01-03T00:00:00.000Z"
+    },
+    "event": {
+      "type": "thread.pinned",
+      "id": "event-5",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "settledAt": null,
+        "settledOverride": "active",
+        "updatedAt": "2026-01-04T00:00:00.000Z",
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "pinnedAt": "2026-01-04T00:00:00.000Z",
+        "pinOrderKey": "before:abc",
+        "unsettledAt": "2026-01-04T00:00:00.000Z",
+        "lastSnoozeWakeAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "pin again does not change order key",
+    "command": {
+      "orderKey": "different",
+      "type": "thread.pin",
+      "commandId": "cmd-6",
+      "threadId": "t1"
+    },
+    "thread": {
+      "pinnedAt": "2026-01-03T00:00:00.000Z",
+      "pinOrderKey": "same"
+    },
+    "event": {
+      "type": "thread.pinned",
+      "id": "event-6",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "snoozedUntil": null,
+        "snoozedAt": null
+      }
+    }
+  },
+  {
+    "label": "unpin clears order key",
+    "command": {
+      "type": "thread.unpin",
+      "commandId": "cmd-7",
+      "threadId": "t1"
+    },
+    "thread": {
+      "pinnedAt": "2026-01-03T00:00:00.000Z",
+      "pinOrderKey": "old"
+    },
+    "event": {
+      "type": "thread.unpinned",
+      "id": "event-7",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "updatedAt": "2026-01-04T00:00:00.000Z",
+        "pinnedAt": null,
+        "pinOrderKey": null
+      }
+    }
+  },
+  {
+    "label": "pin reorder updates order and timestamp",
+    "command": {
+      "orderKey": "swap",
+      "type": "thread.pin.reorder",
+      "commandId": "cmd-8",
+      "threadId": "t1"
+    },
+    "thread": {
+      "pinnedAt": "2026-01-03T00:00:00.000Z",
+      "pinOrderKey": "old"
+    },
+    "event": {
+      "type": "thread.pin-reordered",
+      "id": "event-8",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "updatedAt": "2026-01-04T00:00:00.000Z",
+        "pinOrderKey": "swap"
+      }
+    }
+  },
+  {
+    "label": "active reorder preserves activity timestamp",
+    "command": {
+      "orderKey": "swap",
+      "type": "thread.active.reorder",
+      "commandId": "cmd-9",
+      "threadId": "t1"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.active-reordered",
+      "id": "event-9",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "activeOrderKey": "swap"
+      }
+    }
+  },
+  {
+    "label": "tagging preserves case and order",
+    "command": {
+      "tag": "Rust",
+      "tagged": true,
+      "type": "thread.tag.set",
+      "commandId": "cmd-10",
+      "threadId": "t1"
+    },
+    "thread": {
+      "tags": [
+        "rust",
+        "team"
+      ]
+    },
+    "event": {
+      "type": "thread.tags-updated",
+      "id": "event-10",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "tags": [
+          "rust",
+          "team",
+          "Rust"
+        ]
+      }
+    }
+  },
+  {
+    "label": "tag removal is exact",
+    "command": {
+      "tag": "Rust",
+      "tagged": false,
+      "type": "thread.tag.set",
+      "commandId": "cmd-11",
+      "threadId": "t1"
+    },
+    "thread": {
+      "tags": [
+        "rust",
+        "Rust",
+        "team"
+      ]
+    },
+    "event": {
+      "type": "thread.tags-updated",
+      "id": "event-11",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "tags": [
+          "rust",
+          "team"
+        ]
+      }
+    }
+  },
+  {
+    "label": "manual unsnooze records one wake",
+    "command": {
+      "reason": "user",
+      "type": "thread.unsnooze",
+      "commandId": "cmd-12",
+      "threadId": "t1"
+    },
+    "thread": {
+      "snoozedUntil": "2026-02-01T00:00:00.000Z",
+      "snoozedAt": "2026-01-03T00:00:00.000Z"
+    },
+    "event": {
+      "type": "thread.unsnoozed",
+      "id": "event-12",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "updatedAt": "2026-01-04T00:00:00.000Z",
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastSnoozeWakeAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "unsnooze again preserves the last wake",
+    "command": {
+      "reason": "user",
+      "type": "thread.unsnooze",
+      "commandId": "cmd-13",
+      "threadId": "t1"
+    },
+    "thread": {
+      "lastSnoozeWakeAt": "2026-01-03T00:00:00.000Z"
+    },
+    "event": {
+      "type": "thread.unsnoozed",
+      "id": "event-13",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "snoozedUntil": null,
+        "snoozedAt": null
+      }
+    }
+  },
+  {
+    "label": "undo settle restores the previous active anchor",
+    "command": {
+      "reason": "user",
+      "restoreUnsettledAt": "2026-01-03T00:00:00.000Z",
+      "type": "thread.unsettle",
+      "commandId": "cmd-14",
+      "threadId": "t1"
+    },
+    "thread": {
+      "settledAt": "2026-01-03T00:00:00.000Z",
+      "settledOverride": "settled"
+    },
+    "event": {
+      "type": "thread.unsettled",
+      "id": "event-14",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "settledAt": null,
+        "settledOverride": "active",
+        "updatedAt": "2026-01-04T00:00:00.000Z",
+        "unsettledAt": "2026-01-03T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "undo settle honors explicit null",
+    "command": {
+      "reason": "user",
+      "restoreUnsettledAt": null,
+      "type": "thread.unsettle",
+      "commandId": "cmd-15",
+      "threadId": "t1"
+    },
+    "thread": {
+      "settledAt": "2026-01-03T00:00:00.000Z",
+      "settledOverride": "settled"
+    },
+    "event": {
+      "type": "thread.unsettled",
+      "id": "event-15",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "settledAt": null,
+        "settledOverride": "active",
+        "updatedAt": "2026-01-04T00:00:00.000Z",
+        "unsettledAt": null
+      }
+    }
+  },
+  {
+    "label": "unsettle again keeps previous activity",
+    "command": {
+      "reason": "user",
+      "type": "thread.unsettle",
+      "commandId": "cmd-16",
+      "threadId": "t1"
+    },
+    "thread": {
+      "settledOverride": "active",
+      "unsettledAt": "2026-01-03T00:00:00.000Z"
+    },
+    "event": {
+      "type": "thread.unsettled",
+      "id": "event-16",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {}
+    }
+  },
+  {
+    "label": "attach issue to archived thread and normalize host",
+    "command": {
+      "type": "thread.issue.link",
+      "threadId": "t1",
+      "tracker": "jira",
+      "host": "TICKETS.example.com",
+      "scope": "Example",
+      "key": "EX-42",
+      "projectId": "p1",
+      "url": "https://tickets.example.com/browse/EX-42",
+      "displayKey": "EX-42",
+      "title": "Fix old endpoint",
+      "source": "manual",
+      "commandId": "cmd-17"
+    },
+    "thread": {
+      "archivedAt": "2026-01-01T00:00:00.000Z"
+    },
+    "event": {
+      "type": "thread.issue-synced",
+      "id": "event-17",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "issues": [
+          {
+            "tracker": "jira",
+            "host": "tickets.example.com",
+            "scope": "Example",
+            "key": "EX-42",
+            "projectId": "p1",
+            "url": "https://tickets.example.com/browse/EX-42",
+            "displayKey": "EX-42",
+            "title": "Fix old endpoint",
+            "source": "manual",
+            "linkedAt": "2026-01-04T00:00:00.000Z"
+          }
+        ],
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "existing link compares host and scope case-insensitively across projects",
+    "command": {
+      "type": "thread.issue.link",
+      "threadId": "t1",
+      "tracker": "jira",
+      "host": "TICKETS.example.com",
+      "scope": "EXAMPLE",
+      "key": "EX-42",
+      "projectId": "p2",
+      "url": "https://tickets.example.com/browse/EX-42",
+      "displayKey": "EX-42",
+      "title": "Fix old endpoint",
+      "source": "manual",
+      "commandId": "cmd-18"
+    },
+    "thread": {
+      "issues": [
+        {
+          "tracker": "jira",
+          "host": "tickets.example.com",
+          "scope": "Example",
+          "key": "EX-42",
+          "projectId": "p1",
+          "url": "https://tickets.example.com/browse/EX-42",
+          "displayKey": "EX-42",
+          "title": "Fix old endpoint",
+          "source": "manual",
+          "linkedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.issue-synced",
+      "id": "event-18",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {}
+    }
+  },
+  {
+    "label": "automatic Jira link finds same key across hosts",
+    "command": {
+      "type": "thread.issue.link",
+      "threadId": "t1",
+      "tracker": "jira",
+      "host": "tickets.example.com",
+      "scope": "Example",
+      "key": "EX-42",
+      "projectId": "p1",
+      "url": "https://tickets.example.com/browse/EX-42",
+      "displayKey": "EX-42",
+      "title": "Fix old endpoint",
+      "source": "automatic",
+      "commandId": "cmd-19"
+    },
+    "thread": {
+      "issues": [
+        {
+          "tracker": "jira",
+          "host": "migration.example.com",
+          "scope": "Example",
+          "key": "EX-42",
+          "projectId": "p1",
+          "url": "https://tickets.example.com/browse/EX-42",
+          "displayKey": "EX-42",
+          "title": "Fix old endpoint",
+          "source": "manual",
+          "linkedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.issue-synced",
+      "id": "event-19",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {}
+    }
+  },
+  {
+    "label": "unlink Jira retains other host link and dismisses key",
+    "command": {
+      "type": "thread.issue.unlink",
+      "threadId": "t1",
+      "tracker": "jira",
+      "host": "tickets.example.com",
+      "scope": "EXAMPLE",
+      "key": "EX-42",
+      "commandId": "cmd-20"
+    },
+    "thread": {
+      "issues": [
+        {
+          "tracker": "jira",
+          "host": "migration.example.com",
+          "scope": "Example",
+          "key": "EX-42",
+          "projectId": "p1",
+          "url": "https://tickets.example.com/browse/EX-42",
+          "displayKey": "EX-42",
+          "title": "Fix old endpoint",
+          "source": "manual",
+          "linkedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "tracker": "jira",
+          "host": "tickets.example.com",
+          "scope": "Example",
+          "key": "EX-42",
+          "projectId": "p1",
+          "url": "https://tickets.example.com/browse/EX-42",
+          "displayKey": "EX-42",
+          "title": "Fix old endpoint",
+          "source": "manual",
+          "linkedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.issue-synced",
+      "id": "event-20",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "issues": [
+          {
+            "tracker": "jira",
+            "host": "migration.example.com",
+            "scope": "Example",
+            "key": "EX-42",
+            "projectId": "p1",
+            "url": "https://tickets.example.com/browse/EX-42",
+            "displayKey": "EX-42",
+            "title": "Fix old endpoint",
+            "source": "manual",
+            "linkedAt": "2026-01-01T00:00:00.000Z"
+          }
+        ],
+        "dismissedJiraIssueKeys": [
+          "EX-42"
+        ],
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "automatic Jira link respects a dismissed key",
+    "command": {
+      "type": "thread.issue.link",
+      "threadId": "t1",
+      "tracker": "jira",
+      "host": "tickets.example.com",
+      "scope": "Example",
+      "key": "EX-42",
+      "projectId": "p1",
+      "url": "https://tickets.example.com/browse/EX-42",
+      "displayKey": "EX-42",
+      "title": "Fix old endpoint",
+      "source": "automatic",
+      "commandId": "cmd-21"
+    },
+    "thread": {
+      "dismissedJiraIssueKeys": [
+        "EX-42"
+      ]
+    },
+    "event": {
+      "type": "thread.issue-synced",
+      "id": "event-21",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {}
+    }
+  },
+  {
+    "label": "agent relink clears only the dismissed key it adds",
+    "command": {
+      "type": "thread.issue.link",
+      "threadId": "t1",
+      "tracker": "jira",
+      "host": "tickets.example.com",
+      "scope": "Example",
+      "key": "EX-42",
+      "projectId": "p1",
+      "url": "https://tickets.example.com/browse/EX-42",
+      "displayKey": "EX-42",
+      "title": "Fix old endpoint",
+      "source": "agent",
+      "commandId": "cmd-22"
+    },
+    "thread": {
+      "dismissedJiraIssueKeys": [
+        "EX-42",
+        "EX-43"
+      ]
+    },
+    "event": {
+      "type": "thread.issue-synced",
+      "id": "event-22",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "issues": [
+          {
+            "tracker": "jira",
+            "host": "tickets.example.com",
+            "scope": "Example",
+            "key": "EX-42",
+            "projectId": "p1",
+            "url": "https://tickets.example.com/browse/EX-42",
+            "displayKey": "EX-42",
+            "title": "Fix old endpoint",
+            "source": "agent",
+            "linkedAt": "2026-01-04T00:00:00.000Z"
+          }
+        ],
+        "dismissedJiraIssueKeys": [
+          "EX-43"
+        ],
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "unlink missing exact link does not dismiss",
+    "command": {
+      "type": "thread.issue.unlink",
+      "threadId": "t1",
+      "tracker": "jira",
+      "host": "tickets.example.com",
+      "scope": "Example",
+      "key": "EX-42",
+      "commandId": "cmd-23"
+    },
+    "thread": {
+      "issues": [
+        {
+          "tracker": "jira",
+          "host": "migration.example.com",
+          "scope": "Example",
+          "key": "EX-42",
+          "projectId": "p1",
+          "url": "https://tickets.example.com/browse/EX-42",
+          "displayKey": "EX-42",
+          "title": "Fix old endpoint",
+          "source": "manual",
+          "linkedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.issue-synced",
+      "id": "event-23",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {}
+    }
+  },
+  {
+    "label": "unlink other tracker does not add Jira dismissal",
+    "command": {
+      "type": "thread.issue.unlink",
+      "threadId": "t1",
+      "tracker": "github",
+      "host": "tickets.example.com",
+      "scope": "Example",
+      "key": "EX-42",
+      "commandId": "cmd-24"
+    },
+    "thread": {
+      "issues": [
+        {
+          "tracker": "github",
+          "host": "tickets.example.com",
+          "scope": "Example",
+          "key": "EX-42",
+          "projectId": "p1",
+          "url": "https://tickets.example.com/browse/EX-42",
+          "displayKey": "EX-42",
+          "title": "Fix old endpoint",
+          "source": "manual",
+          "linkedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.issue-synced",
+      "id": "event-24",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "issues": [],
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  }
+]
