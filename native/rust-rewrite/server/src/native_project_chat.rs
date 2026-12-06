@@ -599,6 +599,7 @@ mod tests {
         let original = request("Keep original exact wire ");
         let conn = store.connect(true).unwrap();
         // Recreate the exact v3 schema before inserting its legacy row.
+        super::super::composer_preferences::remove_table_for_migration_test(&conn).unwrap();
         super::super::appearance_preference::remove_table_for_migration_test(&conn).unwrap();
         super::super::project_workspace::remove_table_for_migration_test(&conn).unwrap();
         super::super::provider_identity::remove_table_for_migration_test(&conn).unwrap();
@@ -652,6 +653,7 @@ mod tests {
         let receipt = store.dispatch(archive()).unwrap();
         let before = store.snapshot().unwrap();
         let conn = store.connect(true).unwrap();
+        super::super::composer_preferences::remove_table_for_migration_test(&conn).unwrap();
         super::super::appearance_preference::remove_table_for_migration_test(&conn).unwrap();
         super::super::project_workspace::remove_table_for_migration_test(&conn).unwrap();
         super::super::provider_identity::remove_table_for_migration_test(&conn).unwrap();

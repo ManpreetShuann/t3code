@@ -788,3 +788,17 @@ real T3 user state are not changed by these passes.
   exact bytes with its regular Git index entry beneath the same pinned
   directory. The API returns only a small comparison result. It does not
   read other working files, start Git, apply filters or claim Git status.
+
+### Show approved Git byte comparisons; save preview composer choices
+
+- The native Approved Files view can explicitly compare a selected ready
+  text file with its regular Git index entry. The comparison has its own
+  opt-in, uses the separate Files bearer, reports a status only, and
+  ignores stale responses after selection, reload or Close. No comparison
+  runs on opening the viewer. The result is not Git status or a patch.
+- The opt-in synthetic chat API can save its existing session path and
+  model tuple per thread. The old defaults are unchanged, the save
+  survives restart and archive/restore, and archived or busy threads
+  reject writes. Nothing is sent to or configured on a live provider.
+  These API preferences are separate from the current composer chooser
+  until the native chooser is connected to them.

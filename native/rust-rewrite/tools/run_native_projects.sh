@@ -6,7 +6,7 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-shell-compat] [--git-index] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files /absolute/project relative/source [relative/source ...]]
+Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-shell-compat] [--git-index] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 Metadata never opens project directories or providers. --synthetic-chat
@@ -24,6 +24,8 @@ It never runs a command or connects to a provider. Do not enter secrets.
 --approved-files, if used, must be last and requires Linux. It starts a
 separate read-only view of 1 to 32 individually specified files; these
 files are never attached to chat or sent to a provider. Avoid sensitive files.
+--approved-files-git-compare adds an explicit compare button for those
+files only; it compares literal bytes and never starts Git.
 With an explicit --state-dir, --approved-files-project limits this view
 to an existing catalog project UUID and its threads for this launch only.
 --headless --synthetic-chat exercises generated sends, permission choices
@@ -52,6 +54,9 @@ project=
 workspace_binding=
 manifest=()
 workspace_binding_args=()
+workspace_git_compare=0
+workspace_git_server_args=()
+workspace_git_desktop_args=()
 while (($#)); do
     case "$1" in
         --headless) mode=--check-native-projects ;;
@@ -78,6 +83,8 @@ while (($#)); do
             workspace_binding=$2
             workspace_binding_args=(--approved-files-project "$workspace_binding")
             shift ;;
+        --approved-files-git-compare)
+            workspace_git_compare=1 ;;
         --approved-files)
             shift
             if (($# < 2 || $# > 33)) || [[ $1 != /* || $1 == / ]]; then usage >&2; exit 2; fi
@@ -93,6 +100,15 @@ while (($#)); do
     esac
     shift
 done
+
+if ((workspace_git_compare)); then
+    if [[ -z $project ]]; then
+        echo 'Git comparison requires an explicit Files manifest.' >&2
+        exit 2
+    fi
+    workspace_git_server_args=(--workspace-git-compare)
+    workspace_git_desktop_args=(--approved-files-git-compare)
+fi
 
 if [[ -n $workspace_binding && ( -z $project || -z $state ) ]]; then
     echo 'Project-scoped Files requires a manifest and an explicit private state directory.' >&2
@@ -206,6 +222,7 @@ if [[ -n $project ]]; then
     [[ $workspace_bearer =~ ^[0-9a-f]{64}$ && $workspace_bearer != "$nonce" ]]
     TMPDIR="$scratch/workspace-tmp" T3_NATIVE_WORKSPACE_TOKEN="$workspace_bearer" \
         "$server" --listen 127.0.0.1:0 "--workspace-root=$project" "${manifest[@]}" \
+        ${workspace_git_server_args[@]+"${workspace_git_server_args[@]}"} \
         >"$scratch/workspace.log" 2>&1 &
     workspace_pid=$!
 fi
@@ -245,6 +262,7 @@ if [[ -n $workspace_pid ]]; then
     T3_NATIVE_WORKSPACE_TOKEN="$workspace_bearer" \
         "$desktop" --server "$addr" --approved-files-server "http://$workspace_addr" \
         "$mode" ${workspace_binding_args[@]+"${workspace_binding_args[@]}"} \
+        ${workspace_git_desktop_args[@]+"${workspace_git_desktop_args[@]}"} \
         ${git_index_args[@]+"${git_index_args[@]}"} \
         ${appearance_args[@]+"${appearance_args[@]}"} >"$scratch/desktop.log" 2>&1 &
 else

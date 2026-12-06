@@ -158,6 +158,7 @@ mod tests {
             .unwrap();
         let before = store.snapshot_with_dates().unwrap();
         let conn = store.connect(true).unwrap();
+        super::super::composer_preferences::remove_table_for_migration_test(&conn).unwrap();
         remove_table_for_migration_test(&conn).unwrap();
         conn.pragma_update(None, "user_version", PROJECT_WORKSPACE_VERSION)
             .unwrap();

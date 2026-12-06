@@ -55,6 +55,11 @@ const WORKSPACE_DEPTH_LIMIT: usize = 32;
 const INVALID_WORKSPACE: &str = "The server returned invalid test workspace data.";
 const LOCAL_WORKSPACE_ENDPOINT: &str = "/api/native-workspace/tree";
 const LOCAL_WORKSPACE_PREVIEW_ENDPOINT: &str = "/api/native-workspace/preview";
+const LOCAL_WORKSPACE_GIT_COMPARE_ENDPOINT: &str = "/api/native-workspace/git-compare";
+const LOCAL_WORKSPACE_GIT_COMPARE_MAX_REPLY: u64 = 256;
+const INVALID_APPROVED_GIT_COMPARE: &str = "The workspace server returned an invalid comparison.";
+const GIT_COMPARE_DISABLED: &str = "Approved Files comparison was not enabled at launch.";
+const INVALID_APPROVED_GIT_PATH: &str = "Use an approved relative source-file path.";
 const LOCAL_WORKSPACE_ENTRY_LIMIT: usize = 64;
 const LOCAL_WORKSPACE_PATH_LIMIT: usize = 192;
 const LOCAL_WORKSPACE_DEPTH_LIMIT: usize = 8;
@@ -137,6 +142,23 @@ pub struct Session {
 pub struct LocalWorkspace {
     server: SocketAddr,
     credential: ureq::http::HeaderValue,
+    git_compare: bool,
+}
+
+/// Literal byte comparison only, not Git status, a diff, or content.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovedGitComparison {
+    Matches,
+    Different,
+    NotIndexed,
+    Unsupported,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovedGitCompareReply {
+    comparison: ApprovedGitComparison,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -767,7 +789,58 @@ impl LocalWorkspace {
         let mut credential = ureq::http::HeaderValue::from_str(&format!("Bearer {token_value}"))
             .map_err(|_| "Use a valid, separate local workspace credential.")?;
         credential.set_sensitive(true);
-        Ok(Self { server, credential })
+        Ok(Self {
+            server,
+            credential,
+            git_compare: false,
+        })
+    }
+
+    /// Additional read-only capability: it must be supplied by the launcher,
+    /// not inferred from an index, a preview, or a successful workspace login.
+    pub fn with_git_compare(mut self) -> Self {
+        self.git_compare = true;
+        self
+    }
+
+    pub fn git_compare_enabled(&self) -> bool {
+        self.git_compare
+    }
+
+    pub fn compare_approved_git_index(
+        &self,
+        relative_path: &str,
+    ) -> PreviewResult<ApprovedGitComparison> {
+        if !self.git_compare_enabled() {
+            return Err(GIT_COMPARE_DISABLED);
+        }
+        if !valid_local_workspace_path(relative_path, true) {
+            return Err(INVALID_APPROVED_GIT_PATH);
+        }
+        let mut response = self
+            .get(LOCAL_WORKSPACE_GIT_COMPARE_ENDPOINT, Some(relative_path))
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(401 | 403) => {
+                    "This credential cannot compare the approved workspace file."
+                }
+                ureq::Error::StatusCode(404) => {
+                    "Comparison is not available for this approved file."
+                }
+                ureq::Error::StatusCode(413 | 415 | 422) => {
+                    "The workspace file or index could not be safely compared."
+                }
+                _ => "Could not compare the approved workspace file.",
+            })?;
+        if response.status().as_u16() != 200 {
+            return Err(INVALID_APPROVED_GIT_COMPARE);
+        }
+        let result: ApprovedGitCompareReply = response
+            .body_mut()
+            .with_config()
+            .limit(LOCAL_WORKSPACE_GIT_COMPARE_MAX_REPLY)
+            .read_json()
+            .map_err(|_| INVALID_APPROVED_GIT_COMPARE)?;
+        Ok(result.comparison)
     }
 
     pub fn workspace_entries(&self) -> PreviewResult<Vec<WorkspaceEntry>> {
@@ -777,10 +850,26 @@ impl LocalWorkspace {
 
     pub fn workspace_preview(&self, path: &str) -> PreviewResult<WorkspacePreview> {
         if !valid_local_workspace_path(path, true) {
-            return Err("Use an approved relative source-file path.");
+            return Err(INVALID_APPROVED_GIT_PATH);
         }
         let wire = self.read_json(LOCAL_WORKSPACE_PREVIEW_ENDPOINT, Some(path))?;
         validate_local_workspace_preview(path, wire)
+    }
+
+    fn get(
+        &self,
+        endpoint: &'static str,
+        path: Option<&str>,
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        let origin = format!("http://{}", self.server);
+        let req = http_agent()
+            .get(format!("{origin}{endpoint}"))
+            .header("Authorization", self.credential.clone())
+            .header("Origin", &origin);
+        match path {
+            Some(path) => req.query("path", path).call(),
+            None => req.call(),
+        }
     }
 
     fn read_json<T: serde::de::DeserializeOwned>(
@@ -788,17 +877,7 @@ impl LocalWorkspace {
         endpoint: &'static str,
         path: Option<&str>,
     ) -> PreviewResult<T> {
-        let origin = format!("http://{}", self.server);
-        let req = http_agent()
-            .get(format!("{origin}{endpoint}"))
-            .header("Authorization", self.credential.clone())
-            .header("Origin", &origin);
-        let mut response = if let Some(path) = path {
-            req.query("path", path).call()
-        } else {
-            req.call()
-        }
-        .map_err(|error| match error {
+        let mut response = self.get(endpoint, path).map_err(|error| match error {
             ureq::Error::StatusCode(401 | 403) => {
                 "This credential cannot read the local workspace."
             }
@@ -2904,6 +2983,59 @@ mod tests {
                 validate_workspace_preview("README.md", value),
                 Err(INVALID_WORKSPACE)
             );
+        }
+    }
+
+    #[test]
+    fn approved_git_comparison_requires_explicit_opt_in_and_a_safe_path() {
+        let client = LocalWorkspace::new("127.0.0.1:1".parse().unwrap(), &"a".repeat(64)).unwrap();
+        assert!(!client.git_compare_enabled());
+        assert_eq!(
+            client.compare_approved_git_index("src/example.rs"),
+            Err(GIT_COMPARE_DISABLED),
+        );
+        let client = client.with_git_compare();
+        assert!(client.clone().git_compare_enabled());
+        for path in [
+            "",
+            "../outside.rs",
+            "/absolute.rs",
+            "src/.git/index",
+            "src/secret.txt",
+            "src/not-code.bin",
+            "src/example.rs&path=outside.rs",
+            "src/example.rs?path=outside.rs",
+            "src/multiline\nname.rs",
+        ] {
+            assert_eq!(
+                client.compare_approved_git_index(path),
+                Err(INVALID_APPROVED_GIT_PATH),
+            );
+        }
+    }
+
+    #[test]
+    fn approved_git_reply_is_strictly_one_known_status_without_paths_or_oid() {
+        let decode = |value: Value| {
+            serde_json::from_value::<ApprovedGitCompareReply>(value).map(|reply| reply.comparison)
+        };
+        for (status, expected) in [
+            ("matches", ApprovedGitComparison::Matches),
+            ("different", ApprovedGitComparison::Different),
+            ("not_indexed", ApprovedGitComparison::NotIndexed),
+            ("unsupported", ApprovedGitComparison::Unsupported),
+        ] {
+            assert_eq!(decode(json!({"comparison": status})).unwrap(), expected);
+        }
+        for payload in [
+            json!({}),
+            json!({"comparison":"clean"}),
+            json!({"comparison":true}),
+            json!({"comparison":"matches","path":"src/hidden.txt"}),
+            json!({"comparison":"matches","oid":"not output"}),
+            json!({"comparison":"matches","contents":"not output"}),
+        ] {
+            assert!(decode(payload).is_err());
         }
     }
 

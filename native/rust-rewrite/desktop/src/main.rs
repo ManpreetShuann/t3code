@@ -97,6 +97,12 @@ struct Args {
     /// Restrict launch-approved Files to one existing catalog project and its threads.
     #[arg(long, value_name = "PROJECT_UUID", value_parser = native_files_project_id, requires = "approved_files_server", conflicts_with_all = ["test_thread", "check_approved_files_chat", "check_native_project_run", "check_native_project_chat"])]
     approved_files_project: Option<String>,
+    /// Show a literal-byte comparison for approved files in a separately enabled workspace.
+    #[arg(long, requires = "approved_files_server", conflicts_with_all = ["test_thread", "check_approved_files_chat"])]
+    approved_files_git_compare: bool,
+    /// Headless check of exactly one explicitly approved comparison path.
+    #[arg(long, value_name = "RELATIVE_APPROVED_FILE", requires_all = ["check_native_projects", "approved_files_git_compare"], conflicts_with_all = ["check_native_project_git_index", "check_native_project_appearance", "check_native_project_chat", "check_native_project_acp_drafts"])]
+    check_native_approved_git_compare: Option<String>,
     /// Verify approved Files alongside the fixture test chat without printing data.
     #[arg(
         long,
@@ -4103,7 +4109,13 @@ fn main() {
                 .map(|files_server| {
                     let token = std::env::var("T3_NATIVE_WORKSPACE_TOKEN")
                         .map_err(|_| "A local workspace token is required.")?;
-                    approved_files_client(args.server, files_server, &nonce, &token)
+                    approved_files_client(args.server, files_server, &nonce, &token).map(|client| {
+                        if args.approved_files_git_compare {
+                            client.with_git_compare()
+                        } else {
+                            client
+                        }
+                    })
                 })
                 .transpose()?;
             let session = thread::Session::login(args.server, &nonce)
@@ -4123,6 +4135,15 @@ fn main() {
             Ok((session, approved_files))
         };
         let result = project_session().and_then(|(session, approved_files)| {
+            if let Some(path) = args.check_native_approved_git_compare.as_deref() {
+                session.project_snapshot()?;
+                let client = approved_files
+                    .as_ref()
+                    .ok_or("Approved comparison is not available.")?;
+                client.compare_approved_git_index(path)?;
+                println!("Compared one approved file with its Git index entry.");
+                return Ok(());
+            }
             if args.check_native_project_run {
                 project_run_check::check(&session)?;
             } else if args.check_native_projects {
@@ -4176,8 +4197,8 @@ fn main() {
         }
         return;
     }
-    if args.approved_files_project.is_some() {
-        eprintln!("A project Files binding requires native projects mode.");
+    if args.approved_files_project.is_some() || args.approved_files_git_compare {
+        eprintln!("Project Files binding and comparison require native projects mode.");
         std::process::exit(1);
     }
     let approved_files = args.approved_files_server.map(|files_server| {

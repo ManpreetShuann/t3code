@@ -6,15 +6,38 @@ from pathlib import Path
 import secrets
 import tempfile
 
+from smoke_approved_files_chat import SECRET_SHAPE, run
 from smoke_linked_git_index import git
 from smoke_local_workspace import READY, TOKEN_ENV, assert_code, clean_env, listener, request
+from smoke_native_projects import server as native_catalog
 
 COMPARE = "/api/native-workspace/git-compare"
 READ_ME = f"{COMPARE}?path=README.md"
 NOTES = f"{COMPARE}?path=notes.md"
+DESKTOP_OK = "Compared one approved file with its Git index entry."
 
 
-def smoke(server, area):
+def probe_desktop(server, desktop, area, workspace_address, token, approved, expected):
+    state = area / "generated native metadata"
+    state.mkdir(mode=0o700, exist_ok=True)
+    with native_catalog(server, area, state, True) as (_, nonce, address):
+        args = [
+            desktop, "--server", address, "--check-native-projects", "--approved-files-server",
+            f"http://{workspace_address}", "--approved-files-git-compare",
+            "--check-native-approved-git-compare", approved,
+        ]
+        env = {**clean_env(), TOKEN_ENV: token, "TMPDIR": str(area),
+               "T3_NATIVE_DESKTOP_BOOTSTRAP": nonce}
+        rc, out, err = run(args, env)
+        assert not SECRET_SHAPE.search(out + err)
+        assert not any(value in out + err for value in (str(area), approved, token, nonce))
+        if expected:
+            assert rc == 0 and out.splitlines() == [DESKTOP_OK] and not err
+        else:
+            assert rc != 0 and DESKTOP_OK not in out
+
+
+def smoke(server, area, desktop=None):
     root, home = area / "generated repository", area / "isolated Git home"
     root.mkdir(mode=0o700)
     home.mkdir(mode=0o700)
@@ -42,6 +65,8 @@ def smoke(server, area):
         result = request(address, READ_ME, token, root, headers)
         assert_code(result, 404)
         assert not result[2]
+        if desktop:
+            probe_desktop(server, desktop, area, address, token, "README.md", False)
 
     with listener([*base, "--workspace-git-compare"], env, READY, token, root) as address:
         origin = f"http://{address}"
@@ -111,12 +136,17 @@ def smoke(server, area):
         compare(READ_ME, "matches")
         assert outside.read_text(encoding="utf-8") == outside_data
         assert generated_target.read_bytes() == real_index
+        if desktop:
+            probe_desktop(server, desktop, area, address, token, "README.md", True)
+            probe_desktop(server, desktop, area, address, token, "unapproved.md", False)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
+    parser.add_argument("--desktop", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="t3-approved-git-compare-smoke-") as temp:
-        smoke(args.server.resolve(), Path(temp).resolve())
+        smoke(args.server.resolve(), Path(temp).resolve(),
+              args.desktop.resolve() if args.desktop else None)
     print("Approved Git byte comparison verified over its separate loopback listener.")

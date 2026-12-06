@@ -11,7 +11,7 @@ use gpui::{
 use crate::{
     appearance::{self, Palette},
     composer::{Composer, SendRequested},
-    thread::{WorkspaceEntry, WorkspaceEntryKind as Kind, WorkspacePreview},
+    thread::{ApprovedGitComparison, WorkspaceEntry, WorkspaceEntryKind as Kind, WorkspacePreview},
 };
 
 const MAX_ROWS: usize = 64;
@@ -26,6 +26,13 @@ pub struct CloseRequested;
 #[derive(Clone, Debug)]
 pub struct PreviewRequested {
     pub path: String,
+    pub request_id: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct CompareRequested {
+    pub path: String,
+    pub preview_request_id: u64,
     pub request_id: u64,
 }
 
@@ -84,6 +91,8 @@ pub struct Panel {
     focus: FocusHandle,
     search_focus: FocusHandle,
     expand_all_focus: FocusHandle,
+    compare_focus: FocusHandle,
+    git_compare_enabled: bool,
     breadcrumb_focus: [FocusHandle; MAX_DEPTH - 1],
     search_input: Entity<Composer>,
     tree_scroll: ScrollHandle,
@@ -105,16 +114,27 @@ enum PreviewState {
     Ready(WorkspacePreview),
 }
 
+#[derive(Default)]
+enum Comparison {
+    #[default]
+    None,
+    Loading(u64),
+    Ready(ApprovedGitComparison),
+    Failed(&'static str),
+}
+
 struct SelectedPreview {
     path: String,
     request_id: u64,
     state: PreviewState,
     tab: PreviewTab,
+    comparison: Comparison,
 }
 
 #[derive(Default)]
 struct PreviewSelection {
     latest_request: u64,
+    latest_compare: u64,
     selected: Option<SelectedPreview>,
 }
 
@@ -135,6 +155,7 @@ impl PreviewSelection {
             request_id: self.latest_request,
             tab: PreviewTab::Content,
             state: PreviewState::Loading,
+            comparison: Comparison::None,
         });
         Some(PreviewRequested {
             path: path.to_owned(),
@@ -154,6 +175,57 @@ impl PreviewSelection {
             Ok(_) => PreviewState::Failed("The preview did not match the selected file."),
             Err(error) => PreviewState::Failed(error),
         };
+        true
+    }
+
+    fn begin_compare(
+        &mut self,
+        enabled: bool,
+        path: &str,
+        preview_request_id: u64,
+    ) -> Option<CompareRequested> {
+        let selected = self.selected.as_mut()?;
+        if !enabled
+            || selected.path != path
+            || selected.request_id != preview_request_id
+            || !matches!(selected.state, PreviewState::Ready(_))
+            || matches!(selected.comparison, Comparison::Loading(_))
+        {
+            return None;
+        }
+        self.latest_compare = self.latest_compare.wrapping_add(1);
+        let request_id = self.latest_compare;
+        selected.comparison = Comparison::Loading(request_id);
+        Some(CompareRequested {
+            path: selected.path.clone(),
+            preview_request_id,
+            request_id,
+        })
+    }
+
+    fn current_compare(&self, request: &CompareRequested) -> bool {
+        self.selected.as_ref().is_some_and(|selected| {
+            selected.path == request.path
+                && selected.request_id == request.preview_request_id
+                && matches!(selected.state, PreviewState::Ready(_))
+                && matches!(selected.comparison, Comparison::Loading(id) if id == request.request_id)
+        })
+    }
+
+    fn finish_compare(
+        &mut self,
+        request: &CompareRequested,
+        result: Result<ApprovedGitComparison, &'static str>,
+    ) -> bool {
+        if !self.current_compare(request) {
+            return false;
+        }
+        if let Some(selected) = self.selected.as_mut() {
+            selected.comparison = match result {
+                Ok(status) => Comparison::Ready(status),
+                Err(error) => Comparison::Failed(error),
+            };
+        }
         true
     }
 
@@ -569,6 +641,8 @@ impl Panel {
             focus: cx.focus_handle(),
             search_focus: cx.focus_handle(),
             expand_all_focus: cx.focus_handle(),
+            compare_focus: cx.focus_handle(),
+            git_compare_enabled: false,
             breadcrumb_focus: std::array::from_fn(|_| cx.focus_handle()),
             search_input,
             tree_scroll: ScrollHandle::new(),
@@ -576,6 +650,127 @@ impl Panel {
             refresh_tree: None,
             preview: PreviewSelection::default(),
         }
+    }
+
+    /// Enable only for the separately approved local workspace capability.
+    pub fn enable_git_compare(&mut self, cx: &mut Context<Self>) {
+        self.git_compare_enabled = self.mode == WorkspaceMode::Local;
+        cx.notify();
+    }
+
+    pub fn is_current_compare(&self, request: &CompareRequested) -> bool {
+        self.git_compare_enabled && self.preview.current_compare(request)
+    }
+
+    pub fn set_compare_result(
+        &mut self,
+        request: &CompareRequested,
+        result: Result<ApprovedGitComparison, &'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.git_compare_enabled && self.preview.finish_compare(request, result) {
+            cx.notify();
+        }
+    }
+
+    fn request_compare(&mut self, path: &str, request_id: u64, cx: &mut Context<Self>) {
+        if self.search_input.read(cx).is_composing() {
+            return;
+        }
+        if let Some(request) =
+            self.preview
+                .begin_compare(self.git_compare_enabled, path, request_id)
+        {
+            cx.emit(request);
+            cx.notify();
+        }
+    }
+
+    fn close_requested(&mut self, cx: &mut Context<Self>) {
+        if self.git_compare_enabled {
+            self.preview.select(None);
+        }
+        cx.emit(CloseRequested);
+    }
+
+    fn render_compare(
+        &self,
+        selected: &SelectedPreview,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        if !self.git_compare_enabled || !matches!(selected.state, PreviewState::Ready(_)) {
+            return None;
+        }
+        let path = selected.path.clone();
+        let keyboard_path = path.clone();
+        let preview_id = selected.request_id;
+        let focus = self.compare_focus.clone();
+        let (status, color) = match &selected.comparison {
+            Comparison::None => (None, palette.muted),
+            Comparison::Loading(_) => (Some("Comparing approved file bytes…"), palette.muted),
+            Comparison::Failed(error) => (Some(*error), palette.error),
+            Comparison::Ready(ApprovedGitComparison::Matches) => (
+                Some("Approved file bytes match the indexed blob."),
+                palette.positive,
+            ),
+            Comparison::Ready(ApprovedGitComparison::Different) => (
+                Some("Approved file bytes differ from the indexed blob."),
+                palette.foreground,
+            ),
+            Comparison::Ready(ApprovedGitComparison::NotIndexed) => {
+                (Some("No indexed entry for this path."), palette.muted)
+            }
+            Comparison::Ready(ApprovedGitComparison::Unsupported) => (
+                Some("This path cannot be compared in the preview."),
+                palette.muted,
+            ),
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px_3()
+                .py_1()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .id("approved-files-git-compare")
+                        .track_focus(&self.compare_focus)
+                        .tab_stop(true)
+                        .rounded_md()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(if self.compare_focus.is_focused(window) {
+                            rgb(palette.action)
+                        } else {
+                            rgba(0)
+                        })
+                        .bg(rgb(palette.composer_surface))
+                        .child("Compare with index")
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            if !view.search_input.read(cx).is_composing() {
+                                focus.focus(window);
+                                view.request_compare(&path, preview_id, cx);
+                            }
+                        }))
+                        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                            if compare_activation(event) && !view.search_input.read(cx).is_composing() {
+                                view.request_compare(&keyboard_path, preview_id, cx);
+                                cx.stop_propagation();
+                            }
+                        })),
+                )
+                .child(div().text_xs().text_color(rgb(palette.muted)).child(
+                    "Reads the approved file again and compares literal bytes. No Git filters or line-ending normalization.",
+                ))
+                .children(status.map(|text| div().text_xs().text_color(rgb(color)).child(text))),
+        )
     }
 
     pub fn focus(&self, window: &mut Window) {
@@ -870,7 +1065,7 @@ impl Panel {
                             .update(cx, |input, cx| input.set_draft("", cx));
                     }
                 } else {
-                    cx.emit(CloseRequested);
+                    self.close_requested(cx);
                 }
             }
             cx.stop_propagation();
@@ -910,8 +1105,15 @@ impl Panel {
     }
 }
 
+fn compare_activation(event: &KeyDownEvent) -> bool {
+    !event.is_held
+        && event.keystroke.modifiers.number_of_modifiers() == 0
+        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+}
+
 impl EventEmitter<CloseRequested> for Panel {}
 impl EventEmitter<PreviewRequested> for Panel {}
+impl EventEmitter<CompareRequested> for Panel {}
 
 fn preview_message(message: &'static str, color: u32) -> gpui::Div {
     div()
@@ -986,6 +1188,7 @@ fn preview_area(
     selected: &SelectedPreview,
     ignored: bool,
     breadcrumbs: gpui::Div,
+    comparison: Option<gpui::Div>,
     mode: WorkspaceMode,
     palette: Palette,
     cx: &mut Context<Panel>,
@@ -1094,6 +1297,7 @@ fn preview_area(
                     .collect::<Vec<_>>(),
                 ),
         )
+        .children(comparison)
         .child(body)
 }
 
@@ -1259,8 +1463,17 @@ impl Render for Panel {
             if let LoadState::Ready(tree) = &self.state {
                 tree.nodes.get(&preview.path).map(|node| {
                     let breadcrumbs = self.breadcrumbs(preview, tree, palette, window, cx);
-                    preview_area(preview, node.ignored, breadcrumbs, self.mode, palette, cx)
-                        .into_any_element()
+                    let comparison = self.render_compare(preview, palette, window, cx);
+                    preview_area(
+                        preview,
+                        node.ignored,
+                        breadcrumbs,
+                        comparison,
+                        self.mode,
+                        palette,
+                        cx,
+                    )
+                    .into_any_element()
                 })
             } else {
                 None
@@ -1297,7 +1510,7 @@ impl Render for Panel {
                             .text_xs()
                             .text_color(rgb(palette.muted))
                             .cursor_pointer()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseRequested)))
+                            .on_click(cx.listener(|view, _, _, cx| view.close_requested(cx)))
                             .child("Close"),
                     ),
             )
@@ -1592,6 +1805,67 @@ mod tests {
         assert!(preview.apply(current.request_id, Ok(sample_preview("README.md"))));
         assert!(!preview.apply(current.request_id, Err("duplicate result")));
         assert!(preview.select(Some("README.md")).is_none());
+    }
+
+    #[test]
+    fn approved_compare_requires_ready_exact_selection_and_ignores_late_results() {
+        let mut preview = PreviewSelection::default();
+        let original = preview.select(Some("file.txt")).unwrap();
+        assert!(
+            preview
+                .begin_compare(true, "file.txt", original.request_id)
+                .is_none()
+        );
+        assert!(preview.apply(original.request_id, Ok(sample_preview("file.txt"))));
+        assert!(
+            preview
+                .begin_compare(false, "file.txt", original.request_id)
+                .is_none()
+        );
+        assert!(
+            preview
+                .begin_compare(true, "other.txt", original.request_id)
+                .is_none()
+        );
+        let compare = preview
+            .begin_compare(true, "file.txt", original.request_id)
+            .unwrap();
+        assert!(
+            preview
+                .begin_compare(true, "file.txt", original.request_id)
+                .is_none()
+        );
+        assert!(preview.finish_compare(&compare, Ok(ApprovedGitComparison::Matches)));
+        assert!(!preview.finish_compare(&compare, Err("duplicate")));
+        let repeated = preview
+            .begin_compare(true, "file.txt", original.request_id)
+            .unwrap();
+        assert_ne!(compare.request_id, repeated.request_id);
+        assert!(!preview.finish_compare(&compare, Ok(ApprovedGitComparison::Different)));
+        preview.select(None);
+        let reopened = preview.select(Some("file.txt")).unwrap();
+        assert!(preview.apply(reopened.request_id, Ok(sample_preview("file.txt"))));
+        let current = preview
+            .begin_compare(true, "file.txt", reopened.request_id)
+            .unwrap();
+        assert!(!preview.finish_compare(&repeated, Ok(ApprovedGitComparison::Different)));
+        assert!(preview.finish_compare(&current, Ok(ApprovedGitComparison::NotIndexed)));
+    }
+
+    #[test]
+    fn approved_compare_activation_only_takes_fresh_unmodified_enter_or_space() {
+        let key = |name, is_held| {
+            compare_activation(&KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(name).unwrap(),
+                is_held,
+            })
+        };
+        assert!(key("enter", false));
+        assert!(key("space", false));
+        assert!(!key("enter", true));
+        assert!(!key("ctrl-enter", false));
+        assert!(!key("shift-space", false));
+        assert!(!key("escape", false));
     }
 
     #[test]

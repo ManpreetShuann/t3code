@@ -169,3 +169,22 @@ executable, repository configuration or worktree file is opened in this
 mode. Linked worktrees, split/sparse indices, symlinked index paths and
 other versions are not supported. Index access is off by default and is
 separate from the approved Files manifest.
+
+### Compare one approved file with its Git index entry
+
+Start the native project browser on Linux with an explicit manifest
+and put `--approved-files-git-compare` before that manifest:
+
+```sh
+bash tools/run_native_projects.sh --approved-files-git-compare \
+  --approved-files /absolute/project README.md
+```
+
+Open Approved Files, select a ready text file and choose **Compare with
+index**. The separate Files listener reads that approved file and the
+fixed SHA-1/v2 index under the same pinned root. It does not open any
+other working file, run Git, display blob IDs or send content to chat.
+The answer compares literal bytes only. Line endings and clean filters
+can produce a different result from Git status. Missing, unsupported or
+corrupt indices are not treated as matching. Nothing is enabled without
+the explicit launcher option.

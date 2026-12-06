@@ -5,6 +5,9 @@
 #[path = "project_appearance.rs"]
 mod project_appearance;
 
+#[path = "project_composer_preferences.rs"]
+mod project_composer_preferences;
+
 #[path = "project_git_index.rs"]
 mod project_git_index;
 
@@ -54,6 +57,7 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .merge(project_runs::routes())
         .merge(project_git_index::routes())
         .merge(project_appearance::routes())
+        .merge(project_composer_preferences::routes())
         .layer(Extension(Arc::new(project_runs::Runs::new())))
         .layer(Extension(Arc::new(ActiveThreads::default())))
         .layer(Extension(Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS))))

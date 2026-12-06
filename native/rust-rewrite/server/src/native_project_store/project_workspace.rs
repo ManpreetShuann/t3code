@@ -457,6 +457,7 @@ mod tests {
             [],
         )
         .unwrap();
+        super::super::composer_preferences::remove_table_for_migration_test(&conn).unwrap();
         super::super::appearance_preference::remove_table_for_migration_test(&conn).unwrap();
         remove_table_for_migration_test(&conn).unwrap();
         conn.pragma_update(None, "user_version", PROVIDER_IDENTITY_VERSION)
