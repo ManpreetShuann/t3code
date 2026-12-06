@@ -1082,3 +1082,20 @@ The original-client check is deliberately limited to the generated read.
 Next: implement revision-checked replacement of an existing disabled local
 ACP command, with no readback of executable paths or arguments. Live providers,
 graphical interactions, screenshot similarity and performance are not verified.
+
+### Replace disabled ACP commands and reconcile interrupted chat
+
+- Native Providers can replace the executable and literal arguments of an
+  existing disabled local draft. The editor starts blank, then reviews the
+  exact replacement. It never reads back the previous command, runs an
+  executable, changes display metadata, or enables a provider.
+- The write is fenced by the draft revision. Concurrent edits and reused
+  draft IDs cannot overwrite newer data. An exact no-op retains its
+  revision. Headless tests exercise real loopback replacement and storage.
+- When a synthetic chat send could not be confirmed, **Check run status**
+  reads the exact pending command without sending it again. Confirmed
+  completion reconciles against saved history. Unconfirmed status keeps
+  the draft and original request.
+
+The development app still uses generated ACP for chat. No graphical parity,
+performance, or live provider validation was performed.

@@ -406,6 +406,126 @@ impl AcpInstanceStore {
         Ok(RenameDraftResult::Renamed)
     }
 
+    /// Replace only the literal command of an app-owned disabled local draft.
+    /// Old command data is never returned, and no executable is opened.
+    pub fn replace_disabled_local_command(
+        &self,
+        id: &str,
+        expected_revision: &str,
+        command_path: &str,
+        command_args: &[String],
+    ) -> Result<RenameDraftResult, StoreError> {
+        let command_path = command_path.trim_matches(rename_whitespace);
+        if self.project.is_none()
+            || !valid_id(id)
+            || !valid_revision(expected_revision)
+            || command_path.is_empty()
+            || !valid_command_literal(command_path)
+            || command_args.len() > 24
+            || !command_args.iter().all(|arg| valid_command_literal(arg))
+        {
+            return Err(StoreError::InvalidDraft);
+        }
+        let mut conn = self.connect(false)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row = tx
+            .query_row(
+                "SELECT revision, display_name, source, preview FROM acp_drafts WHERE instance_id = ?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((revision, name, source, preview)) = row else {
+            return Ok(RenameDraftResult::Missing);
+        };
+        if !valid_revision(&revision) {
+            return Err(StoreError::Storage);
+        }
+        if revision != expected_revision {
+            return Ok(RenameDraftResult::Conflict);
+        }
+        if source != "local" || !valid_display(name.as_deref()) || preview.len() > MAX_DRAFT_BYTES {
+            return Err(StoreError::Storage);
+        }
+        let mut preview: Value = serde_json::from_str(&preview).map_err(|_| StoreError::Storage)?;
+        let envelope = preview.as_object_mut().ok_or(StoreError::Storage)?;
+        if envelope.len() != 3
+            || envelope.get("instanceId").and_then(Value::as_str) != Some(id)
+            || envelope.get("operation").and_then(Value::as_str) != Some("create")
+        {
+            return Err(StoreError::Storage);
+        }
+        let instance = envelope
+            .get_mut("instance")
+            .and_then(Value::as_object_mut)
+            .ok_or(StoreError::Storage)?;
+        let matching_name = match (instance.get("displayName"), name.as_deref()) {
+            (None, None) => true,
+            (Some(Value::String(current)), Some(expected)) => current == expected,
+            _ => false,
+        };
+        if !matching_name
+            || instance.get("driver").and_then(Value::as_str) != Some("acpRegistry")
+            || instance.get("enabled").and_then(Value::as_bool) != Some(false)
+            || instance.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "driver" | "enabled" | "displayName" | "accentColor" | "config"
+                )
+            })
+            || instance.get("accentColor").is_some_and(|value| {
+                !value.as_str().is_some_and(|value| {
+                    value.len() == 7
+                        && value.starts_with('#')
+                        && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+                })
+            })
+        {
+            return Err(StoreError::Storage);
+        }
+        let config = instance
+            .get_mut("config")
+            .and_then(Value::as_object_mut)
+            .ok_or(StoreError::Storage)?;
+        if config.len() != 3
+            || config.get("source").and_then(Value::as_str) != Some("local")
+            || !valid_local_config(config)
+            || !config
+                .get("commandPath")
+                .and_then(Value::as_str)
+                .is_some_and(|path| path.trim_matches(rename_whitespace) == path)
+        {
+            return Err(StoreError::Storage);
+        }
+        let args = Value::Array(command_args.iter().cloned().map(Value::String).collect());
+        if config["commandPath"].as_str() == Some(command_path) && config["commandArgs"] == args {
+            return Ok(RenameDraftResult::Renamed);
+        }
+        config.insert("commandPath".into(), Value::String(command_path.into()));
+        config.insert("commandArgs".into(), args);
+        let preview = serde_json::to_string(&preview).map_err(|_| StoreError::Storage)?;
+        if preview.len() > MAX_DRAFT_BYTES {
+            return Err(StoreError::Limit);
+        }
+        if tx.execute(
+            "UPDATE acp_drafts SET preview = ?1, revision = ?2
+             WHERE instance_id = ?3 AND revision = ?4",
+            params![preview, Uuid::new_v4().to_string(), id, expected_revision],
+        )? != 1
+        {
+            return Err(StoreError::Storage);
+        }
+        tx.commit()?;
+        Ok(RenameDraftResult::Renamed)
+    }
+
     pub fn list(&self) -> Result<Vec<StoredAcpInstance>, StoreError> {
         let conn = self.connect(false)?;
         let mut query = conn.prepare(
@@ -612,19 +732,23 @@ fn require_project_schema(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+fn valid_command_literal(value: &str) -> bool {
+    value.len() <= 512 && !value.chars().any(char::is_control)
+}
+
 fn valid_local_config(config: &serde_json::Map<String, Value>) -> bool {
-    fn literal(value: &str) -> bool {
-        value.len() <= 512 && !value.chars().any(char::is_control)
-    }
     config
         .get("commandPath")
         .and_then(Value::as_str)
-        .is_some_and(|value| !value.is_empty() && literal(value))
+        .is_some_and(|value| !value.is_empty() && valid_command_literal(value))
         && config
             .get("commandArgs")
             .and_then(Value::as_array)
             .is_some_and(|args| {
-                args.len() <= 24 && args.iter().all(|arg| arg.as_str().is_some_and(literal))
+                args.len() <= 24
+                    && args
+                        .iter()
+                        .all(|arg| arg.as_str().is_some_and(valid_command_literal))
             })
 }
 
@@ -1118,6 +1242,143 @@ mod tests {
             "label": "Example project draft",
             "accentColor": "#AaBB44"
         }))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_replace_preserves_inert_metadata_and_rotates_only_on_change() {
+        let state = project_tempdir();
+        let store = AcpInstanceStore::open_project(state.path()).unwrap();
+        store.create(local_project("draft", vec![])).unwrap();
+        let old = store.list().unwrap().remove(0);
+        let mut expected = read_preview(&store, "draft");
+        let args = ["", "  literal", "café", "café"].map(str::to_owned);
+        let path = "/generated/replacement";
+        assert_eq!(
+            store.replace_disabled_local_command("draft", &old.revision, path, &args),
+            Ok(RenameDraftResult::Renamed),
+        );
+        let latest = store.list().unwrap().remove(0);
+        assert_ne!(latest.revision, old.revision);
+        assert_eq!(latest.display_name, old.display_name);
+        assert!(!latest.enabled);
+        expected["instance"]["config"]["commandPath"] = json!(path);
+        expected["instance"]["config"]["commandArgs"] = json!(args);
+        assert_eq!(read_preview(&store, "draft"), expected);
+        assert_eq!(
+            store.replace_disabled_local_command("draft", &old.revision, path, &args),
+            Ok(RenameDraftResult::Conflict),
+        );
+        assert_eq!(
+            store.replace_disabled_local_command(
+                "draft",
+                &latest.revision,
+                &format!("  {path}  "),
+                &args
+            ),
+            Ok(RenameDraftResult::Renamed),
+        );
+        assert_eq!(
+            store.replace_disabled_local_command(
+                "draft",
+                &latest.revision,
+                path,
+                &vec!["x".repeat(512); 12]
+            ),
+            Err(StoreError::Limit),
+        );
+        assert_eq!(
+            store.replace_disabled_local_command(
+                "draft",
+                &latest.revision,
+                path,
+                &[String::from("bad\narg")]
+            ),
+            Err(StoreError::InvalidDraft),
+        );
+        assert_eq!(store.list().unwrap().remove(0), latest);
+        drop(store);
+        let store = AcpInstanceStore::open_project(state.path()).unwrap();
+        assert_eq!(store.list().unwrap().remove(0), latest);
+        assert_eq!(read_preview(&store, "draft"), expected);
+        store
+            .remove_disabled_draft_revision("draft", &latest.revision)
+            .unwrap();
+        assert_eq!(
+            store.replace_disabled_local_command("draft", &latest.revision, path, &args),
+            Ok(RenameDraftResult::Missing),
+        );
+        store.create(local_project("draft", vec![])).unwrap();
+        assert_eq!(
+            store.replace_disabled_local_command("draft", &latest.revision, path, &args),
+            Ok(RenameDraftResult::Conflict),
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_replace_and_rename_share_revision_fence() {
+        let state = project_tempdir();
+        let store = AcpInstanceStore::open_project(state.path()).unwrap();
+        store.create(local_project("draft", vec![])).unwrap();
+        let revision = store.list().unwrap().remove(0).revision;
+        let barrier = Barrier::new(2);
+        let (replace, rename) = thread::scope(|scope| {
+            let replace = scope.spawn(|| {
+                barrier.wait();
+                store.replace_disabled_local_command("draft", &revision, "/generated/changed", &[])
+            });
+            let rename = scope.spawn(|| {
+                barrier.wait();
+                store.rename_disabled_draft("draft", &revision, Some("Changed"))
+            });
+            (replace.join().unwrap(), rename.join().unwrap())
+        });
+        assert!(matches!(
+            (replace, rename),
+            (
+                Ok(RenameDraftResult::Renamed),
+                Ok(RenameDraftResult::Conflict)
+            ) | (
+                Ok(RenameDraftResult::Conflict),
+                Ok(RenameDraftResult::Renamed)
+            )
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_replace_rejects_scratch_and_non_inert_stored_shape() {
+        let scratch = tempfile::tempdir().unwrap();
+        let scratch = AcpInstanceStore::open(&scratch).unwrap();
+        assert_eq!(
+            scratch.replace_disabled_local_command(
+                "draft",
+                &Uuid::new_v4().to_string(),
+                "literal",
+                &[]
+            ),
+            Err(StoreError::InvalidDraft),
+        );
+        let state = project_tempdir();
+        let store = AcpInstanceStore::open_project(state.path()).unwrap();
+        store.create(local_project("draft", vec![])).unwrap();
+        let revision = store.list().unwrap().remove(0).revision;
+        let mut altered = read_preview(&store, "draft");
+        altered["instance"]["config"]["foreign"] = json!(true);
+        store
+            .connect(false)
+            .unwrap()
+            .execute(
+                "UPDATE acp_drafts SET preview = ?1 WHERE instance_id = 'draft'",
+                [altered.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            store.replace_disabled_local_command("draft", &revision, "literal", &[]),
+            Err(StoreError::Storage),
+        );
+        assert_eq!(read_preview(&store, "draft"), altered);
     }
 
     #[cfg(unix)]

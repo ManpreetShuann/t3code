@@ -153,12 +153,40 @@ const RUN_POLL_INTERVAL: Duration = Duration::from_millis(160);
 const RUN_POLL_LIMIT: Duration = Duration::from_secs(8);
 const PERMISSION_RUN_POLL_LIMIT: Duration = Duration::from_secs(20);
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct RunKey {
     thread_id: String,
     command_id: String,
     epoch: u64,
     attempt: u64,
+}
+
+impl RunKey {
+    fn for_chat(chat: &ProjectChat, attempt: u64) -> Option<Self> {
+        Some(Self {
+            thread_id: chat.thread_id.clone()?,
+            command_id: chat.pending.as_ref()?.command_id.clone(),
+            epoch: chat.epoch,
+            attempt,
+        })
+    }
+
+    fn matches(&self, chat: &ProjectChat) -> bool {
+        self.epoch == chat.epoch
+            && self.attempt == chat.run_attempt
+            && chat.thread_id.as_deref() == Some(self.thread_id.as_str())
+            && chat
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.command_id == self.command_id)
+    }
+
+    fn status_check(chat: &ProjectChat) -> Option<Self> {
+        if !chat.initialized || chat.loading || chat.writing || chat.stop_pending {
+            return None;
+        }
+        Self::for_chat(chat, chat.run_attempt)
+    }
 }
 
 fn phase_rank(phase: RunPhase) -> u8 {
@@ -790,6 +818,7 @@ struct ProjectView {
     chat_history_focus: FocusHandle,
     chat_end_focus: FocusHandle,
     chat_reload_focus: FocusHandle,
+    chat_check_status_focus: FocusHandle,
     chat_stop_focus: FocusHandle,
     chat_plan_focus: FocusHandle,
     chat_demo_focus: FocusHandle,
@@ -1590,14 +1619,65 @@ impl ProjectView {
     }
 
     fn matches_run(&self, key: &RunKey) -> bool {
-        self.chat.epoch == key.epoch
-            && self.chat.run_attempt == key.attempt
-            && self.chat.thread_id.as_deref() == Some(key.thread_id.as_str())
-            && self
-                .chat
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.command_id == key.command_id)
+        key.matches(&self.chat)
+    }
+
+    // A lost send response is not evidence that the server never started.
+    // Query the exact pending command before offering any other send.
+    fn check_run_status(&mut self, expected: &RunKey, cx: &mut Context<Self>) {
+        if self.busy
+            || self.stale
+            || self.files_open
+            || self.providers_open
+            || self.git_index.target().is_some()
+            || self.picker.open
+            || self.transcript_search_open
+            || self.edit.is_some()
+            || self.pending.is_some()
+            || !self.selected_thread().is_some_and(|thread| {
+                thread.archived_sequence.is_none() && thread.id == expected.thread_id
+            })
+            || RunKey::status_check(&self.chat).as_ref() != Some(expected)
+        {
+            return;
+        }
+        self.chat_poll = None;
+        self.chat.writing = true;
+        self.chat.plan.close();
+        self.chat.permission.close();
+        self.chat.send_error = None;
+        self.chat.run_attempt = self.chat.run_attempt.wrapping_add(1);
+        let key = RunKey {
+            attempt: self.chat.run_attempt,
+            ..expected.clone()
+        };
+        let read_key = key.clone();
+        let session = self.session.clone();
+        let read = cx.background_executor().spawn(async move {
+            session.project_run_status(&read_key.thread_id, &read_key.command_id)
+        });
+        self.chat_poll = Some(cx.spawn(async move |view, cx| {
+            let result = read.await;
+            let _ = view.update(cx, |view, cx| {
+                if !view.matches_run(&key) {
+                    return;
+                }
+                match result {
+                    Ok(snapshot) if view.apply_run_snapshot(&key, &snapshot, cx) => {
+                        view.watch_run(key, cx);
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        view.chat.writing = false;
+                        view.chat.send_error = Some(
+                            "Status could not be confirmed. The original draft and request are unchanged.",
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
     }
 
     fn watch_run(&mut self, key: RunKey, cx: &mut Context<Self>) {
@@ -2912,6 +2992,20 @@ impl ProjectView {
                 |view, _, cx| view.send_chat(cx),
             )
         });
+        let check_status = (!archived && !self.stale)
+            .then(|| RunKey::status_check(&self.chat))
+            .flatten()
+            .map(|key| {
+                control(
+                    palette,
+                    "project-chat-check-status",
+                    "Check run status".into(),
+                    &self.chat_check_status_focus,
+                    window,
+                    cx,
+                    move |view, _, cx| view.check_run_status(&key, cx),
+                )
+            });
         let recover = (pending && !self.chat.writing).then(|| {
             control(
                 palette,
@@ -3171,7 +3265,7 @@ impl ProjectView {
                             _ => "Starting synthetic run…",
                         }
                     } else {
-                        "Run was not confirmed. Retry keeps the same request ID."
+                        "Run not confirmed. Check status without resending, or retry the same request ID."
                     })
                 }))
                 .child(
@@ -3183,6 +3277,7 @@ impl ProjectView {
                         .children(permission_demo)
                         .children(plan_demo)
                         .children(stop)
+                        .children(check_status)
                         .children(retry)
                         .children(recover),
                 ),
@@ -4887,6 +4982,7 @@ pub fn run(
                         chat_history_focus: cx.focus_handle(),
                         chat_end_focus: cx.focus_handle(),
                         chat_reload_focus: cx.focus_handle(),
+                        chat_check_status_focus: cx.focus_handle(),
                         chat_stop_focus: cx.focus_handle(),
                         chat_plan_focus: cx.focus_handle(),
                         chat_demo_focus: cx.focus_handle(),
@@ -4948,6 +5044,40 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn status_reconciliation_requires_exact_unconfirmed_attempt() {
+        let mut chat = ProjectChat {
+            initialized: true,
+            thread_id: Some("thread-a".into()),
+            epoch: 4,
+            run_attempt: 8,
+            pending: Some(AcpChoice::default().request("command-a".into(), "draft".into())),
+            ..Default::default()
+        };
+        let first = RunKey::status_check(&chat).unwrap();
+        assert!(first.matches(&chat));
+        chat.writing = true;
+        assert!(RunKey::status_check(&chat).is_none());
+        chat.writing = false;
+        chat.stop_pending = true;
+        assert!(RunKey::status_check(&chat).is_none());
+        chat.stop_pending = false;
+        chat.loading = true;
+        assert!(RunKey::status_check(&chat).is_none());
+        chat.loading = false;
+        chat.run_attempt += 1;
+        assert!(!first.matches(&chat));
+        assert_ne!(RunKey::status_check(&chat), Some(first));
+        let later = RunKey::status_check(&chat).unwrap();
+        chat.epoch += 1;
+        assert!(!later.matches(&chat));
+        let later = RunKey::status_check(&chat).unwrap();
+        chat.pending.as_mut().unwrap().command_id = "command-b".into();
+        assert!(!later.matches(&chat));
+        chat.pending = None;
+        assert!(RunKey::status_check(&chat).is_none());
+    }
+
     use super::*;
 
     #[test]

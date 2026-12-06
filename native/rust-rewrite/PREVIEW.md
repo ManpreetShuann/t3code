@@ -229,3 +229,11 @@ Run `python3 tools/smoke_dormant_projection.py /path/to/t3-native-server`
 against the built binary to verify the disposable flow. Add
 `--verify-original-schema` if the pinned TypeScript dependencies are
 installed to check the response and error with the original decoder.
+
+### Replace a disabled provider command
+
+In an enabled native ACP draft catalog, use **Replace command** on a
+disabled local draft. Enter the complete new executable and literal
+arguments, review them, and confirm. The previous values are not shown.
+The ID, display name, accent and disabled state stay unchanged. Nothing
+is launched. If a revision conflict occurs, reload and review again.

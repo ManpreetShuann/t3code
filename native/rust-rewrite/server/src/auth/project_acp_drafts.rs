@@ -37,6 +37,7 @@ use crate::{
 
 const PATH: &str = "/api/native-projects/acp-drafts";
 const RENAME_PATH: &str = "/api/native-projects/acp-drafts/rename";
+const COMMAND_PATH: &str = "/api/native-projects/acp-drafts/command";
 const REMOVE_PATH: &str = "/api/native-projects/acp-drafts/remove";
 const REGISTRY_PATH: &str = "/api/native-projects/acp-drafts/registry";
 const BODY_LIMIT: usize = 8192;
@@ -47,6 +48,7 @@ pub(super) fn routes() -> Router<BrowserAuth> {
     Router::new()
         .route(PATH, get(list).post(create))
         .route(RENAME_PATH, post(rename))
+        .route(COMMAND_PATH, post(replace_command))
         .route(REMOVE_PATH, post(remove))
         .route(REGISTRY_PATH, get(registry::get))
         .layer(Extension(Arc::new(Semaphore::new(MAX_REQUESTS))))
@@ -242,6 +244,41 @@ async fn rename(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReplaceCommand {
+    instance_id: String,
+    expected_revision: String,
+    command_path: String,
+    command_args: Vec<String>,
+}
+
+async fn replace_command(
+    State(auth): State<BrowserAuth>,
+    Extension(slots): Extension<Arc<Semaphore>>,
+    request: Request,
+) -> Response {
+    let (access, input) = match mutation::<ReplaceCommand>(&auth, slots, request).await {
+        Ok(result) => result,
+        Err(error) => return *error,
+    };
+    with_store(
+        access,
+        move |drafts| {
+            drafts
+                .replace_disabled_local_command(
+                    &input.instance_id,
+                    &input.expected_revision,
+                    &input.command_path,
+                    &input.command_args,
+                )
+                .map_err(Failure::Store)
+        },
+        edit_result,
+    )
+    .await
+}
+
 async fn remove(
     State(auth): State<BrowserAuth>,
     Extension(slots): Extension<Arc<Semaphore>>,
@@ -266,6 +303,45 @@ async fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_command_requires_exact_shape_and_keeps_arguments_literal() {
+        let body = serde_json::json!({
+            "instanceId": "draft",
+            "expectedRevision": "revision",
+            "commandPath": "/unused/generated-agent",
+            "commandArgs": ["", "--example", "  café  ", "--example"]
+        });
+        let input: ReplaceCommand = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(input.instance_id, "draft");
+        assert_eq!(input.expected_revision, "revision");
+        assert_eq!(input.command_path, "/unused/generated-agent");
+        assert_eq!(
+            input.command_args,
+            ["", "--example", "  café  ", "--example"]
+        );
+
+        for field in [
+            "instanceId",
+            "expectedRevision",
+            "commandPath",
+            "commandArgs",
+        ] {
+            let mut missing = body.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<ReplaceCommand>(missing).is_err());
+            let mut null = body.clone();
+            null[field] = serde_json::Value::Null;
+            assert!(serde_json::from_value::<ReplaceCommand>(null).is_err());
+        }
+        for field in ["enabled", "source", "displayName", "env", "command_args"] {
+            let mut unrelated = body.clone();
+            unrelated[field] = serde_json::json!(true);
+            assert!(serde_json::from_value::<ReplaceCommand>(unrelated).is_err());
+        }
+        let duplicate = r#"{"instanceId":"draft","expectedRevision":"revision","commandPath":"/first","commandPath":"/second","commandArgs":[]}"#;
+        assert!(serde_json::from_str::<ReplaceCommand>(duplicate).is_err());
+    }
 
     #[test]
     fn remove_requires_exact_shape_and_explicit_revision() {

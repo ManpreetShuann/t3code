@@ -65,12 +65,35 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
     {
         return Err("The stale revision changed the stored draft.");
     }
-    session.project_draft_remove(&id, &new.revision)?;
+    let arguments = vec!["literal with space".into(), String::new(), "café".into()];
+    let path = "/generated-preview/replacement-never-run";
+    session.project_acp_draft_replace_command(&id, &new.revision, path, &arguments)?;
+    let replaced = session.project_drafts()?;
+    let [replacement] = replaced.as_slice() else {
+        return Err("Command replacement must preserve exactly one disabled draft.");
+    };
+    if replacement.instance_id != id
+        || replacement.revision == new.revision
+        || replacement.source != AcpDraftSource::Local
+        || replacement.display_name != new.display_name
+        || !replacement.is_disabled()
+    {
+        return Err("Command replacement did not preserve the original disabled identity.");
+    }
+    session.project_acp_draft_replace_command(&id, &replacement.revision, path, &arguments)?;
+    if session
+        .project_acp_draft_replace_command(&id, &new.revision, path, &arguments)
+        .is_ok()
+        || session.project_drafts()? != replaced
+    {
+        return Err("Exact replacement replay or stale revision changed the draft.");
+    }
+    session.project_draft_remove(&id, &replacement.revision)?;
     if !session.project_drafts()?.is_empty() || session.project_snapshot()? != catalog {
         return Err("Draft removal did not preserve the original disposable catalog.");
     }
 
-    println!("Saved, renamed and removed a disabled local ACP draft.");
+    println!("Saved, renamed, replaced the command and removed a disabled local ACP draft.");
     Ok(())
 }
 

@@ -160,7 +160,10 @@ impl Draft {
     }
 }
 
-fn validate_command(executable: &str, arguments: Vec<&str>) -> Result<LocalCommand, &'static str> {
+pub(crate) fn validate_command(
+    executable: &str,
+    arguments: Vec<&str>,
+) -> Result<LocalCommand, &'static str> {
     let executable = executable.trim();
     if executable.is_empty() {
         return Err("Executable is required.");

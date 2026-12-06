@@ -18,11 +18,12 @@ from smoke_native_project_chat import expect, login
 
 DRAFTS = "/api/native-projects/acp-drafts"
 RENAME = f"{DRAFTS}/rename"
+COMMAND = f"{DRAFTS}/command"
 REMOVE = f"{DRAFTS}/remove"
 AUTH = "/api/auth/browser-session"
 SCOPE = "native-projects:acp-drafts"
 STORE = "native-project-acp-drafts.sqlite"
-DESKTOP_OK = "Saved, renamed and removed a disabled local ACP draft."
+DESKTOP_OK = "Saved, renamed, replaced the command and removed a disabled local ACP draft."
 
 
 @contextmanager
@@ -104,7 +105,11 @@ def smoke(server, root):
         "accentColor": "#1aB2cD",
         "instanceIdOverride": draft_id,
     }
-    confined = (*confined, draft["selection"]["commandArgs"][1])
+    replacement_path = root / "nonexistent-replacement-agent"
+    literal = "  generated literal café ; $VALUE  "
+    replacement = {"commandPath": str(replacement_path), "commandArgs": ["", literal, literal]}
+    confined = (*confined, draft["selection"]["commandArgs"][1],
+                replacement_path.name, "generated literal", "$VALUE")
 
     with launch(server, state, chat=True, confined=confined) as (request, nonce, _):
         headers = sign_in(request, nonce, enabled=False, chat=True)
@@ -112,6 +117,7 @@ def smoke(server, root):
             ("GET", DRAFTS, None), ("POST", DRAFTS, draft),
             ("POST", RENAME, draft_edit(draft_id, str(uuid4()), displayName="New")),
             ("POST", REMOVE, draft_edit(draft_id, str(uuid4()))),
+            ("POST", COMMAND, draft_edit(draft_id, str(uuid4()), **replacement)),
         ):
             expect(request(method, route, body, headers), 404)
         assert not (state / STORE).exists(), "Opt-out mode created a draft storage file."
@@ -122,6 +128,7 @@ def smoke(server, root):
         request_cases = [
             ("GET", DRAFTS, None), ("POST", DRAFTS, draft),
             ("POST", RENAME, rename), ("POST", REMOVE, remove),
+            ("POST", COMMAND, {**remove, **replacement}),
         ]
         for method, route, payload in request_cases:
             expect(request(method, route, payload), 401)
@@ -179,6 +186,40 @@ def smoke(server, root):
         }
         expect(request("POST", REMOVE, draft_edit(draft_id, first_revision), cookie), 409)
         check_stored_preview(state, draft_id, "#1aB2cD")
+        edit = draft_edit(draft_id, second_revision, **replacement)
+        for malformed in (
+            draft_edit(draft_id, second_revision, commandPath=str(replacement_path)),
+            {**edit, "commandPath": " "},
+            {**edit, "commandArgs": None},
+            {**edit, "commandArgs": ["unsafe\nline"]},
+            {**edit, "expectedRevision": second_revision.upper()},
+            {**edit, "source": "registry"},
+            {**edit, "enabled": True},
+            {**edit, "displayName": "Must not change"},
+            {**edit, "environment": {"UNSUPPORTED": "test"}},
+            b'null',
+        ):
+            expect(request("POST", COMMAND, malformed, cookie), 400)
+        expect(request("POST", COMMAND, {**edit, "commandPath": "x" * 8300}, cookie), 413)
+        expect(request("POST", COMMAND, {
+            **edit, "instanceId": "missing_generated",
+        }, cookie), 404)
+        expect(request("POST", COMMAND, {
+            **edit, "expectedRevision": first_revision,
+        }, cookie), 409)
+        assert expect(request("GET", DRAFTS, headers=cookie), 200) == {"drafts": [renamed]}
+
+        assert expect(request("POST", COMMAND, edit, cookie), 204) is None
+        replaced, = expect(request("GET", DRAFTS, headers=cookie), 200)["drafts"]
+        replaced_revision = checked_revision(replaced)
+        assert replaced_revision not in {first_revision, second_revision}
+        assert replaced == {**renamed, "revision": replaced_revision}
+        # Stale commands fail even when the submitted values already match.
+        expect(request("POST", COMMAND, edit, cookie), 409)
+        exact = {**edit, "expectedRevision": replaced_revision}
+        assert expect(request("POST", COMMAND, exact, cookie), 204) is None
+        assert expect(request("GET", DRAFTS, headers=cookie), 200) == {"drafts": [replaced]}
+        check_stored_preview(state, draft_id, "#1aB2cD")
         old_cookie = cookie
 
     with launch(server, state, confined=confined) as (request, nonce, _):
@@ -188,30 +229,35 @@ def smoke(server, root):
     with launch(server, state, enabled=True, chat=True, confined=confined) as (request, nonce, _):
         expect(request("GET", DRAFTS, headers=old_cookie), 401)
         cookie = sign_in(request, nonce, enabled=True, chat=True)
-        assert expect(request("GET", DRAFTS, headers=cookie), 200) == {"drafts": [renamed]}
+        assert expect(request("GET", DRAFTS, headers=cookie), 200) == {"drafts": [replaced]}
         check_stored_preview(state, draft_id, "#1aB2cD")
-        expect(request("POST", RENAME, draft_edit(draft_id, second_revision, displayName=None),
+        # A no-op after restart proves the actual replacement was retained.
+        expect(request("POST", COMMAND, exact, cookie), 204)
+        assert expect(request("GET", DRAFTS, headers=cookie), 200) == {"drafts": [replaced]}
+        expect(request("POST", RENAME, draft_edit(draft_id, replaced_revision, displayName=None),
                        cookie), 204)
         cleared, = expect(request("GET", DRAFTS, headers=cookie), 200)["drafts"]
         final_revision = checked_revision(cleared)
-        assert final_revision not in {first_revision, second_revision}
-        assert cleared == {**renamed, "displayName": None, "revision": final_revision}
+        assert final_revision not in {first_revision, second_revision, replaced_revision}
+        assert cleared == {**replaced, "displayName": None, "revision": final_revision}
         expect(request("POST", REMOVE, draft_edit(draft_id, second_revision), cookie), 409)
         delete = draft_edit(draft_id, final_revision)
         assert expect(request("POST", REMOVE, delete, cookie), 204) is None
         expect(request("POST", REMOVE, delete, cookie), 404)
+        expect(request("POST", COMMAND, {**delete, **replacement}, cookie), 404)
         assert expect(request("GET", DRAFTS, headers=cookie), 200) == {"drafts": []}
         expect(request("POST", DRAFTS, draft, cookie), 201)
         expect(request("POST", REMOVE, delete, cookie), 409)
+        expect(request("POST", COMMAND, {**delete, **replacement}, cookie), 409)
 
     with launch(server, state, enabled=True, confined=confined) as (request, nonce, _):
         cookie = sign_in(request, nonce, enabled=True)
         recreated, = expect(request("GET", DRAFTS, headers=cookie), 200)["drafts"]
         revision = checked_revision(recreated)
-        assert revision not in {first_revision, second_revision, final_revision}
+        assert revision not in {first_revision, second_revision, replaced_revision, final_revision}
         assert recreated == {**first, "revision": revision}
         expect(request("POST", REMOVE, draft_edit(draft_id, revision), cookie), 204)
-    assert not never_run.exists()
+    assert not never_run.exists() and not replacement_path.exists()
 
 
 def desktop_smoke(server, desktop, root):

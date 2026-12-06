@@ -15,6 +15,7 @@ use crate::provider_ui::{self, RegistryAgent, RegistryResults};
 pub(super) const SCOPE: &str = "native-projects:acp-drafts";
 const PATH: &str = "/api/native-projects/acp-drafts";
 const RENAME_PATH: &str = "/api/native-projects/acp-drafts/rename";
+const COMMAND_PATH: &str = "/api/native-projects/acp-drafts/command";
 const REMOVE_PATH: &str = "/api/native-projects/acp-drafts/remove";
 const REGISTRY_PATH: &str = "/api/native-projects/acp-drafts/registry";
 const INVALID_REGISTRY: &str = "The local server returned invalid bundled ACP catalog results.";
@@ -135,6 +136,28 @@ fn validate_mutation(instance_id: &str, revision: &str) -> PreviewResult<()> {
         return Err("This native ACP draft ID or revision is invalid.");
     }
     Ok(())
+}
+
+fn replace_command_body(
+    instance_id: &str,
+    expected_revision: &str,
+    command_path: &str,
+    command_args: &[String],
+) -> PreviewResult<Vec<u8>> {
+    validate_mutation(instance_id, expected_revision)?;
+    let command = crate::acp_draft::validate_command(
+        command_path,
+        command_args.iter().map(String::as_str).collect(),
+    )?;
+    if command.executable != command_path || trim_acp_display_name(command_path) != command_path {
+        return Err(INVALID);
+    }
+    encode(&json!({
+        "instanceId": instance_id,
+        "expectedRevision": expected_revision,
+        "commandPath": command_path,
+        "commandArgs": command_args,
+    }))
 }
 
 fn validate_list(drafts: Vec<SavedAcpDraft>) -> PreviewResult<Vec<SavedAcpDraft>> {
@@ -267,6 +290,28 @@ impl Session {
         self.project_draft_no_content(&origin, RENAME_PATH, &body)
     }
 
+    pub(crate) fn validate_project_draft_replacement(
+        instance_id: &str,
+        expected_revision: &str,
+        command_path: &str,
+        command_args: &[String],
+    ) -> PreviewResult<()> {
+        replace_command_body(instance_id, expected_revision, command_path, command_args).map(|_| ())
+    }
+
+    pub fn project_acp_draft_replace_command(
+        &self,
+        instance_id: &str,
+        expected_revision: &str,
+        command_path: &str,
+        command_args: &[String],
+    ) -> PreviewResult<()> {
+        let origin = self.project_draft_origin()?;
+        let body =
+            replace_command_body(instance_id, expected_revision, command_path, command_args)?;
+        self.project_draft_no_content(&origin, COMMAND_PATH, &body)
+    }
+
     pub fn project_draft_remove(
         &self,
         instance_id: &str,
@@ -317,6 +362,26 @@ mod tests {
     use super::*;
 
     const REV: &str = "9ae53e94-8bf4-40d7-a63c-4d0038f3b187";
+
+    #[test]
+    fn project_provider_replacement_encodes_only_new_literal_command_and_revision() {
+        let args = vec!["".to_owned(), " --flag ".to_owned(), " --flag ".to_owned()];
+        let body = replace_command_body("local-acp", REV, "/not run/./fake", &args).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({
+                "instanceId":"local-acp",
+                "expectedRevision":REV,
+                "commandPath":"/not run/./fake",
+                "commandArgs":["", " --flag ", " --flag "],
+            })
+        );
+        assert!(replace_command_body("local-acp", REV, " path ", &args).is_err());
+        assert!(replace_command_body("local-acp", "stale", "path", &args).is_err());
+        assert!(replace_command_body("local-acp", REV, "path", &[]).is_ok());
+        assert!(replace_command_body("local-acp", REV, "path", &vec!["x".repeat(512); 2]).is_err());
+        assert!(replace_command_body("local-acp", REV, "path", &["literal\nline".into()]).is_err());
+    }
 
     fn session(metadata: bool, drafts: bool) -> Session {
         Session {

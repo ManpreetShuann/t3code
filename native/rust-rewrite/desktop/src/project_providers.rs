@@ -8,10 +8,10 @@ use gpui::{
 use serde_json::Value;
 
 use crate::{
-    acp_draft::{Draft, MAX_ARGUMENTS},
+    acp_draft::{Draft, LocalCommand, MAX_ARGUMENTS, validate_command},
     appearance::{self, Palette},
     composer::Composer,
-    thread::{SavedAcpDraft, Session, trim_acp_display_name},
+    thread::{AcpDraftSource, SavedAcpDraft, Session, trim_acp_display_name},
 };
 
 #[path = "project_registry.rs"]
@@ -34,8 +34,9 @@ impl Target {
     }
 
     fn still_exists(&self, rows: &[SavedAcpDraft]) -> bool {
-        rows.iter()
-            .any(|row| row.is_disabled() && Self::of(row) == *self)
+        rows.iter().any(|row| {
+            row.is_disabled() && row.source == AcpDraftSource::Local && Self::of(row) == *self
+        })
     }
 }
 
@@ -43,12 +44,29 @@ impl Target {
 enum Edit {
     Create,
     ReviewCreate(Rc<Value>),
+    Replace(Target),
+    ReviewReplace(Target, Rc<LocalCommand>),
     Rename(Target),
     Remove(Target),
 }
 
+impl Edit {
+    fn edits_command(&self) -> bool {
+        matches!(self, Self::Create | Self::Replace(_))
+    }
+
+    fn review_back(&self) -> Option<Self> {
+        match self {
+            Self::ReviewCreate(_) => Some(Self::Create),
+            Self::ReviewReplace(target, _) => Some(Self::Replace(target.clone())),
+            _ => None,
+        }
+    }
+}
+
 enum Write {
     Create(Value),
+    Replace(Target, String, Vec<String>),
     Rename(Target, Option<String>),
     Remove(Target),
 }
@@ -126,7 +144,7 @@ pub(super) struct View {
     registry_open: bool,
     registry_focus: FocusHandle,
     rows: Option<Vec<SavedAcpDraft>>,
-    row_focus: BTreeMap<String, [FocusHandle; 2]>,
+    row_focus: BTreeMap<String, [FocusHandle; 3]>,
     label: Entity<Composer>,
     identity: Entity<Composer>,
     command: Entity<Composer>,
@@ -340,6 +358,11 @@ impl View {
                     .update(cx, |field, cx| field.set_draft(&id, cx));
                 self.command.read(cx).focus(window);
             }
+            Edit::Replace(target) if target.still_exists(rows) => {
+                self.command.update(cx, |input, cx| input.set_draft("", cx));
+                self.args.clear();
+                self.command.read(cx).focus(window);
+            }
             Edit::Rename(target) if target.still_exists(rows) => {
                 let name = rows
                     .iter()
@@ -371,7 +394,7 @@ impl View {
     }
 
     fn add_argument(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.edit != Some(Edit::Create)
+        if !self.edit.as_ref().is_some_and(Edit::edits_command)
             || self.args.len() >= MAX_ARGUMENTS
             || self.is_composing(cx)
         {
@@ -391,7 +414,7 @@ impl View {
     }
 
     fn remove_argument(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.edit != Some(Edit::Create) || self.is_composing(cx) {
+        if !self.edit.as_ref().is_some_and(Edit::edits_command) || self.is_composing(cx) {
             return;
         }
         if let Some(next) =
@@ -412,7 +435,11 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.open || self.edit != Some(Edit::Create) || self.writing || self.is_composing(cx) {
+        if !self.open
+            || !self.edit.as_ref().is_some_and(Edit::edits_command)
+            || self.writing
+            || self.is_composing(cx)
+        {
             return;
         }
         let Some(next) = move_argument_row(
@@ -460,21 +487,37 @@ impl View {
         draft.save_payload()
     }
 
+    fn replacement_command(&self, target: &Target, cx: &App) -> Result<LocalCommand, &'static str> {
+        let command = validate_command(
+            trim_acp_display_name(self.command.read(cx).draft()),
+            self.args
+                .iter()
+                .map(|argument| argument.field.read(cx).draft())
+                .collect(),
+        )?;
+        Session::validate_project_draft_replacement(
+            &target.id,
+            &target.revision,
+            &command.executable,
+            &command.arguments,
+        )?;
+        Ok(command)
+    }
+
     fn edit_review(
         &mut self,
         generation: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if generation != self.generation
-            || !matches!(self.edit, Some(Edit::ReviewCreate(_)))
-            || self.writing
-            || self.is_composing(cx)
-        {
+        if generation != self.generation || self.writing || self.is_composing(cx) {
             return false;
         }
+        let Some(edit) = self.edit.as_ref().and_then(Edit::review_back) else {
+            return false;
+        };
         self.generation = self.generation.wrapping_add(1);
-        self.edit = Some(Edit::Create);
+        self.edit = Some(edit);
         self.create_attempted = false;
         self.error = None;
         self.command.read(cx).focus(window);
@@ -490,6 +533,13 @@ impl View {
             // The review and the write share the exact validated payload; the
             // hidden editor cannot silently change the command being saved.
             Some(Edit::ReviewCreate(payload)) => Ok(Write::Create(payload.as_ref().clone())),
+            Some(Edit::ReviewReplace(target, command)) if target.still_exists(rows) => {
+                Ok(Write::Replace(
+                    target.clone(),
+                    command.executable.clone(),
+                    command.arguments.clone(),
+                ))
+            }
             Some(Edit::Rename(target)) if target.still_exists(rows) => {
                 let name = trim_acp_display_name(self.label.read(cx).draft());
                 if name.len() > 256 || name.chars().any(char::is_control) {
@@ -524,14 +574,33 @@ impl View {
         {
             return;
         }
-        if *expected == Edit::Create {
-            match self.create_payload(cx) {
-                Ok(value) => {
-                    self.edit = Some(Edit::ReviewCreate(Rc::new(value)));
+        if expected.edits_command() {
+            let review = match expected {
+                Edit::Create => self
+                    .create_payload(cx)
+                    .map(|value| Edit::ReviewCreate(Rc::new(value))),
+                Edit::Replace(target) => {
+                    if !self
+                        .rows
+                        .as_ref()
+                        .is_some_and(|rows| target.still_exists(rows))
+                    {
+                        self.error =
+                            Some("This draft changed. Reload the saved list before continuing.");
+                        cx.notify();
+                        return;
+                    }
+                    self.replacement_command(target, cx)
+                        .map(|command| Edit::ReviewReplace(target.clone(), Rc::new(command)))
+                }
+                _ => unreachable!(),
+            };
+            match review {
+                Ok(review) => {
+                    self.edit = Some(review);
                     self.generation = self.generation.wrapping_add(1);
                     self.error = None;
-                    // Deliberately focus Edit, not Save: an extra Enter does
-                    // not immediately persist the draft.
+                    // An extra Enter does not immediately save a reviewed command.
                     self.edit_review_focus.focus(window);
                 }
                 Err(error) => {
@@ -568,6 +637,13 @@ impl View {
                 Write::Rename(target, name) => {
                     session.project_draft_rename(&target.id, &target.revision, name.as_deref())
                 }
+                Write::Replace(target, executable, arguments) => session
+                    .project_acp_draft_replace_command(
+                        &target.id,
+                        &target.revision,
+                        &executable,
+                        &arguments,
+                    ),
                 Write::Remove(target) => session.project_draft_remove(&target.id, &target.revision),
             };
             // Never retry a write automatically. A conflict or lost response is
@@ -602,9 +678,13 @@ impl View {
             .rounded_md()
             .bg(rgb(palette.sidebar));
         let action = match edit {
-            Edit::Create => {
+            Edit::Create | Edit::Replace(_) => {
+                let create = *edit == Edit::Create;
                 let error = (self.create_attempted && !self.is_composing(cx))
-                    .then(|| self.create_payload(cx).err())
+                    .then(|| match edit {
+                        Edit::Replace(target) => self.replacement_command(target, cx).err(),
+                        _ => self.create_payload(cx).err(),
+                    })
                     .flatten();
                 let inline_error = |target| {
                     error
@@ -612,7 +692,14 @@ impl View {
                         .map(|error| field_error(error, palette))
                 };
                 form = form
-                    .child("New disabled local ACP draft")
+                    .child(if let Edit::Replace(target) = edit {
+                        format!("Replace command for {}", target.id)
+                    } else {
+                        "New disabled local ACP draft".to_owned()
+                    })
+                    .children((!create).then(|| div().text_xs().child(
+                        "The saved executable and arguments are not shown. Enter a complete replacement. This draft stays disabled.",
+                    )))
                     .child(
                         field(
                             "draft-executable-field",
@@ -621,29 +708,29 @@ impl View {
                         )
                         .children(inline_error(CreateField::Executable)),
                     )
-                    .child(
+                    .children(create.then(|| {
                         field(
                             "draft-identity-field",
                             "Instance ID (required)",
                             &self.identity,
                         )
-                        .children(inline_error(CreateField::InstanceId)),
-                    )
+                        .children(inline_error(CreateField::InstanceId))
+                    }))
                     .children(
                         error
                             .filter(|error| create_error_field(error).is_none())
                             .map(|error| field_error(error, palette)),
                     )
-                    .child(field(
+                    .children(create.then(|| field(
                         "draft-name-field",
                         "Display name (optional)",
                         &self.label,
-                    ))
-                    .child(field(
+                    )))
+                    .children(create.then(|| field(
                         "draft-color-field",
                         "Accent color (optional)",
                         &self.color,
-                    ))
+                    )))
                     .children(self.args.iter().enumerate().map(|(index, argument)| {
                         let id = argument.field.entity_id();
                         div()
@@ -729,7 +816,27 @@ impl View {
                     .child(div().text_xs().child(
                         "Arguments are saved separately in order. No shell parsing or execution.",
                     ));
-                "Review draft"
+                if create {
+                    "Review draft"
+                } else {
+                    "Review replacement"
+                }
+            }
+            Edit::ReviewReplace(target, command) => {
+                form = form
+                    .child(format!("Review replacement for {}", target.id))
+                    .child(div().text_xs().child(
+                        "Saving replaces only the executable and arguments. It does not launch a provider.",
+                    ))
+                    .children(command_review_rows(command).into_iter().map(|(name, value)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(rgb(palette.muted)).child(name))
+                            .child(div().text_sm().child(value))
+                    }));
+                "Replace saved command"
             }
             Edit::ReviewCreate(payload) => {
                 form = form
@@ -769,7 +876,7 @@ impl View {
                 .flex()
                 .flex_wrap()
                 .gap_2()
-                .children(matches!(edit, Edit::ReviewCreate(_)).then(|| {
+                .children(edit.review_back().is_some().then(|| {
                     control(
                         palette,
                         "project-draft-edit-review",
@@ -853,9 +960,27 @@ fn review_rows(payload: &Value) -> Vec<(String, String)> {
     rows
 }
 
+fn command_review_rows(command: &LocalCommand) -> Vec<(String, String)> {
+    let mut rows = vec![(
+        "Executable".into(),
+        serde_json::json!(command.executable).to_string(),
+    )];
+    if command.arguments.is_empty() {
+        rows.push(("Arguments".into(), "None".into()));
+    } else {
+        rows.extend(command.arguments.iter().enumerate().map(|(index, arg)| {
+            (
+                format!("Argument {}", index + 1),
+                serde_json::json!(arg).to_string(),
+            )
+        }));
+    }
+    rows
+}
+
 fn observe_create_field(field: &Entity<Composer>, cx: &mut Context<View>) {
     cx.observe(field, |view, _, cx| {
-        if view.create_attempted && view.edit == Some(Edit::Create) {
+        if view.create_attempted && view.edit.as_ref().is_some_and(Edit::edits_command) {
             cx.notify();
         }
     })
@@ -942,7 +1067,8 @@ impl Render for View {
             .map(|row| {
                 let target = Target::of(row);
                 let rename = target.clone();
-                let [rename_focus, remove_focus] = &self.row_focus[&row.instance_id];
+                let replace = target.clone();
+                let [rename_focus, replace_focus, remove_focus] = &self.row_focus[&row.instance_id];
                 div()
                     .id(gpui::SharedString::from(row.instance_id.clone()))
                     .flex()
@@ -984,6 +1110,17 @@ impl Render for View {
                                 cx,
                                 move |view, window, cx| {
                                     view.begin(Edit::Rename(rename.clone()), window, cx)
+                                },
+                            ))
+                            .child(control(
+                                palette,
+                                "project-draft-replace",
+                                "Replace command",
+                                replace_focus,
+                                window,
+                                cx,
+                                move |view, window, cx| {
+                                    view.begin(Edit::Replace(replace.clone()), window, cx)
                                 },
                             ))
                             .child(control(
@@ -1086,6 +1223,30 @@ mod tests {
             "revision":revision, "enabled":enabled,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn project_provider_replacement_reviews_exact_literals_and_retains_target_on_back() {
+        let target = Target {
+            id: "existing".into(),
+            revision: "fixed revision".into(),
+        };
+        let command = LocalCommand {
+            executable: "/not run/./agent".into(),
+            arguments: vec!["".into(), "  keep spaces  ".into(), "$literal".into()],
+        };
+        assert_eq!(
+            command_review_rows(&command),
+            [
+                ("Executable".into(), r#""/not run/./agent""#.into()),
+                ("Argument 1".into(), r#""""#.into()),
+                ("Argument 2".into(), r#""  keep spaces  ""#.into()),
+                ("Argument 3".into(), r#""$literal""#.into()),
+            ]
+        );
+        let review = Edit::ReviewReplace(target.clone(), Rc::new(command));
+        assert!(!review.edits_command());
+        assert_eq!(review.review_back(), Some(Edit::Replace(target)));
     }
 
     #[test]
