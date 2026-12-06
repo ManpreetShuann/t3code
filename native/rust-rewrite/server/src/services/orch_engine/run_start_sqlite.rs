@@ -9,10 +9,13 @@ use super::super::orchestration::{
 };
 use super::event::{DomainEvent, StoredEvent};
 use super::ids::{
-    NodeId, ProviderInstanceId, ProviderSessionId, ProviderThreadId, RunAttemptId, RunId, ThreadId,
+    IdAllocator, NodeId, ProviderInstanceId, ProviderSessionId, ProviderThreadId, RunAttemptId,
+    RunId, ThreadId, Timestamp,
 };
 use super::project_run_start_sqlite::project_started_root_run;
 use super::run_fence_sqlite::{require_current_running_attempt, require_current_starting_attempt};
+use super::run_start::{ResolvedRootStart, RootStartScope, plan_started_root_run};
+use super::start_snapshot_sqlite::load_ordinary_start_snapshot;
 use super::store_sqlite::agent_event;
 
 /// Trusted, already resolved identities, not fields from an RPC payload.
@@ -26,6 +29,39 @@ pub struct RunStartTarget<'a> {
     pub provider_session: &'a ProviderSessionId,
     pub instance: &'a ProviderInstanceId,
     pub driver: &'a str,
+}
+
+/// Load and plan an ordinary start under the same immediate transaction as
+/// the startup append and projection. Resolved provider records and scope
+/// arrive from a trusted fixture caller. A separate live-attempt/lease check
+/// still belongs immediately before adapter delivery, not inside this write.
+pub fn prepare_and_persist_ordinary_root_start(
+    store: &Store,
+    scope: RootStartScope<'_>,
+    resolved: ResolvedRootStart<'_>,
+    started_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
+    let target = RunStartTarget {
+        thread: scope.thread,
+        run: scope.run,
+        attempt: scope.attempt,
+        root_node: scope.root_node,
+        provider_thread: scope.provider_thread,
+        provider_session: scope.provider_session,
+        instance: scope.instance,
+        driver: scope.driver,
+    };
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    require_current_starting_attempt(&tx, target.thread, target.run, target.attempt)?;
+    let snapshot = load_ordinary_start_snapshot(&tx, &target, scope.checkpoint_scope)?;
+    let events = plan_started_root_run(&snapshot, scope, resolved, started_at, ids)
+        .map_err(|_| StoreError("ordinary root start is outside the supported startup".into()))?;
+    let stored = write_ordinary_root_start_in(&tx, target, &events, |tx, rows| {
+        project_started_root_run(tx, &target, rows)
+    })?;
+    tx.commit()?;
+    Ok(stored)
 }
 
 /// Apply the exact existing-row ordinary start projection before any provider
@@ -45,6 +81,18 @@ pub fn persist_ordinary_root_start(
 /// post-commit delivery, leases, and publication. Appends no receipt or effect.
 pub fn write_ordinary_root_start(
     store: &Store,
+    target: RunStartTarget<'_>,
+    events: &[DomainEvent; 5],
+    apply_projection: impl FnOnce(&Transaction<'_>, &[StoredEvent]) -> Stored<()>,
+) -> Stored<Vec<StoredEvent>> {
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    let stored = write_ordinary_root_start_in(&tx, target, events, apply_projection)?;
+    tx.commit()?;
+    Ok(stored)
+}
+
+fn write_ordinary_root_start_in(
+    tx: &Transaction<'_>,
     target: RunStartTarget<'_>,
     events: &[DomainEvent; 5],
     apply_projection: impl FnOnce(&Transaction<'_>, &[StoredEvent]) -> Stored<()>,
@@ -96,10 +144,9 @@ pub fn write_ordinary_root_start(
         return Err(StoreError("invalid ordinary root start event batch".into()));
     }
 
-    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
-    require_current_starting_attempt(&tx, target.thread, target.run, target.attempt)?;
+    require_current_starting_attempt(tx, target.thread, target.run, target.attempt)?;
     let agent_events = events.iter().map(agent_event).collect::<Vec<_>>();
-    let rows = EventStore::append_in_transaction(&tx, None, &agent_events)?;
+    let rows = EventStore::append_in_transaction(tx, None, &agent_events)?;
     let stored = rows
         .into_iter()
         .zip(events)
@@ -115,8 +162,7 @@ pub fn write_ordinary_root_start(
             })
         })
         .collect::<Stored<Vec<_>>>()?;
-    apply_projection(&tx, &stored)?;
-    require_current_running_attempt(&tx, target.thread, target.run, target.attempt)?;
-    tx.commit()?;
+    apply_projection(tx, &stored)?;
+    require_current_running_attempt(tx, target.thread, target.run, target.attempt)?;
     Ok(stored)
 }

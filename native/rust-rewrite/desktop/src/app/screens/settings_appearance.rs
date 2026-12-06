@@ -52,25 +52,20 @@ impl View {
         let click_focus = focus.clone();
         let selected = appearance::selected(cx) == mode;
         let focused = focus.is_focused(window);
-        let border = if focused {
-            active.foreground
-        } else if selected {
-            active.ring
-        } else {
-            active.border
-        };
+        let (border, focus_outline) = tile_rings(active, selected, focused);
 
         div()
             .id(id)
             .track_focus(focus)
             .tab_stop(true)
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .gap(px(6.))
             .rounded(px(12.))
-            .border(if selected || focused { px(2.) } else { px(1.) })
+            .border(if selected { px(2.) } else { px(1.) })
             .border_color(rgba(border))
             .p(px(8.))
             .bg(rgba(if selected { active.accent } else { active.card }))
@@ -100,6 +95,17 @@ impl View {
                     }))
                     .child(caption),
             )
+            .when_some(focus_outline, |tile, color| {
+                tile.child(
+                    div()
+                        .absolute()
+                        .inset(px(5.))
+                        .rounded(px(7.))
+                        .border(px(2.))
+                        .border_color(rgba(color))
+                        .opacity(0.6),
+                )
+            })
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&click_focus);
                 view.choose(mode, window, cx);
@@ -116,6 +122,15 @@ impl View {
             }))
             .into_any_element()
     }
+}
+
+// ThemeSettings.tsx uses ordinary pressed buttons: focus and selection
+// are independent, so tabbing onto the active tile must show both rings.
+fn tile_rings(theme: Theme, selected: bool, focused: bool) -> (u32, Option<u32>) {
+    (
+        if selected { theme.ring } else { theme.border },
+        focused.then_some(theme.foreground),
+    )
 }
 
 fn activation_key(key: &str, held: bool, modified: bool) -> bool {
@@ -246,6 +261,22 @@ mod tests {
         assert!(!activation_key("space", true, false));
         assert!(!activation_key("enter", false, true));
         assert!(!activation_key("tab", false, false));
+    }
+
+    #[test]
+    fn focus_outline_preserves_the_active_tile_ring() {
+        for theme in [LIGHT, DARK] {
+            assert_eq!(tile_rings(theme, false, false), (theme.border, None));
+            assert_eq!(tile_rings(theme, true, false), (theme.ring, None));
+            assert_eq!(
+                tile_rings(theme, false, true),
+                (theme.border, Some(theme.foreground))
+            );
+            assert_eq!(
+                tile_rings(theme, true, true),
+                (theme.ring, Some(theme.foreground))
+            );
+        }
     }
 
     #[test]
