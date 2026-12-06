@@ -7,7 +7,7 @@
 //! An event's `runId`, `nodeId`, `driver`, `providerInstanceId` and
 //! `rawEventId` live in `metadata_json`, not in columns.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
 
 use super::db::{Store, StoreError, Stored};
@@ -97,6 +97,19 @@ impl<'a> EventStore<'a> {
         events: &[AgentEvent],
     ) -> Stored<Vec<StoredEvent>> {
         let transaction = self.sql.unchecked_transaction()?;
+        let appended = Self::append_in_transaction(&transaction, command_id, events)?;
+        transaction.commit()?;
+        Ok(appended)
+    }
+
+    /// Appends agent events as part of the caller's transaction, with no
+    /// independently committed writes. Roll back the transaction if any
+    /// step fails, including a partially appended batch.
+    pub(crate) fn append_in_transaction(
+        transaction: &Transaction<'_>,
+        command_id: Option<&str>,
+        events: &[AgentEvent],
+    ) -> Stored<Vec<StoredEvent>> {
         let mut appended = Vec::with_capacity(events.len());
         for event in events {
             let payload = serde_json::to_string(&event.payload)
@@ -108,7 +121,7 @@ impl<'a> EventStore<'a> {
             } else {
                 "server"
             };
-            let sequence: i64 = self.sql.query_row(
+            let sequence: i64 = transaction.query_row(
                 "INSERT INTO orchestration_events (
                    event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
                    command_id, causation_event_id, correlation_id, actor_kind, payload_json,
@@ -139,7 +152,6 @@ impl<'a> EventStore<'a> {
                 event: event_json(event),
             });
         }
-        transaction.commit()?;
         Ok(appended)
     }
 
@@ -505,4 +517,102 @@ fn project_actor_kind(command_id: Option<&str>, metadata: &Value) -> &'static st
         return "server";
     }
     "client"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent_event(id: &str, thread: &str, raw_event_id: Option<&str>) -> AgentEvent {
+        AgentEvent {
+            id: id.into(),
+            thread_id: thread.into(),
+            event_type: "run.requested".into(),
+            occurred_at: "2026-12-06T00:00:00.000Z".into(),
+            payload: json!({"source": id}),
+            run_id: Some("run-1".into()),
+            node_id: Some("node-1".into()),
+            driver: Some("acp".into()),
+            provider_instance_id: Some("provider-1".into()),
+            raw_event_id: raw_event_id.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn append_in_transaction_shares_sequence_order_and_metadata_with_existing_log() {
+        let store = Store::open_memory().unwrap();
+        let log = EventStore::new(&store);
+        let initial = log.append(None, &[agent_event("e1", "t1", None)]).unwrap();
+        let transaction = store.connection().unchecked_transaction().unwrap();
+        let appended = EventStore::append_in_transaction(
+            &transaction,
+            Some("command-1"),
+            &[
+                agent_event("e2", "t2", None),
+                agent_event("e3", "t1", Some("raw-1")),
+            ],
+        )
+        .unwrap();
+        assert_eq!(appended[0].sequence, initial[0].sequence + 1);
+        assert_eq!(appended[1].sequence, initial[0].sequence + 2);
+        transaction.commit().unwrap();
+
+        let rows = log.read_by_command_id("command-1").unwrap();
+        assert_eq!(rows.len(), 2);
+        for (actual, expected) in rows.iter().zip(&appended) {
+            assert_eq!(actual.sequence, expected.sequence);
+            assert_eq!(actual.command_id.as_deref(), Some("command-1"));
+            assert_eq!(actual.event, expected.event);
+        }
+        assert_eq!(rows[1].event["rawEventId"], "raw-1");
+        assert_eq!(rows[1].event["providerInstanceId"], "provider-1");
+
+        let row: (i64, String, String) = store
+            .connection()
+            .query_row(
+                "SELECT stream_version, actor_kind, correlation_id
+                   FROM orchestration_events WHERE event_id = 'e3'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (1, "provider".into(), "command-1".into()));
+    }
+
+    #[test]
+    fn append_in_transaction_does_not_commit_caller_work_or_partial_batch() {
+        let store = Store::open_memory().unwrap();
+        let log = EventStore::new(&store);
+        store
+            .connection()
+            .execute_batch("CREATE TEMP TABLE marker (value TEXT NOT NULL)")
+            .unwrap();
+        let transaction = store.connection().unchecked_transaction().unwrap();
+        transaction
+            .execute("INSERT INTO marker VALUES ('caller write')", [])
+            .unwrap();
+        let event = agent_event("duplicate", "t1", None);
+        assert!(
+            EventStore::append_in_transaction(
+                &transaction,
+                Some("command-1"),
+                &[agent_event("duplicate", "t1", None), event],
+            )
+            .is_err()
+        );
+        let written_before_rollback: i64 = transaction
+            .query_row("SELECT COUNT(*) FROM orchestration_events", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(written_before_rollback, 1);
+        transaction.rollback().unwrap();
+
+        assert!(log.read_by_command_id("command-1").unwrap().is_empty());
+        let marker_count: i64 = store
+            .connection()
+            .query_row("SELECT COUNT(*) FROM marker", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(marker_count, 0);
+    }
 }

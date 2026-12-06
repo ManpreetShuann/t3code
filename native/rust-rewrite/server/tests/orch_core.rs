@@ -1204,7 +1204,7 @@ fn the_routing_table_covers_the_command_catalog_exactly() {
 /// slice lands the engine does not claim `orchestration.dispatchCommand` at
 /// all. So the server's behaviour and the existing suite are untouched.
 #[tokio::test]
-async fn the_scaffold_answers_nothing_yet() {
+async fn incomplete_command_slices_do_not_activate_the_rpc() {
     assert!(!dispatch::command_path_ready());
     assert!(!orch_engine::owns(orch_engine::DISPATCH_COMMAND));
     for tag in [
@@ -1234,8 +1234,20 @@ async fn the_scaffold_answers_nothing_yet() {
         );
     }
 
-    // Every slice's decider is a stub, so no command decides.
-    for variant in command::catalog().variants() {
+    // The not-yet-implemented slices remain inert. Implemented pure decisions
+    // are tested separately; their presence must not activate the RPC above.
+    for variant in command::catalog().variants().filter(|variant| {
+        matches!(
+            dispatch::owner(variant.tag),
+            Some(
+                dispatch::Slice::Checkpoint
+                    | dispatch::Slice::Handoff
+                    | dispatch::Slice::Delegate
+                    | dispatch::Slice::Fork
+                    | dispatch::Slice::Guest
+            )
+        )
+    }) {
         let command = seeded_command(variant.tag, "command-1");
         let mut allocator = ids::IdAllocator::random();
         let empty = state::ThreadState::default();

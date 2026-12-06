@@ -67,9 +67,12 @@ const COLUMNS: &str = "command_id, aggregate_kind, aggregate_id, command_type, a
 
 impl<'a> ReceiptStore<'a> {
     pub fn new(store: &'a Store) -> Self {
-        Self {
-            sql: store.connection(),
-        }
+        Self::on_connection(store.connection())
+    }
+
+    /// Use the same connection (or a dereferenced transaction) as the other writes.
+    pub(crate) fn on_connection(sql: &'a Connection) -> Self {
+        Self { sql }
     }
 
     /// `insertIfAbsent`: true when this call wrote the receipt, false when

@@ -274,3 +274,111 @@ fn queued_edit_rejects_automatic_guest_ambiguous_and_incomplete_state() {
     assert!(answer.is_err());
     assert_eq!(issued, 0);
 }
+
+fn cancellable() -> ThreadState {
+    let mut state = editable();
+    state.runs[1]["activeAttemptId"] = json!("attempt-b");
+    state.nodes.push(json!({
+        "id":"node-b","threadId":"thread-1","runId":"b","rootNodeId":"node-b",
+        "parentNodeId":null,"status":"pending","completedAt":null,"futureField":"node",
+    }));
+    state.attempts.push(json!({
+        "id":"attempt-b","runId":"b","rootNodeId":"node-b","providerInstanceId":"provider-1",
+        "status":"pending","completedAt":null,"futureField":"attempt",
+    }));
+    state
+}
+
+fn decide_cancel(state: &ThreadState) -> (Decided, usize) {
+    let command = ServerCommand::decode_client(&json!({
+        "type":"queued-run.cancel","commandId":"command-cancel","threadId":"thread-1","runId":"b",
+    }))
+    .unwrap();
+    let mut ids = IdAllocator::seeded(["event-run", "event-attempt", "event-node"]);
+    let answer = decide_message::decide(DecideInput {
+        state,
+        command: &command,
+        now: Timestamp::new("2026-12-06T18:00:00Z"),
+        ids: &mut ids,
+        policy: &RuntimePolicy::default(),
+    })
+    .unwrap();
+    (answer, ids.issued())
+}
+
+#[test]
+fn cancel_emits_run_attempt_and_root_in_order_and_preserves_other_fields() {
+    let state = cancellable();
+    let (answer, issued) = decide_cancel(&state);
+    let plan = answer.unwrap();
+    assert_eq!(issued, 3);
+    assert!(plan.effects.is_empty());
+    for (event, (kind, id, original)) in plan.events.iter().zip([
+        ("run.updated", "event-run", &state.runs[1]),
+        ("run-attempt.updated", "event-attempt", &state.attempts[0]),
+        ("node.updated", "event-node", &state.nodes[0]),
+    ]) {
+        let mut expected = original.clone();
+        expected["status"] = json!("cancelled");
+        expected["completedAt"] = json!("2026-12-06T18:00:00Z");
+        if kind == "run.updated" {
+            expected["queuePosition"] = Value::Null;
+        }
+        assert_eq!(event.payload, expected);
+        assert_eq!(event.kind.as_str(), kind);
+        assert_eq!(event.base.id.as_str(), id);
+        assert_eq!(event.base.node_id.as_ref().unwrap().as_str(), "node-b");
+        assert_eq!(event.base.run_id.as_ref().unwrap().as_str(), "b");
+        assert_eq!(
+            event.base.provider_instance_id.as_ref().unwrap().as_str(),
+            "provider-1",
+        );
+    }
+}
+
+#[test]
+fn cancel_supports_an_unstarted_run_without_node_or_attempt() {
+    let mut state = cancellable();
+    state.runs[1]["rootNodeId"] = Value::Null;
+    state.runs[1]["activeAttemptId"] = Value::Null;
+    let (answer, issued) = decide_cancel(&state);
+    let plan = answer.unwrap();
+    assert_eq!(issued, 1);
+    assert_eq!(plan.events[0].kind.as_str(), "run.updated");
+    assert!(plan.events[0].base.node_id.is_none());
+}
+
+#[test]
+fn cancel_refuses_guest_automatic_cross_scope_and_missing_companions() {
+    for (record, key, value) in [
+        ("message", "context", json!({"guest":{}})),
+        ("message", "delegatedCompletion", json!({})),
+        ("message", "notification", json!({})),
+        ("message", "runId", json!("other")),
+        ("run", "status", json!("running")),
+        ("run", "activeAttemptId", json!("missing")),
+        ("run", "rootNodeId", json!("missing")),
+        ("node", "threadId", json!("other")),
+        ("attempt", "providerInstanceId", json!("other")),
+    ] {
+        let mut state = cancellable();
+        match record {
+            "message" => state.messages[1][key] = value,
+            "run" => state.runs[1][key] = value,
+            "node" => state.nodes[0][key] = value,
+            _ => state.attempts[0][key] = value,
+        };
+        let (answer, issued) = decide_cancel(&state);
+        assert_eq!(
+            answer.unwrap_err().tag(),
+            "OrchestratorDispatchError",
+            "{record}.{key}"
+        );
+        assert_eq!(issued, 0);
+    }
+    let mut state = cancellable();
+    state.nodes.push(state.nodes[0].clone());
+    let (answer, issued) = decide_cancel(&state);
+    assert!(answer.is_err());
+    assert_eq!(issued, 0);
+}

@@ -12,12 +12,13 @@ use super::ids::{NodeId, ProviderInstanceId, RunId};
 use super::plan::{Decided, Plan};
 use super::state::{field, record_id};
 
-pub const OWNED_COMMANDS: &[&str] = &["queued-run.reorder", "queued-run.edit"];
+pub const OWNED_COMMANDS: &[&str] = &["queued-run.reorder", "queued-run.edit", "queued-run.cancel"];
 
 pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
     match input.command.type_tag() {
         "queued-run.reorder" => Some(reorder(input)),
         "queued-run.edit" => Some(edit(input)),
+        "queued-run.cancel" => Some(cancel(input)),
         _ => None,
     }
 }
@@ -253,6 +254,132 @@ fn edit(mut input: DecideInput<'_>) -> Decided {
         plan.events.push(DomainEvent::new(
             base,
             EventKind::parse(kind).expect("catalogued edit update"),
+            payload,
+        ));
+    }
+    Ok(plan)
+}
+
+/// Cancel an ordinary queued run. Guest-share and delegated-cohort
+/// disposal are separate policies; never partially cancel those deliveries.
+fn cancel(mut input: DecideInput<'_>) -> Decided {
+    let command = input.command;
+    let reject = || Rejection::Dispatch {
+        command_id: command.command_id().clone(),
+        command_type: command.type_tag().to_owned(),
+    };
+    let thread = command.thread_id().as_str();
+    if input.state.thread.as_ref().and_then(record_id) != Some(thread) || input.state.deleted() {
+        return Err(reject());
+    }
+
+    let run_id = command.str_field("runId").map_err(|_| reject())?;
+    if run_id.is_empty() {
+        return Err(reject());
+    }
+    let run = unique(
+        input
+            .state
+            .runs
+            .iter()
+            .filter(|run| record_id(run) == Some(run_id)),
+    )
+    .ok_or_else(reject)?;
+    if field(run, "threadId") != Some(thread)
+        || field(run, "status") != Some("queued")
+        || run.get("delegatedCompletion").is_some()
+    {
+        return Err(reject());
+    }
+    let provider = field(run, "providerInstanceId")
+        .filter(|id| !id.is_empty())
+        .ok_or_else(reject)?;
+    let message_id = field(run, "userMessageId")
+        .filter(|id| !id.is_empty())
+        .ok_or_else(reject)?;
+    let message = unique(
+        input
+            .state
+            .messages
+            .iter()
+            .filter(|row| record_id(row) == Some(message_id)),
+    )
+    .ok_or_else(reject)?;
+    if field(message, "threadId") != Some(thread)
+        || field(message, "runId") != Some(run_id)
+        || field(message, "role") != Some("user")
+        || message.get("delegatedCompletion").is_some()
+        || message.get("notification").is_some()
+        || message
+            .get("context")
+            .is_some_and(|context| !context.is_object() || context.get("guest").is_some())
+    {
+        return Err(reject());
+    }
+
+    let nullable_id = |key: &str| match run.get(key) {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if !id.is_empty() => Ok(Some(id.as_str())),
+        _ => Err(reject()),
+    };
+    let node_id = nullable_id("rootNodeId")?;
+    let attempt_id = nullable_id("activeAttemptId")?;
+    let node = node_id
+        .map(|id| {
+            unique(
+                input
+                    .state
+                    .nodes
+                    .iter()
+                    .filter(|row| record_id(row) == Some(id)),
+            )
+            .filter(|row| {
+                field(row, "threadId") == Some(thread)
+                    && field(row, "runId") == Some(run_id)
+                    && field(row, "rootNodeId") == Some(id)
+                    && row.get("parentNodeId").is_some_and(Value::is_null)
+            })
+            .ok_or_else(reject)
+        })
+        .transpose()?;
+    let attempt = attempt_id
+        .map(|id| {
+            unique(
+                input
+                    .state
+                    .attempts
+                    .iter()
+                    .filter(|row| record_id(row) == Some(id)),
+            )
+            .filter(|row| {
+                node_id.is_some()
+                    && field(row, "rootNodeId") == node_id
+                    && field(row, "runId") == Some(run_id)
+                    && field(row, "providerInstanceId") == Some(provider)
+            })
+            .ok_or_else(reject)
+        })
+        .transpose()?;
+
+    let mut plan = Plan::accepted();
+    for (kind, row) in std::iter::once(("run.updated", run))
+        .chain(attempt.map(|row| ("run-attempt.updated", row)))
+        .chain(node.map(|row| ("node.updated", row)))
+    {
+        let mut payload = row.clone();
+        payload["status"] = Value::from("cancelled");
+        payload["completedAt"] = Value::from(input.now.as_str());
+        if kind == "run.updated" {
+            payload["queuePosition"] = Value::Null;
+        }
+        let mut base = input.base().with_run(RunId::new(run_id));
+        base.provider_instance_id = Some(ProviderInstanceId::new(provider));
+        if let Some(id) = node_id {
+            base = base.with_node(NodeId::new(id));
+        }
+        plan.events.push(DomainEvent::new(
+            base,
+            EventKind::parse(kind).expect("catalogued cancellation update"),
             payload,
         ));
     }
