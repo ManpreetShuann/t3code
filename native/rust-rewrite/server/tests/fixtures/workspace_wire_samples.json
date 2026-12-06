@@ -1,0 +1,198 @@
+{
+  "error.EnvironmentAuthorizationError": {
+    "_tag": "EnvironmentAuthorizationError",
+    "message": "The authenticated token is missing required scope: filesystem:read.",
+    "requiredPermission": "filesystem:read",
+    "requiredScope": "orchestration:read"
+  },
+  "error.OrchestrationDispatchCommandError": {
+    "_tag": "OrchestrationDispatchCommandError",
+    "message": "Turning a thread's folder into a project needs the thread record, which this environment does not keep."
+  },
+  "error.ProjectMutationError": {
+    "_tag": "ProjectMutationError",
+    "commandId": "sample-missing",
+    "message": "Failed to mutate project."
+  },
+  "error.SourceControlRepositoryError": {
+    "_tag": "SourceControlRepositoryError",
+    "detail": "Enter a repository path or clone URL before cloning.",
+    "operation": "cloneRepository",
+    "provider": "unknown"
+  },
+  "error.TaskFolderError": {
+    "_tag": "TaskFolderError",
+    "detail": "Adding a repository to a thread's task folder needs the thread's worktree, which this environment does not keep.",
+    "operation": "add-repository"
+  },
+  "error.WorkspaceFoldersError": {
+    "_tag": "WorkspaceFoldersError",
+    "detail": "Project ghost was not found.",
+    "operation": "list"
+  },
+  "projectClone.cancel": {
+    "applied": false
+  },
+  "projectClone.retry": {
+    "applied": false
+  },
+  "projectClone.start": {
+    "cwd": "/tmp/.tmpIF4ilH/workspace/samples-clone",
+    "projectId": "clone-sample",
+    "remoteUrl": "file:///tmp/.tmpIF4ilH/samples-remote.git",
+    "repository": null
+  },
+  "projects.createNew": {
+    "projectId": "667d7ed8-a931-4789-ba54-80c850f10f2d",
+    "workspaceRoot": "/tmp/.tmpIF4ilH/state/projects/sample-new"
+  },
+  "projects.mutate": {
+    "archivedAt": null,
+    "createdAt": "2026-12-06T07:46:24.797Z",
+    "defaultModelSelection": null,
+    "defaultThreadEnvMode": null,
+    "deletedAt": null,
+    "faviconPath": null,
+    "id": "sample",
+    "pinnedAt": null,
+    "projectIcon": null,
+    "repositoryIdentity": null,
+    "scripts": [],
+    "title": "Sample",
+    "trackedFolders": [
+      {
+        "discovered": true,
+        "name": "inner",
+        "path": "/tmp/.tmpIF4ilH/workspace/samples/inner"
+      }
+    ],
+    "updatedAt": "2026-12-06T07:46:24.797Z",
+    "workspaceRoot": "/tmp/.tmpIF4ilH/workspace/samples"
+  },
+  "projects.mutate.update": {
+    "archivedAt": "2026-12-06T07:46:24.798Z",
+    "autoPull": true,
+    "createdAt": "2026-12-06T07:46:24.797Z",
+    "defaultModelSelection": {
+      "instanceId": "anthropic",
+      "model": "sonnet",
+      "options": [
+        {
+          "id": "effort",
+          "value": "high"
+        }
+      ]
+    },
+    "defaultThreadEnvMode": "worktree",
+    "deletedAt": null,
+    "faviconPath": "assets/icon.svg",
+    "id": "sample",
+    "pinnedAt": "2026-12-06T07:46:24.798Z",
+    "projectIcon": {
+      "color": "violet",
+      "kind": "lucide",
+      "name": "rocket"
+    },
+    "repositoryIdentity": null,
+    "scripts": [
+      {
+        "async": true,
+        "autoOpenPreview": false,
+        "command": "npm run dev",
+        "icon": "play",
+        "id": "dev",
+        "name": "Dev",
+        "previewUrl": "http://127.0.0.1:5173",
+        "runOnSettle": false,
+        "runOnWorktreeCreate": true,
+        "stopOnSettle": true
+      }
+    ],
+    "title": "Sample",
+    "trackedFolders": [
+      {
+        "discovered": true,
+        "name": "inner",
+        "path": "/tmp/.tmpIF4ilH/workspace/samples/inner"
+      }
+    ],
+    "updatedAt": "2026-12-06T07:46:24.798Z",
+    "workspaceRoot": "/tmp/.tmpIF4ilH/workspace/samples"
+  },
+  "subscribeProjectClones.initial": [],
+  "subscribeProjectClones.update": [
+    {
+      "destinationPath": "/tmp/.tmpIF4ilH/workspace/samples-clone",
+      "detail": null,
+      "endedAt": "2026-12-06T07:46:24.835Z",
+      "error": null,
+      "percent": 100,
+      "phase": "done",
+      "projectId": "clone-sample",
+      "remoteUrl": "file:///tmp/.tmpIF4ilH/samples-remote.git",
+      "repository": null,
+      "sequence": 11,
+      "stage": "receiving",
+      "stalled": false,
+      "startedAt": "2026-12-06T07:46:24.815Z"
+    }
+  ],
+  "subscribeWorktreeSetup.initial": null,
+  "workspace.approveLayoutCommands": {
+    "commands": [
+      {
+        "approved": true,
+        "command": "./setup.sh",
+        "kind": "create"
+      },
+      {
+        "approved": false,
+        "command": "./teardown.sh",
+        "kind": "remove"
+      }
+    ]
+  },
+  "workspace.layoutCommands": {
+    "commands": [
+      {
+        "approved": false,
+        "command": "./setup.sh",
+        "kind": "create"
+      },
+      {
+        "approved": false,
+        "command": "./teardown.sh",
+        "kind": "remove"
+      }
+    ]
+  },
+  "workspace.listFolders": {
+    "folders": [
+      {
+        "discovered": true,
+        "name": "inner",
+        "path": "/tmp/.tmpIF4ilH/workspace/samples/inner",
+        "state": "git"
+      }
+    ]
+  },
+  "workspace.scanFolders": {
+    "codeWorkspaceFile": null,
+    "folders": [
+      {
+        "isGitRepository": true,
+        "name": "inner",
+        "path": "/tmp/.tmpIF4ilH/workspace/samples/inner",
+        "source": "child"
+      }
+    ],
+    "isGitRepository": false,
+    "workspaceRoot": "/tmp/.tmpIF4ilH/workspace/samples"
+  },
+  "workspace.taskFolder": {
+    "taskFolder": null
+  },
+  "worktreeSetup.cancel": {
+    "cancelled": false
+  }
+}

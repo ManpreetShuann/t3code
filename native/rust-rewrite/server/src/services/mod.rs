@@ -9,6 +9,7 @@ pub mod scheduled;
 pub mod settings;
 pub mod terminal;
 pub mod vcs;
+pub mod workspace;
 
 use std::path::PathBuf;
 
@@ -137,6 +138,9 @@ pub async fn route(
         return Some(reply);
     }
     if let Some(reply) = settings::dispatch(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = workspace::dispatch(ctx, tag, payload).await {
         return Some(reply);
     }
     scheduled::dispatch(ctx, tag, payload).await
