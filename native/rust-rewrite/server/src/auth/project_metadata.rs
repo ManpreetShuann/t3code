@@ -48,7 +48,7 @@ use uuid::Uuid;
 use super::{BrowserAuth, authenticated_session, no_store, unique_header};
 use crate::{
     acp_transport::PromptStopReason,
-    fixture_acp_peer::run_fixture_model,
+    fixture_acp_peer::run_fixture_choice,
     native_project_store::{ChatPreparation, ChatRequest, Command, ProjectStore, StoreError},
 };
 
@@ -368,9 +368,10 @@ async fn send_turn(
     let mut overflow = false;
     let done = tokio::time::timeout(
         MAX_TURN_TIME,
-        run_fixture_model(
+        run_fixture_choice(
             input.profile,
             input.model,
+            input.mode,
             &input.text,
             pending(),
             |chunk| {

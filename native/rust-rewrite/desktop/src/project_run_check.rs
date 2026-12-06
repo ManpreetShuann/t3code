@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 use crate::{
     project_chat_data::{
-        ChatRequest, PermissionDecision, ProjectAcpModel, ProjectAcpProfile, RunPhase, RunSnapshot,
+        ChatRequest, PermissionDecision, ProjectAcpMode, ProjectAcpModel, ProjectAcpProfile,
+        RunPhase, RunSnapshot,
     },
     project_data::Command,
     thread::Session,
@@ -56,6 +57,7 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
         text: "Generated turn for Stop".into(),
         profile: ProjectAcpProfile::CurrentNew,
         model: ProjectAcpModel::Alternate,
+        mode: ProjectAcpMode::Selected,
     };
     session.project_run_start(&thread_id, &interrupted)?;
     let initial = session.project_run_status(&thread_id, &interrupted.command_id)?;
@@ -92,7 +94,18 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
         text: "Generated turn that commits café".into(),
         profile: ProjectAcpProfile::LegacyLoad,
         model: ProjectAcpModel::Baseline,
+        mode: ProjectAcpMode::Standard,
     };
+    if session.project_permission_run_start(
+        &thread_id,
+        &ChatRequest {
+            profile: ProjectAcpProfile::CurrentNew,
+            ..completed.clone()
+        },
+    ) != Err("The permission demo requires the Selected synthetic mode.")
+    {
+        return Err("The native client accepted a nondefault mode for the permission demo.");
+    }
     let initial = session.project_run_start(&thread_id, &completed)?;
     let finished = wait_for(
         session,
@@ -136,6 +149,7 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
             text: "Generated turn for a fixture permission decision".into(),
             profile: ProjectAcpProfile::CurrentNew,
             model: ProjectAcpModel::Alternate,
+            mode: ProjectAcpMode::Selected,
         };
         let initial = session.project_permission_run_start(&thread_id, &request)?;
         let awaiting = wait_for(

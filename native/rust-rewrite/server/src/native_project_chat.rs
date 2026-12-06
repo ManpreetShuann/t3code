@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ProjectStore, StoreError, valid_id};
-use crate::fixture_acp_peer::{FixtureModel, FixtureProfile};
+use crate::fixture_acp_peer::{FixtureMode, FixtureModel, FixtureProfile};
 
 const PAGE_SIZE: usize = 8;
 const MAX_TURNS_PER_THREAD: u64 = 64;
@@ -20,6 +20,8 @@ pub struct ChatRequest {
     pub profile: FixtureProfile,
     #[serde(default, skip_serializing_if = "is_default")]
     pub model: FixtureModel,
+    #[serde(default, skip_serializing_if = "FixtureMode::is_default")]
+    pub mode: FixtureMode,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -33,6 +35,8 @@ pub struct ChatTurn {
     pub profile: FixtureProfile,
     #[serde(skip_serializing_if = "is_default")]
     pub model: FixtureModel,
+    #[serde(skip_serializing_if = "FixtureMode::is_default")]
+    pub mode: FixtureMode,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -70,6 +74,14 @@ pub(super) fn add_fixture_choices(conn: &Connection) -> Result<(), StoreError> {
          CHECK (profile IN ('current-new', 'legacy-load', 'current-resume'));
          ALTER TABLE chat_turns ADD COLUMN model TEXT NOT NULL DEFAULT 'alternate'
          CHECK (model IN ('alternate', 'baseline'));",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_mode(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(
+        "ALTER TABLE chat_turns ADD COLUMN mode TEXT NOT NULL DEFAULT 'selected'
+         CHECK (mode IN ('selected', 'standard'));",
     )?;
     Ok(())
 }
@@ -135,6 +147,8 @@ fn find_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatTurn> {
             "current-resume" => FixtureProfile::CurrentResume,
             _ => return Err(rusqlite::Error::InvalidQuery),
         },
+        mode: FixtureMode::from_storage_name(row.get_ref(6)?.as_str()?)
+            .ok_or(rusqlite::Error::InvalidQuery)?,
         model: match row.get_ref(5)?.as_str()? {
             "alternate" => FixtureModel::Alternate,
             "baseline" => FixtureModel::Baseline,
@@ -151,7 +165,7 @@ fn prepared(
     let (archived, generation) = thread_state(conn, thread_id)?;
     let existing = conn
         .query_row(
-            "SELECT ordinal, command_id, text, reply, profile, model FROM chat_turns
+            "SELECT ordinal, command_id, text, reply, profile, model, mode FROM chat_turns
          WHERE thread_id = ?1 AND command_id = ?2",
             params![thread_id, request.command_id],
             find_turn,
@@ -161,6 +175,7 @@ fn prepared(
         return if turn.text == request.text
             && turn.profile == request.profile
             && turn.model == request.model
+            && turn.mode == request.mode
         {
             Ok(ChatPreparation::Replay(turn))
         } else {
@@ -182,7 +197,7 @@ impl ProjectStore {
         }
         self.connect(true)?
             .query_row(
-                "SELECT ordinal, command_id, text, reply, profile, model FROM chat_turns
+                "SELECT ordinal, command_id, text, reply, profile, model, mode FROM chat_turns
                  WHERE thread_id = ?1 AND command_id = ?2",
                 params![thread_id, command_id],
                 find_turn,
@@ -206,7 +221,7 @@ impl ProjectStore {
         thread_state(&tx, thread_id)?;
         let mut turns = {
             let mut query = tx.prepare(
-                "SELECT ordinal, command_id, text, reply, profile, model FROM chat_turns
+                "SELECT ordinal, command_id, text, reply, profile, model, mode FROM chat_turns
                  WHERE thread_id = ?1 AND ordinal < ?2 ORDER BY ordinal DESC LIMIT ?3",
             )?;
             query
@@ -266,8 +281,8 @@ impl ProjectStore {
         }
         let ordinal = next_ordinal(&tx, thread_id)?;
         tx.execute(
-            "INSERT INTO chat_turns (thread_id, ordinal, command_id, text, reply, profile, model)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO chat_turns (thread_id, ordinal, command_id, text, reply, profile, model, mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 thread_id,
                 ordinal,
@@ -276,6 +291,7 @@ impl ProjectStore {
                 reply,
                 profile_name(request.profile),
                 model_name(request.model),
+                request.mode.storage_name(),
             ],
         )?;
         tx.commit()?;
@@ -286,6 +302,7 @@ impl ProjectStore {
             reply: reply.to_owned(),
             profile: request.profile,
             model: request.model,
+            mode: request.mode,
         })
     }
 }
@@ -321,6 +338,7 @@ mod tests {
             text: text.into(),
             profile: FixtureProfile::default(),
             model: FixtureModel::default(),
+            mode: crate::fixture_acp_peer::FixtureMode::Selected,
         }
     }
 
@@ -542,11 +560,12 @@ mod tests {
     }
 
     #[test]
-    fn profile_and_model_are_binding_parts_of_the_exact_receipt() {
+    fn profile_model_and_mode_are_binding_parts_of_the_exact_receipt() {
         let (_dir, store, thread_id, _) = setup();
         let original = ChatRequest {
             profile: FixtureProfile::CurrentResume,
             model: FixtureModel::Baseline,
+            mode: FixtureMode::Standard,
             ..request("Options")
         };
         let result = store
@@ -554,6 +573,7 @@ mod tests {
             .unwrap();
         assert_eq!(result.profile, original.profile);
         assert_eq!(result.model, original.model);
+        assert_eq!(result.mode, original.mode);
         assert_eq!(
             store.prepare_chat(&thread_id, &original),
             Ok(ChatPreparation::Replay(result.clone()))
@@ -566,7 +586,11 @@ mod tests {
             model: FixtureModel::Alternate,
             ..original.clone()
         };
-        for modified in [profile, model] {
+        let mode = ChatRequest {
+            mode: FixtureMode::Selected,
+            ..original.clone()
+        };
+        for modified in [profile, model, mode] {
             assert_eq!(
                 store.prepare_chat(&thread_id, &modified),
                 Err(StoreError::Conflict)
@@ -591,6 +615,67 @@ mod tests {
         let wire = serde_json::to_value(&result).unwrap();
         assert_eq!(wire["profile"], "current-resume");
         assert_eq!(wire["model"], "baseline");
+        assert_eq!(wire["mode"], "standard");
+    }
+
+    #[test]
+    fn v13_migration_keeps_default_preference_and_turn_wire_identical() {
+        use super::super::{ComposerPreferences, PROVIDER_MODEL_VERSION};
+
+        let (dir, store, thread_id, _) = setup();
+        let original = request("Legacy nonempty content ");
+        let old_request_wire = serde_json::to_vec(&original).unwrap();
+        let preferences = ComposerPreferences {
+            model: FixtureModel::Baseline,
+            ..ComposerPreferences::default()
+        };
+        store
+            .save_composer_preferences(&thread_id, preferences)
+            .unwrap();
+        let previous = store
+            .commit_chat(&thread_id, &original, "Original answer", 0)
+            .unwrap();
+        let old_turn_wire = serde_json::to_vec(&previous).unwrap();
+        let old_preference_wire = serde_json::to_vec(&preferences).unwrap();
+
+        let conn = store.connect(true).unwrap();
+        super::super::remove_preview_mode_for_migration_test(&conn).unwrap();
+        conn.pragma_update(None, "user_version", PROVIDER_MODEL_VERSION)
+            .unwrap();
+        drop(conn);
+        drop(store);
+
+        let store = ProjectStore::open(dir.path()).unwrap();
+        assert_eq!(store.composer_preferences(&thread_id), Ok(preferences));
+        assert_eq!(
+            serde_json::to_vec(&store.composer_preferences(&thread_id).unwrap()).unwrap(),
+            old_preference_wire
+        );
+        let turn = store
+            .chat_receipt(&thread_id, &original.command_id)
+            .unwrap();
+        assert_eq!(turn, previous);
+        assert_eq!(serde_json::to_vec(&turn).unwrap(), old_turn_wire);
+        assert_eq!(
+            store.chat_history(&thread_id, None).unwrap().turns,
+            vec![turn.clone()]
+        );
+        let mut explicit = serde_json::to_value(&original).unwrap();
+        explicit["mode"] = serde_json::json!("selected");
+        let explicit: ChatRequest = serde_json::from_value(explicit).unwrap();
+        assert_eq!(serde_json::to_vec(&explicit).unwrap(), old_request_wire);
+        assert_eq!(
+            store.prepare_chat(&thread_id, &explicit),
+            Ok(ChatPreparation::Replay(turn))
+        );
+        let changed = ChatRequest {
+            mode: FixtureMode::Standard,
+            ..explicit
+        };
+        assert_eq!(
+            store.prepare_chat(&thread_id, &changed),
+            Err(StoreError::Conflict)
+        );
     }
 
     #[test]

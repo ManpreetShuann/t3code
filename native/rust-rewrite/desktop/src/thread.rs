@@ -1040,6 +1040,9 @@ impl Session {
         if request.profile != project_chat_data::ProjectAcpProfile::CurrentNew {
             return Err("The permission demo requires the Current New synthetic session.");
         }
+        if request.mode != project_chat_data::ProjectAcpMode::Selected {
+            return Err("The permission demo requires the Selected synthetic mode.");
+        }
         self.project_run_start_inner(thread_id, request, true)
     }
 

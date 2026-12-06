@@ -251,6 +251,7 @@ mod tests {
             text: text.into(),
             profile: Default::default(),
             model: Default::default(),
+            mode: Default::default(),
         };
         let ChatPreparation::Pending(generation) = store.prepare_chat(thread, &request).unwrap()
         else {
@@ -317,6 +318,7 @@ mod tests {
             text: "Pending sentinel".into(),
             profile: Default::default(),
             model: Default::default(),
+            mode: Default::default(),
         };
         assert!(matches!(
             store.prepare_chat(&thread, &request),

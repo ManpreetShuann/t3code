@@ -29,7 +29,8 @@ const COMPOSER_PREFERENCES_VERSION: u32 = 9;
 const COMPOSER_DRAFT_VERSION: u32 = 10;
 const WORKSPACE_IDENTITY_VERSION: u32 = 11;
 const THREAD_PIN_VERSION: u32 = 12;
-const VERSION: u32 = 13;
+const PROVIDER_MODEL_VERSION: u32 = 13;
+const VERSION: u32 = 14;
 const MAX_PROJECTS: u64 = 32;
 const MAX_THREADS: u64 = 256;
 const MAX_COMMANDS: u64 = 4096;
@@ -332,11 +333,13 @@ impl ProjectStore {
             project_workspace::migrate_identity(&tx)?;
             thread_pin::migrate(&tx)?;
             provider_identity::migrate_model_binding(&tx)?;
+            chat::migrate_mode(&tx)?;
+            composer_preferences::migrate_mode(&tx)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else {
             let previous @ (_, version) = identity(&tx)?;
             match previous {
-                (APPLICATION_ID, VERSION | THREAD_PIN_VERSION) => {}
+                (APPLICATION_ID, VERSION | PROVIDER_MODEL_VERSION | THREAD_PIN_VERSION) => {}
                 (APPLICATION_ID, INITIAL_VERSION) => {
                     add_archive_column(&tx)?;
                     chat::create_schema(&tx)?;
@@ -427,8 +430,12 @@ impl ProjectStore {
                 }
                 _ => return Err(StoreError::Storage),
             }
-            if version != VERSION {
+            if version < PROVIDER_MODEL_VERSION {
                 provider_identity::migrate_model_binding(&tx)?;
+            }
+            if version < VERSION {
+                chat::migrate_mode(&tx)?;
+                composer_preferences::migrate_mode(&tx)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
             }
         }
@@ -641,6 +648,25 @@ impl ProjectStore {
     }
 }
 
+#[cfg(test)]
+fn remove_preview_mode_for_migration_test(conn: &Connection) -> Result<(), StoreError> {
+    for (probe, ddl) in [
+        (
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_turns') WHERE name = 'mode')",
+            "ALTER TABLE chat_turns DROP COLUMN mode;",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('native_composer_preferences') WHERE name = 'mode')",
+            "ALTER TABLE native_composer_preferences DROP COLUMN mode;",
+        ),
+    ] {
+        if conn.query_row(probe, [], |row| row.get::<_, bool>(0))? {
+            conn.execute_batch(ddl)?;
+        }
+    }
+    Ok(())
+}
+
 // Compare only the fixed SQLite identification header before opening an
 // existing file as a database. In particular, do not let SQLite open a
 // foreign WAL database or create sidecars for it. This runs only at initial
@@ -673,6 +699,7 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
         || (header[60..64] != VERSION.to_be_bytes()
+            && header[60..64] != PROVIDER_MODEL_VERSION.to_be_bytes()
             && header[60..64] != THREAD_PIN_VERSION.to_be_bytes()
             && header[60..64] != WORKSPACE_IDENTITY_VERSION.to_be_bytes()
             && header[60..64] != COMPOSER_DRAFT_VERSION.to_be_bytes()

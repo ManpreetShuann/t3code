@@ -341,6 +341,7 @@ pub(super) fn migrate_model_binding(conn: &Connection) -> Result<(), StoreError>
 
 #[cfg(test)]
 pub(super) fn remove_model_binding_for_migration_test(conn: &Connection) -> Result<(), StoreError> {
+    super::remove_preview_mode_for_migration_test(conn)?;
     conn.execute_batch("DROP TABLE native_provider_models;")?;
     Ok(())
 }

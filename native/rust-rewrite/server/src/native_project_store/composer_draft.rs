@@ -297,6 +297,7 @@ mod tests {
         let preferences = ComposerPreferences {
             profile: FixtureProfile::CurrentResume,
             model: FixtureModel::Baseline,
+            mode: crate::fixture_acp_peer::FixtureMode::Selected,
         };
         store
             .save_composer_preferences(&thread, preferences)

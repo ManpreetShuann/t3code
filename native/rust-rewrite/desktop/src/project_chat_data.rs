@@ -47,6 +47,20 @@ impl ProjectAcpModel {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProjectAcpMode {
+    #[default]
+    Selected,
+    Standard,
+}
+
+impl ProjectAcpMode {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatRequest {
@@ -56,6 +70,8 @@ pub struct ChatRequest {
     pub profile: ProjectAcpProfile,
     #[serde(default, skip_serializing_if = "ProjectAcpModel::is_default")]
     pub model: ProjectAcpModel,
+    #[serde(default, skip_serializing_if = "ProjectAcpMode::is_default")]
+    pub mode: ProjectAcpMode,
 }
 
 impl ChatRequest {
@@ -125,6 +141,8 @@ pub struct ChatTurn {
     pub profile: ProjectAcpProfile,
     #[serde(default, skip_serializing_if = "ProjectAcpModel::is_default")]
     pub model: ProjectAcpModel,
+    #[serde(default, skip_serializing_if = "ProjectAcpMode::is_default")]
+    pub mode: ProjectAcpMode,
 }
 
 impl ChatTurn {
@@ -141,6 +159,7 @@ impl ChatTurn {
             && self.text == submitted.text
             && self.profile == submitted.profile
             && self.model == submitted.model
+            && self.mode == submitted.mode
     }
 }
 
@@ -314,6 +333,7 @@ mod tests {
             reply: "Synthetic response.".into(),
             profile: ProjectAcpProfile::default(),
             model: ProjectAcpModel::default(),
+            mode: ProjectAcpMode::default(),
         }
     }
 
@@ -338,6 +358,7 @@ mod tests {
             text: " One\n\ttwo🚀 ".into(),
             profile: ProjectAcpProfile::default(),
             model: ProjectAcpModel::default(),
+            mode: ProjectAcpMode::default(),
         };
         let wire: Value = serde_json::from_slice(&request.encoded().unwrap()).unwrap();
         assert_eq!(
@@ -356,6 +377,7 @@ mod tests {
         let request: ChatRequest = serde_json::from_value(old.clone()).unwrap();
         assert_eq!(request.profile, ProjectAcpProfile::CurrentNew);
         assert_eq!(request.model, ProjectAcpModel::Alternate);
+        assert_eq!(request.mode, ProjectAcpMode::Selected);
         assert_eq!(
             serde_json::from_slice::<Value>(&request.encoded().unwrap()).unwrap(),
             old
@@ -396,6 +418,30 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn alternate_mode_is_explicit_and_binds_the_exact_receipt() {
+        let request: ChatRequest = serde_json::from_value(json!({
+            "commandId": COMMAND, "text": "sample", "mode": "standard"
+        }))
+        .unwrap();
+        assert_eq!(request.mode, ProjectAcpMode::Standard);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request.encoded().unwrap()).unwrap()["mode"],
+            "standard",
+        );
+        let mut receipt = json!({
+            "ordinal":1, "commandId":COMMAND, "text":"sample", "reply":"synthetic"
+        });
+        let old: ChatTurn = serde_json::from_value(receipt.clone()).unwrap();
+        assert!(!old.matches_submission(&request));
+        receipt["mode"] = json!("standard");
+        let exact: ChatTurn = serde_json::from_value(receipt.clone()).unwrap();
+        assert!(exact.matches_submission(&request));
+        assert_eq!(serde_json::to_value(exact).unwrap(), receipt);
+        receipt["mode"] = json!("custom");
+        assert!(serde_json::from_value::<ChatTurn>(receipt).is_err());
     }
 
     #[test]
@@ -514,6 +560,7 @@ mod tests {
             text: row.text.clone(),
             profile: row.profile,
             model: row.model,
+            mode: row.mode,
         };
         assert!(
             snapshot
@@ -532,6 +579,10 @@ mod tests {
             },
             ChatRequest {
                 model: ProjectAcpModel::Baseline,
+                ..request.clone()
+            },
+            ChatRequest {
+                mode: ProjectAcpMode::Standard,
                 ..request
             },
         ] {
@@ -599,6 +650,7 @@ mod tests {
             command_id: value.command_id.clone(),
             profile: value.profile,
             model: value.model,
+            mode: value.mode,
         };
         assert!(value.matches_submission(&request));
         assert!(

@@ -25,7 +25,7 @@ use super::{
 use crate::{
     acp_transport::PromptStopReason,
     fixture_acp_peer::{
-        FixtureProfile, run_project_fixture_permission_turn, run_project_fixture_turn,
+        FixtureMode, FixtureProfile, run_project_fixture_permission_turn, run_project_fixture_turn,
     },
     native_project_store::{ChatPreparation, ChatRequest, ChatTurn, ProjectStore, StoreError},
 };
@@ -268,7 +268,9 @@ async fn start_inner(
         Ok(Err(_)) => return Err(Failure::Invalid),
         Err(_) => return Err(Failure::Timeout),
     };
-    if permission_mode && input.profile != FixtureProfile::CurrentNew {
+    if permission_mode
+        && (input.profile != FixtureProfile::CurrentNew || input.mode != FixtureMode::Selected)
+    {
         return Err(Failure::Invalid);
     }
     let key = make_key(owner, thread, input.command_id.clone())?;
@@ -386,7 +388,14 @@ async fn run(
     } else {
         tokio::time::timeout(
             MAX_TURN_TIME,
-            run_project_fixture_turn(input.profile, input.model, &input.text, cancel, &mut emit),
+            run_project_fixture_turn(
+                input.profile,
+                input.model,
+                input.mode,
+                &input.text,
+                cancel,
+                &mut emit,
+            ),
         )
         .await
     };
@@ -490,6 +499,7 @@ async fn control(
         text: turn.text.clone(),
         profile: turn.profile,
         model: turn.model,
+        mode: turn.mode,
     };
     Ok(Entry::completed(input, turn).response())
 }
@@ -579,6 +589,7 @@ mod tests {
             text: text.into(),
             profile: FixtureProfile::default(),
             model: FixtureModel::default(),
+            mode: crate::fixture_acp_peer::FixtureMode::Selected,
         }
     }
 
@@ -634,6 +645,7 @@ mod tests {
             reply: "Complete reply".into(),
             profile: FixtureProfile::default(),
             model: FixtureModel::default(),
+            mode: crate::fixture_acp_peer::FixtureMode::Selected,
         }));
         entry.stop();
         assert_eq!(entry.phase, Phase::Completed);

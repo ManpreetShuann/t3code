@@ -68,10 +68,12 @@ def smoke(binary, desktop=None):
         **send("Generated ACP version one conversation"),
         "profile": "legacy-load",
         "model": "baseline",
+        "mode": "standard",
     }
     resumed = {
         **send("Generated ACP version two conversation"),
         "profile": "current-resume",
+        "mode": "standard",
     }
     option_cases = [
         (legacy, "ACP legacy load fixture: [Baseline] ", 2),
@@ -146,18 +148,24 @@ def smoke(binary, desktop=None):
             )
             assert complete == final
             assert snapshot(request("POST", right, committed, cookie)) == final
+            assert snapshot(request("POST", right, {**committed, "mode": "selected"}, cookie)) == final
             expect(request("POST", right, {**committed, "text": "Changed replay"}, cookie), 409)
+            expect(request("POST", right, {**committed, "mode": "standard"}, cookie), 409)
             assert expect(request("GET", path(second), headers=cookie), 200) == {
                 "turns": [expected], "before": None,
             }
             for invalid in (
                 {**send("Invalid fixture profile"), "profile": "unknown"},
                 {**send("Invalid fixture model"), "model": "unknown"},
+                {**send("Invalid fixture mode"), "mode": "unknown"},
             ):
                 expect(request("POST", right, invalid, cookie), 400)
                 expect(request("POST", path(second), invalid, cookie), 400)
+            blocked = {**send("Generated mode must not arm permission"), "mode": "standard"}
+            expect(request("POST", right + "?permission=fixture", blocked, cookie), 400)
             for payload, status, result in selected:
                 snapshot(request("POST", right, payload, cookie))
+                expect(request("POST", right, {**payload, "mode": "selected"}, cookie), 409)
                 complete = wait(
                     lambda: snapshot(request("GET", status, headers=cookie)),
                     lambda status: status["phase"] == "completed",
@@ -180,6 +188,7 @@ def smoke(binary, desktop=None):
                 assert snapshot(request("GET", status, headers=cookie)) == result
                 assert snapshot(request("POST", right, payload, cookie)) == result
                 assert expect(request("POST", path(second), payload, cookie), 200) == result["turn"]
+                expect(request("POST", path(second), {**payload, "mode": "selected"}, cookie), 409)
                 expect(request("POST", path(second), {**payload, "profile": "current-new"}, cookie),
                        409)
                 other_model = "alternate" if payload.get("model") == "baseline" else "baseline"

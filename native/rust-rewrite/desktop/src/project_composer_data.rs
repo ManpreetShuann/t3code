@@ -1,10 +1,10 @@
-//! The two durable synthetic ACP defaults for a single native thread.
+//! The durable synthetic ACP defaults for a single native thread.
 
 use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant, Version};
 
 use super::{PreviewResult, Session, http_agent};
-use crate::project_chat_data::{ProjectAcpModel, ProjectAcpProfile};
+use crate::project_chat_data::{ProjectAcpMode, ProjectAcpModel, ProjectAcpProfile};
 
 const MAX_REQUEST_BYTES: usize = 128;
 const MAX_REPLY_BYTES: u64 = 128;
@@ -18,6 +18,8 @@ const SAVE_UNCONFIRMED: &str =
 pub struct ComposerPreferences {
     pub profile: ProjectAcpProfile,
     pub model: ProjectAcpModel,
+    #[serde(default, skip_serializing_if = "ProjectAcpMode::is_default")]
+    pub mode: ProjectAcpMode,
 }
 
 fn endpoint(thread_id: &str) -> PreviewResult<String> {
@@ -83,7 +85,7 @@ impl Session {
             .map_err(|_| INVALID)
     }
 
-    /// Persist one exact preference pair only on an explicit chooser action.
+    /// Persist one exact preference set only on an explicit chooser action.
     /// An uncertain write stays unconfirmed; this method never retries it.
     pub fn save_project_composer_preferences(
         &self,
@@ -155,6 +157,20 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<ComposerPreferences>(bad).is_err());
         }
+    }
+
+    #[test]
+    fn composer_preference_mode_is_additive_and_strict() {
+        let wire = json!({"profile":"legacy-load","model":"alternate","mode":"standard"});
+        let prefs: ComposerPreferences = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(prefs.mode, ProjectAcpMode::Standard);
+        assert_eq!(serde_json::to_value(prefs).unwrap(), wire);
+        assert!(
+            serde_json::from_value::<ComposerPreferences>(json!({
+                "profile":"legacy-load", "model":"alternate", "mode":null
+            }))
+            .is_err()
+        );
     }
 
     #[test]

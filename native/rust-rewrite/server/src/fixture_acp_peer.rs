@@ -36,6 +36,49 @@ const SEEDED_HISTORY: &str = "Previously completed fixture introduction.";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
+pub enum FixtureMode {
+    #[default]
+    Selected,
+    Standard,
+}
+
+impl FixtureMode {
+    pub const fn storage_name(self) -> &'static str {
+        match self {
+            Self::Selected => "selected",
+            Self::Standard => "standard",
+        }
+    }
+
+    pub fn from_storage_name(name: &str) -> Option<Self> {
+        match name {
+            "selected" => Some(Self::Selected),
+            "standard" => Some(Self::Standard),
+            _ => None,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn value(self) -> &'static str {
+        match self {
+            Self::Selected => SELECTED_MODE,
+            Self::Standard => INITIAL_MODE,
+        }
+    }
+
+    fn initial(self) -> &'static str {
+        match self {
+            Self::Selected => INITIAL_MODE,
+            Self::Standard => SELECTED_MODE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum FixtureModel {
     #[default]
     Alternate,
@@ -176,13 +219,14 @@ pub async fn run_fixture_turn(
 pub async fn run_project_fixture_turn(
     profile: FixtureProfile,
     model: FixtureModel,
+    mode: FixtureMode,
     text: &str,
     cancel: impl Future<Output = ()> + Send,
     on_chunk: impl FnMut(&str) + Send,
 ) -> Result<PromptStopReason, TransportError> {
     run_fixture_model_with_pause(
         profile,
-        model,
+        (model, mode),
         PROJECT_CHUNK_PAUSE,
         text,
         cancel,
@@ -205,7 +249,7 @@ pub(crate) async fn run_project_fixture_permission_turn(
     }
     run_fixture_model_with_pause(
         profile,
-        model,
+        (model, FixtureMode::Selected),
         PROJECT_CHUNK_PAUSE,
         text,
         cancel,
@@ -234,18 +278,47 @@ pub async fn run_fixture_model(
     cancel: impl Future<Output = ()> + Send,
     on_chunk: impl FnMut(&str) + Send,
 ) -> Result<PromptStopReason, TransportError> {
-    run_fixture_model_with_pause(profile, model, CHUNK_PAUSE, text, cancel, on_chunk, None).await
+    run_fixture_choice(
+        profile,
+        model,
+        FixtureMode::Selected,
+        text,
+        cancel,
+        on_chunk,
+    )
+    .await
+}
+
+pub(crate) async fn run_fixture_choice(
+    profile: FixtureProfile,
+    model: FixtureModel,
+    mode: FixtureMode,
+    text: &str,
+    cancel: impl Future<Output = ()> + Send,
+    on_chunk: impl FnMut(&str) + Send,
+) -> Result<PromptStopReason, TransportError> {
+    run_fixture_model_with_pause(
+        profile,
+        (model, mode),
+        CHUNK_PAUSE,
+        text,
+        cancel,
+        on_chunk,
+        None,
+    )
+    .await
 }
 
 async fn run_fixture_model_with_pause(
     profile: FixtureProfile,
-    model: FixtureModel,
+    choice: (FixtureModel, FixtureMode),
     chunk_pause: Duration,
     text: &str,
     cancel: impl Future<Output = ()> + Send,
     mut on_chunk: impl FnMut(&str) + Send,
     permission: Option<PendingFixturePermission<'_>>,
 ) -> Result<PromptStopReason, TransportError> {
+    let (model, mode) = choice;
     let asks_permission = permission.is_some();
     let (client, peer) = duplex(4096);
     let (read, write) = split(client);
@@ -358,7 +431,7 @@ async fn run_fixture_model_with_pause(
                     OptionValue::Select(model.value()),
                 )?;
                 match running
-                    .set_advertised_mode(SELECTED_MODE, cancel.as_mut())
+                    .set_advertised_mode(mode.value(), cancel.as_mut())
                     .await
                 {
                     Ok(TextOptionOutcome::NotStarted)
@@ -380,7 +453,7 @@ async fn run_fixture_model_with_pause(
                     FIXTURE_OPTION,
                     OptionValue::Select(model.value()),
                 )?;
-                validate_fixture_mode(options, profile)?;
+                validate_fixture_mode(options, profile, mode)?;
                 match running
                     .run_text(text, cancel.as_mut(), on_chunk)
                     .await
@@ -397,7 +470,14 @@ async fn run_fixture_model_with_pause(
 
     let (client_result, peer_result) = tokio::join!(
         client_turn,
-        fixture_peer(peer, profile, model, cwd, chunk_pause, asks_permission)
+        fixture_peer(
+            peer,
+            profile,
+            (model, mode),
+            cwd,
+            chunk_pause,
+            asks_permission
+        )
     );
     let (stop, started) = client_result?;
     if started {
@@ -505,17 +585,18 @@ fn validate_fixture_option(
 fn validate_fixture_mode(
     setup: &SessionSetup,
     profile: FixtureProfile,
+    mode: FixtureMode,
 ) -> Result<(), TransportError> {
     match profile.generation() {
         ProtocolGeneration::V2 => {
-            validate_fixture_option(setup, MODE_OPTION, OptionValue::Select(SELECTED_MODE))
+            validate_fixture_option(setup, MODE_OPTION, OptionValue::Select(mode.value()))
         }
         ProtocolGeneration::V1
             if setup.session_id == SESSION
                 && setup
                     .legacy_modes
                     .as_ref()
-                    .is_some_and(|modes| modes.current_mode_id == SELECTED_MODE) =>
+                    .is_some_and(|modes| modes.current_mode_id == mode.value()) =>
         {
             Ok(())
         }
@@ -526,7 +607,7 @@ fn validate_fixture_mode(
 async fn fixture_peer(
     duplex: impl AsyncRead + AsyncWrite + Unpin,
     profile: FixtureProfile,
-    model: FixtureModel,
+    choice: (FixtureModel, FixtureMode),
     cwd: &str,
     chunk_pause: Duration,
     asks_permission: bool,
@@ -565,11 +646,12 @@ async fn fixture_peer(
         )
         .await?;
     }
+    let (model, mode) = choice;
     let options = |model, mode| profile.text_options(model, mode, asks_permission);
-    let mut result = json!({"configOptions": options(model.initial(), INITIAL_MODE)});
+    let mut result = json!({"configOptions": options(model.initial(), mode.initial())});
     if profile.generation() == ProtocolGeneration::V1 && !asks_permission {
         result["modes"] = json!({
-            "currentModeId": INITIAL_MODE,
+            "currentModeId": mode.initial(),
             "availableModes": [
                 {"id": INITIAL_MODE, "name": "Default"},
                 {"id": SELECTED_MODE, "name": "Selected"}
@@ -596,7 +678,7 @@ async fn fixture_peer(
             &mut writer,
             json!({
                 "sessionUpdate":"config_option_update",
-                "configOptions":options(model.value(), INITIAL_MODE),
+                "configOptions":options(model.value(), mode.initial()),
             }),
         )
         .await?;
@@ -609,22 +691,22 @@ async fn fixture_peer(
     writer
         .write_frame(&Frame::Success {
             id,
-            result: json!({"configOptions": options(response_model, INITIAL_MODE)}),
+            result: json!({"configOptions": options(response_model, mode.initial())}),
         })
         .await?;
     if !asks_permission {
         let (method, expected, update, result) = match profile.generation() {
             ProtocolGeneration::V1 => (
                 "session/set_mode",
-                json!({"sessionId": SESSION, "modeId": SELECTED_MODE}),
-                json!({"sessionUpdate": "current_mode_update", "currentModeId": SELECTED_MODE}),
+                json!({"sessionId": SESSION, "modeId": mode.value()}),
+                json!({"sessionUpdate": "current_mode_update", "currentModeId": mode.value()}),
                 json!({}),
             ),
             ProtocolGeneration::V2 => (
                 "session/set_config_option",
-                json!({"sessionId": SESSION, "type": "id", "configId": MODE_OPTION, "value": SELECTED_MODE}),
-                json!({"sessionUpdate": "config_option_update", "configOptions": options(model.value(), SELECTED_MODE)}),
-                json!({"configOptions": options(model.value(), INITIAL_MODE)}),
+                json!({"sessionId": SESSION, "type": "id", "configId": MODE_OPTION, "value": mode.value()}),
+                json!({"sessionUpdate": "config_option_update", "configOptions": options(model.value(), mode.value())}),
+                json!({"configOptions": options(model.value(), mode.initial())}),
             ),
         };
         let (id, params) = expect_request(&mut reader, method).await?;
@@ -807,29 +889,31 @@ mod tests {
             FixtureProfile::LegacyLoad,
             FixtureProfile::CurrentResume,
         ] {
-            let mut chunks = Vec::new();
-            let stop = run_fixture_model_with_pause(
-                profile,
-                FixtureModel::Baseline,
-                Duration::ZERO,
-                "generated answer",
-                pending(),
-                |chunk| chunks.push(chunk.to_owned()),
-                None,
-            )
-            .await
-            .unwrap();
-            // The peer deliberately returns the old model in the write
-            // response. The session must honor the effective pushed model
-            // and mode before the ordered prompt. Replay must not leak into chunks.
-            assert_eq!(
-                chunks,
-                [
-                    format!("{}[Baseline] ", profile.reply_prefix()),
-                    "generated answer".to_owned(),
-                ]
-            );
-            assert_eq!(stop, PromptStopReason::EndTurn);
+            for mode in [FixtureMode::Selected, FixtureMode::Standard] {
+                let mut chunks = Vec::new();
+                let stop = run_fixture_model_with_pause(
+                    profile,
+                    (FixtureModel::Baseline, mode),
+                    Duration::ZERO,
+                    "generated answer",
+                    pending(),
+                    |chunk| chunks.push(chunk.to_owned()),
+                    None,
+                )
+                .await
+                .unwrap();
+                // The peer deliberately returns the old model in the write
+                // response. The session must honor the effective pushed model
+                // and mode before the ordered prompt. Replay must not leak into chunks.
+                assert_eq!(
+                    chunks,
+                    [
+                        format!("{}[Baseline] ", profile.reply_prefix()),
+                        "generated answer".to_owned(),
+                    ]
+                );
+                assert_eq!(stop, PromptStopReason::EndTurn);
+            }
         }
     }
 
@@ -844,10 +928,13 @@ mod tests {
                 .unwrap()
             };
             assert!(matches!(
-                validate_fixture_mode(&decode(INITIAL_MODE), profile),
+                validate_fixture_mode(&decode(INITIAL_MODE), profile, FixtureMode::Selected),
                 Err(TransportError::InvalidSessionResult)
             ));
-            assert!(validate_fixture_mode(&decode(SELECTED_MODE), profile).is_ok());
+            assert!(
+                validate_fixture_mode(&decode(SELECTED_MODE), profile, FixtureMode::Selected)
+                    .is_ok()
+            );
         }
         let profile = FixtureProfile::LegacyLoad;
         let decode = |mode| {
@@ -864,10 +951,12 @@ mod tests {
             .unwrap()
         };
         assert!(matches!(
-            validate_fixture_mode(&decode(INITIAL_MODE), profile),
+            validate_fixture_mode(&decode(INITIAL_MODE), profile, FixtureMode::Selected),
             Err(TransportError::InvalidSessionResult)
         ));
-        assert!(validate_fixture_mode(&decode(SELECTED_MODE), profile).is_ok());
+        assert!(
+            validate_fixture_mode(&decode(SELECTED_MODE), profile, FixtureMode::Selected).is_ok()
+        );
     }
 
     #[tokio::test]
@@ -906,6 +995,7 @@ mod tests {
         let turn = run_project_fixture_turn(
             FixtureProfile::LegacyLoad,
             FixtureModel::Baseline,
+            FixtureMode::Selected,
             "must not be emitted",
             async { canceled.await.unwrap() },
             |chunk| {
@@ -1093,6 +1183,7 @@ mod tests {
         let result = run_project_fixture_turn(
             FixtureProfile::CurrentNew,
             FixtureModel::Alternate,
+            FixtureMode::Selected,
             "Generated prompt",
             std::future::ready(()),
             |_| panic!("a pre-stopped prompt cannot emit text"),

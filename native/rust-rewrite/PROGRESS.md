@@ -999,3 +999,19 @@ thread display, the graphical clipboard interaction, or visual parity.
 
 The graphical interactions, original thread projection, live-provider
 workflow, and measured desktop parity are not verified in this pass.
+
+### Choose and retain a synthetic ACP mode per thread
+
+- The native Preview ACP options can choose **Selected** (the previous
+  default) or **Standard**. These are generated session modes, not runtime
+  permissions or controls for installed providers.
+- The Preview saves each thread's mode alongside its profile and model.
+  Generated ACP confirms the chosen mode before prompting across current and
+  legacy protocols. A completed turn keeps that choice in history, and
+  retrying the same command with a different mode returns a conflict.
+- The default mode is omitted from responses, preserving prior payloads.
+  The permission demonstration remains available only in its existing
+  Selected mode. No external provider, workspace access, or tool is enabled.
+
+This is a synthetic loopback workflow, not a graphical acceptance check or
+evidence of a live provider integration.

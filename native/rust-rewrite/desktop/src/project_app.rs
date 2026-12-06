@@ -17,7 +17,7 @@ use crate::{
     composer::{self, Composer, SendRequested},
     project_chat_data::{
         self, ChatPage, ChatRequest, ChatTurn, PermissionDecision, PermissionPrompt,
-        ProjectAcpModel, ProjectAcpProfile, RunPhase, RunSnapshot,
+        ProjectAcpMode, ProjectAcpModel, ProjectAcpProfile, RunPhase, RunSnapshot,
     },
     project_data::{self, Command, Snapshot},
     project_picker::{self, ResultRow, Target},
@@ -172,6 +172,7 @@ fn phase_rank(phase: RunPhase) -> u8 {
 struct AcpChoice {
     profile: ProjectAcpProfile,
     model: ProjectAcpModel,
+    mode: ProjectAcpMode,
 }
 
 impl AcpChoice {
@@ -181,15 +182,24 @@ impl AcpChoice {
             text,
             profile: self.profile,
             model: self.model,
+            mode: self.mode,
         }
     }
 
+    fn allows_permission_demo(self) -> bool {
+        self.profile == ProjectAcpProfile::CurrentNew && self.mode == ProjectAcpMode::Selected
+    }
+
     fn label(self) -> String {
-        format!(
+        let mut label = format!(
             "{} · {}",
             profile_label(self.profile),
             model_label(self.model)
-        )
+        );
+        if self.mode == ProjectAcpMode::Standard {
+            label.push_str(" · Standard mode");
+        }
+        label
     }
 }
 
@@ -768,6 +778,7 @@ struct ProjectView {
     chat_permission_focus: [FocusHandle; 2],
     chat_profile_focus: [FocusHandle; 3],
     chat_model_focus: [FocusHandle; 2],
+    chat_mode_focus: [FocusHandle; 2],
     chat_poll: Option<Task<()>>,
     chat_copy_focus: BTreeMap<MessageKey, FocusHandle>,
     chat_copy_feedback: CopyFeedback,
@@ -1287,6 +1298,7 @@ impl ProjectView {
                 .map(|value| AcpChoice {
                     profile: value.profile,
                     model: value.model,
+                    mode: value.mode,
                 })
         });
         cx.spawn(async move |view, cx| {
@@ -1333,6 +1345,7 @@ impl ProjectView {
                 ComposerPreferences {
                     profile: request.choice.profile,
                     model: request.choice.model,
+                    mode: request.choice.mode,
                 },
             )
         });
@@ -1465,7 +1478,7 @@ impl ProjectView {
         if permission_demo
             && (self.chat.pending.is_some()
                 || !self.can_configure_chat(cx)
-                || self.chat.choice.profile != ProjectAcpProfile::CurrentNew)
+                || !self.chat.choice.allows_permission_demo())
         {
             return;
         }
@@ -2412,6 +2425,48 @@ impl ProjectView {
                     }))
                 })
                 .collect::<Vec<_>>();
+            let mode_buttons = [ProjectAcpMode::Selected, ProjectAcpMode::Standard]
+                .into_iter()
+                .enumerate()
+                .map(|(index, target)| {
+                    let active = self.chat.choice.mode == target;
+                    control(
+                        palette,
+                        ("project-chat-mode", index),
+                        match target {
+                            ProjectAcpMode::Selected => "Selected",
+                            ProjectAcpMode::Standard => "Standard",
+                        }
+                        .into(),
+                        &self.chat_mode_focus[index],
+                        window,
+                        cx,
+                        move |view, _, cx| {
+                            if !view.chat.options_open || !view.can_open_chat_options(cx) {
+                                return;
+                            }
+                            view.choose_chat_preference(
+                                epoch,
+                                AcpChoice {
+                                    mode: target,
+                                    ..view.chat.choice
+                                },
+                                cx,
+                            );
+                        },
+                    )
+                    .bg(rgb(if active {
+                        palette.action
+                    } else {
+                        palette.composer_surface
+                    }))
+                    .text_color(rgb(if active {
+                        palette.action_foreground
+                    } else {
+                        palette.foreground
+                    }))
+                })
+                .collect::<Vec<_>>();
             body = body.child(
                 div()
                     .id("project-chat-acp-options-body")
@@ -2445,6 +2500,15 @@ impl ProjectView {
                             .gap_2()
                             .child(div().text_xs().child("Synthetic model"))
                             .children(model_buttons),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(div().text_xs().child("Synthetic mode"))
+                            .children(mode_buttons),
                     ),
             );
         }
@@ -2761,19 +2825,18 @@ impl ProjectView {
                 |view, _, cx| view.send_chat(cx),
             )
         });
-        let permission_demo =
-            (can_send && !pending && self.chat.choice.profile == ProjectAcpProfile::CurrentNew)
-                .then(|| {
-                    control(
-                        palette,
-                        "project-chat-permission-demo",
-                        "Send with permission demo".into(),
-                        &self.chat_demo_focus,
-                        window,
-                        cx,
-                        |view, _, cx| view.send_chat_with_permission(true, cx),
-                    )
-                });
+        let permission_demo = (can_send && !pending && self.chat.choice.allows_permission_demo())
+            .then(|| {
+                control(
+                    palette,
+                    "project-chat-permission-demo",
+                    "Send with permission demo".into(),
+                    &self.chat_demo_focus,
+                    window,
+                    cx,
+                    |view, _, cx| view.send_chat_with_permission(true, cx),
+                )
+            });
         let retry = (can_send && pending).then(|| {
             control(
                 palette,
@@ -2871,6 +2934,7 @@ impl ProjectView {
                 let choice = AcpChoice {
                     profile: turn.profile,
                     model: turn.model,
+                    mode: turn.mode,
                 };
                 [MessageRole::User, MessageRole::Assistant].map(|role| {
                     let key = MessageKey::new(turn, role);
@@ -4692,6 +4756,7 @@ pub fn run(
                         chat_permission_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_profile_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_model_focus: std::array::from_fn(|_| cx.focus_handle()),
+                        chat_mode_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_poll: None,
                         chat_copy_focus: BTreeMap::new(),
                         chat_copy_feedback: CopyFeedback::default(),
@@ -4754,6 +4819,7 @@ mod tests {
             reply: "needle needle".into(),
             profile: ProjectAcpProfile::default(),
             model: ProjectAcpModel::default(),
+            mode: ProjectAcpMode::default(),
         };
         let mut matcher = thread_find::State::default();
         let recent_turns = [turn(2)];
@@ -4788,6 +4854,7 @@ mod tests {
             reply: "plain reply\n".into(),
             profile: ProjectAcpProfile::default(),
             model: ProjectAcpModel::default(),
+            mode: ProjectAcpMode::default(),
         };
         let user = MessageKey::new(&turn, MessageRole::User);
         let reply = MessageKey::new(&turn, MessageRole::Assistant);
@@ -4904,10 +4971,11 @@ mod tests {
     }
 
     #[test]
-    fn synthetic_request_freezes_the_chosen_session_path_and_model() {
+    fn synthetic_request_freezes_profile_model_and_mode() {
         let mut choice = AcpChoice {
             profile: ProjectAcpProfile::LegacyLoad,
             model: ProjectAcpModel::Baseline,
+            mode: ProjectAcpMode::Selected,
         };
         let request = choice.request("command".into(), " Exact ".into());
         assert_eq!(choice.label(), "Legacy Load · Baseline");
@@ -4916,6 +4984,18 @@ mod tests {
         assert_eq!(request.model, ProjectAcpModel::Baseline);
         assert_eq!(request.text, " Exact ");
         assert_eq!(choice.label(), "Current Resume · Baseline");
+        choice.mode = ProjectAcpMode::Standard;
+        assert_eq!(request.mode, ProjectAcpMode::Selected);
+        assert_eq!(choice.label(), "Current Resume · Baseline · Standard mode");
+        assert!(!choice.allows_permission_demo());
+        assert!(
+            !AcpChoice {
+                mode: ProjectAcpMode::Standard,
+                ..AcpChoice::default()
+            }
+            .allows_permission_demo()
+        );
+        assert!(AcpChoice::default().allows_permission_demo());
     }
 
     #[test]
@@ -5042,6 +5122,7 @@ mod tests {
             reply: "Synthetic reply".into(),
             profile: ProjectAcpProfile::default(),
             model: ProjectAcpModel::default(),
+            mode: ProjectAcpMode::default(),
         };
         let mut target = SavedMessageTarget {
             epoch: 2,
@@ -5089,6 +5170,7 @@ mod tests {
             reply: "Synthetic reply".into(),
             profile: ProjectAcpProfile::default(),
             model: ProjectAcpModel::default(),
+            mode: ProjectAcpMode::default(),
         };
         let page = |ordinals: &[u64], before| ChatPage {
             turns: ordinals.iter().map(|ordinal| turn(*ordinal)).collect(),

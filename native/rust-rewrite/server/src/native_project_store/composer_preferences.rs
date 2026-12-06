@@ -4,7 +4,7 @@
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use crate::fixture_acp_peer::{FixtureModel, FixtureProfile};
+use crate::fixture_acp_peer::{FixtureMode, FixtureModel, FixtureProfile};
 
 use super::{ProjectStore, StoreError, valid_id};
 
@@ -13,6 +13,8 @@ use super::{ProjectStore, StoreError, valid_id};
 pub struct ComposerPreferences {
     pub profile: FixtureProfile,
     pub model: FixtureModel,
+    #[serde(default, skip_serializing_if = "FixtureMode::is_default")]
+    pub mode: FixtureMode,
 }
 
 impl ProjectStore {
@@ -23,19 +25,20 @@ impl ProjectStore {
             return Err(StoreError::Invalid);
         }
         let conn = self.connect(true)?;
-        let (profile, model): (Option<String>, Option<String>) = conn
+        let (profile, model, mode): (Option<String>, Option<String>, Option<String>) = conn
             .query_row(
-                "SELECT profile, model FROM threads
+                "SELECT profile, model, mode FROM threads
                  LEFT JOIN native_composer_preferences ON threads.id = native_composer_preferences.thread_id
                  WHERE threads.id = ?1",
                 [thread_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?
             .ok_or(StoreError::NotFound)?;
-        match (profile.as_deref(), model.as_deref()) {
-            (None, None) => Ok(ComposerPreferences::default()),
-            (Some(profile), Some(model)) => Ok(ComposerPreferences {
+        match (profile.as_deref(), model.as_deref(), mode.as_deref()) {
+            (None, None, None) => Ok(ComposerPreferences::default()),
+            (Some(profile), Some(model), Some(mode)) => Ok(ComposerPreferences {
+                mode: FixtureMode::from_storage_name(mode).ok_or(StoreError::Storage)?,
                 profile: match profile {
                     "current-new" => FixtureProfile::CurrentNew,
                     "legacy-load" => FixtureProfile::LegacyLoad,
@@ -86,10 +89,10 @@ impl ProjectStore {
             return Err(StoreError::Conflict);
         }
         tx.execute(
-            "INSERT INTO native_composer_preferences (thread_id, profile, model) VALUES (?1, ?2, ?3)
-             ON CONFLICT(thread_id) DO UPDATE SET profile = excluded.profile, model = excluded.model
-             WHERE profile <> excluded.profile OR model <> excluded.model",
-            params![thread_id, profile, model],
+            "INSERT INTO native_composer_preferences (thread_id, profile, model, mode) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(thread_id) DO UPDATE SET profile = excluded.profile, model = excluded.model, mode = excluded.mode
+             WHERE profile <> excluded.profile OR model <> excluded.model OR mode <> excluded.mode",
+            params![thread_id, profile, model, preferences.mode.storage_name()],
         )?;
         tx.commit()?;
         Ok(())
@@ -103,6 +106,14 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
             profile TEXT NOT NULL CHECK (profile IN ('current-new', 'legacy-load', 'current-resume')),
             model TEXT NOT NULL CHECK (model IN ('alternate', 'baseline'))
         ) STRICT, WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_mode(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(
+        "ALTER TABLE native_composer_preferences ADD COLUMN mode TEXT NOT NULL DEFAULT 'selected'
+         CHECK (mode IN ('selected', 'standard'));",
     )?;
     Ok(())
 }
@@ -158,6 +169,7 @@ mod tests {
         let preferences = ComposerPreferences {
             profile: FixtureProfile::LegacyLoad,
             model: FixtureModel::Baseline,
+            mode: crate::fixture_acp_peer::FixtureMode::Selected,
         };
         assert_eq!(store.composer_preferences(&first), Ok(defaults));
         let conn = store.connect(true).unwrap();
@@ -226,6 +238,7 @@ mod tests {
             text: "Generated text".into(),
             profile: FixtureProfile::CurrentNew,
             model: FixtureModel::Alternate,
+            mode: crate::fixture_acp_peer::FixtureMode::Selected,
         };
         let ChatPreparation::Pending(generation) = store.prepare_chat(&thread, &request).unwrap()
         else {
@@ -256,6 +269,7 @@ mod tests {
         let prefs = ComposerPreferences {
             profile: FixtureProfile::CurrentResume,
             model: FixtureModel::Baseline,
+            mode: crate::fixture_acp_peer::FixtureMode::Selected,
         };
         store.save_composer_preferences(&thread, prefs).unwrap();
         assert_eq!(

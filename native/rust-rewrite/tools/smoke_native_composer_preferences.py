@@ -13,7 +13,7 @@ from smoke_native_project_chat import CATALOG, DISPATCH, command, expect, launch
 from smoke_native_project_runs import routes, snapshot, wait
 
 DEFAULT = {"profile": "current-new", "model": "alternate"}
-LEGACY = {"profile": "legacy-load", "model": "baseline"}
+LEGACY = {"profile": "legacy-load", "model": "baseline", "mode": "standard"}
 RESUME = {"profile": "current-resume", "model": "alternate"}
 DESKTOP_OK = "Loaded saved Preview composer preferences."
 
@@ -90,6 +90,8 @@ def smoke(server, state, desktop=None):
         expect(request("POST", left, LEGACY, cookie), 405)
         read(request, left, cookie, DEFAULT)
         read(request, right, cookie, DEFAULT)
+        put(request, right, cookie, {**DEFAULT, "mode": "selected"})
+        read(request, right, cookie, DEFAULT)  # Default remains omitted on the wire.
         expect(request("POST", path(first), send("Generated transcript before preferences"), cookie),
                200)
         catalog = expect(request("GET", CATALOG, headers=cookie), 200)
@@ -101,6 +103,7 @@ def smoke(server, state, desktop=None):
             {}, {"model": "baseline"}, {"profile": "legacy-load"},
             {**LEGACY, "profile": None}, {**LEGACY, "model": "Baseline"},
             {**LEGACY, "profile": "unlisted-generated"},
+            {**LEGACY, "mode": "unknown"}, {**LEGACY, "mode": None},
             {**LEGACY, "permission": "fixture"}, {**LEGACY, "prompt": "generated-parser-rejection"},
         ):
             expect(request("PUT", left, value, cookie), 400)
@@ -108,6 +111,7 @@ def smoke(server, state, desktop=None):
             b'{"profile":"legacy-load","model":',
             b'{"profile":"legacy-load","profile":"current-resume","model":"baseline"}',
             b'{"profile":"legacy-load","model":"baseline","model":"alternate"}',
+            b'{"profile":"legacy-load","model":"baseline","mode":"selected","mode":"standard"}',
         ):
             raw_rejected(address, left, cookie, body)
         expect(request("PUT", left, {**LEGACY, "model": "x" * 130}, cookie), 413)
@@ -178,4 +182,4 @@ if __name__ == "__main__":
         state = Path(temp).resolve() / "catalog"
         state.mkdir(mode=0o700)
         smoke(args.server.resolve(), state, args.desktop.resolve() if args.desktop else None)
-    print("Native composer selections verified across thread isolation, stop, archive and restart.")
+    print("Native composer selections and mode verified across thread isolation, stop, archive and restart.")
