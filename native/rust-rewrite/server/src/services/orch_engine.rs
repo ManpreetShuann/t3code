@@ -29,7 +29,9 @@
 
 pub mod checkpoint_intent;
 pub mod command;
+pub mod command_replay_sqlite;
 pub mod commit;
+pub mod completion_snapshot_sqlite;
 pub mod decider;
 pub mod dispatch;
 pub mod effect;

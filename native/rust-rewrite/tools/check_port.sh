@@ -6,7 +6,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 usage() {
     cat <<'HELP'
-Usage: bash tools/check_port.sh [--server-only] [--offline] [--skip-original-schema] [--with-original-runtime]
+Usage: bash tools/check_port.sh [--server-only] [--offline] [--skip-original-schema] [--with-original-runtime] [--fixture-only]
 
 Requires Cargo (including rustfmt and Clippy), Python with websockets==16.0,
 and the pinned tools/visual-requirements.txt. The original schema checks also
@@ -14,6 +14,9 @@ require Node and the original workspace packages, including contracts,
 provider-acp-registry, and their effect dependency.
 Pass --with-original-runtime to execute the unchanged TypeScript client
 resolver and session factory (needs the original workspace dependencies).
+Use --fixture-only for the targeted Rust scripted fixtures, loopback probes,
+and optional headless native previews; it never starts the original runtime,
+runs live/provider CLI suites, or needs Node. Use --server-only to skip GPUI.
 A native run requires the system libraries used to link GPUI, but no display.
 
 Use absolute CARGO_TARGET_DIR and T3_DESKTOP_TARGET_DIR to reuse server/desktop
@@ -23,11 +26,13 @@ HELP
 
 run_desktop=1
 original_runtime=0
+fixture_only=0
 cargo_extra=()
 schema=(--verify-original-schema)
 for arg in "$@"; do
     case "$arg" in
         --server-only) run_desktop=0 ;;
+        --fixture-only) fixture_only=1 ;;
         --with-original-runtime) original_runtime=1 ;;
         --offline) cargo_extra+=(--offline) ;;
         --skip-original-schema) schema=() ;;
@@ -44,6 +49,34 @@ case "$server_target,$desktop_target" in
 esac
 
 export CARGO_TARGET_DIR="$server_target"
+if (( fixture_only )); then
+    if (( original_runtime )); then
+        echo '--fixture-only cannot be combined with --with-original-runtime.' >&2
+        exit 2
+    fi
+    # Deliberately list the hermetic integration targets rather than running
+    # a host-dependent all-targets discovery sweep.
+    unset T3_NATIVE_DESKTOP_BOOTSTRAP T3_NATIVE_DESKTOP_READINESS_SECRET \
+        T3_NATIVE_TEST_ACP_CHAT T3_NATIVE_TEST_PROVIDER_CATALOG T3_NATIVE_TEST_KEYBINDINGS
+    cargo test --locked -p t3-native-server \
+        --test orch_scripted_roundtrip --test orch_scripted_complete \
+        --test orch_scripted_stop --test orch_project_run_completion_sqlite \
+        "${cargo_extra[@]}"
+    cargo build --locked -p t3-native-server "${cargo_extra[@]}"
+    python3 -m unittest discover -s tools -p 'test_preview_launcher.py'
+    python3 tools/smoke_app_shell_fixture.py "$server_target/debug/t3-native-server"
+    python3 tools/smoke_fixture_turn.py "$server_target/debug/t3-native-server"
+    if (( run_desktop )); then
+        CARGO_TARGET_DIR="$desktop_target" \
+            cargo build --locked --manifest-path desktop/Cargo.toml "${cargo_extra[@]}"
+        CARGO_TARGET_DIR="$server_target" T3_DESKTOP_TARGET_DIR="$desktop_target" \
+            bash tools/run_preview.sh --headless --app --no-build
+        CARGO_TARGET_DIR="$server_target" T3_DESKTOP_TARGET_DIR="$desktop_target" \
+            bash tools/run_preview.sh --headless --no-build
+    fi
+    printf '%s\n' 'Targeted Rust fixtures passed; this does not verify live-provider or visual parity.'
+    exit 0
+fi
 cargo fmt --all -- --check
 cargo test --locked --workspace "${cargo_extra[@]}"
 cargo clippy --locked --workspace --all-targets "${cargo_extra[@]}" -- -D warnings

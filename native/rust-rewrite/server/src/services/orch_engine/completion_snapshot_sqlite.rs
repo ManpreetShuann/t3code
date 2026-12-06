@@ -1,0 +1,436 @@
+//! Bounded fixture-only snapshot for the ordinary root completion planner.
+//!
+//! Reads the root records in the caller's one SQLite transaction. A sibling,
+//! pending item, handoff, or another run is not dropped to make the fixture fit.
+//! This is not a general projection loader, current-attempt claim, or RPC.
+
+use rusqlite::{ToSql, Transaction, params};
+use serde_json::Value;
+
+use crate::services::orch_engine::{
+    ids::Timestamp, run_completion::RootCompletionScope,
+    run_fence_sqlite::require_current_running_attempt, state::ThreadState,
+};
+use crate::services::orchestration::db::{StoreError, Stored};
+
+const ROW_BYTES: i64 = 128 * 1024;
+const SNAPSHOT_BYTES: usize = 1024 * 1024;
+const HISTORY_ROWS: usize = 8;
+
+pub fn load_ordinary_completion_snapshot(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+) -> Stored<ThreadState> {
+    let thread = scope.thread.as_str();
+    let run = scope.run.as_str();
+    let attempt = scope.attempt.as_str();
+    let node = scope.root_node.as_str();
+    let provider_thread = scope.provider_thread.as_str();
+    let turn = scope.provider_turn.as_str();
+    let checkpoint = scope.checkpoint_scope.as_str();
+    let instance = scope.instance.as_str();
+    let driver = scope.driver;
+    let args = params![
+        thread,
+        run,
+        attempt,
+        node,
+        provider_thread,
+        turn,
+        checkpoint,
+        instance,
+        driver,
+        ROW_BYTES
+    ];
+    if [
+        thread,
+        run,
+        attempt,
+        node,
+        provider_thread,
+        turn,
+        checkpoint,
+        instance,
+        driver,
+    ]
+    .into_iter()
+    .any(|id| !entity(id))
+    {
+        return Err(refused());
+    }
+    require_current_running_attempt(tx, scope.thread, scope.run, scope.attempt)?;
+
+    // Inspect all structurally relevant keys, not only rows which already
+    // satisfy the ordinary branch's filters. Therefore foreign side work,
+    // pending records, and malformed linked rows cannot silently disappear.
+    let unsupported: bool = tx.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM orchestration_v2_projection_subagents
+             WHERE thread_id=?1 OR child_thread_id=?1 OR run_id=?2
+                OR parent_node_id=?4 OR provider_thread_id=?5
+           UNION ALL SELECT 1 FROM orchestration_v2_projection_runtime_requests
+             WHERE thread_id=?1 OR node_id=?4 OR provider_turn_id=?6
+           UNION ALL SELECT 1 FROM orchestration_v2_projection_context_handoffs
+             WHERE thread_id=?1 OR target_run_id=?2 OR to_provider_thread_id=?5
+           UNION ALL SELECT 1 FROM orchestration_v2_projection_context_transfers
+             WHERE source_thread_id=?1 OR target_thread_id=?1 OR target_run_id=?2
+           UNION ALL SELECT 1 FROM orchestration_v2_projection_plans
+             WHERE thread_id=?1 OR run_id=?2 OR node_id=?4
+           UNION ALL SELECT 1 FROM orchestration_v2_projection_checkpoints
+             WHERE thread_id=?1 OR run_id=?2 OR scope_id=?7 OR node_id=?4
+         )",
+        &args[..7],
+        |row| row.get(0),
+    )?;
+    if unsupported {
+        return Err(refused());
+    }
+
+    let mut reader = Reader {
+        tx,
+        args,
+        read_bytes: 0,
+    };
+    let app = reader.one(
+        "orchestration_v2_projection_threads",
+        "thread_id",
+        "thread_id=?1",
+        "active_provider_thread_id=?5 AND provider_instance_id=?8
+         AND archived_at IS NULL AND deleted_at IS NULL",
+    )?;
+    fields(
+        &app,
+        &[
+            ("id", thread),
+            ("activeProviderThreadId", provider_thread),
+            ("providerInstanceId", instance),
+        ],
+    )?;
+    if !null(&app, "archivedAt") || !null(&app, "deletedAt") {
+        return Err(refused());
+    }
+    let updated = app
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .filter(|time| time.ends_with('Z') && time.parse::<jiff::Timestamp>().is_ok())
+        .ok_or_else(refused)?;
+    let updated_at = Timestamp::new(updated);
+
+    let root_run = reader.one(
+        "orchestration_v2_projection_runs",
+        "run_id",
+        "thread_id=?1 OR run_id=?2 OR provider_thread_id=?5",
+        "run_id=?2 AND thread_id=?1 AND provider_instance_id=?8 AND provider_thread_id=?5
+         AND status='running' AND completed_at IS NULL",
+    )?;
+    fields(
+        &root_run,
+        &[
+            ("id", run),
+            ("threadId", thread),
+            ("providerThreadId", provider_thread),
+            ("activeAttemptId", attempt),
+            ("rootNodeId", node),
+            ("providerInstanceId", instance),
+            ("status", "running"),
+        ],
+    )?;
+    let root_attempt = reader.one(
+        "orchestration_v2_projection_run_attempts", "attempt_id",
+        "thread_id=?1 OR run_id=?2 OR attempt_id=?3 OR root_node_id=?4 OR provider_thread_id=?5 OR provider_turn_id=?6",
+        "attempt_id=?3 AND run_id=?2 AND thread_id=?1 AND root_node_id=?4 AND provider_instance_id=?8
+         AND provider_thread_id=?5 AND provider_turn_id=?6 AND attempt_ordinal=1 AND status='running'",
+    )?;
+    fields(
+        &root_attempt,
+        &[
+            ("id", attempt),
+            ("runId", run),
+            ("rootNodeId", node),
+            ("providerThreadId", provider_thread),
+            ("providerTurnId", turn),
+            ("providerInstanceId", instance),
+            ("reason", "initial"),
+            ("status", "running"),
+        ],
+    )?;
+    if root_attempt["attemptOrdinal"].as_i64() != Some(1) {
+        return Err(refused());
+    }
+    let root_node = reader.one(
+        "orchestration_v2_projection_nodes", "node_id",
+        "thread_id=?1 OR run_id=?2 OR node_id=?4 OR root_node_id=?4 OR provider_thread_id=?5 OR provider_turn_id=?6",
+        "node_id=?4 AND root_node_id=?4 AND thread_id=?1 AND run_id=?2 AND kind='root_turn'
+         AND provider_thread_id=?5 AND provider_turn_id=?6 AND status='running'
+         AND parent_node_id IS NULL AND runtime_request_id IS NULL AND completed_at IS NULL",
+    )?;
+    fields(
+        &root_node,
+        &[
+            ("id", node),
+            ("rootNodeId", node),
+            ("threadId", thread),
+            ("runId", run),
+            ("providerThreadId", provider_thread),
+            ("providerTurnId", turn),
+            ("kind", "root_turn"),
+            ("status", "running"),
+        ],
+    )?;
+    if ![&root_run, &root_attempt, &root_node]
+        .into_iter()
+        .all(|v| null(v, "completedAt"))
+        || !null(&root_node, "runtimeRequestId")
+        || !null(&root_node, "parentNodeId")
+    {
+        return Err(refused());
+    }
+
+    let native = reader.one(
+        "orchestration_v2_projection_provider_threads",
+        "provider_thread_id",
+        "thread_id=?1 OR owner_node_id=?4 OR provider_thread_id=?5",
+        "provider_thread_id=?5 AND thread_id=?1 AND (owner_node_id IS NULL OR owner_node_id=?4)
+         AND driver=?9 AND provider_instance_id=?8 AND status='active'",
+    )?;
+    fields(
+        &native,
+        &[
+            ("id", provider_thread),
+            ("appThreadId", thread),
+            ("providerInstanceId", instance),
+            ("driver", driver),
+            ("status", "active"),
+        ],
+    )?;
+    if !(null(&native, "ownerNodeId") || str_field(&native, "ownerNodeId") == Some(node))
+        || native
+            .get("pendingBackgroundTasks")
+            .is_some_and(|value| !value.as_array().is_some_and(Vec::is_empty))
+    {
+        return Err(refused());
+    }
+    let session_id = str_field(&native, "providerSessionId")
+        .filter(|value| entity(value))
+        .ok_or_else(refused)?;
+    let denormalized_session: String = tx.query_row(
+        "SELECT provider_session_id FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?1",
+        [provider_thread], |row| row.get(0),
+    )?;
+    if denormalized_session != session_id {
+        return Err(refused());
+    }
+    let provider_sessions = reader.read(
+        "orchestration_v2_projection_provider_sessions", "provider_session_id",
+        "thread_id=?1 OR provider_session_id IN (
+           SELECT provider_session_id FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?5)",
+        "provider_session_id IN (
+           SELECT provider_session_id FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?5)
+         AND (thread_id IS NULL OR thread_id=?1) AND provider_instance_id=?8 AND driver=?9",
+        1,
+    )?;
+    if let Some(session) = provider_sessions.first() {
+        fields(
+            session,
+            &[
+                ("id", session_id),
+                ("driver", driver),
+                ("providerInstanceId", instance),
+            ],
+        )?;
+    }
+
+    let terminal = reader.one(
+        "orchestration_v2_projection_provider_turns", "provider_turn_id",
+        "thread_id=?1 OR node_id=?4 OR run_attempt_id=?3 OR provider_thread_id=?5 OR provider_turn_id=?6",
+        "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
+         AND run_attempt_id=?3 AND status='completed' AND completed_at IS NOT NULL",
+    )?;
+    fields(
+        &terminal,
+        &[
+            ("id", turn),
+            ("providerThreadId", provider_thread),
+            ("nodeId", node),
+            ("runAttemptId", attempt),
+            ("status", "completed"),
+        ],
+    )?;
+
+    let capture_scope = reader.one(
+        "orchestration_v2_projection_checkpoint_scopes",
+        "scope_id",
+        "thread_id=?1 OR run_id=?2 OR node_id=?4 OR provider_thread_id=?5 OR scope_id=?7",
+        "scope_id=?7 AND thread_id=?1 AND run_id=?2 AND node_id=?4 AND provider_thread_id=?5
+         AND parent_scope_id IS NULL AND kind='root_run' AND advances_app_run_count=1",
+    )?;
+    fields(
+        &capture_scope,
+        &[
+            ("id", checkpoint),
+            ("threadId", thread),
+            ("runId", run),
+            ("nodeId", node),
+            ("providerThreadId", provider_thread),
+            ("kind", "root_run"),
+        ],
+    )?;
+    if !null(&capture_scope, "parentScopeId")
+        || capture_scope["advancesAppRunCount"].as_bool() != Some(true)
+    {
+        return Err(refused());
+    }
+
+    let messages = reader.read(
+        "orchestration_v2_projection_messages", "message_id",
+        "thread_id=?1 OR run_id=?2 OR node_id=?4",
+        "thread_id=?1 AND run_id=?2 AND node_id=?4 AND streaming=0 AND role IN ('user','assistant')",
+        HISTORY_ROWS,
+    )?;
+    for message in &messages {
+        fields(
+            message,
+            &[("threadId", thread), ("runId", run), ("nodeId", node)],
+        )?;
+        if !matches!(str_field(message, "role"), Some("user" | "assistant"))
+            || message["streaming"].as_bool() != Some(false)
+        {
+            return Err(refused());
+        }
+    }
+    let mut turn_items = reader.read(
+        "orchestration_v2_projection_turn_items",
+        "turn_item_id",
+        "thread_id=?1 OR run_id=?2 OR node_id=?4 OR provider_thread_id=?5 OR provider_turn_id=?6",
+        "thread_id=?1 AND run_id=?2 AND node_id=?4 AND status='completed'
+         AND type IN ('user_message','assistant_message') AND parent_item_id IS NULL
+         AND (provider_thread_id IS NULL OR provider_thread_id=?5)
+         AND (provider_turn_id IS NULL OR provider_turn_id=?6)",
+        HISTORY_ROWS,
+    )?;
+    for item in &turn_items {
+        fields(
+            item,
+            &[
+                ("threadId", thread),
+                ("runId", run),
+                ("nodeId", node),
+                ("status", "completed"),
+            ],
+        )?;
+        if !matches!(
+            str_field(item, "type"),
+            Some("user_message" | "assistant_message")
+        ) || item["ordinal"]
+            .as_u64()
+            .is_none_or(|n| n > 9_007_199_254_740_991)
+        {
+            return Err(refused());
+        }
+    }
+    turn_items.sort_by_key(|value| value["ordinal"].as_u64());
+    if turn_items
+        .windows(2)
+        .any(|pair| pair[0]["ordinal"] == pair[1]["ordinal"])
+    {
+        return Err(refused());
+    }
+
+    Ok(ThreadState {
+        thread: Some(app),
+        runs: vec![root_run],
+        attempts: vec![root_attempt],
+        nodes: vec![root_node],
+        provider_sessions,
+        provider_threads: vec![native],
+        provider_turns: vec![terminal],
+        messages,
+        turn_items,
+        checkpoint_scopes: vec![capture_scope],
+        updated_at,
+        ..ThreadState::default()
+    })
+}
+
+struct Reader<'a, 'b, 'c> {
+    tx: &'a Transaction<'b>,
+    args: &'c [&'c dyn ToSql],
+    read_bytes: usize,
+}
+
+impl Reader<'_, '_, '_> {
+    fn one(&mut self, table: &str, key: &str, related: &str, exact: &str) -> Stored<Value> {
+        self.read(table, key, related, exact, 1)?
+            .pop()
+            .ok_or_else(refused)
+    }
+
+    // The table/column/predicate fragments are private static call-site
+    // constants. Every scoped value is bound. A mismatched related row
+    // produces NULL, not disappearance; limit+1 detects truncation.
+    fn read(
+        &mut self,
+        table: &str,
+        key: &str,
+        related: &str,
+        exact: &str,
+        limit: usize,
+    ) -> Stored<Vec<Value>> {
+        let sql = format!(
+            "SELECT {key}, CASE WHEN typeof(payload_json)='text'
+                 AND octet_length(payload_json)<=?10 AND ({exact}) THEN payload_json END
+             FROM {table} WHERE {related} LIMIT {}",
+            limit + 1
+        );
+        let mut statement = self.tx.prepare(&sql)?;
+        let mut rows = statement.query(self.args)?;
+        let mut output = Vec::new();
+        while let Some(row) = rows.next()? {
+            if output.len() == limit {
+                return Err(refused());
+            }
+            let id: String = row.get(0)?;
+            let raw = row.get::<_, Option<String>>(1)?.ok_or_else(refused)?;
+            self.read_bytes += raw.len();
+            if self.read_bytes > SNAPSHOT_BYTES {
+                return Err(refused());
+            }
+            let record: Value = serde_json::from_str(&raw).map_err(|_| refused())?;
+            if !entity(&id) || str_field(&record, "id") != Some(id.as_str()) {
+                return Err(refused());
+            }
+            output.push(record);
+        }
+        Ok(output)
+    }
+}
+
+fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn fields(value: &Value, expected: &[(&str, &str)]) -> Stored<()> {
+    if expected
+        .iter()
+        .all(|(key, expected)| str_field(value, key) == Some(*expected))
+    {
+        Ok(())
+    } else {
+        Err(refused())
+    }
+}
+
+fn null(value: &Value, key: &str) -> bool {
+    value.get(key) == Some(&Value::Null)
+}
+
+fn entity(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 4096
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+fn refused() -> StoreError {
+    StoreError("incomplete or unsupported root completion snapshot".into())
+}

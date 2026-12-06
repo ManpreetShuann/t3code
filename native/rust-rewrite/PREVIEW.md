@@ -104,6 +104,18 @@ Stop demo. Add `--headless` to check the same native client's read-only
 connection and screen probes without rendering. Visual parity has not been
 verified.
 
+## Check the scripted Rust backend
+
+```sh
+bash tools/check_port.sh --fixture-only --server-only
+```
+
+This runs selected scripted Start, completion, and Stop checks against
+disposable SQLite state, plus real loopback read and legacy fixture probes.
+It needs Python with `websockets==16.0`. Omit `--server-only` to also build
+GPUI and run both headless native previews. It does not run the original
+runtime, launch a real provider, or verify a rendered window.
+
 ## Standalone project and thread browser
 
 ```sh

@@ -18,6 +18,7 @@ use crate::services::orch_engine::ingest::{
 use crate::services::orch_engine::provider::AdapterEvent;
 use crate::services::orch_engine::state::{ThreadState, field, record_id};
 
+#[derive(Clone, Copy)]
 pub struct RootCompletionScope<'a> {
     pub thread: &'a ThreadId,
     pub run: &'a RunId,

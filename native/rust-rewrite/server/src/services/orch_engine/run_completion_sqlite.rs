@@ -8,11 +8,15 @@ use super::super::orchestration::{
     events::EventStore,
 };
 use super::checkpoint_intent::checkpoint_capture_effect;
+use super::completion_snapshot_sqlite::load_ordinary_completion_snapshot;
 use super::event::StoredEvent;
-use super::ids::{CheckpointScopeId, RunAttemptId, RunId, ThreadId};
+use super::ids::{
+    CheckpointScopeId, IdAllocator, ProviderInstanceId, RunAttemptId, RunId, ThreadId, Timestamp,
+};
 use super::outbox_sqlite::SqliteOutbox;
 use super::project_run_completion_sqlite::project_completed_root_run;
-use super::run_completion::{CompletedRootRunPlan, RootCompletionScope};
+use super::provider::AdapterEvent;
+use super::run_completion::{CompletedRootRunPlan, RootCompletionScope, plan_completed_root_run};
 use super::run_fence_sqlite::require_current_running_attempt;
 use super::store_sqlite::agent_event;
 
@@ -21,6 +25,41 @@ pub struct CompletionTarget<'a> {
     pub run: &'a RunId,
     pub attempt: &'a RunAttemptId,
     pub checkpoint_scope: &'a CheckpointScopeId,
+}
+
+/// Rebuild the scoped ordinary-root plan from the live projection and settle
+/// it under one immediate writer transaction, before any competing writer can
+/// change the attempt or introduce disallowed work. Caller supplies a trusted
+/// terminal binding, not an unvalidated client request. This seam has no live
+/// RPC, provider, side-effect worker, or post-commit publication.
+pub fn settle_ordinary_root_completion(
+    store: &Store,
+    scope: &RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    require_current_running_attempt(&tx, scope.thread, scope.run, scope.attempt)?;
+    let snapshot = load_ordinary_completion_snapshot(&tx, scope)?;
+    let plan = plan_completed_root_run(&snapshot, *scope, source, terminal, completed_at, ids)
+        .map_err(|_| {
+            StoreError("ordinary root completion is outside the supported settlement".into())
+        })?;
+    let stored = write_ordinary_root_completion_in(
+        &tx,
+        CompletionTarget {
+            thread: scope.thread,
+            run: scope.run,
+            attempt: scope.attempt,
+            checkpoint_scope: scope.checkpoint_scope,
+        },
+        &plan,
+        |tx, rows| project_completed_root_run(tx, scope, rows),
+    )?;
+    tx.commit()?;
+    Ok(stored)
 }
 
 /// Compose the ordinary-root event writer with its existing-row SQLite projection.
@@ -51,6 +90,18 @@ pub fn persist_ordinary_root_completion(
 /// after success; neither happens here.
 pub fn write_ordinary_root_completion(
     store: &Store,
+    target: CompletionTarget<'_>,
+    plan: &CompletedRootRunPlan,
+    apply_projection: impl FnOnce(&Transaction<'_>, &[StoredEvent]) -> Stored<()>,
+) -> Stored<Vec<StoredEvent>> {
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    let stored = write_ordinary_root_completion_in(&tx, target, plan, apply_projection)?;
+    tx.commit()?;
+    Ok(stored)
+}
+
+fn write_ordinary_root_completion_in(
+    tx: &Transaction<'_>,
     target: CompletionTarget<'_>,
     plan: &CompletedRootRunPlan,
     apply_projection: impl FnOnce(&Transaction<'_>, &[StoredEvent]) -> Stored<()>,
@@ -94,10 +145,9 @@ pub fn write_ordinary_root_completion(
         .parse::<jiff::Timestamp>()
         .map_err(|_| StoreError("invalid root completion timestamp".into()))?;
 
-    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
-    require_current_running_attempt(&tx, target.thread, target.run, target.attempt)?;
+    require_current_running_attempt(tx, target.thread, target.run, target.attempt)?;
     let rows = plan.events.iter().map(agent_event).collect::<Vec<_>>();
-    let rows = EventStore::append_in_transaction(&tx, None, &rows)?;
+    let rows = EventStore::append_in_transaction(tx, None, &rows)?;
     let stored = rows
         .iter()
         .zip(&plan.events)
@@ -113,10 +163,9 @@ pub fn write_ordinary_root_completion(
             })
         })
         .collect::<Stored<Vec<_>>>()?;
-    apply_projection(&tx, &stored)?;
-    require_completed_attempt(&tx, &target)?;
-    SqliteOutbox::enqueue_in(&tx, &[effect], now)?;
-    tx.commit()?;
+    apply_projection(tx, &stored)?;
+    require_completed_attempt(tx, &target)?;
+    SqliteOutbox::enqueue_in(tx, &[effect], now)?;
     Ok(stored)
 }
 
