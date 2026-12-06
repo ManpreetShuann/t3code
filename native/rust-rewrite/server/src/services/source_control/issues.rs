@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::transport::{self, ToolFailure};
-use super::{Decoded, Payload, github, invalid_payload, issue_json, remotes, standalone};
+use super::{
+    Decoded, Payload, github, gitlab, invalid_payload, issue_json, remotes, standalone, trackers,
+};
 use crate::services::{Dispatch, ServiceContext};
 
 pub const GITHUB: &str = "github";
@@ -101,6 +103,15 @@ pub async fn dispatch(ctx: &ServiceContext, tag: &str, payload: &Value) -> Dispa
     // A standalone tracker (Linear, Jira) answers its own `issues.*` methods.
     if let Some(answer) = standalone::dispatch(ctx, tag, payload).await {
         return answer;
+    }
+    // Driver choice by tracker: a payload naming another tracker is served by that driver.
+    if payload
+        .get("tracker")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        == Some(gitlab::issues::KIND)
+    {
+        return gitlab::issues::dispatch(ctx, tag, payload).await;
     }
     match tag {
         "issues.list" => match list_input(tag, payload) {

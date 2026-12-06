@@ -1,0 +1,6 @@
+{
+  "nameWithOwner": "group/app",
+  "provider": "gitlab",
+  "sshUrl": "git@gitlab.example.com:group/app.git",
+  "url": "https://gitlab.example.com/group/app"
+}

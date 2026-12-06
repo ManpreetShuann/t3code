@@ -427,10 +427,12 @@ async fn a_repository_nobody_can_see_is_named_in_the_refusal() {
 async fn an_unregistered_provider_is_refused_without_quoting_the_forge() {
     let _gate = GATE.lock().await;
     let fixture = Fixture::new();
+    // Driver choice by provider: GitLab has a driver of its own now, so a provider with none is
+    // named here instead.
     let error = fixture
         .fail(
             "sourceControl.lookupRepository",
-            json!({ "provider": "gitlab", "repository": "owner/repo" }),
+            json!({ "provider": "azure-devops", "repository": "owner/repo" }),
         )
         .await;
     assert_eq!(

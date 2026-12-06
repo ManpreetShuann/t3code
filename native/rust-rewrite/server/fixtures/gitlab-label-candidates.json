@@ -1,0 +1,17 @@
+{
+  "candidates": [
+    {
+      "color": null,
+      "description": null,
+      "isApplied": true,
+      "name": "bug"
+    },
+    {
+      "color": "#cccccc",
+      "description": "Upkeep",
+      "isApplied": false,
+      "name": "chore"
+    }
+  ],
+  "truncated": false
+}

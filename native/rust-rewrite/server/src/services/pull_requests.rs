@@ -16,6 +16,8 @@ mod decode;
 mod errors;
 mod gh;
 mod git_actions;
+// Driver choice by provider: the GitLab driver of this family.
+mod gitlab;
 mod graphql;
 mod projects;
 mod reads;
@@ -273,6 +275,10 @@ async fn run(
                 Ok(host) => host,
                 Err(detail) => return Err(invalid(detail)).into(),
             };
+            // Driver choice by provider: a host whose projects are a forge's own answer for it.
+            if gitlab::serves(state_dir, &host) {
+                return gitlab::routing_identity(&host).await.into();
+            }
             reads::routing_identity(&host).await.into()
         }
         "git.resolvePullRequest" | "git.preparePullRequestThread" => {
@@ -313,6 +319,12 @@ async fn run(
                 Ok(reference) => reference,
                 Err(detail) => return Err(invalid(detail)).into(),
             };
+            // Driver choice by provider: a project on a forge with its own driver is served by
+            // it, and `None` means this reference is not one of its projects.
+            if let Some(answered) = gitlab::one(refreshes, state_dir, tag, fields, &reference).await
+            {
+                return answered.into();
+            }
             let (target, credential) = match target_of(state_dir, &reference).await {
                 Ok(resolved) => resolved,
                 Err(error) => return Err(error).into(),

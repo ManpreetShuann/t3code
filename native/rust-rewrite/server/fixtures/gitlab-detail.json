@@ -1,0 +1,144 @@
+{
+  "additions": 12,
+  "author": {
+    "avatarUrl": "https://avatars/ada",
+    "login": "ada",
+    "name": "Ada"
+  },
+  "autoMergeEnabled": false,
+  "baseBranch": "main",
+  "baseComparison": "behind",
+  "behindBy": 2,
+  "body": "It widgets.",
+  "capabilities": {
+    "actions": [
+      "merge",
+      "ready",
+      "draft",
+      "close",
+      "reopen",
+      "update-branch",
+      "enable-auto-merge",
+      "disable-auto-merge",
+      "revert",
+      "delete-branch"
+    ],
+    "comment": true,
+    "deleteBranch": true,
+    "diff": true,
+    "edit": {
+      "changeRequest": true,
+      "comment": true,
+      "maintainerEdits": true
+    },
+    "labels": true,
+    "mentions": true,
+    "mergeMethods": [
+      "merge",
+      "squash",
+      "rebase"
+    ],
+    "reactions": true,
+    "referenceSigils": [
+      "#",
+      "!"
+    ],
+    "review": {
+      "inlineComment": true,
+      "rangeComment": true,
+      "reply": true,
+      "resolve": true,
+      "verdicts": [
+        "comment",
+        "approve",
+        "request-changes"
+      ]
+    },
+    "reviewers": {
+      "listCandidates": true,
+      "request": true,
+      "searchCandidates": true
+    },
+    "search": true,
+    "updateMethods": [
+      "rebase"
+    ],
+    "viewedFiles": "environment",
+    "withheldFileDiff": true
+  },
+  "changedFiles": 3,
+  "checks": [
+    {
+      "description": null,
+      "name": "Pipeline",
+      "status": "success",
+      "url": "https://gitlab.test/p/5"
+    }
+  ],
+  "closedAt": null,
+  "createdAt": "2026-01-01T00:00:00Z",
+  "deletions": 3,
+  "headBranch": "widget",
+  "headRepositoryNameWithOwner": null,
+  "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "isDraft": false,
+  "labels": [
+    {
+      "color": "#d9534f",
+      "description": "A defect",
+      "name": "bug"
+    }
+  ],
+  "mergeCapabilities": {
+    "merge": true,
+    "rebase": false,
+    "squash": true
+  },
+  "mergeability": "unknown",
+  "mergedAt": null,
+  "number": 7,
+  "observedAt": 1767312000000.0,
+  "projectId": "p1",
+  "projectTitle": "T3 Code",
+  "provider": "gitlab",
+  "repository": "group/app",
+  "reviewers": [
+    {
+      "avatarUrl": null,
+      "login": "bob",
+      "name": "Bob"
+    }
+  ],
+  "state": "open",
+  "title": "Add the widget",
+  "updatedAt": "2026-01-02T00:00:00Z",
+  "url": "https://gitlab.test/group/app/-/merge_requests/7",
+  "viewer": "ada",
+  "viewerPermissions": {
+    "actions": [
+      "merge",
+      "ready",
+      "draft",
+      "close",
+      "reopen",
+      "update-branch",
+      "enable-auto-merge",
+      "disable-auto-merge",
+      "revert"
+    ],
+    "comment": true,
+    "labels": true,
+    "maintainerEdits": false,
+    "requestReviewers": true,
+    "resolve": true,
+    "updateMethods": [
+      "rebase"
+    ],
+    "verdicts": [
+      "comment",
+      "approve",
+      "request-changes"
+    ]
+  },
+  "workspaceRoot": "/workspace"
+}

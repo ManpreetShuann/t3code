@@ -1,0 +1,6 @@
+{
+  "accountId": "11",
+  "host": "gitlab.example.com",
+  "provider": "gitlab",
+  "viewer": "ada"
+}

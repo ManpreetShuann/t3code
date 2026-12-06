@@ -501,18 +501,21 @@ async fn another_repository_in_the_named_project_is_refused() {
 #[tokio::test]
 async fn a_host_with_no_github_driver_is_reported_as_unsupported() {
     let fixture = Fixture::new();
+    // Driver choice by provider: GitLab has a driver of its own now, so a provider with none is
+    // named here instead.
     fixture.register(json!([{
         "id": "p1",
+        "provider": "azure-devops",
         "root": fixture.ctx.workspace_root.to_string_lossy(),
-        "remoteUrl": "https://gitlab.com/octo/code.git",
+        "remoteUrl": "https://dev.azure.com/org/project/_git/code",
     }]));
     let error = fixture
         .fail(
             "pullRequests.summary",
             json!({
                 "projectId": "p1",
-                "host": "gitlab.com",
-                "repository": "octo/code",
+                "host": "dev.azure.com",
+                "repository": "org/project/_git/code",
                 "number": 1,
             }),
         )

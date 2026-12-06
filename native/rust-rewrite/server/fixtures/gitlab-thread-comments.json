@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "author": {
+        "avatarUrl": null,
+        "login": "bob",
+        "name": "Bob"
+      },
+      "body": "Rename this.",
+      "canEdit": false,
+      "createdAt": "2026-01-03T01:00:00Z",
+      "editedAt": null,
+      "id": "202",
+      "reactions": [],
+      "reviewUrl": null,
+      "url": null
+    }
+  ],
+  "hiddenCount": 0,
+  "nextCursor": null
+}

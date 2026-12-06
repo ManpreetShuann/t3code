@@ -1,0 +1,11 @@
+[
+  {
+    "error": {
+      "_tag": "PullRequestUnavailableError",
+      "provider": "gitlab",
+      "reason": "cli-unauthenticated",
+      "requirement": "GitLab CLI is not authenticated. Run `glab auth login` and retry."
+    },
+    "tag": "pullRequests.detail"
+  }
+]

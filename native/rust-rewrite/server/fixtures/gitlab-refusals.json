@@ -1,0 +1,18 @@
+[
+  {
+    "error": {
+      "_tag": "PullRequestOperationError",
+      "detail": "Writing a review guide needs a text generation model, which is not available on this server.",
+      "operation": "reviewGuide"
+    },
+    "tag": "pullRequests.generateReviewGuide"
+  },
+  {
+    "error": {
+      "_tag": "IssueUnavailableError",
+      "reason": "tracker-unsupported",
+      "tracker": "gitlab"
+    },
+    "tag": "issues.linkedThreads"
+  }
+]

@@ -1,0 +1,29 @@
+{
+  "additions": 12,
+  "author": {
+    "avatarUrl": "https://avatars/ada",
+    "login": "ada",
+    "name": "Ada"
+  },
+  "autoMergeEnabled": false,
+  "baseBranch": "main",
+  "changedFiles": 3,
+  "checksState": "passing",
+  "closedAt": null,
+  "deletions": 3,
+  "headBranch": "widget",
+  "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "isDraft": false,
+  "mergeability": "unknown",
+  "mergedAt": null,
+  "number": 7,
+  "observedAt": 1767312000000.0,
+  "projectId": "p1",
+  "provider": "gitlab",
+  "repository": "group/app",
+  "reviewDecision": "approved",
+  "state": "open",
+  "title": "Add the widget",
+  "updatedAt": "2026-01-02T00:00:00Z",
+  "url": "https://gitlab.test/group/app/-/merge_requests/7"
+}

@@ -1,0 +1,17 @@
+{
+  "comments": [
+    {
+      "author": {
+        "avatarUrl": null,
+        "login": "bob",
+        "name": "Bob"
+      },
+      "body": "Reproduced.",
+      "createdAt": "2026-01-03T00:00:00Z",
+      "id": "55",
+      "reactions": [],
+      "url": null
+    }
+  ],
+  "nextCursor": null
+}
