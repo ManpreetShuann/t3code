@@ -92,6 +92,7 @@ pub struct Panel {
     search_focus: FocusHandle,
     expand_all_focus: FocusHandle,
     compare_focus: FocusHandle,
+    copy_path_focus: FocusHandle,
     git_compare_enabled: bool,
     breadcrumb_focus: [FocusHandle; MAX_DEPTH - 1],
     search_input: Entity<Composer>,
@@ -129,6 +130,7 @@ struct SelectedPreview {
     state: PreviewState,
     tab: PreviewTab,
     comparison: Comparison,
+    copied_path: bool,
 }
 
 #[derive(Default)]
@@ -156,6 +158,7 @@ impl PreviewSelection {
             tab: PreviewTab::Content,
             state: PreviewState::Loading,
             comparison: Comparison::None,
+            copied_path: false,
         });
         Some(PreviewRequested {
             path: path.to_owned(),
@@ -176,6 +179,15 @@ impl PreviewSelection {
             Err(error) => PreviewState::Failed(error),
         };
         true
+    }
+
+    fn copy_relative_path(&mut self, request_id: u64, path: &str) -> Option<&str> {
+        let selected = self.selected.as_mut()?;
+        if selected.request_id != request_id || selected.path != path || !can_copy_path(path) {
+            return None;
+        }
+        selected.copied_path = true;
+        Some(selected.path.as_str())
     }
 
     fn begin_compare(
@@ -619,6 +631,19 @@ fn valid_path(path: &str) -> bool {
             .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
 }
 
+// A clipboard action never supplies a root, resolves a path, or copies
+// a spelling that could visually disguise its ordering.
+fn can_copy_path(path: &str) -> bool {
+    valid_path(path)
+        && !path.chars().any(|ch| {
+            matches!(
+                ch,
+                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+        })
+}
+
 impl Panel {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self::with_mode(WorkspaceMode::Sample, cx)
@@ -642,6 +667,7 @@ impl Panel {
             search_focus: cx.focus_handle(),
             expand_all_focus: cx.focus_handle(),
             compare_focus: cx.focus_handle(),
+            copy_path_focus: cx.focus_handle(),
             git_compare_enabled: false,
             breadcrumb_focus: std::array::from_fn(|_| cx.focus_handle()),
             search_input,
@@ -691,6 +717,70 @@ impl Panel {
             self.preview.select(None);
         }
         cx.emit(CloseRequested);
+    }
+
+    fn copy_selected_relative_path(&mut self, request_id: u64, path: &str, cx: &mut Context<Self>) {
+        if self.search_input.read(cx).is_composing()
+            || !matches!(&self.state, LoadState::Ready(tree) if tree.selected.as_deref() == Some(path)
+                && tree.nodes.get(path).is_some_and(|node| node.kind == Kind::File))
+        {
+            return;
+        }
+        if let Some(path) = self.preview.copy_relative_path(request_id, path) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.to_owned()));
+            cx.notify();
+        }
+    }
+
+    fn render_copy_path(
+        &self,
+        selected: &SelectedPreview,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if !can_copy_path(&selected.path) {
+            return None;
+        }
+        let path = selected.path.clone();
+        let keyboard_path = path.clone();
+        let request_id = selected.request_id;
+        Some(
+            div()
+                .id("files-copy-relative-path")
+                .track_focus(&self.copy_path_focus)
+                .tab_stop(true)
+                .flex_shrink_0()
+                .cursor_pointer()
+                .rounded_md()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .border_1()
+                .border_color(if self.copy_path_focus.is_focused(window) {
+                    rgb(palette.action)
+                } else {
+                    rgba(0)
+                })
+                .bg(rgb(palette.composer_surface))
+                .child(if selected.copied_path {
+                    "Path copied"
+                } else {
+                    "Copy relative path"
+                })
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if !view.search_input.read(cx).is_composing() {
+                        view.copy_path_focus.focus(window);
+                        view.copy_selected_relative_path(request_id, &path, cx);
+                    }
+                }))
+                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                    if compare_activation(event) && !view.search_input.read(cx).is_composing() {
+                        view.copy_selected_relative_path(request_id, &keyboard_path, cx);
+                        cx.stop_propagation();
+                    }
+                })),
+        )
     }
 
     fn render_compare(
@@ -1463,6 +1553,17 @@ impl Render for Panel {
             if let LoadState::Ready(tree) = &self.state {
                 tree.nodes.get(&preview.path).map(|node| {
                     let breadcrumbs = self.breadcrumbs(preview, tree, palette, window, cx);
+                    let copy_path = self.render_copy_path(preview, palette, window, cx);
+                    let breadcrumbs = div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .pr_2()
+                        .child(breadcrumbs)
+                        .children(copy_path);
                     let comparison = self.render_compare(preview, palette, window, cx);
                     preview_area(
                         preview,
@@ -1850,6 +1951,44 @@ mod tests {
             .unwrap();
         assert!(!preview.finish_compare(&repeated, Ok(ApprovedGitComparison::Different)));
         assert!(preview.finish_compare(&current, Ok(ApprovedGitComparison::NotIndexed)));
+    }
+
+    #[test]
+    fn copy_path_targets_only_the_exact_safe_relative_selection() {
+        let mut preview = PreviewSelection::default();
+        let path = "src/資料 and file.rs";
+        let opened = preview.select(Some(path)).unwrap();
+        assert_eq!(
+            preview.copy_relative_path(opened.request_id, "README.md"),
+            None
+        );
+        assert!(!preview.selected.as_ref().unwrap().copied_path);
+        assert_eq!(
+            preview.copy_relative_path(opened.request_id, path),
+            Some(path)
+        );
+        assert!(preview.selected.as_ref().unwrap().copied_path);
+        preview.select(None);
+        let reopened = preview.select(Some(path)).unwrap();
+        assert!(!preview.selected.as_ref().unwrap().copied_path);
+        assert_eq!(preview.copy_relative_path(opened.request_id, path), None);
+        assert_eq!(
+            preview.copy_relative_path(reopened.request_id, path),
+            Some(path)
+        );
+        for unsafe_path in [
+            "/etc/hosts",
+            "../outside",
+            "bad\nname",
+            "src/bidi\u{202e}rs",
+            ".git/config",
+        ] {
+            let request = preview.select(Some(unsafe_path)).unwrap();
+            assert_eq!(
+                preview.copy_relative_path(request.request_id, unsafe_path),
+                None
+            );
+        }
     }
 
     #[test]

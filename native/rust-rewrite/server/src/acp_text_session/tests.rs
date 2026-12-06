@@ -919,3 +919,189 @@ async fn option_exchange_closes_if_cancellation_crosses_a_sent_request() {
         .await
         .unwrap();
 }
+
+fn legacy_modes() -> Value {
+    json!({
+        "currentModeId":"read",
+        "availableModes":[
+            {"id":"read","name":"Read"},
+            {"id":"edit","name":"Edit"},
+            {"id":"review","name":"Review"}
+        ]
+    })
+}
+
+#[tokio::test]
+async fn legacy_modes_only_uses_set_mode_and_next_prompt_keeps_order() {
+    for pushed in [None, Some("review")] {
+        let (stream, peer) = duplex(4096);
+        let client = async move {
+            let mut session = open(stream).await;
+            assert_eq!(
+                session.set_advertised_mode("unknown", pending()).await,
+                Err(TextSessionError::InvalidMode)
+            );
+            assert_eq!(
+                session.set_advertised_mode("read", pending()).await,
+                Ok(TextOptionOutcome::Unchanged)
+            );
+            assert_eq!(
+                session.set_advertised_mode("edit", async {}).await,
+                Ok(TextOptionOutcome::NotStarted)
+            );
+            assert_eq!(
+                session.set_advertised_mode("edit", pending()).await,
+                Ok(TextOptionOutcome::Revised)
+            );
+            let setup = session.option_snapshot().unwrap();
+            assert_eq!(
+                setup.legacy_modes.as_ref().unwrap().current_mode_id,
+                pushed.unwrap_or("edit")
+            );
+            assert_eq!(setup.config_options.len(), usize::from(pushed.is_some()));
+            assert_eq!(
+                session.run_text("reply", pending(), |_, _| {}).await,
+                Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))
+            );
+        };
+        let provider = async move {
+            let (read, mut write) = split(peer);
+            let mut read = BufReader::new(read);
+            setup_peer_with_metadata(
+                &mut read,
+                &mut write,
+                ProtocolGeneration::V1,
+                json!({"sessionId":SESSION,"modes":legacy_modes()}),
+            )
+            .await;
+            assert_eq!(
+                request(&mut read, "session/set_mode", 2).await,
+                json!({"sessionId":SESSION,"modeId":"edit"})
+            );
+            if let Some(reported) = pushed {
+                update(
+                    &mut write,
+                    SESSION,
+                    json!({"sessionUpdate":"config_option_update",
+                    "configOptions":model_options(ProtocolGeneration::V1,"standard")}),
+                )
+                .await;
+                update(
+                    &mut write,
+                    SESSION,
+                    json!({"sessionUpdate":"current_mode_update",
+                    "currentModeId":reported}),
+                )
+                .await;
+            }
+            send(
+                &mut write,
+                Frame::Success {
+                    id: request_id(2),
+                    result: json!({}),
+                },
+            )
+            .await;
+            begin_prompt(&mut read, 3, "reply").await;
+            terminal(&mut write, ProtocolGeneration::V1, 3, "end_turn").await;
+        };
+        timeout(TIME, async { tokio::join!(client, provider) })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn advertised_modern_mode_wins_over_v1_legacy_mode_list() {
+    for generation in [ProtocolGeneration::V1, ProtocolGeneration::V2] {
+        let (stream, peer) = duplex(4096);
+        let options = |current| {
+            let key = if generation == ProtocolGeneration::V1 {
+                "id"
+            } else {
+                "configId"
+            };
+            json!([{(key):"operation", "name":"Mode", "category":"mode","type":"select",
+                "currentValue":current,"options":[{"value":"plan","name":"Plan"},{"value":"ask","name":"Ask"}]}])
+        };
+        let client = async move {
+            let mut session = open(stream).await;
+            assert_eq!(
+                session.set_advertised_mode("ask", pending()).await,
+                Ok(TextOptionOutcome::Revised)
+            );
+            assert_eq!(
+                session.set_advertised_mode("ask", pending()).await,
+                Ok(TextOptionOutcome::Unchanged)
+            );
+        };
+        let provider = async move {
+            let (read, mut write) = split(peer);
+            let mut read = BufReader::new(read);
+            setup_peer_with_metadata(
+                &mut read,
+                &mut write,
+                generation,
+                json!({"sessionId":SESSION,"modes":legacy_modes(),"configOptions":options("plan")}),
+            )
+            .await;
+            let mut expected = json!({"sessionId":SESSION,"configId":"operation","value":"ask"});
+            if generation == ProtocolGeneration::V2 {
+                expected["type"] = json!("id");
+            }
+            assert_eq!(
+                request(&mut read, "session/set_config_option", 2).await,
+                expected
+            );
+            send(
+                &mut write,
+                Frame::Success {
+                    id: request_id(2),
+                    result: json!({"configOptions":options("ask")}),
+                },
+            )
+            .await;
+        };
+        timeout(TIME, async { tokio::join!(client, provider) })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn malformed_legacy_mode_update_closes_uncertain_session() {
+    let (stream, peer) = duplex(4096);
+    let client = async move {
+        let mut session = open(stream).await;
+        assert_eq!(
+            session.set_advertised_mode("edit", pending()).await,
+            Err(TextSessionError::InvalidOptionSnapshot)
+        );
+        assert!(session.option_snapshot().is_none());
+        assert_eq!(
+            session.run_text("reply", pending(), |_, _| {}).await,
+            Err(TextSessionError::Closed)
+        );
+    };
+    let provider = async move {
+        let (read, mut write) = split(peer);
+        let mut read = BufReader::new(read);
+        setup_peer_with_metadata(
+            &mut read,
+            &mut write,
+            ProtocolGeneration::V1,
+            json!({"sessionId":SESSION,"modes":legacy_modes()}),
+        )
+        .await;
+        request(&mut read, "session/set_mode", 2).await;
+        update(
+            &mut write,
+            SESSION,
+            json!({"sessionUpdate":"current_mode_update","currentModeId":"unlisted"}),
+        )
+        .await;
+    };
+    timeout(TIME, async { tokio::join!(client, provider) })
+        .await
+        .unwrap();
+}

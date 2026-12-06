@@ -2,8 +2,8 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Task, Window, div, prelude::*, rgb,
-    rgba,
+    Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, ScrollHandle, Task, Window, div,
+    prelude::*, rgb, rgba,
 };
 
 use crate::{
@@ -43,6 +43,50 @@ impl RequestGate {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Navigate {
+    Next,
+    Previous,
+    First,
+    Last,
+}
+
+impl Navigate {
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "down" => Some(Self::Next),
+            "up" => Some(Self::Previous),
+            "home" => Some(Self::First),
+            "end" => Some(Self::Last),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowseFocus {
+    Query,
+    Result(usize),
+}
+
+fn navigation_target(focus: BrowseFocus, key: Navigate, len: usize) -> Option<BrowseFocus> {
+    if len == 0 {
+        return None;
+    }
+    match (focus, key) {
+        (BrowseFocus::Query, Navigate::Next) => Some(BrowseFocus::Result(0)),
+        (BrowseFocus::Query, _) => None,
+        (BrowseFocus::Result(index), _) if index >= len => None,
+        (BrowseFocus::Result(0), Navigate::Previous) => Some(BrowseFocus::Query),
+        (BrowseFocus::Result(index), Navigate::Previous) => Some(BrowseFocus::Result(index - 1)),
+        (BrowseFocus::Result(index), Navigate::Next) => {
+            Some(BrowseFocus::Result((index + 1).min(len - 1)))
+        }
+        (BrowseFocus::Result(_), Navigate::First) => Some(BrowseFocus::Result(0)),
+        (BrowseFocus::Result(_), Navigate::Last) => Some(BrowseFocus::Result(len - 1)),
+    }
+}
+
 enum State {
     Idle,
     Loading,
@@ -58,6 +102,7 @@ pub(super) struct View {
     debounce: Option<Task<()>>,
     selected: Option<String>,
     row_focus: BTreeMap<String, FocusHandle>,
+    results_scroll: ScrollHandle,
     search_focus: FocusHandle,
     clear_focus: FocusHandle,
     back_focus: FocusHandle,
@@ -98,6 +143,7 @@ impl View {
             debounce: None,
             selected: None,
             row_focus: BTreeMap::new(),
+            results_scroll: ScrollHandle::new(),
             search_focus: cx.focus_handle(),
             clear_focus: cx.focus_handle(),
             back_focus: cx.focus_handle(),
@@ -130,6 +176,7 @@ impl View {
         self.state = State::Idle;
         self.selected = None;
         self.row_focus.clear();
+        self.results_scroll = ScrollHandle::new();
     }
 
     fn schedule_search(&mut self, generation: u64, cx: &mut Context<Self>) {
@@ -224,6 +271,42 @@ impl View {
         cx.notify();
     }
 
+    fn navigate(&mut self, key: Navigate, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let input = self.input.read(cx);
+        let State::Rows(rows) = &self.state else {
+            return false;
+        };
+        if !self.gate.open || self.gate.raw != input.draft() || input.is_composing() {
+            return false;
+        }
+        let current = if input.is_focused(window) {
+            BrowseFocus::Query
+        } else if let Some(index) = rows.iter().position(|row| {
+            self.row_focus
+                .get(&row.id)
+                .is_some_and(|focus| focus.is_focused(window))
+        }) {
+            BrowseFocus::Result(index)
+        } else {
+            return false;
+        };
+        match navigation_target(current, key, rows.len()) {
+            Some(BrowseFocus::Query) => input.focus(window),
+            Some(BrowseFocus::Result(index)) => {
+                let Some(focus) = self.row_focus.get(&rows[index].id) else {
+                    return false;
+                };
+                focus.focus(window);
+                // The count banner is the first direct child. Align the row's
+                // action near the top even when its expanded details are long.
+                self.results_scroll.scroll_to_top_of_item(index + 1);
+            }
+            None => return false,
+        }
+        cx.notify();
+        true
+    }
+
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(previous) = self.return_focus.take() {
             previous.focus(window);
@@ -300,6 +383,7 @@ impl Render for View {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.results_scroll)
             .flex()
             .flex_col()
             .gap_2();
@@ -410,9 +494,14 @@ impl Render for View {
             .bg(rgb(palette.canvas))
             .text_color(rgb(palette.foreground))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && event.keystroke.modifiers.number_of_modifiers() == 0
-                {
+                if event.keystroke.modifiers.number_of_modifiers() != 0 {
+                    return;
+                }
+                if let Some(key) = Navigate::from_key(&event.keystroke.key) {
+                    if view.navigate(key, window, cx) {
+                        cx.stop_propagation();
+                    }
+                } else if event.keystroke.key == "escape" {
                     let input = view.input.read(cx);
                     let keep_open =
                         input.is_focused(window) && (event.is_held || input.is_composing());
@@ -476,7 +565,26 @@ impl Render for View {
 
 #[cfg(test)]
 mod tests {
-    use super::RequestGate;
+    use super::{BrowseFocus, Navigate, RequestGate, navigation_target};
+
+    #[test]
+    fn project_registry_navigation_uses_display_order_and_does_not_wrap() {
+        use BrowseFocus::{Query, Result};
+        use Navigate::{First, Last, Next, Previous};
+
+        assert_eq!(navigation_target(Query, Next, 0), None);
+        assert_eq!(navigation_target(Query, Next, 3), Some(Result(0)));
+        assert_eq!(navigation_target(Query, First, 3), None);
+        assert_eq!(navigation_target(Query, Last, 3), None);
+        assert_eq!(navigation_target(Query, Previous, 3), None);
+        assert_eq!(navigation_target(Result(0), Previous, 3), Some(Query));
+        assert_eq!(navigation_target(Result(1), Previous, 3), Some(Result(0)));
+        assert_eq!(navigation_target(Result(1), Next, 3), Some(Result(2)));
+        assert_eq!(navigation_target(Result(2), Next, 3), Some(Result(2)));
+        assert_eq!(navigation_target(Result(2), First, 3), Some(Result(0)));
+        assert_eq!(navigation_target(Result(0), Last, 3), Some(Result(2)));
+        assert_eq!(navigation_target(Result(3), Last, 3), None);
+    }
 
     #[test]
     fn project_registry_uses_only_committed_edits_and_invalidates_debounced_searches() {

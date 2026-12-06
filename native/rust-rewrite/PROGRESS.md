@@ -958,3 +958,23 @@ No graphical behavior or visual score is claimed for these changes.
 
 These changes were checked headlessly and against disposable Preview state,
 not with a display, matched visual captures, or a live provider.
+
+### Advance shared thread metadata, ACP mode changes, and native Files
+
+- The catalog can read one native thread's persisted project, title, dates,
+  archive state and pin data atomically. Missing legacy dates remain unknown.
+  This is an internal input to a future original-client projection, not a new
+  RPC response: original provider/model/mode fields and transcript identities
+  are not yet persisted, and the catalog sequence is not a stream cursor.
+- A prepared ACP text session can explicitly select an advertised mode.
+  It uses a mode configuration option when available, or the original
+  V1 mode command when only advertised legacy modes are present. The
+  exchange is bounded and never chooses a mode or option by guesswork.
+- Bundled ACP Registry results support keyboard traversal between query
+  and result actions without enabling an agent or contacting a registry.
+- The read-only Files panel can copy the explicitly selected file's relative
+  path using mouse or keyboard. The action never adds an absolute root,
+  reads file content, copies stale selection, or sends anything to chat.
+
+These changes do not verify live providers, the original client's full
+thread display, the graphical clipboard interaction, or visual parity.

@@ -58,10 +58,13 @@ mod dates;
 #[path = "native_project_store/project_workspace.rs"]
 mod project_workspace;
 pub use appearance_preference::AppearancePreference;
+#[path = "native_project_store/original_thread_projection.rs"]
+mod original_thread_projection;
 #[path = "native_project_store/provider_identity.rs"]
 mod provider_identity;
 pub use chat::{ChatPage, ChatPreparation, ChatRequest, ChatTurn};
 pub use dates::{MetadataDates, SnapshotWithDates, ThreadMetadataDates};
+pub use original_thread_projection::{OriginalThreadMetadata, OriginalThreadPin};
 pub use project_workspace::LinkedProjectShell;
 pub use provider_identity::{OpaqueProviderSessionKey, ProviderInstanceKey, ProviderSessionScope};
 

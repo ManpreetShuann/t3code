@@ -39,6 +39,7 @@ pub enum TextSessionError {
     SessionLimit,
     AssistantMessageCorrelation,
     OptionMetadataUnavailable,
+    InvalidMode,
     OptionWriteLimit,
     InvalidOption(OptionUpdateError),
     InvalidOptionSnapshot,

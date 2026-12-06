@@ -10,8 +10,8 @@ use super::{AcpTextSession, TextSessionError, request_id};
 use crate::{
     acp_option_update::{LegacyBooleanSupport, OptionValue, prepare_option_update},
     acp_transport::{
-        AcpTransport, Frame, ProtocolGeneration, RequestId, SelectChoice, SessionConfigValue,
-        SessionSetup, session_setup,
+        AcpTransport, Frame, LegacyModes, ProtocolGeneration, RequestId, SelectChoice,
+        SessionConfigValue, SessionSetup, session_setup,
     },
 };
 
@@ -20,6 +20,7 @@ const MAX_OPTION_FRAMES: usize = 16;
 const MAX_OPTION_WRITES: u64 = 64;
 const MAX_OPTION_COUNT: usize = 128;
 const MAX_OPTION_CHOICES: usize = 2048;
+const MAX_MODE_ID_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextOptionOutcome {
@@ -102,6 +103,71 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
         self.transport = Some(transport);
         Ok(TextOptionOutcome::Revised)
     }
+    /// Select an advertised session mode. Prefer the ACP configuration
+    /// option on either generation; only V1 agents with legacy mode metadata
+    /// can use `session/set_mode`. This never guesses a mode or option ID.
+    pub async fn set_advertised_mode(
+        &mut self,
+        mode_id: &str,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<TextOptionOutcome, TextSessionError> {
+        use TextSessionError::*;
+        if self.transport.is_none() {
+            return Err(Closed);
+        }
+        let setup = self.setup.as_ref().ok_or(OptionMetadataUnavailable)?;
+        let mut mode_options = setup.config_options.iter().filter(|option| {
+            option.category.as_deref() == Some("mode")
+                && matches!(option.value, SessionConfigValue::Select { .. })
+        });
+        if let Some(mode_option) = mode_options.next() {
+            if mode_options.next().is_some() {
+                return Err(InvalidMode);
+            }
+            let option_id = mode_option.id.clone();
+            return self
+                .set_advertised_option(&option_id, OptionValue::Select(mode_id), cancel)
+                .await;
+        }
+        if self.generation != ProtocolGeneration::V1 {
+            return Err(OptionMetadataUnavailable);
+        }
+        let modes = setup
+            .legacy_modes
+            .as_ref()
+            .ok_or(OptionMetadataUnavailable)?;
+        if !legacy_mode_advertised(modes, mode_id) {
+            return Err(InvalidMode);
+        }
+        if mode_id == modes.current_mode_id {
+            return Ok(TextOptionOutcome::Unchanged);
+        }
+        if self.option_writes >= MAX_OPTION_WRITES {
+            return Err(OptionWriteLimit);
+        }
+        let mut cancel = std::pin::pin!(cancel);
+        if std::future::poll_fn(|cx| std::task::Poll::Ready(cancel.as_mut().poll(cx).is_ready()))
+            .await
+        {
+            return Ok(TextOptionOutcome::NotStarted);
+        }
+
+        let mut transport = self.transport.take().ok_or(Closed)?;
+        let id = request_id(self.next_request_counter);
+        self.next_request_counter += 1;
+        self.option_writes += 1;
+        let updated = tokio::select! {
+            biased;
+            () = cancel.as_mut() => Err(OptionWriteInterrupted),
+            result = tokio::time::timeout(
+                OPTION_TIMEOUT,
+                exchange_legacy_mode(&mut transport, setup, modes, id, mode_id),
+            ) => result.unwrap_or(Err(OptionWriteTimedOut)),
+        }?;
+        self.setup = Some(updated);
+        self.transport = Some(transport);
+        Ok(TextOptionOutcome::Revised)
+    }
 }
 
 async fn exchange<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
@@ -148,6 +214,79 @@ async fn exchange<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     Err(UnexpectedOptionFrame)
 }
 
+fn legacy_mode_advertised(modes: &LegacyModes, mode_id: &str) -> bool {
+    !mode_id.is_empty()
+        && mode_id.len() <= MAX_MODE_ID_BYTES
+        && !mode_id.chars().any(char::is_control)
+        && modes.available_modes.iter().any(|mode| mode.id == mode_id)
+}
+
+async fn exchange_legacy_mode<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    transport: &mut AcpTransport<R, W>,
+    previous: &SessionSetup,
+    modes: &LegacyModes,
+    id: RequestId,
+    mode_id: &str,
+) -> Result<SessionSetup, TextSessionError> {
+    use TextSessionError::*;
+    transport
+        .write_frame(&Frame::Request {
+            id: id.clone(),
+            method: "session/set_mode".into(),
+            params: Some(json!({"sessionId":previous.session_id,"modeId":mode_id})),
+        })
+        .await?;
+    let mut next = previous.clone();
+    let mut latest_mode = None;
+    for _ in 0..MAX_OPTION_FRAMES {
+        match transport.read_frame().await? {
+            Some(Frame::Success { id: reply, result }) if reply == id => {
+                if !result.is_object()
+                    || result
+                        .get("_meta")
+                        .is_some_and(|meta| !meta.is_null() && !meta.is_object())
+                {
+                    return Err(InvalidOptionSnapshot);
+                }
+                let next_modes = next.legacy_modes.as_mut().ok_or(InvalidOptionSnapshot)?;
+                // The V1 success response has no mode field. A correlated
+                // push supplies effective state; absent that, success
+                // acknowledges the requested (advertised) mode.
+                next_modes.current_mode_id = latest_mode.unwrap_or_else(|| mode_id.to_owned());
+                return Ok(next);
+            }
+            Some(Frame::Failure {
+                id: Some(reply), ..
+            }) if reply == id => {
+                return Err(OptionWriteRejected);
+            }
+            Some(Frame::Notification {
+                method,
+                params: Some(mut params),
+            }) if method == "session/update"
+                && params["sessionId"].as_str() == Some(previous.session_id.as_str()) =>
+            {
+                let update = params["update"].take();
+                match update["sessionUpdate"].as_str() {
+                    Some("current_mode_update") => {
+                        let reported = update["currentModeId"]
+                            .as_str()
+                            .filter(|mode| legacy_mode_advertised(modes, mode))
+                            .ok_or(InvalidOptionSnapshot)?;
+                        latest_mode = Some(reported.to_owned());
+                    }
+                    Some("config_option_update") => {
+                        next = decode_snapshot(update, previous, ProtocolGeneration::V1)?;
+                    }
+                    _ => return Err(UnexpectedOptionFrame),
+                }
+            }
+            _ => return Err(UnexpectedOptionFrame),
+        }
+    }
+    Err(UnexpectedOptionFrame)
+}
+
 fn decode_snapshot(
     mut value: Value,
     previous: &SessionSetup,
@@ -175,7 +314,19 @@ fn decode_snapshot(
 }
 
 fn bounded_snapshot(setup: &SessionSetup) -> bool {
-    if setup.config_options.len() > MAX_OPTION_COUNT {
+    if setup.config_options.len() > MAX_OPTION_COUNT
+        || setup.legacy_modes.as_ref().is_some_and(|modes| {
+            let mut ids = HashSet::new();
+            modes.available_modes.len() > MAX_OPTION_COUNT
+                || modes.available_modes.iter().any(|mode| {
+                    mode.id.is_empty()
+                        || mode.id.len() > MAX_MODE_ID_BYTES
+                        || mode.id.chars().any(char::is_control)
+                        || !ids.insert(mode.id.as_str())
+                })
+                || !ids.contains(modes.current_mode_id.as_str())
+        })
+    {
         return false;
     }
     let mut ids = HashSet::new();
