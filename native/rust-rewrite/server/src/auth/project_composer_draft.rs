@@ -129,7 +129,7 @@ async fn mutation<T: DeserializeOwned>(
             Err(_) => return Err(Failure::Timeout),
         };
     authorized(auth, &headers, true)?;
-    let pending = threads.start(thread.to_owned())?;
+    let pending = Arc::clone(threads).start(thread.to_owned())?;
     Ok(WriteAccess {
         store,
         permit,
