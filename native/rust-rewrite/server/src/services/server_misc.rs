@@ -9,7 +9,7 @@
 //! scope the resource tag decides.
 
 pub mod activity;
-mod assets;
+pub mod assets;
 pub mod attachments;
 mod http;
 mod mcp_apps;

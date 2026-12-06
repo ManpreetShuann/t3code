@@ -400,7 +400,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         listener.local_addr()?
     );
     let services = args.workspace_services.is_some();
-    axum::serve(listener, router(state).merge(auth_routes(auth)))
+    let app = router(state).merge(auth_routes(auth));
+    // The signed-URL and discovery routes belong to the lane that mints their
+    // claims, so they are served with it and not in a fixture mode.
+    let app = if services {
+        app.merge(t3_native_server::http_routes::routes(state_dir.clone()))
+    } else {
+        app
+    };
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())
         .await?;
     if services {
