@@ -17,6 +17,7 @@ mod project_run_check;
 mod provider_ui;
 mod quick_switch;
 mod rpc;
+mod sample_attachment_data;
 mod scripted_engine_fixture;
 mod scripted_stop_fixture;
 mod search_fixture_diagnostic;
@@ -60,6 +61,9 @@ struct Args {
     /// Check only the bundled terminal output, without a process or network.
     #[arg(long)]
     check_sample_terminal: bool,
+    /// Check only the bundled attachment metadata, without a network or file.
+    #[arg(long, conflicts_with = "check_sample_terminal")]
+    check_sample_attachments: bool,
     /// Check the synthetic native Find state and navigation without a window.
     #[arg(long, conflicts_with_all = ["check_search_stream_fixture", "run_search_stream_fixture"])]
     check_search_stream_display: bool,
@@ -4269,6 +4273,22 @@ fn main() {
         .try_get_matches_from_mut(args)
         .unwrap_or_else(|error| error.exit());
     let args = Args::from_arg_matches(&arg_matches).unwrap_or_else(|error| error.exit());
+    if args.check_sample_attachments {
+        if command.get_arguments().any(|argument| {
+            let id = argument.get_id().as_str();
+            id != "check_sample_attachments"
+                && arg_matches.value_source(id) == Some(ValueSource::CommandLine)
+        }) {
+            eprintln!("Use --check-sample-attachments by itself.");
+            std::process::exit(2);
+        }
+        if let Err(error) = app::sample_attachment_fixture_check::check() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        println!("Native attachment sample preserved its exact bundled metadata.");
+        return;
+    }
     if args.check_sample_terminal {
         if command.get_arguments().any(|argument| {
             let id = argument.get_id().as_str();
@@ -4356,6 +4376,10 @@ fn main() {
         }
         let credential = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP").unwrap_or_default();
         if args.check_app {
+            if screen == app::SAMPLE_ATTACHMENTS_SCREEN {
+                eprintln!("Use --check-sample-attachments for the offline attachment display.");
+                std::process::exit(2);
+            }
             if screen == app::SAMPLE_TERMINAL_SCREEN {
                 eprintln!("Use --check-sample-terminal for the offline terminal display.");
                 std::process::exit(2);

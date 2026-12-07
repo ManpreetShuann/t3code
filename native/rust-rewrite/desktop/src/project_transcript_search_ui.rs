@@ -77,19 +77,12 @@ fn navigation_target(focus: ListFocus, key: &str, count: usize) -> Option<ListFo
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum QueryEnter {
-    Search,
-    OpenFirst,
-    Stay,
+fn query_enter_searches(has_current_attempt: bool, exact_current_query: bool) -> bool {
+    !has_current_attempt || !exact_current_query
 }
 
-fn query_enter_target(result_count: Option<usize>, exact_current_query: bool) -> QueryEnter {
-    match (result_count, exact_current_query) {
-        (Some(0), true) => QueryEnter::Stay,
-        (Some(_), true) => QueryEnter::OpenFirst,
-        _ => QueryEnter::Search,
-    }
+fn button_activation(key: &str, modifier_count: u8, held: bool) -> bool {
+    !held && modifier_count == 0 && matches!(key, "enter" | "space")
 }
 
 pub(super) struct View {
@@ -204,14 +197,16 @@ impl View {
         if !self.gate.open || !input.can_send() {
             return;
         }
-        let result_count = match &self.state {
-            State::Ready(results) => Some(results.hits.len()),
-            _ => None,
-        };
-        match query_enter_target(result_count, self.gate.raw == input.draft()) {
-            QueryEnter::Search => self.search(cx),
-            QueryEnter::OpenFirst => self.open_hit(self.gate.generation, 0, cx),
-            QueryEnter::Stay => {}
+        // GPUI dispatches the composer's Submit action before raw
+        // KeyDown, and that action cannot distinguish a held Enter. Query
+        // submission must never open a hit, even if the first press's
+        // asynchronous search settles before a repeat. Open remains on the
+        // focused result row's fresh physical activation path.
+        if query_enter_searches(
+            !matches!(self.state, State::Idle),
+            self.gate.raw == input.draft(),
+        ) {
+            self.search(cx);
         }
     }
 
@@ -364,10 +359,12 @@ fn button(
             }
         }))
         .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-            if !event.is_held
-                && !view.input.read(cx).is_composing()
-                && event.keystroke.modifiers.number_of_modifiers() == 0
-                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+            if !view.input.read(cx).is_composing()
+                && button_activation(
+                    event.keystroke.key.as_str(),
+                    event.keystroke.modifiers.number_of_modifiers(),
+                    event.is_held,
+                )
             {
                 action(view, window, cx);
                 cx.stop_propagation();
@@ -389,7 +386,6 @@ impl Render for View {
             .gap_2();
         let input = self.input.read(cx);
         let current = self.gate.raw == input.draft();
-        let first_highlighted = input.is_focused(window) && !input.is_composing();
         let error = matches!(self.state, State::Failed(_)) && current;
         match (&self.state, current) {
             (State::Loading, true) => list = list.child("Searching saved messages…"),
@@ -428,7 +424,7 @@ impl Render for View {
                                 .gap_1()
                                 .p_2()
                                 .rounded_md()
-                                .bg(rgb(if focus.is_focused(window) || index == 0 && first_highlighted {
+                                .bg(rgb(if focus.is_focused(window) {
                                     palette.sidebar_active
                                 } else {
                                     palette.sidebar
@@ -476,13 +472,7 @@ impl Render for View {
             .bg(rgb(palette.canvas))
             .text_color(rgb(palette.foreground))
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                let input = view.input.read(cx);
-                let repeated_query_enter = event.is_held
-                    && input.is_focused(window)
-                    && !input.is_composing()
-                    && event.keystroke.key == "enter"
-                    && event.keystroke.modifiers.number_of_modifiers() == 0;
-                if repeated_query_enter || view.navigate(event, window, cx) {
+                if view.navigate(event, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -519,7 +509,7 @@ impl Render for View {
             )
             .children(matches!(&self.state, State::Ready(results) if current && !results.hits.is_empty()).then(|| {
                 div().text_xs().text_color(rgb(palette.muted)).child(
-                    "Enter to show the first match · ↓ to browse results",
+                    "↓ to browse results · Enter to show the focused message",
                 )
             }))
             .children(self.open_error.map(|error| div().text_sm().text_color(rgb(palette.error)).child(error)))
@@ -552,11 +542,27 @@ mod tests {
     }
 
     #[test]
-    fn enter_opens_only_current_nonempty_confirmed_results() {
-        assert_eq!(query_enter_target(Some(24), true), QueryEnter::OpenFirst);
-        assert_eq!(query_enter_target(Some(0), true), QueryEnter::Stay);
-        assert_eq!(query_enter_target(Some(24), false), QueryEnter::Search);
-        assert_eq!(query_enter_target(None, true), QueryEnter::Search);
+    fn repeat_query_submission_cannot_relaunch_current_search_or_activate_a_result() {
+        assert!(query_enter_searches(false, true));
+        assert!(query_enter_searches(true, false));
+        // The pending request, its result, and a possible error continue
+        // sharing the exact attempted query as the user holds Enter.
+        assert!(!query_enter_searches(true, true));
+        assert_eq!(navigation_target(ListFocus::Query, "enter", 24), None);
+        assert_eq!(
+            navigation_target(ListFocus::Query, "down", 24),
+            Some(ListFocus::Result(0))
+        );
+    }
+
+    #[test]
+    fn focused_result_requires_fresh_physical_activation() {
+        assert!(button_activation("enter", 0, false));
+        assert!(button_activation("space", 0, false));
+        assert!(!button_activation("enter", 0, true));
+        assert!(!button_activation("space", 0, true));
+        assert!(!button_activation("enter", 1, false));
+        assert!(!button_activation("down", 0, false));
     }
 
     #[test]

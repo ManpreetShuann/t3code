@@ -6,7 +6,10 @@ use gpui::{
     px, rgb, rgba,
 };
 
-use crate::{Preview, appearance, composer::Composer};
+use crate::{
+    Preview, appearance,
+    composer::{Composer, Submit},
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum HistoryState {
@@ -34,12 +37,24 @@ impl HistoryState {
         }
     }
 
+    const fn loading(self) -> bool {
+        matches!(self, Self::Loading)
+    }
+
+    const fn can_step(self, has_matches: bool) -> bool {
+        has_matches && !self.loading()
+    }
+
     const fn error(self) -> Option<&'static str> {
         match self {
             Self::Failed(error) => Some(error),
             _ => None,
         }
     }
+}
+
+fn find_step_key(key: &str, shift: bool, modifier_count: u8) -> bool {
+    key == "enter" && (modifier_count == 0 || shift && modifier_count == 1)
 }
 
 fn button(
@@ -102,10 +117,18 @@ pub(crate) fn bar(
     cx: &mut Context<Preview>,
 ) -> AnyElement {
     let colors = appearance::current(cx);
+    let counting = history.loading();
+    let can_step = history.can_step(has_matches);
+    let count_is_error = !counting && !has_matches && !label.is_empty();
+    let label = if counting {
+        "Searching…".into()
+    } else {
+        label
+    };
     let previous = button(
         "thread-find-previous",
         "Previous",
-        has_matches,
+        can_step,
         &controls[0],
         window,
         cx,
@@ -114,7 +137,7 @@ pub(crate) fn bar(
     let next = button(
         "thread-find-next",
         "Next",
-        has_matches,
+        can_step,
         &controls[1],
         window,
         cx,
@@ -158,6 +181,30 @@ pub(crate) fn bar(
         .border_color(rgba(colors.border_rgba))
         .bg(rgb(colors.composer_surface))
         .text_color(rgb(colors.foreground))
+        .capture_action(cx.listener(move |view, _: &Submit, window, cx| {
+            let input = view.thread_find_input.read(cx);
+            if counting && input.is_focused(window) && !input.is_composing() {
+                // GPUI dispatches bound actions before raw key listeners.
+                cx.stop_propagation();
+            }
+        }))
+        .capture_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+            let input = view.thread_find_input.read(cx);
+            let modifiers = event.keystroke.modifiers;
+            if counting
+                && input.is_focused(window)
+                && !input.is_composing()
+                && find_step_key(
+                    event.keystroke.key.as_str(),
+                    modifiers.shift,
+                    modifiers.number_of_modifiers(),
+                )
+            {
+                // Shift+Enter is handled as a raw key by the surrounding
+                // chat; don't step while the older-page count is unsettled.
+                cx.stop_propagation();
+            }
+        }))
         .child(
             div()
                 .flex()
@@ -176,7 +223,7 @@ pub(crate) fn bar(
                             div()
                                 .id("thread-find-count")
                                 .text_xs()
-                                .text_color(rgb(if !has_matches && !label.is_empty() {
+                                .text_color(rgb(if count_is_error {
                                     colors.error
                                 } else {
                                     colors.muted
@@ -217,7 +264,24 @@ pub(crate) fn bar(
 
 #[cfg(test)]
 mod tests {
-    use super::HistoryState;
+    use super::{HistoryState, find_step_key};
+
+    #[test]
+    fn unsettled_history_disables_match_steps_without_consuming_other_keys() {
+        assert!(!HistoryState::Loading.can_step(true));
+        assert!(!HistoryState::Loaded.can_step(false));
+        assert!(HistoryState::Loaded.can_step(true));
+        assert!(HistoryState::Available.can_step(true));
+        assert!(HistoryState::Failed("Older messages unavailable").can_step(true));
+        assert!(HistoryState::Complete.can_step(true));
+
+        assert!(find_step_key("enter", false, 0));
+        assert!(find_step_key("enter", true, 1));
+        assert!(!find_step_key("enter", false, 1));
+        assert!(!find_step_key("enter", true, 2));
+        assert!(!find_step_key("escape", false, 0));
+        assert!(!find_step_key("tab", false, 0));
+    }
 
     #[test]
     fn history_action_only_appears_for_available_or_failed_pages() {

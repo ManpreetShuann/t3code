@@ -3,6 +3,13 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+- **Bundled attachment cards:** An offline GPUI screen renders the sample
+  image/file names, type and size labels, and the different unavailable
+  states. Its standalone headless check exercises bundled metadata only;
+  real attachment bytes, composer upload, and graphical parity remain open.
+- **Find keyboard behavior:** Project transcript search only opens a result
+  after explicit row focus and activation. In-thread Find disables occurrence
+  navigation while older results are loading.
 - **Generated project composer:** The normal native project client can opt in
   to an isolated Rust orchestration backend with two seeded threads. Send starts
   a generated turn; it either completes automatically or can be stopped. The

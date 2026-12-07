@@ -173,6 +173,15 @@ a PTY, send input, or connect to a server.
 Run `--check-sample-terminal` by itself to verify the bundled output without
 opening a window. This does not exercise real terminal parity.
 
+## Bundled attachment sample
+
+Open `--app --app-screen sample-attachments` to inspect image and file cards
+from a sample message. This screen displays bundled metadata only, including
+the distinct unavailable and not-bundled states. It cannot open, upload, or
+download files and does not connect to a server. Run
+`--check-sample-attachments` alone for a headless metadata check; this does
+not exercise upload or download parity.
+
 ## Keybindings preview
 
 Open **Keybindings** in the native app shell, or launch the desktop with

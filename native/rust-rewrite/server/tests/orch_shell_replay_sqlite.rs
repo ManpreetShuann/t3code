@@ -348,3 +348,66 @@ fn persisted_completion_boundary_uses_one_snapshot_and_fresh_reconnect_refuses_p
     assert_eq!(refused.plan, ShellResumePlan::SnapshotRequired);
     assert!(refused.evidence.is_none());
 }
+
+#[test]
+fn restored_prompt_budget_emits_only_resync_then_a_newer_cursor_recovers() {
+    // ShellStream.ts at 02d72755 uses the same replay preflight for HTTP
+    // resume and socket reconnect. Replay admission counts restored JSON,
+    // not the tiny reference rows that the event table actually stores.
+    let store = Store::open_memory().unwrap();
+    let tx = store.connection().unchecked_transaction().unwrap();
+    let expanded_bytes = (SHELL_REPLAY_PAYLOAD_BUDGET_BYTES / 2 + 1) as usize;
+    let mut expanded = String::from("{\"prompt\":\"");
+    expanded.push_str(&"x".repeat(expanded_bytes - expanded.len() - 2));
+    expanded.push_str("\"}");
+    event(&tx, 1, "thread", 2, "subagent.updated", &expanded);
+    let reference = r#"{"promptSequence":1}"#;
+    event(&tx, 2, "thread", 2, "subagent.updated", reference);
+
+    let single = read_shell_replay(&tx, Some(1), true).unwrap();
+    assert_eq!(
+        single.plan,
+        ShellResumePlan::Replay {
+            after_sequence: 1,
+            through_sequence: 2,
+        }
+    );
+    assert_eq!(
+        single.evidence,
+        Some(ShellSourceEvidence {
+            event_count: 1,
+            restored_payload_bytes: expanded_bytes as u64,
+        })
+    );
+
+    event(&tx, 3, "thread", 1, "thread.created", "{}");
+    event(&tx, 4, "thread", 2, "turn-item.updated", reference);
+    let refused = read_shell_replay(&tx, Some(1), true).unwrap();
+    assert_eq!(refused.application_head, 4);
+    assert_eq!(refused.plan, ShellResumePlan::SnapshotRequired);
+    assert_eq!(
+        refused.plan.resync_item(),
+        Some(json!({"kind":"snapshot-required"}))
+    );
+    assert!(refused.evidence.is_none());
+
+    let socket_fallback = read_shell_replay(&tx, Some(1), false).unwrap();
+    assert_eq!(socket_fallback.plan, ShellResumePlan::Snapshot);
+    assert!(socket_fallback.plan.resync_item().is_none());
+    assert!(socket_fallback.evidence.is_none());
+
+    // A newer snapshot at the inclusive watermark can safely resume.
+    // Its restored prompt still refers outside the replay window.
+    prune(&tx, 3_i64);
+    let recovered = read_shell_replay(&tx, Some(3), true).unwrap();
+    assert_eq!(recovered.application_head, 4);
+    assert_eq!(
+        recovered.plan,
+        ShellResumePlan::Replay {
+            after_sequence: 3,
+            through_sequence: 4,
+        }
+    );
+    assert_eq!(recovered.evidence, single.evidence);
+    assert!(recovered.plan.resync_item().is_none());
+}

@@ -12,6 +12,7 @@
 
 mod keybindings_fixture_check;
 pub(crate) mod registry;
+pub(crate) mod sample_attachment_fixture_check;
 pub(crate) mod sample_terminal_fixture_check;
 mod screens;
 mod shell;
@@ -29,6 +30,7 @@ use crate::{appearance::Appearance, rpc::Client};
 pub(crate) const DEFAULT_SCREEN: &str = "home";
 pub(crate) const SAMPLE_THREAD_SCREEN: &str = "sample-thread";
 pub(crate) const SAMPLE_TERMINAL_SCREEN: &str = "sample-terminal";
+pub(crate) const SAMPLE_ATTACHMENTS_SCREEN: &str = "sample-attachments";
 pub(crate) const KEYBINDINGS_SCREEN: &str = "settings-keybindings";
 
 /// Every screen id the registry holds, for `--app-screen` and its error.
@@ -104,7 +106,10 @@ pub(crate) fn run(
     screen: String,
     fixture_mode: bool,
 ) {
-    let client = if screen == SAMPLE_TERMINAL_SCREEN {
+    let client = if matches!(
+        screen.as_str(),
+        SAMPLE_TERMINAL_SCREEN | SAMPLE_ATTACHMENTS_SCREEN
+    ) {
         // A bundled display, not a server or terminal connection.
         None
     } else {

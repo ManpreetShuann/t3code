@@ -708,3 +708,79 @@ pub fn set_modified(path: &Path, age: Duration) {
     let at = SystemTime::now() - age;
     let _ = std::fs::File::open(path).map(|file| file.set_modified(at));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pinned packages/contracts/src/assets.ts keeps the visible name and
+    /// upload kind separate, and attachmentStore.ts keys retries by bytes.
+    /// This uses only synthetic JSON and opaque in-memory bytes. It never
+    /// mints an upload URL, resolves a path, or touches the attachment store.
+    #[test]
+    fn attachment_metadata_preserves_visible_name_and_stable_key_without_io() {
+        let implicit_image = json!({
+            "name": "Résumé Cover.PNG",
+            "mimeType": "image/png",
+            "sizeBytes": MAX_IMAGE_BYTES
+        });
+        let image = decode_upload_request(&implicit_image).unwrap();
+        assert_eq!(
+            (
+                image.kind,
+                image.name.as_str(),
+                image.mime_type.as_str(),
+                image.size_bytes
+            ),
+            ("image", "Résumé Cover.PNG", "image/png", MAX_IMAGE_BYTES)
+        );
+        let mut untrimmed = implicit_image.clone();
+        untrimmed["name"] = json!("  Résumé Cover.PNG  ");
+        assert!(decode_upload_request(&untrimmed).is_err());
+        let mut oversized_image = implicit_image;
+        oversized_image["sizeBytes"] = json!(MAX_IMAGE_BYTES + 1);
+        assert!(decode_upload_request(&oversized_image).is_err());
+
+        let full_name = format!("{}.txt", "a".repeat(251));
+        let mut file_meta = json!({
+            "type": "file",
+            "name": full_name,
+            "mimeType": "text/plain",
+            "sizeBytes": MAX_FILE_BYTES
+        });
+        let file = decode_upload_request(&file_meta).unwrap();
+        assert_eq!(
+            (file.kind, file.name.as_str(), file.size_bytes),
+            ("file", full_name.as_str(), MAX_FILE_BYTES)
+        );
+        file_meta["name"] = json!(format!("a{full_name}"));
+        assert!(decode_upload_request(&file_meta).is_err());
+        file_meta["name"] = json!(full_name);
+        file_meta["sizeBytes"] = json!(MAX_FILE_BYTES + 1);
+        assert!(decode_upload_request(&file_meta).is_err());
+
+        let bytes = b"synthetic caption bytes";
+        let key = chat_attachment_stable_key("message-1", 0, bytes);
+        assert_eq!(
+            key,
+            "message-1:0:213f90f12062e28c761c8f33207fbca8a32f6fac3925c5a5cea03848b2ff0d70"
+        );
+        let id = |key: &str| create_deterministic_id("Preview Thread", key).unwrap();
+        assert_eq!(
+            id(&key),
+            "preview-thread-e4d1a8ad-2179-9bd5-185b-23fdd0cc5b72"
+        );
+        assert_eq!(
+            id(&key),
+            id(&chat_attachment_stable_key("message-1", 0, bytes))
+        );
+        assert_ne!(
+            id(&key),
+            id(&chat_attachment_stable_key("message-1", 1, bytes))
+        );
+        assert_ne!(
+            id(&key),
+            id(&chat_attachment_stable_key("message-1", 0, b"other bytes"))
+        );
+    }
+}
