@@ -20,7 +20,14 @@ ambient backend. The generated composer still uses its separate fake adapter.
 - Duplex acceptance covers ACP V1 and V2 completion, session reuse, stale
   Stop refusal, correlated Stop and fail-closed unsolicited permissions.
 
-Next, connect these confirmed events to the orchestration store in an
-isolated run with this adapter, using the actual wire thread ID and no
-fabricated native turn ID. Keep live registration and caller-owned
-workspaces separate until the boundary can be verified.
+An isolated engine test takes the confirmed V1 and V2 replies through
+claimed Start, normal event ingestion, and durable root completion. It uses
+the actual wire thread ID and an explicit null native turn reference, then
+reopens SQLite to verify exact command and event replay. A malformed
+terminal after provisional text cannot produce a stored reply. The test
+does not execute a checkpoint.
+
+Next, verify durable Stop correlation for an app-owned turn with no native
+turn ID, then connect the provider path without widening preview authority.
+Live provider registration and caller-owned workspaces remain out of scope
+for this fixture.
