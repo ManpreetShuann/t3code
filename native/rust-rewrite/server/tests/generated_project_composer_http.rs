@@ -404,6 +404,30 @@ fn generated_binary_serves_existing_composer_routes_without_legacy_mutations() {
     http.request("POST", &left, Some(send(&missing, "A third while running")))
         .json(409);
     let left_second_stop = format!("{left_second_status}/stop");
+    // Lose the response after submitting an exact Stop. The actor may or
+    // may not have received it before the disconnect; observing either state
+    // must not send anything, and the same Stop can be retried safely.
+    let mut abandoned = TcpStream::connect_timeout(&http.address, Duration::from_secs(2)).unwrap();
+    abandoned
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    write!(
+        abandoned,
+        "POST {left_second_stop} HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nCookie: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        http.host,
+        http.origin,
+        http.cookie.as_deref().unwrap()
+    ).unwrap();
+    drop(abandoned);
+    let observed = http.get(&left_second_status);
+    assert!(observed == running() || observed == stopped());
+    assert_eq!(http.get(&left_status), left_done);
+    http.request("GET", &format!("{left}/{missing}"), None)
+        .json(404);
+    assert_eq!(
+        http.get(&turns(LEFT)),
+        json!({"turns":[left_row],"before":null})
+    );
     assert_eq!(
         http.request("POST", &left_second_stop, None).json(200),
         stopped()
@@ -509,6 +533,26 @@ fn generated_binary_serves_existing_composer_routes_without_legacy_mutations() {
         )
         .unwrap();
     assert_eq!(checkpoints, (4, 2, 2), "fixture checkpoints never execute");
+    let left_prompts: (u64, u64, u64, u64) = state
+        .query_row(
+            "SELECT count(*), count(DISTINCT run_id),
+                    count(*) FILTER (WHERE json_extract(payload_json, '$.text') = ?2),
+                    count(*) FILTER (WHERE json_extract(payload_json, '$.text') = ?3)
+               FROM orchestration_v2_projection_messages
+              WHERE thread_id = ?1 AND role = 'user'",
+            rusqlite::params![
+                LEFT,
+                left_first_prompt,
+                "Disposable synthetic second turn to stop"
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        left_prompts,
+        (2, 2, 1, 1),
+        "ambiguous Stop and reads must not send"
+    );
     drop(state);
     shutdown(server, &scratch);
 }

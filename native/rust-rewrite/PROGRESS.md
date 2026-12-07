@@ -3,6 +3,11 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+- **Native composer recovery:** A read-only **Check saved history** action
+  keeps an unconfirmed send and its draft intact unless fresh completed
+  history contains that exact command, text, and ACP options. It never
+  starts another turn. A staged reload also invalidates old saved-draft
+  replace controls; pending sends still allow selecting text to copy.
 - **ACP draft and registry readiness:** The native draft list exposes a
   read-only Details view for the exact disabled local draft revision.
   Bundled registry unavailability is separate from a failed query, and

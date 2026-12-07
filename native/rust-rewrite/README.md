@@ -172,6 +172,14 @@ the stopped reply stayed out. No command is resent during reopening.
 The isolated generated/wire composers still own ephemeral state. This
 diagnostic does not run a real provider or use an existing user database.
 
+## Check an unconfirmed synthetic send
+
+**Check saved history** is read-only. It does not start another turn, and it
+keeps the original request and composer text unless a fresh completed row
+matches the exact command, submitted text, and ACP options. Absence in the
+latest page does not prove failure; use **Check run status** or retry the
+same request ID. The disposable checks never run a live provider.
+
 ## Check earlier messages after reopening
 
 Run `python3 tools/smoke_native_project_older_history.py /path/to/t3-native-server --desktop /path/to/t3-native-desktop`

@@ -204,6 +204,27 @@ impl ChatTurn {
     }
 }
 
+/// Check only completed rows freshly read from the exact active thread.
+pub(crate) fn completion_in_loaded_history(turns: &[ChatTurn], request: &ChatRequest) -> bool {
+    if turns.len() > MAX_ORDINAL as usize {
+        return false;
+    }
+    let mut commands = HashSet::with_capacity(turns.len());
+    let mut confirmed = false;
+    for turn in turns {
+        if !turn.valid() || !commands.insert(turn.command_id.as_str()) {
+            return false;
+        }
+        if turn.command_id == request.command_id {
+            if !turn.matches_submission(request) {
+                return false;
+            }
+            confirmed = true;
+        }
+    }
+    confirmed
+}
+
 pub(crate) fn thread_turns_path(thread_id: &str) -> Result<String, &'static str> {
     if valid_id(thread_id) {
         Ok(format!("/api/native-projects/threads/{thread_id}/turns"))
@@ -412,6 +433,83 @@ pub fn validate_text(value: &str) -> Result<(), &'static str> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn loaded_history_confirms_only_the_exact_unambiguous_submission() {
+        let mut saved = turn(2);
+        saved.profile = ProjectAcpProfile::CurrentResume;
+        saved.model = ProjectAcpModel::Baseline;
+        saved.mode = ProjectAcpMode::Standard;
+        let request = ChatRequest {
+            command_id: saved.command_id.clone(),
+            text: saved.text.clone(),
+            profile: saved.profile,
+            model: saved.model,
+            mode: saved.mode,
+        };
+        let before = turn(1);
+        assert!(completion_in_loaded_history(
+            &[before.clone(), saved.clone()],
+            &request
+        ));
+        assert!(!completion_in_loaded_history(&[], &request));
+        assert!(!completion_in_loaded_history(
+            std::slice::from_ref(&before),
+            &request
+        ));
+        for mismatch in [
+            ChatRequest {
+                command_id: before.command_id.clone(),
+                ..request.clone()
+            },
+            ChatRequest {
+                text: request.text.trim_end().to_owned(),
+                ..request.clone()
+            },
+            ChatRequest {
+                profile: ProjectAcpProfile::LegacyLoad,
+                ..request.clone()
+            },
+            ChatRequest {
+                model: ProjectAcpModel::Alternate,
+                ..request.clone()
+            },
+            ChatRequest {
+                mode: ProjectAcpMode::Selected,
+                ..request.clone()
+            },
+        ] {
+            assert!(!completion_in_loaded_history(
+                std::slice::from_ref(&saved),
+                &mismatch
+            ));
+        }
+        let identical_duplicate = ChatTurn {
+            ordinal: 3,
+            ..saved.clone()
+        };
+        let contradictory_duplicate = ChatTurn {
+            ordinal: 3,
+            text: "contradiction".into(),
+            ..saved.clone()
+        };
+        let unrelated_duplicate = ChatTurn {
+            ordinal: 3,
+            ..before.clone()
+        };
+        for turns in [
+            vec![saved.clone(), identical_duplicate],
+            vec![saved.clone(), contradictory_duplicate],
+            vec![before, saved.clone(), unrelated_duplicate],
+        ] {
+            assert!(!completion_in_loaded_history(&turns, &request));
+        }
+        let malformed = ChatTurn {
+            reply: " ".into(),
+            ..saved
+        };
+        assert!(!completion_in_loaded_history(&[malformed], &request));
+    }
 
     #[test]
     fn prepend_requires_an_adjacent_page_with_unique_committed_identities() {

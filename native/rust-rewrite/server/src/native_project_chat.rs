@@ -685,6 +685,72 @@ mod tests {
     }
 
     #[test]
+    fn reconciliation_after_reopen_binds_same_text_to_its_own_command_and_preferences() {
+        use super::super::ComposerPreferences;
+
+        let (dir, store, a, b) = setup();
+        let first = request("Identical visible prompt");
+        let first_turn = store.commit_chat(&a, &first, "Original answer", 0).unwrap();
+        let preferences = ComposerPreferences {
+            profile: FixtureProfile::CurrentResume,
+            model: FixtureModel::Baseline,
+            mode: FixtureMode::Standard,
+        };
+        store.save_composer_preferences(&a, preferences).unwrap();
+        let second = ChatRequest {
+            profile: preferences.profile,
+            model: preferences.model,
+            mode: preferences.mode,
+            ..request(&first.text)
+        };
+        let second_turn = store.commit_chat(&a, &second, "Another answer", 0).unwrap();
+        let foreign = ChatRequest {
+            command_id: uuid(),
+            ..second.clone()
+        };
+        let foreign_turn = store
+            .commit_chat(&b, &foreign, "Sibling answer", 0)
+            .unwrap();
+        drop(store);
+
+        let store = ProjectStore::open(dir.path()).unwrap();
+        assert_eq!(store.composer_preferences(&a), Ok(preferences));
+        for (input, expected) in [(&first, &first_turn), (&second, &second_turn)] {
+            let receipt = store.chat_receipt(&a, &input.command_id).unwrap();
+            assert_eq!(&receipt, expected);
+            assert_eq!(
+                store.prepare_chat(&a, input),
+                Ok(ChatPreparation::Replay(receipt))
+            );
+        }
+
+        // The receipt lookup is an identity read, not an approval of the
+        // caller's payload. A retry with same text but changed options must
+        // conflict instead of reusing the receipt under the new selection.
+        let changed = ChatRequest {
+            command_id: first.command_id.clone(),
+            ..second.clone()
+        };
+        assert_eq!(store.prepare_chat(&a, &changed), Err(StoreError::Conflict));
+        assert_eq!(
+            store.commit_chat(&a, &changed, "Do not replace", 0),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(
+            store.chat_receipt(&a, &foreign.command_id),
+            Err(StoreError::NotFound)
+        );
+        assert_eq!(
+            store.chat_receipt(&b, &foreign.command_id),
+            Ok(foreign_turn)
+        );
+        assert_eq!(
+            store.chat_history(&a, None).unwrap().turns,
+            vec![first_turn, second_turn]
+        );
+    }
+
+    #[test]
     fn v13_migration_keeps_default_preference_and_turn_wire_identical() {
         use super::super::{ComposerPreferences, PROVIDER_MODEL_VERSION};
 

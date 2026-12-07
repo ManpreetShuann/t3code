@@ -20,6 +20,22 @@ pub(super) struct Request {
     writing: bool,
 }
 
+/// Capability for the one verified snapshot and confirmation phase that
+/// rendered a Load/Confirm control. A reread invalidates it even when the
+/// server still returns the same revision.
+#[derive(Clone)]
+pub(super) struct LoadGate {
+    generation: u64,
+    revision: String,
+    confirming: bool,
+}
+
+impl LoadGate {
+    pub(super) fn confirming(&self) -> bool {
+        self.confirming
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) open: bool,
@@ -57,6 +73,30 @@ impl State {
 
     pub(super) fn writing(&self) -> bool {
         self.active.is_some_and(|request| request.writing)
+    }
+
+    pub(super) fn load_gate(&self) -> Option<LoadGate> {
+        if !self.open || self.busy() {
+            return None;
+        }
+        let saved = self.saved.as_ref()?.as_ref()?;
+        Some(LoadGate {
+            generation: self.generation,
+            revision: saved.revision.clone(),
+            confirming: self.confirm.is_some(),
+        })
+    }
+
+    pub(super) fn matches_load_gate(&self, gate: &LoadGate) -> bool {
+        self.open
+            && !self.busy()
+            && self.generation == gate.generation
+            && self.confirm.is_some() == gate.confirming
+            && self
+                .saved
+                .as_ref()
+                .and_then(Option::as_ref)
+                .is_some_and(|saved| saved.revision == gate.revision)
     }
 
     pub(super) fn begin(&mut self, writing: bool) -> Option<Request> {
@@ -132,6 +172,50 @@ mod tests {
         assert!(view.finish(write, Err("reload failed"), Err("conflict")));
         assert_eq!(view.error, Some("conflict"));
         assert!(view.begin(true).is_none());
+    }
+
+    #[test]
+    fn draft_reload_invalidates_confirmation_even_if_same_revision_is_returned() {
+        let mut view = State {
+            open: true,
+            ..State::default()
+        };
+        let saved = ComposerDraft {
+            text: "saved".into(),
+            revision: "first".into(),
+        };
+        let first = view.begin(false).unwrap();
+        assert!(view.finish(first, Ok(Some(saved.clone())), Ok(None)));
+        let load = view.load_gate().unwrap();
+        assert!(!load.confirming());
+        assert!(view.matches_load_gate(&load));
+
+        view.confirm = Some(Replace::new(&saved, "preserve my local draft"));
+        let confirm = view.load_gate().unwrap();
+        assert!(confirm.confirming());
+        assert!(view.matches_load_gate(&confirm));
+        assert!(!view.matches_load_gate(&load));
+
+        let reread = view.begin(false).unwrap();
+        assert!(view.load_gate().is_none());
+        assert!(!view.matches_load_gate(&confirm));
+        assert!(!view.finish(first, Ok(None), Ok(None)));
+        assert!(view.finish(reread, Ok(Some(saved.clone())), Ok(None)));
+        assert!(view.confirm.is_none());
+        assert!(!view.matches_load_gate(&load));
+
+        view.confirm = Some(Replace::new(&saved, "preserve my local draft"));
+        assert!(!view.matches_load_gate(&confirm));
+        assert!(view.matches_load_gate(&view.load_gate().unwrap()));
+
+        let revised = ComposerDraft {
+            text: "new saved draft".into(),
+            revision: "second".into(),
+        };
+        let next = view.begin(false).unwrap();
+        assert!(view.finish(next, Ok(Some(revised)), Ok(None)));
+        assert!(!view.matches_load_gate(&confirm));
+        assert!(view.matches_load_gate(&view.load_gate().unwrap()));
     }
 
     #[test]

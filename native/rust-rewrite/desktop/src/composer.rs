@@ -400,7 +400,10 @@ impl Composer {
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        if self.take_selection_shortcut(cx) {
+        // Pending sends freeze text and undo history, not copying the visible draft.
+        if can_select_pending_draft(self.locked, self.marked.is_some())
+            || self.take_selection_shortcut(cx)
+        {
             self.select_entire_draft(cx);
         }
     }
@@ -719,6 +722,10 @@ fn selection_shortcut(locked: bool, marked: bool) -> SelectionShortcut {
         (false, true) => SelectionShortcut::Ime,
         (false, false) => SelectionShortcut::Edit,
     }
+}
+
+fn can_select_pending_draft(locked: bool, marked: bool) -> bool {
+    locked && !marked
 }
 
 const VISIBLE_CHAT_LINES: usize = 5;
@@ -1443,10 +1450,10 @@ impl Render for Composer {
 mod tests {
     use super::{
         DRAFT_HISTORY_LIMIT, DraftHistory, DraftSnapshot, PointerClick, SelectionShortcut,
-        adjacent_line, clipboard_text, draft_target, entire_draft, first_visible_line, from_utf16,
-        grapheme_position, hard_lines, input_text, line_index, line_selection, line_target,
-        moved_selection, pointer_click, row_for_offset, selection_shortcut, shaped_chat_line,
-        token_range, word_target, wrapped_ranges,
+        adjacent_line, can_select_pending_draft, clipboard_text, draft_target, entire_draft,
+        first_visible_line, from_utf16, grapheme_position, hard_lines, input_text, line_index,
+        line_selection, line_target, moved_selection, pointer_click, row_for_offset,
+        selection_shortcut, shaped_chat_line, token_range, word_target, wrapped_ranges,
     };
 
     fn snapshot(text: &str, anchor: usize, caret: usize) -> DraftSnapshot {
@@ -1639,6 +1646,17 @@ mod tests {
         assert_eq!(grapheme_position(line, 2), "a👩‍💻".len());
         assert_eq!(grapheme_position(line, 5), line.len());
         assert_eq!(grapheme_position("", 5), 0);
+    }
+
+    #[test]
+    fn pending_select_all_allows_only_read_only_selection_without_ime() {
+        assert!(can_select_pending_draft(true, false));
+        for (locked, marked) in [(true, true), (false, true), (false, false)] {
+            assert!(!can_select_pending_draft(locked, marked));
+        }
+        assert_eq!(selection_shortcut(true, false), SelectionShortcut::Locked);
+        let draft = "Do not mutate café 👩‍💻";
+        assert_eq!(&draft[entire_draft(draft)], draft);
     }
 
     #[test]

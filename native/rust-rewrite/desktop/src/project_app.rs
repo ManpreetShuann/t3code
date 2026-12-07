@@ -641,6 +641,32 @@ impl ProjectChat {
         true
     }
 
+    /// Apply the result of a fresh, read-only history check. The optional
+    /// result says whether the editor should clear the exact submitted text.
+    fn reconcile_saved_reply(
+        &mut self,
+        request: &ChatRequest,
+        confirmed: bool,
+        composer: &str,
+    ) -> Option<bool> {
+        if self.writing || self.pending.as_ref() != Some(request) {
+            return None;
+        }
+        if !confirmed {
+            self.run_notice = Some("No matching reply in recent history. Nothing was resent.");
+            return None;
+        }
+        self.pending = None;
+        self.plan.close();
+        self.permission.close();
+        self.send_error = None;
+        self.phase = Some(RunPhase::Completed);
+        self.partial.clear();
+        self.stop_pending = false;
+        self.run_notice = Some("Found the saved reply. Nothing was resent.");
+        Some(composer == request.text)
+    }
+
     fn install_page(
         &mut self,
         page: ChatPage,
@@ -1719,7 +1745,20 @@ impl ProjectView {
     }
 
     fn load_chat(&mut self, older: bool, cx: &mut Context<Self>) {
-        if self.chat.loading || self.chat.writing || self.chat.pending.is_some() {
+        self.load_chat_with_reconciliation(older, None, cx);
+    }
+
+    fn load_chat_with_reconciliation(
+        &mut self,
+        older: bool,
+        pending: Option<ChatRequest>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat.loading
+            || self.chat.writing
+            || self.chat.pending.as_ref() != pending.as_ref()
+            || (older && pending.is_some())
+        {
             return;
         }
         let Some(thread_id) = self.chat.thread_id.clone() else {
@@ -1739,6 +1778,7 @@ impl ProjectView {
         self.chat.loading = true;
         self.chat.history_error = None;
         let epoch = self.chat.epoch;
+        let attempt = self.chat.run_attempt;
         let session = self.session.clone();
         let request = cx
             .background_executor()
@@ -1750,6 +1790,12 @@ impl ProjectView {
                     return;
                 }
                 view.chat.loading = false;
+                if view.chat.pending.as_ref() != pending.as_ref()
+                    || view.chat.run_attempt != attempt
+                {
+                    cx.notify();
+                    return;
+                }
                 let follow_end = follow_refreshed_chat(
                     older,
                     view.chat_find.open,
@@ -1757,10 +1803,29 @@ impl ProjectView {
                     f32::from(view.chat_scroll.offset().y),
                     f32::from(view.chat_scroll.max_offset().height),
                 );
-                view.chat.history_error = result
-                    .and_then(|page| view.chat.install_page(page, before))
-                    .err();
-                if view.chat.history_error.is_none() {
+                let installed = result.and_then(|page| {
+                    // This proof must come from the new response, not a row
+                    // retained earlier in the UI.
+                    let confirmed = pending.as_ref().is_some_and(|request| {
+                        project_chat_data::completion_in_loaded_history(&page.turns, request)
+                    });
+                    view.chat.install_page(page, before)?;
+                    Ok(confirmed)
+                });
+                view.chat.history_error = installed.as_ref().err().copied();
+                if let Ok(confirmed) = installed {
+                    if let Some(request) = pending.as_ref() {
+                        let composer = view.chat_input.read(cx).draft();
+                        if let Some(clear) = view
+                            .chat
+                            .reconcile_saved_reply(request, confirmed, composer)
+                        {
+                            view.chat_poll = None;
+                            view.chat_input.update(cx, |input, cx| {
+                                input.set_pending(false, clear, cx);
+                            });
+                        }
+                    }
                     view.sync_chat_copy_focus(cx);
                     if view.chat_find.open {
                         view.refresh_chat_find(cx);
@@ -2309,22 +2374,28 @@ impl ProjectView {
         )
     }
 
-    fn reload_chat_without_retrying(&mut self, cx: &mut Context<Self>) {
-        if self.chat.writing || self.chat.pending.is_none() {
+    fn reload_chat_without_retrying(&mut self, expected: &RunKey, cx: &mut Context<Self>) {
+        if self.session.is_generated_project_composer()
+            || self.busy
+            || self.stale
+            || self.files_open
+            || self.providers_open
+            || self.git_index.target().is_some()
+            || self.picker.open
+            || self.transcript_search_open
+            || self.edit.is_some()
+            || self.pending.is_some()
+            || !self.selected_thread().is_some_and(|thread| {
+                thread.archived_sequence.is_none() && thread.id == expected.thread_id
+            })
+            || RunKey::status_check(&self.chat).as_ref() != Some(expected)
+        {
             return;
         }
-        self.chat_poll = None;
-        self.chat.pending = None;
-        self.chat.plan.close();
-        self.chat.permission.close();
-        self.chat.send_error = None;
-        self.chat.initialized = false;
-        self.chat.phase = None;
-        self.chat.partial.clear();
-        self.chat.stop_pending = false;
-        self.chat_input
-            .update(cx, |input, cx| input.set_pending(false, true, cx));
-        self.load_chat(false, cx);
+        // An absent reply isn't proof that the send failed. Hold the exact
+        // request and composer text so checking history does not enable a
+        // fresh command or erase a draft before the server confirms it.
+        self.load_chat_with_reconciliation(false, self.chat.pending.clone(), cx);
     }
 
     fn can_configure_chat(&self, cx: &App) -> bool {
@@ -2464,24 +2535,20 @@ impl ProjectView {
     fn load_saved_into_composer(
         &mut self,
         epoch: u64,
-        expected_revision: &str,
-        confirm: bool,
+        gate: &project_draft_ui::LoadGate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.chat.epoch != epoch
             || !self.can_use_saved_draft(cx)
-            || !self.chat.saved_draft.open
-            || self.chat.saved_draft.busy()
+            || !self.chat.saved_draft.matches_load_gate(gate)
         {
             return;
         }
         let Some(Some(saved)) = self.chat.saved_draft.saved.as_ref() else {
             return;
         };
-        if saved.revision != expected_revision {
-            return;
-        }
+        let confirm = gate.confirming();
         let local = self.chat_input.read(cx).draft();
         if !confirm && !local.is_empty() {
             self.chat.saved_draft.confirm = Some(project_draft_ui::Replace::new(saved, local));
@@ -2653,9 +2720,8 @@ impl ProjectView {
                                 },
                             )
                         }))
-                        .children((can_act && exists).then(|| {
-                            let confirmation = state.confirm.is_some();
-                            let label = if confirmation {
+                        .children(state.load_gate().filter(|_| can_act).map(|gate| {
+                            let label = if gate.confirming() {
                                 "Confirm replace composer text"
                             } else if self.chat_input.read(cx).draft().is_empty() {
                                 "Load saved draft into composer"
@@ -2669,19 +2735,8 @@ impl ProjectView {
                                 &self.chat_saved_draft_focus[5],
                                 window,
                                 cx,
-                                {
-                                    let revision = revision.map(str::to_owned);
-                                    move |view, window, cx| {
-                                        if let Some(revision) = revision.as_deref() {
-                                            view.load_saved_into_composer(
-                                                epoch,
-                                                revision,
-                                                confirmation,
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    }
+                                move |view, window, cx| {
+                                    view.load_saved_into_composer(epoch, &gate, window, cx);
                                 },
                             )
                         })),
@@ -3343,17 +3398,20 @@ impl ProjectView {
                     move |view, _, cx| view.check_run_status(&key, cx),
                 )
             });
-        let recover = (!generated && pending && !self.chat.writing).then(|| {
-            control(
-                palette,
-                "project-chat-recover",
-                "Reload without retrying".into(),
-                &self.chat_reload_focus,
-                window,
-                cx,
-                |view, _, cx| view.reload_chat_without_retrying(cx),
-            )
-        });
+        let recover = (!generated && !archived && !self.stale)
+            .then(|| RunKey::status_check(&self.chat))
+            .flatten()
+            .map(|key| {
+                control(
+                    palette,
+                    "project-chat-recover",
+                    "Check saved history".into(),
+                    &self.chat_reload_focus,
+                    window,
+                    cx,
+                    move |view, _, cx| view.reload_chat_without_retrying(&key, cx),
+                )
+            });
         let stop = (self.chat.writing
             && !self.chat.stop_pending
             && self.chat.phase == Some(RunPhase::Running))
@@ -6140,6 +6198,44 @@ mod tests {
         assert_eq!(target.message.row_index(&turns), Some(3));
         target.message.role = MessageRole::User;
         assert_eq!(target.message.row_index(&turns), Some(2));
+    }
+
+    #[test]
+    fn read_only_check_preserves_unconfirmed_or_newer_composer_text() {
+        let request = AcpChoice::default().request(new_id(), "Original café prompt".into());
+        let mut chat = ProjectChat {
+            pending: Some(request.clone()),
+            send_error: Some("Preview not confirmed"),
+            ..ProjectChat::default()
+        };
+        let foreign = ChatRequest {
+            command_id: new_id(),
+            ..request.clone()
+        };
+        assert_eq!(
+            chat.reconcile_saved_reply(&foreign, true, &request.text),
+            None
+        );
+        assert_eq!(
+            chat.reconcile_saved_reply(&request, false, &request.text),
+            None
+        );
+        assert_eq!(chat.pending.as_ref(), Some(&request));
+        assert!(chat.send_error.is_some());
+
+        assert_eq!(
+            chat.reconcile_saved_reply(&request, true, "newer text"),
+            Some(false)
+        );
+        assert!(chat.pending.is_none());
+        assert_eq!(chat.phase, Some(RunPhase::Completed));
+        assert!(chat.send_error.is_none());
+
+        chat.pending = Some(request.clone());
+        assert_eq!(
+            chat.reconcile_saved_reply(&request, true, &request.text),
+            Some(true)
+        );
     }
 
     #[test]
