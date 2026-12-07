@@ -128,3 +128,86 @@ async fn a_live_generated_handle_cannot_settle_another_threads_turn() {
     );
     assert_eq!(store.outcome(&a).unwrap(), Some(FirstSendOutcome::Pending));
 }
+
+#[tokio::test]
+async fn deferred_turns_wait_for_an_independent_completion_or_stop_decision() {
+    let project = Uuid::new_v4();
+    let command = Uuid::new_v4();
+    let completed_thread = Uuid::new_v4();
+    let interrupted_thread = Uuid::new_v4();
+    let unrelated_thread = Uuid::new_v4();
+    let completed_send =
+        PreviewSend::new(project, completed_thread, command, "Decide later A").unwrap();
+    let interrupted_send =
+        PreviewSend::new(project, interrupted_thread, command, "Decide later B").unwrap();
+    let unrelated_send =
+        PreviewSend::new(project, unrelated_thread, command, "Decide later C").unwrap();
+
+    let mut store = PreviewStore::new().unwrap();
+    for send in [&completed_send, &interrupted_send, &unrelated_send] {
+        store.register(send).unwrap();
+        assert!(store.admit(send).unwrap());
+    }
+
+    let complete = store.start_deferred_turn(&completed_send).await.unwrap();
+    let stop = store.start_deferred_turn(&interrupted_send).await.unwrap();
+    let unrelated = store.start_deferred_turn(&unrelated_send).await.unwrap();
+
+    for thread in [completed_thread, interrupted_thread, unrelated_thread] {
+        assert_eq!(
+            store.recover_first_outcome(project, thread).unwrap(),
+            Some((command, FirstSendOutcome::Pending)),
+        );
+    }
+    assert!(store.start_deferred_turn(&completed_send).await.is_err());
+    assert!(
+        store
+            .settle_deferred_turn(&interrupted_send, unrelated, PreviewFinish::Complete)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store.outcome(&interrupted_send).unwrap(),
+        Some(FirstSendOutcome::Pending)
+    );
+
+    let completed = store
+        .settle_deferred_turn(&completed_send, complete, PreviewFinish::Complete)
+        .await
+        .unwrap();
+    assert!(matches!(
+        &completed,
+        FirstSendOutcome::Completed { reply, .. } if reply == "Hello from the Rust preview."
+    ));
+    assert_eq!(
+        store.outcome(&interrupted_send).unwrap(),
+        Some(FirstSendOutcome::Pending)
+    );
+    assert_eq!(
+        store
+            .settle_deferred_turn(&interrupted_send, stop, PreviewFinish::Stop)
+            .await
+            .unwrap(),
+        FirstSendOutcome::Interrupted
+    );
+
+    store.reopen().unwrap();
+    assert_eq!(
+        store
+            .recover_first_outcome(project, completed_thread)
+            .unwrap(),
+        Some((command, completed))
+    );
+    assert_eq!(
+        store
+            .recover_first_outcome(project, interrupted_thread)
+            .unwrap(),
+        Some((command, FirstSendOutcome::Interrupted))
+    );
+    assert_eq!(
+        store
+            .recover_first_outcome(project, unrelated_thread)
+            .unwrap(),
+        Some((command, FirstSendOutcome::Pending))
+    );
+}

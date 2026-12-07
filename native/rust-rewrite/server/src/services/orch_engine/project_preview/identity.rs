@@ -23,6 +23,7 @@ pub struct PreviewSend {
     pub(super) thread: ThreadId,
     pub(super) command: ServerCommand,
     pub(super) message: MessageId,
+    prompt: String,
     pub(super) provider_session: ProviderSessionId,
     run: RunId,
     attempt: RunAttemptId,
@@ -70,6 +71,7 @@ impl PreviewSend {
             thread: thread_id,
             command,
             message,
+            prompt: prompt.to_owned(),
             provider_session: session_id(thread),
             run: RunId::new(format!("fixture-project:run:{scope}")),
             attempt: RunAttemptId::new(format!("fixture-project:attempt:{scope}")),
@@ -80,6 +82,10 @@ impl PreviewSend {
             checkpoint_scope: CheckpointScopeId::new(format!("fixture-project:checkpoint:{scope}")),
             instance: ProviderInstanceId::new(PREVIEW_INSTANCE),
         })
+    }
+
+    pub fn prompt(&self) -> &str {
+        &self.prompt
     }
 
     pub fn thread_id(&self) -> &ThreadId {

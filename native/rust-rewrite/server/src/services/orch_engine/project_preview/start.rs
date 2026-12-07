@@ -13,7 +13,7 @@ use super::super::{
         normalize_running_provider_turn,
     },
     outbox::{EffectRow, Outbox},
-    provider::{OpenSessionInput, ProviderAdapter},
+    provider::OpenSessionInput,
     provider_turn_sqlite::persist_claimed_running_provider_turn,
     run_fence_sqlite::require_current_running_attempt,
     run_start_sqlite::RunStartTarget,
@@ -31,7 +31,6 @@ pub(super) async fn deliver(
     store: &PreviewStore,
     send: &PreviewSend,
     lease: &EffectRow,
-    mode: PreviewFinish,
 ) -> Result<ActivePreviewTurn, PreviewError> {
     let ids = send.target();
     if lease.id != send.effect_id()
@@ -66,10 +65,14 @@ pub(super) async fn deliver(
     let snapshot = check_delivery(store, send, &claim, &scope, lease)?;
     let adapter = FakeAdapter::new(PREVIEW_INSTANCE, scope.driver)
         .with_capabilities(snapshot.capabilities.clone())
-        .with_script(frames::script(send, mode, &snapshot.started_at)?);
+        .with_script(frames::script(
+            send,
+            PreviewFinish::Stop,
+            &snapshot.started_at,
+        )?);
     let model = model();
-    let session = adapter
-        .open_session(OpenSessionInput {
+    let (session, feed) = adapter
+        .open_with_feed(OpenSessionInput {
             thread_id: scope.thread.clone(),
             provider_session_id: scope.provider_session.clone(),
             model_selection: model.clone(),
@@ -177,7 +180,8 @@ pub(super) async fn deliver(
         adapter,
         session,
         frames: received,
-        mode,
+        feed,
+        default_finish: None,
     })
 }
 

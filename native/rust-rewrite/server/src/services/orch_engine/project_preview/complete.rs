@@ -24,21 +24,30 @@ pub(super) fn complete(
     send: &PreviewSend,
     active: &mut ActivePreviewTurn,
 ) -> Result<(), PreviewError> {
-    // FakeAdapter has already published its whole bounded script at Start.
-    // Consume precisely the remaining three frames before mutating any rows.
-    // Comparing them to the generated script also checks their exact times and
-    // fixed text; a missing, out-of-order, lagged, or extra frame is not success.
-    let text = active.frames.try_recv().map_err(|_| PreviewError::State)?;
-    let provider = active.frames.try_recv().map_err(|_| PreviewError::State)?;
-    let terminal = active.frames.try_recv().map_err(|_| PreviewError::State)?;
+    // Starting the turn published only Running, which delivery consumed.
+    // Emit the exact terminal suffix on that same fake session now that
+    // completion was selected. Reject extra, missing, or out-of-order frames
+    // before mutating any rows.
     if !matches!(active.frames.try_recv(), Err(TryRecvError::Empty)) {
         return Err(PreviewError::State);
     }
     let expected = frames::script(send, PreviewFinish::Complete, &active.started_at)?;
-    match expected.as_slice() {
-        [_, reply, completed, settled]
-            if &text == reply && &provider == completed && &terminal == settled => {}
-        _ => return Err(PreviewError::State),
+    let [_, reply, completed, settled] = expected.as_slice() else {
+        return Err(PreviewError::State);
+    };
+    active
+        .feed
+        .emit_terminal(vec![reply.clone(), completed.clone(), settled.clone()])
+        .map_err(|_| PreviewError::State)?;
+    let text = active.frames.try_recv().map_err(|_| PreviewError::State)?;
+    let provider = active.frames.try_recv().map_err(|_| PreviewError::State)?;
+    let terminal = active.frames.try_recv().map_err(|_| PreviewError::State)?;
+    if &text != reply
+        || &provider != completed
+        || &terminal != settled
+        || !matches!(active.frames.try_recv(), Err(TryRecvError::Empty))
+    {
+        return Err(PreviewError::State);
     }
 
     let completed_at = Timestamp::new(

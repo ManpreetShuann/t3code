@@ -1279,3 +1279,16 @@ performance, or live provider validation was performed.
 - Both terminal outcomes are read back after reopening the same SQLite
   files. These are generated engine tests, not the normal project composer,
   live ACP, or reopening a new server process. No checkpoint is executed.
+
+### Choose completion or Stop after the generated turn starts
+
+- The generated project adapter now emits only Running at Start. The same
+  session can later deliver its exact terminal frames or accept Stop; it
+  cannot do both. Checkpoint execution and live providers remain off.
+- A bounded composer worker owns the private store and live handles for
+  its configured generated threads. It resolves competing actions in
+  order and reports persisted outcomes, not the caller's requested action.
+  This worker is not registered with the normal project HTTP or GPUI path.
+- An explicit timed worker option completes a generated turn two seconds
+  after Running unless Stop settles it first. Retrying Send does not extend
+  the deadline, and reading status does not trigger completion.

@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::{
-    fake::FakeAdapter,
+    fake::{FakeAdapter, FakeTurnFeed},
     first_send_sqlite::{
         FirstSendOutcome, FirstSendRequest, persist_first_send, read_first_send_outcome,
     },
@@ -21,6 +21,7 @@ use super::{
 };
 use crate::services::orchestration::db::{DATABASE_FILE, Store};
 
+mod actor;
 mod complete;
 mod frames;
 mod identity;
@@ -30,6 +31,7 @@ mod seed;
 mod start;
 mod stop;
 
+pub use actor::{PreviewActor, PreviewActorStatus, PreviewActorTurn};
 pub use identity::PreviewSend;
 
 const PREVIEW_INSTANCE: &str = "fixture-project-acp";
@@ -53,7 +55,8 @@ pub struct ActivePreviewTurn {
     session: Arc<dyn ProviderSession>,
     adapter: FakeAdapter,
     frames: tokio::sync::broadcast::Receiver<AdapterEvent>,
-    mode: PreviewFinish,
+    feed: FakeTurnFeed,
+    default_finish: Option<PreviewFinish>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -160,6 +163,16 @@ impl PreviewStore {
         project: Uuid,
         thread: Uuid,
     ) -> Result<Option<(Uuid, FirstSendOutcome)>, PreviewError> {
+        Ok(self
+            .recover_first(project, thread)?
+            .map(|(command, _, outcome)| (command, outcome)))
+    }
+
+    fn recover_first(
+        &self,
+        project: Uuid,
+        thread: Uuid,
+    ) -> Result<Option<(Uuid, PreviewSend, FirstSendOutcome)>, PreviewError> {
         let tx = self
             .db
             .connection()
@@ -168,7 +181,8 @@ impl PreviewStore {
         seed::require_scope(&self.db, project, thread)?;
         let recovered = match recovery::recover_send(&self.db, project, thread)? {
             Some((command, send)) => {
-                Some((command, self.outcome(&send)?.ok_or(PreviewError::State)?))
+                let outcome = self.outcome(&send)?.ok_or(PreviewError::State)?;
+                Some((command, send, outcome))
             }
             None => None,
         };
@@ -214,41 +228,60 @@ impl PreviewStore {
         prepare::prepare_claimed_start(&self.db, send, lease)
     }
 
-    /// Drive a previously admitted first Send to its observed Running state.
-    /// A previously claimed or abandoned start is not automatically retried.
+    /// Compatibility entry point for the two scripted scenarios. No terminal
+    /// frames are emitted at start, even if the caller preselects an outcome.
     pub async fn start_generated_turn(
         &mut self,
         send: &PreviewSend,
         mode: PreviewFinish,
+    ) -> Result<ActivePreviewTurn, PreviewError> {
+        let mut active = self.start_deferred_turn(send).await?;
+        active.default_finish = Some(mode);
+        Ok(active)
+    }
+
+    /// Start only the exact admitted first Send and observe Running. The
+    /// caller can choose its terminal action later on this same fake session.
+    pub async fn start_deferred_turn(
+        &mut self,
+        send: &PreviewSend,
     ) -> Result<ActivePreviewTurn, PreviewError> {
         let lease = self
             .claim_start(send, "generated-project-start")
             .await?
             .ok_or(PreviewError::State)?;
         self.prepare_claimed_start(send, &lease)?;
-        tokio::time::timeout(
-            GENERATED_TURN_TIMEOUT,
-            start::deliver(self, send, &lease, mode),
-        )
-        .await
-        .map_err(|_| PreviewError::State)?
+        tokio::time::timeout(GENERATED_TURN_TIMEOUT, start::deliver(self, send, &lease))
+            .await
+            .map_err(|_| PreviewError::State)?
     }
 
-    /// Complete or stop the exact process-bound generated turn. Durable
-    /// terminal state, not adapter acknowledgement, is the outcome returned.
     pub async fn finish_generated_turn(
         &mut self,
         send: &PreviewSend,
+        active: ActivePreviewTurn,
+    ) -> Result<FirstSendOutcome, PreviewError> {
+        let mode = active.default_finish.ok_or(PreviewError::State)?;
+        self.settle_deferred_turn(send, active, mode).await
+    }
+
+    /// Resolve the exact live generated turn with one terminal action. An
+    /// acknowledgement alone never produces a durable Interrupted outcome.
+    pub async fn settle_deferred_turn(
+        &mut self,
+        send: &PreviewSend,
         mut active: ActivePreviewTurn,
+        mode: PreviewFinish,
     ) -> Result<FirstSendOutcome, PreviewError> {
         if active.owner != self.owner
             || &active.thread != send.thread_id()
             || &active.command != send.command_id()
+            || active.default_finish.is_some_and(|preset| preset != mode)
             || self.outcome(send)? != Some(FirstSendOutcome::Pending)
         {
             return Err(PreviewError::State);
         }
-        match active.mode {
+        match mode {
             PreviewFinish::Complete => complete::complete(self, send, &mut active)?,
             PreviewFinish::Stop => {
                 tokio::time::timeout(GENERATED_TURN_TIMEOUT, stop::stop(self, send, &mut active))
@@ -256,7 +289,7 @@ impl PreviewStore {
                     .map_err(|_| PreviewError::State)??;
             }
         }
-        match (active.mode, self.outcome(send)?) {
+        match (mode, self.outcome(send)?) {
             (PreviewFinish::Complete, Some(outcome @ FirstSendOutcome::Completed { .. }))
             | (PreviewFinish::Stop, Some(outcome @ FirstSendOutcome::Interrupted)) => Ok(outcome),
             _ => Err(PreviewError::State),

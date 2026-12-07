@@ -27,11 +27,11 @@ use super::effect::PendingEffect;
 use super::event::{DomainEvent, EventQuery, StoredEvent};
 use super::ids::{CommandId, ProviderInstanceId, ProviderSessionId, ThreadId, Timestamp};
 use super::provider::{
-    Adapted, AdapterEvent, ApplyModelSelectionInput, ApplyTitleInput, EnsureThreadInput, ForkInput,
-    InterruptInput, OpenSessionInput, ProviderAdapter, ProviderCapabilities, ProviderSession,
-    ProviderSessionRecord, ProviderThreadRecord, ReadSnapshotInput, ResumeThreadInput,
-    RollbackInput, RuntimeRequestResponseInput, SelectionTransitionInput, SelectionTransitionPlan,
-    SteerInput, ThreadSnapshot, TurnInput,
+    Adapted, AdapterError, AdapterEvent, ApplyModelSelectionInput, ApplyTitleInput,
+    EnsureThreadInput, ForkInput, InterruptInput, OpenSessionInput, ProviderAdapter,
+    ProviderCapabilities, ProviderSession, ProviderSessionRecord, ProviderThreadRecord,
+    ReadSnapshotInput, ResumeThreadInput, RollbackInput, RuntimeRequestResponseInput,
+    SelectionTransitionInput, SelectionTransitionPlan, SteerInput, ThreadSnapshot, TurnInput,
 };
 use super::state::{StateFilter, ThreadState};
 use super::store::{BoxFut, CommandReceipt, CommitInput, Committed, ReceiptStatus, Store, Stored};
@@ -95,6 +95,62 @@ impl FakeAdapter {
         self
     }
 
+    /// Open a one-turn generated session that publishes only Running at Start.
+    /// The returned feed has the exact same broadcaster as the session.
+    pub(crate) async fn open_with_feed(
+        &self,
+        input: OpenSessionInput,
+    ) -> Adapted<(Arc<dyn ProviderSession>, FakeTurnFeed)> {
+        let [running] = self.script.as_slice() else {
+            return Err(feed_error());
+        };
+        let record = running.field("providerTurn").ok_or_else(feed_error)?;
+        let provider_turn = record["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(feed_error)?;
+        let provider_thread = record["providerThreadId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(feed_error)?;
+        if running.kind.as_str() != "provider_turn.updated"
+            || running.str_field("driver") != Some(self.driver.as_str())
+            || running.str_field("threadId") != Some(input.thread_id.as_str())
+            || record["status"] != "running"
+            || record.get("completedAt") != Some(&Value::Null)
+        {
+            return Err(feed_error());
+        }
+        let state = Arc::new(Mutex::new(DeferredTurn {
+            phase: FeedPhase::Idle,
+            thread: input.thread_id.clone(),
+            provider_thread: provider_thread.into(),
+            provider_turn: provider_turn.into(),
+            run: None,
+        }));
+        let mut session = self.make_session(input);
+        session.deferred = Some(Arc::clone(&state));
+        let feed = FakeTurnFeed {
+            state,
+            driver: self.driver.clone(),
+            events: session.events.clone(),
+        };
+        Ok((Arc::new(session), feed))
+    }
+
+    fn make_session(&self, input: OpenSessionInput) -> FakeSession {
+        self.calls.record(
+            "open_session",
+            json!({"threadId": input.thread_id, "providerSessionId": input.provider_session_id}),
+        );
+        FakeSession::new(
+            input.provider_session_id,
+            self.driver.clone(),
+            self.script.clone(),
+            self.calls.clone(),
+        )
+    }
+
     /// The log this adapter's sessions write to, taken before the adapter is
     /// put behind an `Arc<dyn ProviderAdapter>`.
     pub fn calls(&self) -> CallLog {
@@ -130,19 +186,82 @@ impl ProviderAdapter for FakeAdapter {
         &'a self,
         input: OpenSessionInput,
     ) -> BoxFut<'a, Adapted<Arc<dyn ProviderSession>>> {
-        Box::pin(async move {
-            self.calls.record(
-                "open_session",
-                json!({"threadId": input.thread_id, "providerSessionId": input.provider_session_id}),
-            );
-            Ok(Arc::new(FakeSession::new(
-                input.provider_session_id,
-                self.driver.clone(),
-                self.script.clone(),
-                self.calls.clone(),
-            )) as Arc<dyn ProviderSession>)
-        })
+        Box::pin(async move { Ok(Arc::new(self.make_session(input)) as Arc<dyn ProviderSession>) })
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FeedPhase {
+    Idle,
+    Running,
+    Settled,
+}
+
+struct DeferredTurn {
+    phase: FeedPhase,
+    thread: ThreadId,
+    provider_thread: String,
+    provider_turn: String,
+    run: Option<String>,
+}
+
+/// Private, one-shot producer for the exact generated fake session.
+pub(crate) struct FakeTurnFeed {
+    state: Arc<Mutex<DeferredTurn>>,
+    driver: String,
+    events: broadcast::Sender<AdapterEvent>,
+}
+
+impl FakeTurnFeed {
+    pub(crate) fn emit_terminal(&mut self, frames: Vec<AdapterEvent>) -> Adapted<()> {
+        let [message, observation, terminal] = frames.as_slice() else {
+            return Err(feed_error());
+        };
+        let mut state = self.state.lock().map_err(|_| feed_error())?;
+        let reply = message.field("message").ok_or_else(feed_error)?;
+        let turn = observation.field("providerTurn").ok_or_else(feed_error)?;
+        if state.phase != FeedPhase::Running
+            || message.kind.as_str() != "message.updated"
+            || observation.kind.as_str() != "provider_turn.updated"
+            || terminal.kind.as_str() != "turn.terminal"
+            || frames
+                .iter()
+                .any(|frame| frame.str_field("driver") != Some(self.driver.as_str()))
+            || reply["threadId"] != state.thread.as_str()
+            || reply["runId"].as_str() != state.run.as_deref()
+            || reply["role"] != "assistant"
+            || reply["streaming"] != false
+            || !reply["text"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty() && text.len() <= 64 * 1024)
+            || observation.str_field("threadId") != Some(state.thread.as_str())
+            || turn["id"] != state.provider_turn
+            || turn["providerThreadId"] != state.provider_thread
+            || turn["status"] != "completed"
+            || !turn["completedAt"].as_str().is_some_and(|at| {
+                at.len() <= 35 && at.ends_with('Z') && at.parse::<jiff::Timestamp>().is_ok()
+            })
+            || terminal.str_field("providerThreadId") != Some(state.provider_thread.as_str())
+            || terminal.str_field("providerTurnId") != Some(state.provider_turn.as_str())
+            || terminal.str_field("status") != Some("completed")
+            || terminal.str_field("threadDisposition") != Some("reusable")
+            || terminal.body.get("failure") != Some(&Value::Null)
+            || self.events.receiver_count() == 0
+        {
+            return Err(feed_error());
+        }
+        // A lost receiver can still race sending. Never re-send a partial
+        // batch; the consumer insists on the whole exact sequence.
+        state.phase = FeedPhase::Settled;
+        for frame in frames {
+            self.events.send(frame).map_err(|_| feed_error())?;
+        }
+        Ok(())
+    }
+}
+
+fn feed_error() -> AdapterError {
+    AdapterError::new("FakeTurnFeedError", "generated fake turn feed rejected")
 }
 
 pub struct FakeSession {
@@ -150,6 +269,7 @@ pub struct FakeSession {
     script: Vec<AdapterEvent>,
     calls: CallLog,
     events: broadcast::Sender<AdapterEvent>,
+    deferred: Option<Arc<Mutex<DeferredTurn>>>,
 }
 
 impl FakeSession {
@@ -167,6 +287,7 @@ impl FakeSession {
             script,
             calls,
             events,
+            deferred: None,
         }
     }
 
@@ -216,11 +337,28 @@ impl ProviderSession for FakeSession {
 
     fn start_turn<'a>(&'a self, input: TurnInput) -> BoxFut<'a, Adapted<()>> {
         Box::pin(async move {
+            let mut deferred = self
+                .deferred
+                .as_ref()
+                .map(|state| state.lock().map_err(|_| feed_error()))
+                .transpose()?;
+            if let Some(state) = deferred.as_mut() {
+                if state.phase != FeedPhase::Idle
+                    || state.thread != input.thread_id
+                    || input.provider_thread["id"] != state.provider_thread
+                {
+                    return Err(feed_error());
+                }
+                state.run = Some(input.run_id.to_string());
+            }
             self.calls.record(
                 "start_turn",
                 json!({"threadId": input.thread_id, "runId": input.run_id}),
             );
             self.play();
+            if let Some(state) = deferred.as_mut() {
+                state.phase = FeedPhase::Running;
+            }
             Ok(())
         })
     }
@@ -237,6 +375,16 @@ impl ProviderSession for FakeSession {
 
     fn interrupt_turn<'a>(&'a self, input: InterruptInput) -> BoxFut<'a, Adapted<()>> {
         Box::pin(async move {
+            if let Some(state) = &self.deferred {
+                let mut state = state.lock().map_err(|_| feed_error())?;
+                if state.phase != FeedPhase::Running
+                    || input.provider_turn_id.as_str() != state.provider_turn
+                    || input.provider_thread["id"] != state.provider_thread
+                {
+                    return Err(feed_error());
+                }
+                state.phase = FeedPhase::Settled;
+            }
             self.calls.record(
                 "interrupt_turn",
                 json!({"providerTurnId": input.provider_turn_id}),
@@ -574,5 +722,122 @@ impl Store for MemoryStore {
         let mut channel = self.committed.lock().expect("the channel");
         let sender = channel.get_or_insert_with(|| broadcast::channel(256).0);
         sender.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod deferred_feed_tests {
+    use super::*;
+
+    fn adapter() -> FakeAdapter {
+        FakeAdapter::new("fake", "acp").with_script(vec![event(
+            "provider_turn.updated",
+            json!({"driver":"acp","threadId":"thread","providerTurn":{
+                "id":"provider-turn", "providerThreadId":"provider-thread",
+                "status":"running","completedAt":null}}),
+        )])
+    }
+
+    fn open() -> OpenSessionInput {
+        OpenSessionInput {
+            thread_id: ThreadId::new("thread"),
+            provider_session_id: ProviderSessionId::new("session"),
+            model_selection: Map::new(),
+            runtime_policy: Map::new(),
+            rest: Map::new(),
+        }
+    }
+
+    fn start_input() -> TurnInput {
+        TurnInput {
+            thread_id: ThreadId::new("thread"),
+            run_id: super::super::ids::RunId::new("run"),
+            run_ordinal: 1,
+            provider_turn_ordinal: 1,
+            attempt_id: super::super::ids::RunAttemptId::new("attempt"),
+            root_node_id: super::super::ids::NodeId::new("root"),
+            app_thread: Value::Null,
+            provider_thread: json!({"id":"provider-thread"}),
+            message: Value::Null,
+            model_selection: Map::new(),
+            runtime_policy: Map::new(),
+            rest: Map::new(),
+        }
+    }
+
+    fn completed_frames() -> Vec<AdapterEvent> {
+        vec![
+            event(
+                "message.updated",
+                json!({"driver":"acp","message":{
+                    "threadId":"thread","runId":"run","role":"assistant","streaming":false,"text":"reply"
+                }}),
+            ),
+            event(
+                "provider_turn.updated",
+                json!({"driver":"acp","threadId":"thread","providerTurn":{
+                    "id":"provider-turn", "providerThreadId":"provider-thread",
+                    "status":"completed","completedAt":"2026-12-07T02:31:00.000Z"
+                }}),
+            ),
+            event(
+                "turn.terminal",
+                json!({
+                    "driver":"acp","providerThreadId":"provider-thread","providerTurnId":"provider-turn",
+                    "status":"completed","threadDisposition":"reusable","failure":null
+                }),
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn deferred_completion_is_one_shot_and_requires_the_exact_running_session() {
+        let adapter = adapter();
+        let (session, mut feed) = adapter.open_with_feed(open()).await.unwrap();
+        let (other, _) = adapter.open_with_feed(open()).await.unwrap();
+        let mut rx = session.subscribe();
+        let mut other_rx = other.subscribe();
+        assert!(feed.emit_terminal(completed_frames()).is_err());
+        session.start_turn(start_input()).await.unwrap();
+        assert_eq!(
+            rx.try_recv().unwrap().kind.as_str(),
+            "provider_turn.updated"
+        );
+        assert!(rx.try_recv().is_err());
+
+        let mut wrong = completed_frames();
+        wrong[2]
+            .body
+            .insert("providerTurnId".into(), json!("unrelated"));
+        assert!(feed.emit_terminal(wrong).is_err());
+        assert!(rx.try_recv().is_err());
+        let frames = completed_frames();
+        feed.emit_terminal(frames.clone()).unwrap();
+        for expected in frames {
+            assert_eq!(rx.try_recv().unwrap(), expected);
+        }
+        assert!(feed.emit_terminal(completed_frames()).is_err());
+        assert!(other_rx.try_recv().is_err());
+        assert!(session.start_turn(start_input()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn interrupt_closes_the_same_terminal_feed() {
+        let (session, mut feed) = adapter().open_with_feed(open()).await.unwrap();
+        let mut rx = session.subscribe();
+        session.start_turn(start_input()).await.unwrap();
+        let interrupt = || InterruptInput {
+            provider_thread: json!({"id":"provider-thread"}),
+            provider_turn_id: super::super::ids::ProviderTurnId::new("provider-turn"),
+            rest: Map::new(),
+        };
+        session.interrupt_turn(interrupt()).await.unwrap();
+        assert!(session.interrupt_turn(interrupt()).await.is_err());
+        assert!(feed.emit_terminal(completed_frames()).is_err());
+        assert_eq!(
+            rx.try_recv().unwrap().kind.as_str(),
+            "provider_turn.updated"
+        );
+        assert!(rx.try_recv().is_err());
     }
 }
