@@ -64,6 +64,12 @@ the exact untouched scratch checkpoint in the same write. Rollback leaves
 no second receipt or partial checkpoint change. This stage does not
 dispatch the second prompt or expose a second Send route.
 
+The owned second Start can now be claimed exactly once and prepared in
+SQLite using the actual acquired ACP model and native session. A separate
+delivery check yields the second prompt on the same borrowed transport.
+The test checks preparation and replay refusal; it does not send a second
+provider frame or claim a second completed reply.
+
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,
 provision a disposable provider account/service and an isolated execution

@@ -129,7 +129,7 @@ pub(in crate::services::orch_engine) fn prepare_bound_wire_continuation_turn(
     prepare_text_turn(binding, adapter, session, request, Some(&native_thread))
 }
 
-fn prepare_text_turn(
+pub(super) fn prepare_text_turn(
     binding: BoundTextTurn<'_>,
     adapter: &dyn ProviderAdapter,
     session: &dyn ProviderSession,

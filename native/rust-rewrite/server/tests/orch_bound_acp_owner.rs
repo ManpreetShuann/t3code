@@ -1,4 +1,4 @@
-//! One owned bound ACP Send and settlement over an in-memory transport.
+//! One owned bound ACP Send and settlement, then a staged second Start.
 //! The only peer is an injected in-memory fixture; no process or network.
 
 #![cfg(unix)]
@@ -13,6 +13,13 @@ use t3_native_server::{
     services::{
         orch_engine::{
             bound_acp_begin::BoundAcpBeginRequest,
+            bound_acp_continuation_intake::{
+                BoundAcpContinuationInput, admit_bound_acp_second_send,
+            },
+            bound_acp_continuation_prepare::{
+                BoundAcpContinuationPreparation, prepare_bound_acp_continuation,
+            },
+            bound_acp_continuation_start::prepare_bound_acp_continuation_start,
             bound_acp_dispatch::dispatch_bound_acp_turn,
             bound_acp_finalize::{BoundAcpFinalizePoll, BoundAcpFinalizer},
             bound_acp_route_status::{
@@ -20,12 +27,15 @@ use t3_native_server::{
             },
             bound_acp_start::BoundAcpStart,
             command::ServerCommand,
+            continuation_sqlite::ContinuationRequest,
+            effect::EffectStatus,
             first_send::FirstSendIds,
             first_send_sqlite::FirstSendRequest,
             ids::{
-                CheckpointScopeId, IdAllocator, MessageId, NodeId, ProjectId, ProviderInstanceId,
-                ProviderSessionId, RunAttemptId, RunId, ThreadId, Timestamp,
+                CheckpointScopeId, EffectId, IdAllocator, MessageId, NodeId, ProjectId,
+                ProviderInstanceId, ProviderSessionId, RunAttemptId, RunId, ThreadId, Timestamp,
             },
+            outbox::{ClaimRequest, Outbox},
             outbox_sqlite::SqliteOutbox,
             provider::{AdapterError, EnsureThreadInput, OpenSessionInput, ProviderAdapter},
         },
@@ -42,6 +52,7 @@ const APP_SESSION: &str = "bound-acp-app-session";
 const PEER_SESSION: &str = "peer-selected-session-not-app-id";
 const MODEL: &str = "fixture-model";
 const PROMPT: &str = "A single scoped synthetic prompt";
+const SECOND_PROMPT: &str = "A second scoped prompt, prepared but not sent";
 const SUFFIX: &str = "\nThe rest comes from two more chunks.";
 const PREFIX_UNIT: &str = "🦀";
 const CREATED: &str = "2026-12-06T19:00:00.000Z";
@@ -89,6 +100,7 @@ fn seed(store: &Store, cwd: &Path) {
             json!({"id":THREAD,"projectId":PROJECT,"providerInstanceId":INSTANCE,
                    "title":"Fixture thread","runtimeMode":"approval-required",
                    "interactionMode":"default","createdAt":CREATED,"updatedAt":CREATED,
+                   "historyOrigin":"native","modelSelection":{"instanceId":INSTANCE,"model":MODEL},
                    "archivedAt":null,"deletedAt":null,"activeProviderThreadId":null,
                    "forkedFrom":null,"worktreePath":null})
             .to_string(),
@@ -170,7 +182,7 @@ async fn owned_bound_turn_durably_saves_one_reply_but_not_the_ephemeral_hint() {
             .unwrap();
             assert!(
                 peer.read_frame().await.unwrap().is_none(),
-                "the exact Send must not replay"
+                "the first Send must not replay and the staged second Send must not reach the wire"
             );
         });
 
@@ -330,7 +342,6 @@ async fn owned_bound_turn_durably_saves_one_reply_but_not_the_ephemeral_hint() {
             }
         }
         assert_eq!(finalizer.preview_prefix(), None);
-        drop(finalizer);
         for _ in 0..3 {
             let event = tap.recv().await.unwrap();
             assert_ne!(event.kind.as_str(), "bound_acp.preview_prefix");
@@ -352,6 +363,132 @@ async fn owned_bound_turn_durably_saves_one_reply_but_not_the_ephemeral_hint() {
             matches!(outcome, BoundAcpRouteStatus::Completed { reply, .. }
                 if reply == format!("{}{SUFFIX}", PREFIX_UNIT.repeat(150)))
         );
+        let outbox = SqliteOutbox::new(
+            rusqlite::Connection::open(db_dir.path().join(DATABASE_FILE)).unwrap(),
+        );
+        let second_message = MessageId::new("bound-second-prompt");
+        let second_run = RunId::new("bound-second-run");
+        let second_attempt = RunAttemptId::new("bound-second-attempt");
+        let second_root = NodeId::new("bound-second-root");
+        let second_checkpoint = CheckpointScopeId::new("bound-second-checkpoint");
+        let second_command = ServerCommand::decode_client(&json!({
+            "type":"message.dispatch","commandId":"bound-second-send","threadId":THREAD,
+            "messageId":second_message,"createdBy":"user","creationSource":"web","text":SECOND_PROMPT,
+            "attachments":[],"dispatchMode":{"type":"start_immediately"}
+        }))
+        .unwrap();
+        let second_at = Timestamp::now();
+        let second = BoundAcpContinuationInput {
+            binding: &binding,
+            live: session.as_ref(),
+            first_command: &command,
+            first: read_request(),
+            second_command: &second_command,
+            second: ContinuationRequest {
+                project: &project,
+                thread: &thread,
+                message: &second_message,
+                target: FirstSendIds {
+                    run: &second_run,
+                    attempt: &second_attempt,
+                    root: &second_root,
+                    provider_thread: binding.provider_thread(),
+                    checkpoint_scope: &second_checkpoint,
+                    instance: &instance,
+                },
+                prior_run: &run,
+                prior_ordinal: 1,
+                model: &model_selection,
+                accepted_at: &second_at,
+            },
+        };
+        let staged = admit_bound_acp_second_send(&store, &second, &mut ids).unwrap();
+        assert_eq!(staged.result.stored_events.len(), 7);
+        assert_eq!(staged.cancelled_effect_ids.len(), 1);
+        assert!(admit_bound_acp_second_send(&store, &second, &mut ids).is_err());
+        let effect = EffectId::new(format!(
+            "effect:{}:provider-turn.start:{second_run}",
+            second_command.command_id()
+        ));
+        let claim = ClaimRequest {
+            worker_id: "bound-test-owner".to_owned(),
+            ..ClaimRequest::default()
+        };
+        assert!(
+            outbox
+                .claim_fresh_scoped_start(&claim, &effect, second_command.command_id(), &thread, &run)
+                .await
+                .is_err(),
+            "the first run cannot claim the second Start"
+        );
+        let lease = outbox
+            .claim_fresh_scoped_start(&claim, &effect, second_command.command_id(), &thread, &second_run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lease.attempt_count, 1);
+        assert_eq!(lease.status, EffectStatus::Running);
+        assert_eq!(lease.lease_owner.as_deref(), Some(claim.worker_id.as_str()));
+        assert!(
+            outbox
+                .claim_fresh_scoped_start(&claim, &effect, second_command.command_id(), &thread, &second_run)
+                .await
+                .unwrap()
+                .is_none(),
+            "the exact Start cannot claim a second generation"
+        );
+        let mut wrong_lease = lease.clone();
+        wrong_lease.lease_owner = Some("alternate-owner".to_owned());
+        let start_at = Timestamp::now();
+        assert!(
+            prepare_bound_acp_continuation_start(&store, &second, &wrong_lease, &start_at, &mut ids)
+                .is_err()
+        );
+        assert!(!prepare_bound_acp_continuation_start(&store, &second, &lease, &start_at, &mut ids)
+            .unwrap()
+            .is_empty());
+        assert!(
+            prepare_bound_acp_continuation_start(&store, &second, &lease, &start_at, &mut ids)
+                .is_err(),
+            "prepared local Start cannot append a duplicate event group"
+        );
+        let prepare = |lease| {
+            prepare_bound_acp_continuation(
+                &store,
+                &adapter,
+                BoundAcpContinuationPreparation {
+                    predecessor: finalizer.running(),
+                    first_command: &command,
+                    first: read_request(),
+                    command: &second_command,
+                    request: &second.second,
+                    lease,
+                },
+            )
+        };
+        assert!(prepare(&wrong_lease).is_err());
+        let (live, turn, provider_turn) = prepare(&lease).unwrap().into_parts();
+        assert!(std::ptr::eq(live, session.as_ref()));
+        assert_eq!(turn.thread_id, thread);
+        assert_eq!(turn.run_id, second_run);
+        assert_eq!(turn.attempt_id, second_attempt);
+        assert_eq!(turn.root_node_id, second_root);
+        assert_eq!(turn.run_ordinal, 2);
+        assert_eq!(turn.provider_turn_ordinal, 2);
+        assert_eq!(turn.message["text"], SECOND_PROMPT);
+        assert_eq!(turn.message["messageId"], second_message.as_str());
+        assert_eq!(provider_turn.as_str(), format!("acp-text-turn:{second_attempt}:2"));
+        assert_eq!(
+            store.connection().query_row(
+                "SELECT count(*) FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id=?1",
+                [provider_turn.as_str()],
+                |row| row.get::<_, i64>(0),
+            ).unwrap(),
+            0,
+            "local preparation neither sends a frame nor records a second provider observation"
+        );
+        assert_eq!(outbox.get(&effect).await.unwrap(), Some(lease));
+        drop(finalizer);
         drop(session);
         peer.await.unwrap();
     })
