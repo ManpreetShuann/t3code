@@ -214,16 +214,15 @@ async fn run(
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
-        if let Some(current) = &mut active {
-            if Instant::now() >= current.deadline
+        if let Some(current) = &mut active
+            && (Instant::now() >= current.deadline
                 || !matches!(
                     current.pump.poll(owned.store(), &mut ids),
                     Ok(BoundAcpFinalizePoll::Pending)
-                )
-            {
-                current.pump.abandon();
-                active = None;
-            }
+                ))
+        {
+            current.pump.abandon();
+            active = None;
         }
         let next = tokio::select! {
             next = rx.recv() => next,

@@ -93,6 +93,8 @@ pub struct Panel {
     expand_all_focus: FocusHandle,
     compare_focus: FocusHandle,
     copy_path_focus: FocusHandle,
+    copy_preview_focus: FocusHandle,
+    wrap_preview_focus: FocusHandle,
     reveal_file_focus: FocusHandle,
     preview_tabs_focus: FocusHandle,
     git_compare_enabled: bool,
@@ -133,6 +135,32 @@ struct SelectedPreview {
     tab: PreviewTab,
     comparison: Comparison,
     copied_path: bool,
+    copied_preview: bool,
+    wrap_preview: bool,
+}
+
+#[derive(Clone, Copy)]
+enum TextPreviewAction {
+    Copy,
+    Wrap,
+}
+
+impl SelectedPreview {
+    fn loaded_text(&self) -> Option<&str> {
+        if self.tab != PreviewTab::Content {
+            return None;
+        }
+        let PreviewState::Ready(preview) = &self.state else {
+            return None;
+        };
+        (preview.path == self.path
+            && !preview.text.is_empty()
+            && preview
+                .text
+                .chars()
+                .all(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t')))
+        .then_some(preview.text.as_str())
+    }
 }
 
 #[derive(Default)]
@@ -161,6 +189,8 @@ impl PreviewSelection {
             state: PreviewState::Loading,
             comparison: Comparison::None,
             copied_path: false,
+            copied_preview: false,
+            wrap_preview: false,
         });
         Some(PreviewRequested {
             path: path.to_owned(),
@@ -190,6 +220,30 @@ impl PreviewSelection {
         }
         selected.copied_path = true;
         Some(selected.path.as_str())
+    }
+
+    fn text_action(
+        &mut self,
+        request: u64,
+        path: &str,
+        action: TextPreviewAction,
+    ) -> Option<Option<String>> {
+        let selected = self.selected.as_mut()?;
+        if selected.request_id != request || selected.path != path {
+            return None;
+        }
+        let text = selected.loaded_text()?;
+        match action {
+            TextPreviewAction::Copy => {
+                let text = text.to_owned();
+                selected.copied_preview = true;
+                Some(Some(text))
+            }
+            TextPreviewAction::Wrap => {
+                selected.wrap_preview = !selected.wrap_preview;
+                Some(None)
+            }
+        }
     }
 
     fn begin_compare(
@@ -738,6 +792,8 @@ impl Panel {
             expand_all_focus: cx.focus_handle(),
             compare_focus: cx.focus_handle(),
             copy_path_focus: cx.focus_handle(),
+            copy_preview_focus: cx.focus_handle(),
+            wrap_preview_focus: cx.focus_handle(),
             reveal_file_focus: cx.focus_handle(),
             preview_tabs_focus: cx.focus_handle(),
             git_compare_enabled: false,
@@ -849,6 +905,94 @@ impl Panel {
                 .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
                     if compare_activation(event) && !view.search_input.read(cx).is_composing() {
                         view.copy_selected_relative_path(request_id, &keyboard_path, cx);
+                        cx.stop_propagation();
+                    }
+                })),
+        )
+    }
+
+    fn activate_text_preview(
+        &mut self,
+        request: u64,
+        path: &str,
+        action: TextPreviewAction,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search_input.read(cx).is_composing()
+            || !matches!(&self.state, LoadState::Ready(tree) if tree.selected.as_deref() == Some(path)
+                && tree.nodes.get(path).is_some_and(|node| node.kind == Kind::File))
+        {
+            return;
+        }
+        if let Some(result) = self.preview.text_action(request, path, action) {
+            if let Some(text) = result {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+            cx.notify();
+        }
+    }
+
+    fn render_text_preview_action(
+        &self,
+        selected: &SelectedPreview,
+        action: TextPreviewAction,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        selected.loaded_text()?;
+        let (id, label, focus) = match action {
+            TextPreviewAction::Copy => (
+                "files-copy-preview",
+                if selected.copied_preview {
+                    "Preview copied"
+                } else {
+                    "Copy preview"
+                },
+                &self.copy_preview_focus,
+            ),
+            TextPreviewAction::Wrap => (
+                "files-wrap-preview",
+                if selected.wrap_preview {
+                    "Disable word wrap"
+                } else {
+                    "Enable word wrap"
+                },
+                &self.wrap_preview_focus,
+            ),
+        };
+        let mouse_focus = focus.clone();
+        let path = selected.path.clone();
+        let key_path = path.clone();
+        let request = selected.request_id;
+        Some(
+            div()
+                .id(id)
+                .track_focus(focus)
+                .tab_stop(true)
+                .flex_shrink_0()
+                .cursor_pointer()
+                .rounded_md()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .border_1()
+                .border_color(if focus.is_focused(window) {
+                    rgb(palette.action)
+                } else {
+                    rgba(0)
+                })
+                .bg(rgb(palette.composer_surface))
+                .child(label)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if !view.search_input.read(cx).is_composing() {
+                        mouse_focus.focus(window);
+                        view.activate_text_preview(request, &path, action, cx);
+                    }
+                }))
+                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                    if compare_activation(event) && !view.search_input.read(cx).is_composing() {
+                        view.activate_text_preview(request, &key_path, action, cx);
                         cx.stop_propagation();
                     }
                 })),
@@ -1403,6 +1547,7 @@ fn preview_text(
     text: &str,
     tab: PreviewTab,
     request_id: u64,
+    wrap: bool,
     palette: Palette,
 ) -> impl IntoElement {
     let diff = tab == PreviewTab::Diff;
@@ -1413,7 +1558,7 @@ fn preview_text(
         )))
         .flex_1()
         .min_h_0()
-        .overflow_x_scroll()
+        .when(!wrap, |preview| preview.overflow_x_scroll())
         .overflow_y_scroll()
         .px_3()
         .py_2()
@@ -1423,7 +1568,7 @@ fn preview_text(
             div()
                 .flex()
                 .gap_2()
-                .whitespace_nowrap()
+                .when(!wrap, |row| row.whitespace_nowrap())
                 .child(
                     div()
                         .w(px(28.0))
@@ -1434,7 +1579,8 @@ fn preview_text(
                 )
                 .child(
                     div()
-                        .flex_shrink_0()
+                        .when(wrap, |line| line.flex_1().min_w_0().whitespace_normal())
+                        .when(!wrap, |line| line.flex_shrink_0())
                         .text_color(rgb(if diff {
                             diff_line_color(line, palette)
                         } else {
@@ -1485,12 +1631,17 @@ fn preview_area(
             PreviewTab::Content if preview.text.is_empty() => {
                 preview_message(mode.empty_file(), palette.muted).into_any_element()
             }
-            PreviewTab::Content => {
-                preview_text(&preview.text, tab, selected.request_id, palette).into_any_element()
-            }
+            PreviewTab::Content => preview_text(
+                &preview.text,
+                tab,
+                selected.request_id,
+                selected.wrap_preview,
+                palette,
+            )
+            .into_any_element(),
             PreviewTab::Diff => match preview.diff.as_deref() {
                 Some(diff) if !diff.is_empty() => {
-                    preview_text(diff, tab, selected.request_id, palette).into_any_element()
+                    preview_text(diff, tab, selected.request_id, false, palette).into_any_element()
                 }
                 _ => preview_message("No changes in this sample file.", palette.muted)
                     .into_any_element(),
@@ -1755,7 +1906,21 @@ impl Render for Panel {
                                 .items_center()
                                 .gap_1()
                                 .children(reveal)
-                                .children(copy_path),
+                                .children(copy_path)
+                                .children(self.render_text_preview_action(
+                                    preview,
+                                    TextPreviewAction::Copy,
+                                    palette,
+                                    window,
+                                    cx,
+                                ))
+                                .children(self.render_text_preview_action(
+                                    preview,
+                                    TextPreviewAction::Wrap,
+                                    palette,
+                                    window,
+                                    cx,
+                                )),
                         );
                     let comparison = self.render_compare(preview, palette, window, cx);
                     preview_area(
@@ -2144,6 +2309,41 @@ mod tests {
         assert!(WorkspaceMode::Local.preview_tab(PreviewTab::Content) == PreviewTab::Content);
         assert!(WorkspaceMode::Local.preview_tab(PreviewTab::Diff) == PreviewTab::Content);
         assert!(WorkspaceMode::Sample.preview_tab(PreviewTab::Diff) == PreviewTab::Diff);
+    }
+
+    #[test]
+    fn text_preview_actions_use_only_loaded_content_for_the_exact_selection() {
+        use TextPreviewAction::{Copy, Wrap};
+
+        let mut preview = PreviewSelection::default();
+        let first = preview.select(Some("a.txt")).unwrap();
+        assert_eq!(preview.text_action(first.request_id, "a.txt", Copy), None);
+        let mut content = sample_preview("a.txt");
+        content.text = "  exact preview\n".into();
+        content.diff = Some("not copied".into());
+        assert!(preview.apply(first.request_id, Ok(content)));
+        assert_eq!(preview.text_action(first.request_id, "b.txt", Copy), None);
+        assert_eq!(
+            preview.text_action(first.request_id, "a.txt", Copy),
+            Some(Some("  exact preview\n".into()))
+        );
+        assert_eq!(
+            preview.text_action(first.request_id, "a.txt", Wrap),
+            Some(None)
+        );
+        assert!(preview.selected.as_ref().unwrap().wrap_preview);
+        preview.selected.as_mut().unwrap().tab = PreviewTab::Diff;
+        assert_eq!(preview.text_action(first.request_id, "a.txt", Copy), None);
+        assert_eq!(preview.text_action(first.request_id, "a.txt", Wrap), None);
+
+        let second = preview.select(Some("b.txt")).unwrap();
+        assert!(!preview.selected.as_ref().unwrap().wrap_preview);
+        assert_eq!(preview.text_action(first.request_id, "a.txt", Copy), None);
+        let mut content = sample_preview("b.txt");
+        content.text = "binary\0".into();
+        assert!(preview.apply(second.request_id, Ok(content)));
+        assert_eq!(preview.text_action(second.request_id, "b.txt", Copy), None);
+        assert_eq!(preview.text_action(second.request_id, "b.txt", Wrap), None);
     }
 
     fn sample_preview(path: &str) -> WorkspacePreview {

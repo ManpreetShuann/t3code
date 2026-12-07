@@ -1,0 +1,173 @@
+//! Trusted provisioning for one ephemeral, text-only ACP application scope.
+//!
+//! Never called by a public route. The host supplies an already connected,
+//! independently isolated peer and is responsible for any process, listener,
+//! authorization of the recipient, or secure delivery channel. This creates
+//! neither a process nor a listener and is not the regular project catalog.
+
+use std::{future::Future, net::SocketAddr, pin::Pin, sync::Mutex, time::Duration};
+
+use axum::{Router, http::HeaderValue};
+use serde_json::{Map, json};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+use super::{
+    bound_acp_actor::new_bound_acp_owner,
+    bound_acp_http::{BoundAcpHttpConfig, bound_acp_http_router},
+    bound_acp_http_intake::BoundAcpHttpIntake,
+    bound_acp_model_policy::{BoundAcpModelPreference, authorize_first_model},
+    bound_acp_owned_store::BoundAcpOwnedStore,
+    bound_acp_start::BoundAcpStart,
+    ids::{CommandId, ProjectId, ProviderInstanceId, ProviderSessionId, ThreadId, Timestamp},
+    provider::{AdapterError, EnsureThreadInput, OpenSessionInput, ProviderAdapter},
+};
+use crate::{
+    acp_provider_adapter::AcpProviderAdapter,
+    acp_transport::ProtocolGeneration,
+    services::orchestration::db::{StoreError, Stored},
+};
+
+const STARTUP_LIMIT: Duration = Duration::from_secs(25);
+type OwnerTask = Pin<Box<dyn Future<Output = ()>>>;
+
+/// Trusted host data; never populate it from HTTP headers or a request body.
+/// Bind is the exact nonzero loopback endpoint the caller plans to serve.
+pub struct BoundAcpAppHost {
+    pub bind: SocketAddr,
+    pub instance: ProviderInstanceId,
+    pub model: String,
+}
+
+/// Scoped capability for the independently authorized local client. Do not
+/// persist it, include it in a URI, or render it in a UI. The authorization
+/// header is marked sensitive, so standard HTTP Debug formatting redacts it.
+pub struct BoundAcpAppAccess {
+    pub origin: String,
+    pub project: ProjectId,
+    pub thread: ThreadId,
+    pub command: CommandId,
+    authorization: HeaderValue,
+}
+
+impl BoundAcpAppAccess {
+    pub fn authorization(&self) -> &HeaderValue {
+        &self.authorization
+    }
+}
+
+/// Open and verify exactly one session over an already injected peer, and
+/// build the isolated router. The trusted callback receives the capability
+/// only after the router and owner are ready to run. Drive the returned owner
+/// future on a LocalSet (or join it locally); it owns the scratch DB and peer.
+/// This function does not start the owner's run loop or serve the router.
+pub async fn provision_bound_acp_app<T>(
+    host: BoundAcpAppHost,
+    peer: T,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, OwnerTask)>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    if !host.bind.ip().is_loopback() || host.bind.port() == 0 {
+        return Err(refused());
+    }
+    let preference = BoundAcpModelPreference::Exact(&host.model);
+    authorize_first_model(preference, Some(&host.model), true).map_err(|_| refused())?;
+
+    let mut token_bytes = [0u8; 32];
+    getrandom::fill(&mut token_bytes).map_err(|_| refused())?;
+    let token = hex::encode(token_bytes);
+    let mut authorization =
+        HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| refused())?;
+    authorization.set_sensitive(true);
+    let command = CommandId::new(uuid::Uuid::new_v4().to_string());
+    let stop_command = CommandId::new(uuid::Uuid::new_v4().to_string());
+    let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
+    let origin = format!("http://{}", host.bind);
+
+    let owned = BoundAcpOwnedStore::new(host.instance.clone(), Timestamp::now())?;
+    let project = owned.project().clone();
+    let thread = owned.thread().clone();
+    let model = Map::from_iter([
+        ("instanceId".to_owned(), json!(host.instance.as_str())),
+        ("model".to_owned(), json!(host.model.as_str())),
+    ]);
+    let wire = Mutex::new(Some(peer));
+    let adapter = AcpProviderAdapter::with_bound_transport(
+        host.instance.clone(),
+        &host.model,
+        ProtocolGeneration::V2,
+        owned.cwd(),
+        move || {
+            let unavailable =
+                || AdapterError::new("AcpScratchWire", "ACP scratch wire unavailable.");
+            wire.lock()
+                .map_err(|_| unavailable())?
+                .take()
+                .ok_or_else(unavailable)
+        },
+    )
+    .map_err(|_| refused())?;
+
+    let (live, idle) = tokio::time::timeout(STARTUP_LIMIT, async {
+        let live = adapter
+            .open_session(OpenSessionInput {
+                thread_id: thread.clone(),
+                provider_session_id: session.clone(),
+                model_selection: model.clone(),
+                runtime_policy: Map::new(),
+                rest: Map::new(),
+            })
+            .await
+            .map_err(|_| refused())?;
+        authorize_first_model(preference, live.confirmed_startup_model(), true)
+            .map_err(|_| refused())?;
+        let idle = live
+            .ensure_thread(EnsureThreadInput {
+                thread_id: thread.clone(),
+                model_selection: model.clone(),
+                runtime_policy: Map::new(),
+                rest: Map::new(),
+            })
+            .await
+            .map_err(|_| refused())?;
+        Ok::<_, StoreError>((live, idle))
+    })
+    .await
+    .map_err(|_| refused())??;
+
+    let binding = BoundAcpStart::capture(
+        &project,
+        &thread,
+        &session,
+        &host.instance,
+        owned.cwd(),
+        live.provider_session(),
+        &idle,
+    )?;
+    let (owner, actor) = new_bound_acp_owner(owned, binding, adapter, live)?;
+    let router = bound_acp_http_router(
+        owner,
+        BoundAcpHttpConfig {
+            bind: host.bind,
+            origin: origin.clone(),
+            token,
+            command: command.clone(),
+            stop_command,
+            intake: BoundAcpHttpIntake::new(thread.clone(), model),
+        },
+    )?;
+    deliver(BoundAcpAppAccess {
+        origin,
+        project,
+        thread,
+        command,
+        authorization,
+    })
+    .map_err(|_| refused())?;
+    Ok((router, Box::pin(actor)))
+}
+
+fn refused() -> StoreError {
+    StoreError("ACP scratch application provisioning refused".into())
+}

@@ -29,6 +29,12 @@ use crate::{
     transcript_actions::CopyFeedback,
 };
 
+#[path = "project_bound_composer.rs"]
+mod project_bound_composer;
+use crate::bound_acp_project_attempt::BoundAttemptPhase;
+pub(crate) use project_bound_composer::BoundComposerHandoff;
+use project_bound_composer::BoundOp;
+
 #[path = "project_catalog_groups.rs"]
 mod project_catalog_groups;
 #[path = "project_thread_pins_ui.rs"]
@@ -965,6 +971,7 @@ impl AppearanceSave {
 }
 
 struct ProjectView {
+    bound_handoff: Option<BoundComposerHandoff>,
     session: Session,
     approved_files: Option<Entity<project_files::View>>,
     approved_files_project: Option<String>,
@@ -1627,12 +1634,14 @@ impl ProjectView {
     }
 
     fn sync_chat(&mut self, cx: &mut Context<Self>) {
-        let next = self
-            .session
-            .can_chat_projects()
+        let bound = self.sync_bound_selection();
+        let next = (bound || self.session.can_chat_projects())
             .then(|| self.selected_thread().map(|thread| thread.id.clone()))
             .flatten();
         if next == self.chat.thread_id {
+            if bound {
+                return;
+            }
             if self.chat.thread_id.is_some() {
                 if self.current_saved_message_target().is_none() {
                     self.chat.saved_message_target = None;
@@ -1684,8 +1693,12 @@ impl ProjectView {
             epoch,
             ..ProjectChat::default()
         };
-        self.load_chat(false, cx);
-        self.load_chat_preferences(cx);
+        if bound {
+            self.chat.initialized = true;
+        } else {
+            self.load_chat(false, cx);
+            self.load_chat_preferences(cx);
+        }
     }
 
     fn preference_thread(&self) -> Option<ChoiceThread> {
@@ -2006,11 +2019,16 @@ impl ProjectView {
     }
 
     fn send_chat(&mut self, cx: &mut Context<Self>) {
-        self.send_chat_with_preview(PreviewKind::Standard, cx);
+        if self.selected_bound().is_some() {
+            self.bound_action(BoundOp::Send, cx);
+        } else {
+            self.send_chat_with_preview(PreviewKind::Standard, cx);
+        }
     }
 
     fn send_chat_with_preview(&mut self, kind: PreviewKind, cx: &mut Context<Self>) {
-        if (self.chat.pending.is_none() && self.generated_thread_exhausted())
+        if self.selected_bound().is_some()
+            || (self.chat.pending.is_none() && self.generated_thread_exhausted())
             || self.files_open
             || self.providers_open
             || self.git_index.target().is_some()
@@ -2511,6 +2529,9 @@ impl ProjectView {
     }
 
     fn can_configure_chat(&self, cx: &App) -> bool {
+        if self.selected_bound().is_some() {
+            return false;
+        }
         !self.session.is_generated_project_composer()
             && !self.busy
             && !self.stale
@@ -2528,6 +2549,9 @@ impl ProjectView {
     }
 
     fn can_use_saved_draft(&self, cx: &App) -> bool {
+        if self.selected_bound().is_some() {
+            return false;
+        }
         !self.session.is_generated_project_composer()
             && self.snapshot.is_some()
             && self.preference_thread().is_some()
@@ -3242,6 +3266,9 @@ impl ProjectView {
     }
 
     fn can_open_find(&self, cx: &App) -> bool {
+        if self.selected_bound().is_some() {
+            return false;
+        }
         !self.picker.open && self.can_route_to_find(cx)
     }
 
@@ -3416,27 +3443,29 @@ impl ProjectView {
 
     fn render_chat(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let thread_id = self.chat.thread_id.as_deref()?;
+        let bound = self.selected_bound();
         let archived = self.selected_thread()?.archived_sequence.is_some();
         let palette = appearance::current(cx);
-        let find_toggle = (!self.chat_find.open && self.can_open_find(cx)).then(|| {
-            control(
-                palette,
-                "project-find-open",
-                if cfg!(target_os = "macos") {
-                    "Find ⌘F".into()
-                } else {
-                    "Find Ctrl+F".into()
-                },
-                &self.find_open_focus,
-                window,
-                cx,
-                |view, window, cx| {
-                    view.open_find(window, cx);
-                },
-            )
-        });
+        let find_toggle =
+            (bound.is_none() && !self.chat_find.open && self.can_open_find(cx)).then(|| {
+                control(
+                    palette,
+                    "project-find-open",
+                    if cfg!(target_os = "macos") {
+                        "Find ⌘F".into()
+                    } else {
+                        "Find Ctrl+F".into()
+                    },
+                    &self.find_open_focus,
+                    window,
+                    cx,
+                    |view, window, cx| {
+                        view.open_find(window, cx);
+                    },
+                )
+            });
         let find = self.chat_find.open.then(|| self.render_find(window, cx));
-        let choices = (!archived).then(|| self.render_chat_choices(window, cx));
+        let choices = (bound.is_none() && !archived).then(|| self.render_chat_choices(window, cx));
         let pending = self.chat.pending.is_some();
         let generated = self.session.is_generated_project_composer();
         let generated_thread_exhausted = self.generated_thread_exhausted();
@@ -3450,7 +3479,10 @@ impl ProjectView {
             && self.chat.preference.read == ChoiceRead::Ready
             && self.chat.preference.active.is_none()
             && !self.busy;
-        let send = (can_send && !pending).then(|| {
+        let send = (bound.map_or(can_send && !pending, |handoff| {
+            !archived && !self.stale && handoff.can_send()
+        }))
+        .then(|| {
             control(
                 palette,
                 "project-chat-send",
@@ -3461,21 +3493,23 @@ impl ProjectView {
                 |view, _, cx| view.send_chat(cx),
             )
         });
-        let permission_demo =
-            (!generated && can_send && !pending && self.chat.choice.allows_permission_demo()).then(
-                || {
-                    control(
-                        palette,
-                        "project-chat-permission-demo",
-                        "Send with permission demo".into(),
-                        &self.chat_demo_focus,
-                        window,
-                        cx,
-                        |view, _, cx| view.send_chat_with_preview(PreviewKind::Permission, cx),
-                    )
-                },
-            );
-        let plan_demo = (!generated && can_send && !pending).then(|| {
+        let permission_demo = (bound.is_none()
+            && !generated
+            && can_send
+            && !pending
+            && self.chat.choice.allows_permission_demo())
+        .then(|| {
+            control(
+                palette,
+                "project-chat-permission-demo",
+                "Send with permission demo".into(),
+                &self.chat_demo_focus,
+                window,
+                cx,
+                |view, _, cx| view.send_chat_with_preview(PreviewKind::Permission, cx),
+            )
+        });
+        let plan_demo = (bound.is_none() && !generated && can_send && !pending).then(|| {
             control(
                 palette,
                 "project-chat-plan-demo",
@@ -3486,7 +3520,7 @@ impl ProjectView {
                 |view, _, cx| view.send_chat_with_preview(PreviewKind::Plan, cx),
             )
         });
-        let retry = (can_send && pending).then(|| {
+        let retry = (bound.is_none() && can_send && pending).then(|| {
             control(
                 palette,
                 "project-chat-retry",
@@ -3511,7 +3545,7 @@ impl ProjectView {
                     move |view, _, cx| view.check_run_status(&key, cx),
                 )
             });
-        let recover = (!generated && !archived && !self.stale)
+        let recover = (bound.is_none() && !generated && !archived && !self.stale)
             .then(|| RunKey::status_check(&self.chat))
             .flatten()
             .map(|key| {
@@ -3525,21 +3559,65 @@ impl ProjectView {
                     move |view, _, cx| view.reload_chat_without_retrying(&key, cx),
                 )
             });
-        let stop = (self.chat.writing
-            && !self.chat.stop_pending
-            && self.chat.phase == Some(RunPhase::Running))
-        .then(|| {
-            control(
-                palette,
-                "project-chat-stop",
-                "Stop".into(),
-                &self.chat_stop_focus,
-                window,
-                cx,
-                |view, _, cx| view.stop_chat(cx),
+        let stop = bound
+            .map_or(
+                self.chat.writing
+                    && !self.chat.stop_pending
+                    && self.chat.phase == Some(RunPhase::Running),
+                |handoff| !archived && !self.stale && handoff.phase() == BoundAttemptPhase::Running,
             )
-        });
-        let history = (!self.chat.loading && !self.chat.writing && !pending)
+            .then(|| {
+                control(
+                    palette,
+                    "project-chat-stop",
+                    "Stop".into(),
+                    &self.chat_stop_focus,
+                    window,
+                    cx,
+                    |view, _, cx| {
+                        if view.selected_bound().is_some() {
+                            view.bound_action(BoundOp::Stop, cx);
+                        } else {
+                            view.stop_chat(cx);
+                        }
+                    },
+                )
+            });
+        let bound_reads = bound
+            .filter(|handoff| {
+                !archived
+                    && !self.stale
+                    && !handoff.busy()
+                    && matches!(
+                        handoff.phase(),
+                        BoundAttemptPhase::Unconfirmed
+                            | BoundAttemptPhase::Running
+                            | BoundAttemptPhase::Stopping
+                    )
+            })
+            .map(|_| {
+                [
+                    control(
+                        palette,
+                        "bound-chat-status",
+                        "Check run status".into(),
+                        &self.chat_check_status_focus,
+                        window,
+                        cx,
+                        |view, _, cx| view.bound_action(BoundOp::Status, cx),
+                    ),
+                    control(
+                        palette,
+                        "bound-chat-history",
+                        "Check saved history".into(),
+                        &self.chat_reload_focus,
+                        window,
+                        cx,
+                        |view, _, cx| view.bound_action(BoundOp::History, cx),
+                    ),
+                ]
+            });
+        let history = (bound.is_none() && !self.chat.loading && !self.chat.writing && !pending)
             .then(|| {
                 let older = self.chat.initialized
                     && self.chat.before.is_some()
@@ -3592,7 +3670,7 @@ impl ProjectView {
                 "This message is not in the available history."
             }
         });
-        let stored_rows = self
+        let mut stored_rows = self
             .chat
             .turns
             .iter()
@@ -3658,19 +3736,37 @@ impl ProjectView {
                 })
             })
             .collect::<Vec<_>>();
+        if let Some(turn) = bound.and_then(BoundComposerHandoff::turn) {
+            stored_rows.extend(
+                [
+                    ("You", turn.text.as_str()),
+                    ("Assistant", turn.reply.as_str()),
+                ]
+                .map(|(label, text)| {
+                    div()
+                        .rounded_md()
+                        .p_2()
+                        .bg(rgb(palette.composer_surface))
+                        .child(div().text_sm().text_color(rgb(palette.muted)).child(label))
+                        .child(text.to_owned())
+                }),
+            );
+        }
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap_2()
                 .child(div().text_sm().text_color(rgb(palette.muted)).child(
-                    self.wire_preview.chat_notice().unwrap_or(if generated {
+                    if bound.is_some() {
+                        "Bound ACP composer · one approved message"
+                    } else { self.wire_preview.chat_notice().unwrap_or(if generated {
                         "Generated preview. Up to two turns per thread, including stopped turns. No real provider, account, or workspace access."
                     } else {
                         "Synthetic ACP preview. No real provider, account, or workspace access."
-                    }),
+                    }) },
                 ))
-                .children(generated_thread_exhausted.then(|| {
+                .children((bound.is_none() && generated_thread_exhausted).then(|| {
                     let message = self.wire_preview.exhausted_notice();
                     div().text_sm().child(message)
                 }))
@@ -3695,7 +3791,7 @@ impl ProjectView {
                         .map(|status| div().text_sm().text_color(rgb(palette.muted)).child(status)),
                 )
                 .children(
-                    (self.chat.initialized && self.chat.turns.is_empty()).then(|| {
+                    (bound.is_none() && self.chat.initialized && self.chat.turns.is_empty()).then(|| {
                         div()
                             .text_sm()
                             .text_color(rgb(palette.muted))
@@ -3724,6 +3820,24 @@ impl ProjectView {
                     .then(|| self.chat.plan.render(palette, self, window, cx))
                     .flatten(),
                 )
+                .children(bound.filter(|handoff| !self.stale && !archived && !handoff.prefix().is_empty()).map(|handoff| {
+                    div().rounded_md().p_2().bg(rgb(palette.composer_surface))
+                        .child(div().text_sm().text_color(rgb(palette.muted)).child("Live reply · not saved"))
+                        .child(handoff.prefix().to_owned())
+                }))
+                .children(bound.and_then(|handoff| {
+                    let notice = match handoff.phase() {
+                        BoundAttemptPhase::Ready => return None,
+                        BoundAttemptPhase::Unconfirmed if handoff.busy() => "Waiting for confirmation…",
+                        BoundAttemptPhase::Unconfirmed => "Run not confirmed. Check status or history without resending.",
+                        BoundAttemptPhase::Running => "Generating reply…",
+                        BoundAttemptPhase::Stopping => "Stop requested. Waiting for confirmation…",
+                        BoundAttemptPhase::Stopped => "Stopped. Your draft was kept.",
+                        BoundAttemptPhase::Completed => "Reply saved.",
+                        BoundAttemptPhase::CompletedUnavailable => "Reply saved but cannot be shown here. Your draft was kept.",
+                    };
+                    Some(div().text_sm().text_color(rgb(palette.muted)).child(notice))
+                }))
                 .children(self.chat.visible_partial().map(|text| {
                     div()
                         .flex()
@@ -3752,11 +3866,11 @@ impl ProjectView {
                 )
                 .children(choices)
                 .children(
-                    (!archived)
+                    (bound.is_none() && !archived)
                         .then(|| self.render_saved_draft(window, cx))
                         .flatten(),
                 )
-                .children((!archived && !generated_thread_exhausted).then(|| {
+                .children((!archived && (bound.is_some() || !generated_thread_exhausted)).then(|| {
                     div()
                         .flex()
                         .flex_col()
@@ -3769,7 +3883,11 @@ impl ProjectView {
                                 .child(if !self.chat.turns.is_empty() {
                                     "Enter to send · Shift+Enter for a new line · ↑ from empty recalls loaded prompts"
                                 } else {
-                                    "Enter to send · Shift+Enter for a new line"
+                                    if bound.is_some_and(|handoff| !handoff.can_send()) {
+                                        "This handoff does not allow another Send."
+                                    } else {
+                                        "Enter to send · Shift+Enter for a new line"
+                                    }
                                 }),
                         )
                 }))
@@ -3809,6 +3927,7 @@ impl ProjectView {
                         .children(plan_demo)
                         .children(stop)
                         .children(check_status)
+                        .children(bound_reads.into_iter().flatten())
                         .children(retry)
                         .children(recover),
                 ),
@@ -5207,7 +5326,7 @@ impl ProjectView {
                             "Select a project or thread".into()
                         }
                     })))
-                    .children((is_thread && !self.session.can_chat_projects()).then(|| div().child("This thread has metadata only; chat is not connected.")))
+                    .children((is_thread && !self.session.can_chat_projects() && self.selected_bound().is_none()).then(|| div().child("This thread has metadata only; chat is not connected.")))
                     .children((archive_label == Some("Restore thread")).then(|| div().text_sm().child("Archived thread")))
                     .child(div().flex().flex_wrap().gap_2()
                         .children(self.copyable_project_id().map(|project_id| {
@@ -5520,6 +5639,7 @@ pub fn run(
     git_index_enabled: bool,
     git_head_enabled: bool,
     wire_preview: WirePreview,
+    bound_handoff: Option<BoundComposerHandoff>,
 ) {
     Application::new().run(move |cx: &mut App| {
         appearance::install(cx, appearance);
@@ -5547,8 +5667,16 @@ pub fn run(
                         },
                     )
                     .detach();
-                    let chat_input =
-                        cx.new(|cx| Composer::multiline("Type a synthetic message…", cx));
+                    let chat_input = cx.new(|cx| {
+                        Composer::multiline(
+                            if bound_handoff.is_some() {
+                                "Type a message…"
+                            } else {
+                                "Type a synthetic message…"
+                            },
+                            cx,
+                        )
+                    });
                     cx.subscribe_in(
                         &chat_input,
                         window,
@@ -5679,6 +5807,7 @@ pub fn run(
                         search
                     });
                     let mut view = ProjectView {
+                        bound_handoff,
                         session,
                         approved_files,
                         approved_files_project: approved_files_project.clone(),

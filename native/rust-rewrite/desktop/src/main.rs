@@ -1,6 +1,10 @@
 mod acp_draft;
 mod app;
 mod appearance;
+mod bound_acp_project_attempt;
+mod bound_acp_project_client;
+mod bound_acp_project_handoff;
+mod bound_acp_project_wire;
 mod composer;
 mod files_dock_width;
 mod files_panel;
@@ -73,6 +77,9 @@ struct Args {
     /// Open the standalone native app-owned project and thread browser.
     #[arg(long, conflicts_with_all = ["check_native_projects", "check_appearance", "local_workspace", "check_local_workspace", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     native_projects: bool,
+    /// Receive one explicitly provisioned bound ACP capability on anonymous stdin.
+    #[arg(long, hide = true, requires = "native_projects", conflicts_with_all = ["approved_files_server", "project_git_index", "project_git_head"])]
+    private_bound_acp_handoff_stdin: bool,
     /// Verify the native metadata client without opening a window or printing records.
     #[arg(long, conflicts_with_all = ["check_appearance", "local_workspace", "check_local_workspace", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_projects: bool,
@@ -4711,6 +4718,33 @@ fn main() {
                     }
                 })?;
                 let wire_preview = isolated_mode()?;
+                let bound_handoff = if args.private_bound_acp_handoff_stdin {
+                    if session.is_generated_project_composer() {
+                        return Err("A bound ACP composer requires a separate native catalog.");
+                    }
+                    let access = bound_acp_project_handoff::BoundAcpProjectHandoff::load_stdin()?;
+                    let snapshot = session.project_snapshot()?;
+                    if !snapshot.projects.iter().any(|p| p.id == access.project)
+                        || !snapshot.threads.iter().any(|t| {
+                            t.project_id == access.project
+                                && t.id == access.thread
+                                && t.archived_sequence.is_none()
+                        })
+                    {
+                        return Err("The bound ACP thread is not active in this catalog.");
+                    }
+                    Some(
+                        project_app::BoundComposerHandoff::new(
+                            access.project,
+                            access.thread,
+                            &access.command,
+                            access.client,
+                        )
+                        .ok_or("The bound ACP handoff was invalid.")?,
+                    )
+                } else {
+                    None
+                };
                 project_app::run(
                     session,
                     mode,
@@ -4719,6 +4753,7 @@ fn main() {
                     args.project_git_index,
                     args.project_git_head,
                     wire_preview,
+                    bound_handoff,
                 );
                 return Ok(());
             }

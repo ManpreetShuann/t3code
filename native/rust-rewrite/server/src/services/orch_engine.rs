@@ -31,6 +31,7 @@ pub mod active_interrupt_ack_sqlite;
 pub mod active_interrupt_claim_sqlite;
 pub mod assistant_text_sqlite;
 pub mod bound_acp_actor;
+pub mod bound_acp_app_handoff;
 pub mod bound_acp_begin;
 pub mod bound_acp_delivery;
 pub mod bound_acp_dispatch;
