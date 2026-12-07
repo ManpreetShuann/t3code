@@ -4,8 +4,8 @@
 //! Theme-library and device-preference persistence are not implemented here.
 
 use gpui::{
-    AnyElement, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent, Render, Window, div,
-    prelude::*, px, rgba,
+    AnyElement, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent, Render, Window,
+    WindowAppearance, div, prelude::*, px, rgba,
 };
 
 use crate::{
@@ -133,6 +133,23 @@ fn tile_rings(theme: Theme, selected: bool, focused: bool) -> (u32, Option<u32>)
     )
 }
 
+/// Visible fallback for the original pressed-button semantics. The selected
+/// mode is not inferred from the ring or from the effective palette.
+fn color_scheme_status(mode: Appearance, platform: WindowAppearance) -> &'static str {
+    match mode {
+        Appearance::Light => "Selected: Light",
+        Appearance::Dark => "Selected: Dark",
+        Appearance::System => match platform {
+            WindowAppearance::Light | WindowAppearance::VibrantLight => {
+                "Selected: System (currently Light)"
+            }
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => {
+                "Selected: System (currently Dark)"
+            }
+        },
+    }
+}
+
 fn activation_key(key: &str, held: bool, modified: bool) -> bool {
     !held && !modified && matches!(key, "enter" | "space")
 }
@@ -207,6 +224,7 @@ fn wireframe(theme: Theme) -> impl IntoElement {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = theme::current(cx);
+        let status = color_scheme_status(appearance::selected(cx), window.appearance());
         let group = div()
             .flex()
             .flex_col()
@@ -217,6 +235,13 @@ impl Render for View {
                     .text_size(px(METRICS.text_base))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Color scheme"),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .text_size(px(METRICS.text_sm))
+                    .text_color(rgba(active.foreground))
+                    .child(status),
             )
             .child(
                 div()
@@ -240,7 +265,30 @@ impl Render for View {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::WindowAppearance;
+
+    #[test]
+    fn status_reports_selected_mode_even_when_system_palette_matches() {
+        for platform in [WindowAppearance::Light, WindowAppearance::VibrantLight] {
+            assert_eq!(
+                color_scheme_status(Appearance::System, platform),
+                "Selected: System (currently Light)"
+            );
+            assert_eq!(
+                color_scheme_status(Appearance::Dark, platform),
+                "Selected: Dark"
+            );
+        }
+        for platform in [WindowAppearance::Dark, WindowAppearance::VibrantDark] {
+            assert_eq!(
+                color_scheme_status(Appearance::System, platform),
+                "Selected: System (currently Dark)"
+            );
+            assert_eq!(
+                color_scheme_status(Appearance::Light, platform),
+                "Selected: Light"
+            );
+        }
+    }
 
     #[test]
     fn modes_follow_original_order_and_system_previews_both_halves() {

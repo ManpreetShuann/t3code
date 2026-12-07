@@ -162,6 +162,18 @@ For the disposable fixture only, `T3_NATIVE_TEST_KEYBINDINGS=1` alongside
 authenticated config response. It reads no shortcut config file and does not
 execute any shortcut.
 
+## Streaming Find diagnostic
+
+Run `bash tools/check_search_stream_fixture.sh` from this directory to
+exercise the Rust desktop client against the dedicated loopback search
+fixture. It starts a fresh in-memory server, then verifies provisional and
+final results, acknowledgement ordering, cancellation, and an empty result
+without opening a window. Use `--no-build` to check existing debug binaries.
+
+This is not the ordinary Find UI or a migration of existing search data.
+The diagnostic searches fixed examples only, doesn't read project files,
+and cannot connect to providers.
+
 ## Provider preview
 
 In an isolated fixture server only, add `T3_NATIVE_TEST_PROVIDER_CATALOG=1`

@@ -254,6 +254,77 @@ mod tests {
     }
 
     #[test]
+    fn retirement_never_flushes_a_coalesced_tail_to_recovering_readers() {
+        let (progress, mut fast) = channel();
+        let mut stalled = ProgressReader(progress.source.subscribe());
+
+        // The watch is turn-scoped, not a replay of the original segment
+        // events. Retirement must discard bytes held behind the coalescing
+        // threshold rather than carrying them into a subsequent start.
+        let turn = ProviderTurnId::new("replayed-wire-id");
+        progress.start(&turn, 1);
+        progress.append(&turn, "old prefix");
+        let old = fast.0.borrow_and_update().clone().unwrap();
+        progress.append(&turn, " pending tail");
+        assert!(!fast.0.has_changed().unwrap());
+
+        progress.retire(&turn);
+        assert!(fast.0.has_changed().unwrap());
+        assert!(fast.0.borrow_and_update().is_none());
+        let mut recovered = ProgressReader(progress.source.subscribe());
+        assert!(recovered.snapshot().is_none());
+        assert!(!recovered.0.has_changed().unwrap());
+
+        progress.start(&turn, 1);
+        progress.append(&turn, &"x".repeat(COALESCE_BYTES));
+        assert!(!fast.0.has_changed().unwrap());
+        assert!(!recovered.0.has_changed().unwrap());
+        assert!(stalled.snapshot().is_none());
+
+        // A strictly newer ordinal is a fresh start even if the provider
+        // reuses an identifier; no old snapshot or unpublished bytes join it.
+        progress.start(&turn, 2);
+        progress.append(&turn, "new prefix");
+        let new = fast.0.borrow_and_update().clone().unwrap();
+        assert_eq!(new.ordinal, 2);
+        assert_eq!(new.revision, old.revision + 1);
+        assert_eq!(new.prefix, "new prefix");
+        assert_eq!(*stalled.0.borrow_and_update(), Some(new.clone()));
+        assert_eq!(*recovered.0.borrow_and_update(), Some(new));
+        assert!(!stalled.0.has_changed().unwrap());
+        assert!(!recovered.0.has_changed().unwrap());
+    }
+
+    #[test]
+    fn poisoned_unpublished_tail_scrubs_the_last_snapshot_and_allows_fresh_recovery() {
+        let old = ProviderTurnId::new("poisoned");
+        let next = ProviderTurnId::new("recovery");
+        let (progress, mut reader) = channel();
+        progress.start(&old, 1);
+        progress.append(&old, "visible");
+        let prior = reader.0.borrow_and_update().clone().unwrap();
+        progress.append(&old, &"a".repeat(COALESCE_BYTES - 1));
+        assert!(!reader.0.has_changed().unwrap());
+
+        // A single unsafe scalar must scrub even though this chunk alone
+        // would not have been eligible as useful output.
+        progress.append(&old, "\u{2067}");
+        assert!(reader.0.has_changed().unwrap());
+        assert!(reader.0.borrow_and_update().is_none());
+        progress.append(&old, &"b".repeat(COALESCE_BYTES));
+        assert!(!reader.0.has_changed().unwrap());
+
+        progress.start(&next, 2);
+        progress.append(&next, "fresh");
+        let after = reader.0.borrow_and_update().clone().unwrap();
+        assert_eq!(after.turn, next);
+        assert_eq!(after.ordinal, 2);
+        assert_eq!(after.revision, prior.revision + 1);
+        assert_eq!(after.prefix, "fresh");
+        assert_eq!(prior.prefix, "visible");
+    }
+
+    #[test]
     fn a_late_reader_gets_exact_current_turn_after_all_readers_leave() {
         let first = ProviderTurnId::new("lost-reader");
         let second = ProviderTurnId::new("new-reader");

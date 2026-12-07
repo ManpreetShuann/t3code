@@ -18,6 +18,7 @@ mod quick_switch;
 mod rpc;
 mod scripted_engine_fixture;
 mod scripted_stop_fixture;
+mod search_fixture_diagnostic;
 mod sidebar;
 mod thread;
 mod thread_find;
@@ -36,7 +37,7 @@ use std::{
 };
 
 use appearance::{Appearance, LAYOUT, Palette};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser, parser::ValueSource};
 use gpui::{
     App, Application, Bounds, Context, Entity, FocusHandle, KeyDownEvent, ScrollHandle, Task,
     Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
@@ -48,6 +49,9 @@ use t3_native_protocol::{ENVIRONMENT_PATH, EnvironmentDescriptor};
 struct Args {
     #[arg(long, default_value = "127.0.0.1:43831", value_parser = loopback)]
     server: SocketAddr,
+    /// Check the disposable streaming Find transport without opening a window.
+    #[arg(long)]
+    check_search_stream_fixture: bool,
     /// Open the standalone native app-owned project and thread browser.
     #[arg(long, conflicts_with_all = ["check_native_projects", "check_appearance", "local_workspace", "check_local_workspace", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     native_projects: bool,
@@ -4234,7 +4238,28 @@ fn main() {
             std::process::exit(2);
         }
     }
-    let args = Args::parse_from(args);
+    let mut command = Args::command();
+    let arg_matches = command
+        .try_get_matches_from_mut(args)
+        .unwrap_or_else(|error| error.exit());
+    let args = Args::from_arg_matches(&arg_matches).unwrap_or_else(|error| error.exit());
+    if args.check_search_stream_fixture {
+        if command.get_arguments().any(|argument| {
+            let id = argument.get_id().as_str();
+            !matches!(id, "server" | "check_search_stream_fixture")
+                && arg_matches.value_source(id) == Some(ValueSource::CommandLine)
+        }) {
+            eprintln!("Use --check-search-stream-fixture with --server only.");
+            std::process::exit(2);
+        }
+        let credential = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP").unwrap_or_default();
+        if let Err(error) = search_fixture_diagnostic::check(args.server, &credential) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        println!("Native streaming Find transport passed against the disposable fixture.");
+        return;
+    }
     let legacy_appearance = args.appearance.unwrap_or_default();
     if args.app {
         let screen = args

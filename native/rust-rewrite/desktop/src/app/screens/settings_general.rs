@@ -15,7 +15,8 @@
 //!   until the window closes. The screen still calls `server.getSettings`,
 //!   because the original greys every control out when the environment cannot
 //!   answer, and that is the state this reply decides.
-//! - A select shows its chosen option but opens no menu. Only confirmation
+//! - Only the Time format select opens a menu. Its selection is local to this
+//!   screen and does not yet change timestamps elsewhere. Only confirmation
 //!   switches expose reset controls; inheritance markers are not drawn.
 
 use gpui::{
@@ -44,7 +45,6 @@ struct DeviceSettings {
     confirm_terminal_close: bool,
     quit_shortcut: &'static str,
     language: &'static str,
-    timestamp_format: &'static str,
 }
 
 impl Default for DeviceSettings {
@@ -67,8 +67,6 @@ impl Default for DeviceSettings {
             quit_shortcut: "Hold",
             // SUPPORTED_LOCALES holds the default "en".
             language: "English",
-            // TIMESTAMP_FORMAT_LABELS for "locale".
-            timestamp_format: "System default",
         }
     }
 }
@@ -104,6 +102,86 @@ enum Environment {
     Unavailable(String),
 }
 
+/// Original TimestampFormat literals in GeneralSettingsPanel menu order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TimeFormat {
+    #[default]
+    System,
+    TwelveHour,
+    TwentyFourHour,
+}
+
+impl TimeFormat {
+    const ALL: [Self; 3] = [Self::System, Self::TwelveHour, Self::TwentyFourHour];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::System => "System default",
+            Self::TwelveHour => "12-hour",
+            Self::TwentyFourHour => "24-hour",
+        }
+    }
+
+    fn step(self, forward: bool) -> Self {
+        let index = self as usize;
+        Self::ALL[if forward {
+            (index + 1) % Self::ALL.len()
+        } else {
+            (index + Self::ALL.len() - 1) % Self::ALL.len()
+        }]
+    }
+}
+
+#[derive(Default)]
+struct TimeFormatSelect {
+    selected: TimeFormat,
+    highlighted: Option<TimeFormat>,
+}
+
+impl TimeFormatSelect {
+    fn toggle(&mut self, environment: &Environment) {
+        if environment.allows_changes() {
+            self.highlighted = self.highlighted.is_none().then_some(self.selected);
+        }
+    }
+
+    fn choose(&mut self, value: TimeFormat, environment: &Environment) {
+        if environment.allows_changes() && self.highlighted.take().is_some() {
+            self.selected = value;
+        }
+    }
+
+    /// Returns whether the key belongs to this control. In particular, Tab
+    /// dismisses the list but is left for GPUI's normal focus traversal.
+    fn key(&mut self, key: &str, held: bool, modified: bool, environment: &Environment) -> bool {
+        if !environment.allows_changes() || held || (modified && key != "tab") {
+            return false;
+        }
+        match key {
+            "enter" | "space" => {
+                if let Some(value) = self.highlighted {
+                    self.choose(value, environment);
+                } else {
+                    self.toggle(environment);
+                }
+            }
+            "up" | "down" => {
+                self.highlighted = Some(
+                    self.highlighted
+                        .map_or(self.selected, |value| value.step(key == "down")),
+                );
+            }
+            "escape" if self.highlighted.is_some() => self.highlighted = None,
+            "tab" => {
+                self.highlighted = None;
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
 const SWITCH_COUNT: usize = Toggle::ConfirmTerminalClose as usize + 1;
 
 impl Environment {
@@ -117,6 +195,8 @@ pub(crate) struct View {
     environment: Environment,
     switch_focus: [FocusHandle; SWITCH_COUNT],
     reset_focus: [FocusHandle; SWITCH_COUNT],
+    time_format: TimeFormatSelect,
+    time_format_focus: FocusHandle,
 }
 
 impl DeviceSettings {
@@ -283,6 +363,109 @@ impl View {
         )
     }
 
+    fn time_format_control(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let enabled = self.environment.allows_changes();
+        let focus = self.time_format_focus.clone();
+        let focused = enabled && focus.is_focused(window);
+        let highlighted = enabled.then_some(self.time_format.highlighted).flatten();
+        let trigger = div()
+            .id("general-time-format-trigger")
+            .rounded(px(METRICS.radius_md))
+            .when(focused, |control| {
+                control.shadow(vec![gpui::BoxShadow {
+                    color: rgba(theme.ring).into(),
+                    spread_radius: px(2.),
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                }])
+            })
+            .when(!enabled, |control| control.opacity(0.64))
+            .when(enabled, |control| {
+                control
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        window.focus(&focus);
+                        view.time_format.toggle(&view.environment);
+                        cx.notify();
+                    }))
+            })
+            .child(widgets::select(
+                theme,
+                self.time_format.selected.label(),
+                160.,
+            ));
+        div()
+            .id("general-time-format")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(enabled, |control| {
+                control
+                    .track_focus(&self.time_format_focus)
+                    .tab_stop(true)
+                    .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                        if view.time_format.highlighted.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
+                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                        let previous = view.time_format.highlighted;
+                        if view.time_format.key(
+                            &event.keystroke.key,
+                            event.is_held,
+                            event.keystroke.modifiers.number_of_modifiers() != 0,
+                            &view.environment,
+                        ) {
+                            cx.notify();
+                            cx.stop_propagation();
+                        } else if previous != view.time_format.highlighted {
+                            cx.notify();
+                        }
+                    }))
+            })
+            .child(trigger)
+            .children(highlighted.map(|highlighted| {
+                div()
+                    .w(px(160.))
+                    .p_1()
+                    .rounded(px(METRICS.radius_md))
+                    .border_1()
+                    .border_color(rgba(theme.input))
+                    .bg(rgba(theme.popover))
+                    .children(TimeFormat::ALL.map(|value| {
+                        let active = value == highlighted;
+                        div()
+                            .id(("general-time-format-option", value as usize))
+                            .px_2()
+                            .py_1()
+                            .rounded(px(METRICS.radius_md))
+                            .text_size(px(METRICS.text_sm))
+                            .text_color(rgba(if active {
+                                theme.accent_foreground
+                            } else {
+                                theme.foreground
+                            }))
+                            .when(active, |option| option.bg(rgba(theme.accent)))
+                            .hover(|option| {
+                                option
+                                    .bg(rgba(theme.accent))
+                                    .text_color(rgba(theme.accent_foreground))
+                            })
+                            .cursor_pointer()
+                            .child(value.label())
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.time_format.choose(value, &view.environment);
+                                cx.notify();
+                            }))
+                    }))
+            }))
+    }
+
     fn notice(&self, theme: Theme) -> Option<AnyElement> {
         // settingsLayout.tsx SettingsUnavailableGroup: one line above the rows
         // saying why the controls below cannot be changed.
@@ -312,12 +495,15 @@ impl Screen for View {
     fn open(app: &AppState, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let switch_focus = std::array::from_fn(|_| cx.focus_handle());
         let reset_focus = std::array::from_fn(|_| cx.focus_handle());
+        let time_format_focus = cx.focus_handle();
         let Some(client) = app.client.clone() else {
             return Self {
                 settings: DeviceSettings::default(),
                 environment: Environment::Unavailable("The server is not connected.".into()),
                 switch_focus,
                 reset_focus,
+                time_format: TimeFormatSelect::default(),
+                time_format_focus,
             };
         };
         let call = client.request("server.getSettings", json!({}));
@@ -337,6 +523,8 @@ impl Screen for View {
             environment: Environment::Reading,
             switch_focus,
             reset_focus,
+            time_format: TimeFormatSelect::default(),
+            time_format_focus,
         }
     }
 }
@@ -463,7 +651,7 @@ impl Render for View {
                     theme,
                     "Time format",
                     "System default follows your browser or OS clock preference.",
-                    widgets::select(theme, settings.timestamp_format, 160.),
+                    self.time_format_control(theme, window, cx),
                 ),
             ],
         )
@@ -480,6 +668,46 @@ impl Render for View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_format_menu_preserves_original_labels_and_keyboard_commit() {
+        let ready = Environment::Ready;
+        let mut menu = TimeFormatSelect::default();
+        assert_eq!(
+            TimeFormat::ALL.map(TimeFormat::label),
+            ["System default", "12-hour", "24-hour"]
+        );
+        assert_eq!(menu.selected, TimeFormat::System);
+        assert!(menu.key("enter", false, false, &ready));
+        assert!(menu.key("up", false, false, &ready));
+        assert_eq!(menu.highlighted, Some(TimeFormat::TwentyFourHour));
+        assert!(menu.key("enter", false, false, &ready));
+        assert_eq!(menu.selected, TimeFormat::TwentyFourHour);
+        assert_eq!(menu.highlighted, None);
+        menu.toggle(&ready);
+        menu.choose(TimeFormat::System, &ready);
+        assert_eq!(menu.selected, TimeFormat::System);
+    }
+
+    #[test]
+    fn time_format_cancel_and_read_only_do_not_change_selection() {
+        let ready = Environment::Ready;
+        let mut menu = TimeFormatSelect::default();
+        assert!(menu.key("down", false, false, &ready));
+        assert!(menu.key("down", false, false, &ready));
+        assert!(menu.key("escape", false, false, &ready));
+        assert_eq!(menu.selected, TimeFormat::System);
+        assert_eq!(menu.highlighted, None);
+        menu.toggle(&ready);
+        assert!(!menu.key("tab", false, true, &ready));
+        assert_eq!(menu.highlighted, None);
+        let disabled = Environment::Reading;
+        menu.toggle(&disabled);
+        assert!(!menu.key("enter", false, false, &disabled));
+        menu.choose(TimeFormat::TwelveHour, &disabled);
+        assert_eq!(menu.selected, TimeFormat::System);
+        assert_eq!(menu.highlighted, None);
+    }
 
     #[test]
     fn every_switch_starts_at_the_contracts_default_and_flips_on_its_own() {

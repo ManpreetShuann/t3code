@@ -17,6 +17,17 @@ pub(super) struct Dismiss;
 pub(super) struct LocalDraftRequested(u64);
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+const MAX_QUERY_UTF16_UNITS: usize = 120;
+const INVALID_QUERY: &str = "Registry search accepts up to 120 characters on one line.";
+
+fn validate_search_input(raw: &str) -> Result<(), &'static str> {
+    if raw.encode_utf16().take(MAX_QUERY_UTF16_UNITS + 1).count() > MAX_QUERY_UTF16_UNITS
+        || raw.chars().any(char::is_control)
+    {
+        return Err(INVALID_QUERY);
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 struct RequestGate {
@@ -236,9 +247,18 @@ impl View {
         cx.observe(&input, |view: &mut Self, field, cx| {
             let input = field.read(cx);
             if let Some(generation) = view.gate.commit_edit(input.draft(), input.is_composing()) {
-                view.state.wait();
+                let validation = validate_search_input(input.draft());
                 view.reset_interactions();
-                view.schedule_search(generation, cx);
+                match validation {
+                    Ok(()) => {
+                        view.state.wait();
+                        view.schedule_search(generation, cx);
+                    }
+                    Err(error) => {
+                        view.debounce = None;
+                        view.state.finish(Err(error));
+                    }
+                }
             } else if view.gate.open
                 && !input.is_composing()
                 && view.state.waiting()
@@ -363,6 +383,14 @@ impl View {
     fn search(&mut self, cx: &mut Context<Self>) {
         let input = self.input.read(cx);
         if !self.gate.open || input.is_composing() {
+            return;
+        }
+        if let Err(error) = validate_search_input(input.draft()) {
+            self.debounce = None;
+            self.gate.shift(true, input.draft());
+            self.reset_interactions();
+            self.state.finish(Err(error));
+            cx.notify();
             return;
         }
         let raw = input.draft().to_owned();
@@ -591,6 +619,7 @@ impl Render for View {
         let input = self.input.read(cx);
         let same_input = self.gate.raw == input.draft();
         let show_clear = !input.draft().is_empty();
+        let can_submit = input.is_composing() || validate_search_input(input.draft()).is_ok();
         let interactive = self
             .state
             .active_rows(
@@ -794,18 +823,20 @@ impl Render for View {
                     .gap_2()
                     .items_center()
                     .child(div().flex_1().min_w_0().child(self.input.clone()))
-                    .child(button(
-                        if matches!(&self.state, State::Error(..)) && same_input {
-                            "Retry search"
-                        } else {
-                            "Search"
-                        },
-                        "project-registry-search",
-                        &self.search_focus,
-                        window,
-                        cx,
-                        |view, _, cx| view.search(cx),
-                    ))
+                    .children(can_submit.then(|| {
+                        button(
+                            if matches!(&self.state, State::Error(..)) && same_input {
+                                "Retry search"
+                            } else {
+                                "Search"
+                            },
+                            "project-registry-search",
+                            &self.search_focus,
+                            window,
+                            cx,
+                            |view, _, cx| view.search(cx),
+                        )
+                    }))
                     .children(
                         self.accepts_local_draft(&LocalDraftRequested(self.gate.generation), cx)
                             .then(|| {
@@ -841,6 +872,23 @@ mod tests {
         AboutAgent, BrowseFocus, Navigate, RegistryAgent, RequestGate, State, navigation_target,
         selected_registry_id,
     };
+
+    #[test]
+    fn registry_bounds_committed_input_before_debounce() {
+        for raw in [String::new(), "界".repeat(120), "🦀".repeat(60)] {
+            assert!(super::validate_search_input(&raw).is_ok());
+        }
+        for raw in [
+            "🦀".repeat(61),
+            "x".repeat(120) + " ",
+            "first\nsecond".into(),
+        ] {
+            assert_eq!(
+                super::validate_search_input(&raw),
+                Err(super::INVALID_QUERY)
+            );
+        }
+    }
 
     #[test]
     fn details_actions_name_the_agent_within_a_small_display_budget() {

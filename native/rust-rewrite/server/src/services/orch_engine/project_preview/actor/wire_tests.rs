@@ -91,3 +91,113 @@ async fn failed_second_start_does_not_hide_first_exact_history_or_redeliver() {
     );
     assert_eq!(worker.history(thread, None).unwrap(), expected);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn stale_first_stop_leaves_second_running_and_both_completed_reads_survive_reopen() {
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let unrelated_thread = Uuid::new_v4();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let mut worker = Worker::new(project, vec![thread, unrelated_thread], Mode::WireTwo).unwrap();
+
+    assert_eq!(
+        worker.send(thread, first, "first").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+    let first_done = worker
+        .settle(thread, first, PreviewFinish::Complete)
+        .await
+        .unwrap();
+    assert!(matches!(&first_done, PreviewActorStatus::Completed { .. }));
+    let first_page = worker.history(thread, None).unwrap();
+    assert_eq!(first_page.turns.len(), 1);
+
+    assert_eq!(
+        worker.send(thread, second, "second").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+    let deadline = worker.next_deadline().unwrap();
+    assert_eq!(
+        worker
+            .settle(thread, first, PreviewFinish::Stop)
+            .await
+            .unwrap(),
+        first_done
+    );
+    assert_eq!(
+        worker
+            .settle(unrelated_thread, second, PreviewFinish::Stop)
+            .await
+            .unwrap(),
+        PreviewActorStatus::Missing
+    );
+    worker.complete_due(thread, first).await;
+    assert_eq!(
+        worker.send(thread, second, "second").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+    assert_eq!(worker.next_deadline(), Some(deadline));
+    assert_eq!(worker.history(thread, None).unwrap(), first_page);
+    assert!(
+        worker
+            .history(unrelated_thread, None)
+            .unwrap()
+            .turns
+            .is_empty()
+    );
+
+    let second_done = worker
+        .settle(thread, second, PreviewFinish::Complete)
+        .await
+        .unwrap();
+    assert!(matches!(&second_done, PreviewActorStatus::Completed { .. }));
+    assert!(worker.next_deadline().is_none());
+    assert!(worker.threads[&thread].wire_reusable.is_none());
+    let full_page = worker.history(thread, None).unwrap();
+    assert_eq!(full_page.turns.len(), 2);
+    assert_eq!(full_page.turns[0], first_page.turns[0]);
+    assert_eq!(full_page.turns[1].ordinal, 2);
+    assert_eq!(full_page.turns[1].command_id, second.to_string());
+    assert_eq!(full_page.turns[1].text, "second");
+
+    worker.store.reopen().unwrap();
+    assert_eq!(worker.history(thread, None).unwrap(), full_page);
+    assert_eq!(worker.history(thread, Some(2)).unwrap(), first_page);
+    for (command, prompt, done) in [
+        (first, "first", first_done),
+        (second, "second", second_done),
+    ] {
+        assert_eq!(worker.status(thread, command).unwrap(), done);
+        assert_eq!(worker.send(thread, command, prompt).await.unwrap(), done);
+        assert_eq!(
+            worker
+                .settle(thread, command, PreviewFinish::Stop)
+                .await
+                .unwrap(),
+            done
+        );
+        assert!(matches!(
+            worker.send(thread, command, "altered").await,
+            Err(PreviewError::Conflict)
+        ));
+    }
+    assert_eq!(worker.history(thread, None).unwrap(), full_page);
+    assert_eq!(
+        worker
+            .store
+            .db
+            .connection()
+            .query_row(
+                "SELECT COUNT(*), SUM(CASE WHEN effect_type='provider-turn.start'
+                                        AND status='succeeded' AND attempt_count=1
+                                       THEN 1 ELSE 0 END)
+             FROM orchestration_v2_effect_outbox
+             WHERE effect_type IN ('provider-turn.start', 'provider-turn.interrupt')",
+                [],
+                |row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?)),
+            )
+            .unwrap(),
+        (2, 2)
+    );
+}

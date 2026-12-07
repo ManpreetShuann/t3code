@@ -141,7 +141,9 @@ pub fn searchable_segments(role: Role, text: &str, streaming: bool) -> Vec<Strin
             if attachment_only_bootstrap_prompt(text) {
                 return Vec::new();
             }
-            segments(text)
+            // The user renderer applies remark-breaks: a soft break is a
+            // rendered Find segment boundary, like a hard break.
+            segments_with_soft_breaks(text, true)
         }
         Role::Assistant => {
             if !streaming && text.trim().is_empty() {
@@ -187,6 +189,10 @@ fn options() -> Options {
 /// `markdownThreadFindText`: the text of each block of the rendered message,
 /// in order, with blank blocks left out.
 pub fn segments(markdown: &str) -> Vec<String> {
+    segments_with_soft_breaks(markdown, false)
+}
+
+fn segments_with_soft_breaks(markdown: &str, split_soft_breaks: bool) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     let mut text = String::new();
     let mut in_code_block = false;
@@ -238,6 +244,7 @@ pub fn segments(markdown: &str) -> Vec<String> {
                     push_single_line(&mut text, &value);
                 }
             }
+            Event::SoftBreak if split_soft_breaks => flush(&mut text, &mut all),
             Event::SoftBreak => text.push(' '),
             // `br` is one of the original's block tags.
             Event::HardBreak | Event::Rule => flush(&mut text, &mut all),
@@ -323,6 +330,23 @@ mod tests {
     #[test]
     fn a_soft_break_joins_a_paragraphs_lines() {
         assert_eq!(segments("one\ntwo"), vec!["one two"]);
+    }
+
+    #[test]
+    fn a_user_soft_break_splits_search_phrases_without_hiding_adjacent_text() {
+        let count = |role: Role, markdown: &str, query: &str| {
+            searchable_segments(role, markdown, false)
+                .iter()
+                .map(|text| count_occurrences(&units(text), &units(query)))
+                .sum::<usize>()
+        };
+        for ending in ["\n", "\r\n", "\r"] {
+            let text = format!("left{ending}right");
+            assert_eq!(count(Role::User, &text, "left right"), 0);
+            assert_eq!(count(Role::User, &text, "left"), 1);
+            assert_eq!(count(Role::User, &text, "right"), 1);
+            assert_eq!(count(Role::Assistant, &text, "left right"), 1);
+        }
     }
 
     #[test]

@@ -75,7 +75,7 @@ impl State {
         self.capped = false;
 
         if let Query::Text(query) = &self.query {
-            let needle = query.to_lowercase();
+            let needle = fold_search(query);
             let mut remaining = MAX_TEXT_BYTES;
 
             'rows: for (row_index, (message_id, message)) in rows.into_iter().enumerate() {
@@ -91,7 +91,7 @@ impl State {
                 remaining -= head.len();
                 self.capped |= head.len() < message.len();
 
-                let folded = head.to_lowercase();
+                let folded = fold_search(head);
                 for (occurrence, _) in folded.match_indices(&needle).enumerate() {
                     if self.hits.len() == MAX_HITS {
                         self.capped = true;
@@ -139,8 +139,8 @@ impl State {
             return None;
         };
         let source = source.get(..active.source_bytes)?;
-        let needle = query.to_lowercase();
-        let folded = source.to_lowercase();
+        let needle = fold_search(query);
+        let folded = fold_search(source);
         let (start, found) = folded.match_indices(&needle).nth(active.occurrence)?;
         source_range(source, start..start + found.len())
     }
@@ -179,9 +179,32 @@ impl State {
     }
 }
 
-/// Map folded bytes to whole source scalars. Unicode lowercase can expand
-/// one source character (e.g. İ into i + combining dot), so folded offsets
-/// cannot be used directly as byte indices into the original message.
+/// Mirror the original literal Find folding: keyboard apostrophes are
+/// interchangeable, both lowercase sigmas match, and dotted İ folds to i
+/// without adding an extra combining character to the searchable text.
+fn fold_scalar(value: char) -> char {
+    match value {
+        'İ' => 'i',
+        '‘' | '’' => '\'',
+        'ς' => 'σ',
+        _ => {
+            let mut lowered = value.to_lowercase();
+            let first = lowered.next().unwrap_or(value);
+            if first.len_utf16() == value.len_utf16() && lowered.next().is_none() {
+                first
+            } else {
+                value
+            }
+        }
+    }
+}
+
+fn fold_search(text: &str) -> String {
+    text.chars().map(fold_scalar).collect()
+}
+
+/// UTF-8 byte widths still change (e.g. curly apostrophes to ASCII).
+/// Map folded byte offsets back to whole scalars in the source.
 fn source_range(source: &str, folded: Range<usize>) -> Option<Range<usize>> {
     if folded.is_empty() {
         return None;
@@ -189,7 +212,7 @@ fn source_range(source: &str, folded: Range<usize>) -> Option<Range<usize>> {
     let mut start = None;
     let mut offset = 0;
     for (raw_start, value) in source.char_indices() {
-        let next = offset + value.to_lowercase().map(char::len_utf8).sum::<usize>();
+        let next = offset + fold_scalar(value).len_utf8();
         if start.is_none() && folded.start < next {
             start = Some(raw_start);
         }
@@ -254,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn active_source_range_distinguishes_occurrences_after_unicode_expansion() {
+    fn active_source_range_distinguishes_occurrences_after_unicode_folding() {
         let mut state = State::default();
         let user = "🦀 İ i 東京";
         assert!(state.refresh("i", [("user", user)]));
@@ -274,6 +297,51 @@ mod tests {
         );
         let capped = format!("{}東京", "x".repeat(MAX_ROW_BYTES));
         assert_eq!(state.active_source_range("user", &capped), None);
+    }
+
+    #[test]
+    fn original_find_folds_keyboard_apostrophes_and_greek_final_sigma() {
+        let mut state = State::default();
+        let source = "🦀 Don’t DON'T DON‘T • ΟΣ ος οσ";
+        assert!(state.refresh("don't", [("row", source)]));
+        assert_eq!(state.label(), "1/3");
+        for expected in ["Don’t", "DON'T", "DON‘T"] {
+            assert_eq!(
+                &source[state.active_source_range("row", source).unwrap()],
+                expected
+            );
+            assert!(state.step(false));
+        }
+        // Equivalence applies to the query as well as the message.
+        assert!(state.refresh("don’t", [("row", source)]));
+        assert_eq!(state.label(), "1/3");
+        assert!(state.refresh("οσ", [("row", source)]));
+        assert_eq!(state.label(), "1/3");
+        for expected in ["ΟΣ", "ος", "οσ"] {
+            assert_eq!(
+                &source[state.active_source_range("row", source).unwrap()],
+                expected
+            );
+            assert!(state.step(false));
+        }
+    }
+
+    #[test]
+    fn dotted_capital_i_never_creates_a_match_for_an_unwritten_combining_dot() {
+        let mut state = State::default();
+        let source = "İS i\u{307}s";
+        assert!(state.refresh("is", [("row", source)]));
+        assert_eq!(state.label(), "1/1");
+        assert_eq!(
+            &source[state.active_source_range("row", source).unwrap()],
+            "İS"
+        );
+        assert!(state.refresh("\u{307}", [("row", source)]));
+        assert_eq!(state.label(), "1/1");
+        assert_eq!(
+            &source[state.active_source_range("row", source).unwrap()],
+            "\u{307}"
+        );
     }
 
     #[test]

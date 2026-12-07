@@ -54,7 +54,15 @@ impl SearchFixture {
             )?;
         }
         for (thread, id, ordinal, text) in [
-            (THREAD_ID, FIRST_ENTRY, 1, "find résumé"),
+            (
+                THREAD_ID,
+                FIRST_ENTRY,
+                1,
+                concat!(
+                    "find résumé then [**release** notes](https://example.invalid/destination-token) online.",
+                    "\n\nleft paragraph\n\nright paragraph\n\nleft break  \nright break",
+                ),
+            ),
             (THREAD_ID, SECOND_ENTRY, 2, "résumé and RÉSUMÉ"),
             (
                 OTHER_THREAD_ID,
@@ -144,6 +152,40 @@ fn framed_search_keeps_immutable_snapshot_and_the_anchored_occurrence() {
     assert_eq!(done["match"]["occurrence"], 1);
     assert_eq!(state.ack(&id).unwrap()["exit"]["_tag"], "Success");
     assert!(state.ack(&id).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn frozen_search_uses_rendered_link_labels_and_respects_block_boundaries() {
+    let fixture = SearchFixture::new().unwrap();
+    for query in [
+        "then release notes online",
+        "release notes",
+        "right paragraph",
+        "right break",
+    ] {
+        let mut input = request();
+        input.start = None;
+        input.query = query.into();
+        let frozen = fixture.snapshot(&input).unwrap().unwrap();
+        let first = frozen.provisional().unwrap();
+        let last = frozen.complete();
+        assert_eq!(first["totalMatches"], 1, "{query}");
+        assert_eq!(last["totalMatches"], 1, "{query}");
+        assert_eq!(last["match"]["entryId"], FIRST_ENTRY, "{query}");
+    }
+    for query in [
+        "destination-token",
+        "left paragraph right paragraph",
+        "left break right break",
+    ] {
+        let mut input = request();
+        input.start = None;
+        input.query = query.into();
+        let frozen = fixture.snapshot(&input).unwrap().unwrap();
+        assert!(frozen.provisional().is_none(), "{query}");
+        assert_eq!(frozen.complete()["totalMatches"], 0, "{query}");
+    }
 }
 
 #[cfg(test)]

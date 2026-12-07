@@ -633,6 +633,10 @@ fn picker_chord(event: &KeyDownEvent) -> bool {
         && event.keystroke.modifiers.number_of_modifiers() == 1
 }
 
+fn picker_find_chord(event: &KeyDownEvent, composing: bool, find_available: bool) -> bool {
+    !composing && find_available && project_find_chord(event)
+}
+
 #[derive(Default)]
 struct SidebarRoute {
     picker: bool,
@@ -2994,9 +2998,12 @@ impl ProjectView {
     }
 
     fn can_open_find(&self, cx: &App) -> bool {
+        !self.picker.open && self.can_route_to_find(cx)
+    }
+
+    fn can_route_to_find(&self, cx: &App) -> bool {
         self.chat.thread_id.is_some()
             && self.chat.initialized
-            && !self.picker.open
             && !self.chat.saved_draft.open
             && !self.busy
             && !self.transcript_search_open
@@ -3665,7 +3672,16 @@ impl ProjectView {
             }
             return;
         }
-        if self.picker_input.read(cx).is_composing() {
+        let composing = self.picker_input.read(cx).is_composing();
+        if picker_find_chord(event, composing, self.can_route_to_find(cx)) {
+            // Close first so Find can return to what launched Quick Switch,
+            // not the now unmounted picker input.
+            self.close_picker(window, cx);
+            self.open_find(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if composing {
             return;
         }
         let key = event.keystroke.key.as_str();
@@ -3839,7 +3855,16 @@ impl ProjectView {
                                     .text_xs()
                                     .text_color(rgb(palette.muted))
                                     .child("↑ ↓ to move · Enter to select · Esc to close"),
-                            ),
+                            )
+                            .children(self.can_route_to_find(cx).then(|| {
+                                div().text_xs().text_color(rgb(palette.muted)).child(
+                                    if cfg!(target_os = "macos") {
+                                        "⌘F to find in current thread"
+                                    } else {
+                                        "Ctrl+F to find in current thread"
+                                    },
+                                )
+                            })),
                     )
                     .children(empty.then(|| {
                         div()
@@ -5561,6 +5586,22 @@ mod tests {
         assert_eq!(picker_step(0, 3, true), 2);
         assert_eq!(picker_step(2, 3, false), 0);
         assert_eq!(picker_step(4, 0, true), 0);
+    }
+
+    #[test]
+    fn picker_find_only_claims_exact_fresh_chord_when_find_is_available() {
+        let event = |key, is_held| KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held,
+        };
+        let find = event("secondary-f", false);
+        assert!(picker_find_chord(&find, false, true));
+        assert!(!picker_find_chord(&find, false, false));
+        assert!(!picker_find_chord(&find, true, true));
+        assert!(!picker_find_chord(&event("secondary-f", true), false, true));
+        for key in ["f", "secondary-k", "secondary-shift-f", "secondary-alt-f"] {
+            assert!(!picker_find_chord(&event(key, false), false, true), "{key}");
+        }
     }
 
     #[test]
