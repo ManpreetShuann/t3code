@@ -69,6 +69,16 @@ Never put tokens, passwords, or personal data in commands or arguments.
 
 ### Restored text and disposable launch requirements
 
+The injected Rust ACP adapter can now bind its session cwd to an explicit
+private directory and own a caller-started child through its stdio pipes.
+The bound transport has separate startup and prompt deadlines without
+changing the short fixture deadlines. Closing the I/O owner can stop and
+reap the direct child; it does not contain descendants, network access, or
+filesystem access. The binding neither launches a configured provider nor
+sets its model. The normal composer still needs an explicitly admitted
+provider instance, a real handshake-to-thread binding, and a sandboxed
+supervisor before enabling that path.
+
 The Rust text session can resume a previously named ACP session over
 already-owned streams. V1 load and V2 resume are generation-specific.
 Replay is bounded and is not emitted as new assistant output. V2

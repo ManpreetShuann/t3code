@@ -1,7 +1,7 @@
 //! Text-only ACP provider boundary over an injected stream. This module never
-//! opens a socket, process, or path and is not registered by server startup.
-//! The caller must supply an isolated peer. Tools, approvals and workspaces
-//! are not implemented here and no ambient credentials are consulted.
+//! opens a socket or process and is not registered by server startup. The
+//! caller must supervise and isolate the peer. Tools, approvals and workspace
+//! access are not implemented here and no ambient credentials are consulted.
 
 mod events;
 mod session;
@@ -9,7 +9,10 @@ mod worker;
 
 pub(crate) use session::WireSession;
 
-use std::sync::{Arc, Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 pub(crate) use worker::progress::FixtureProgressReader;
 use worker::progress::{Progress, fixture_channel, fixture_plan_channel};
 
@@ -40,6 +43,7 @@ pub struct AcpProviderAdapter {
     instance: ProviderInstanceId,
     model: String,
     generation: ProtocolGeneration,
+    bound_cwd: Option<PathBuf>,
     transport: Arc<TransportFactory>,
     fixture_progress: Option<Mutex<Option<Progress>>>,
 }
@@ -65,6 +69,7 @@ impl AcpProviderAdapter {
             instance,
             model: model.to_owned(),
             generation,
+            bound_cwd: None,
             fixture_progress: None,
             transport: Arc::new(move || {
                 factory()
@@ -72,6 +77,27 @@ impl AcpProviderAdapter {
                     .map_err(|_| AdapterError::new("AcpWireStartup", "ACP input is unavailable."))
             }),
         })
+    }
+
+    /// Bind an injected text-only transport to a caller-chosen, existing
+    /// private directory. The path is sent only as the ACP session cwd; it
+    /// is not a sandbox and does not configure or launch the peer. The
+    /// supervising caller must isolate the process independently. No request
+    /// field can change the directory, and construction never opens a stream.
+    pub fn with_bound_transport<F, T>(
+        instance: ProviderInstanceId,
+        model: &str,
+        generation: ProtocolGeneration,
+        cwd: &Path,
+        factory: F,
+    ) -> Adapted<Self>
+    where
+        F: Fn() -> Adapted<T> + Send + Sync + 'static,
+        T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let mut adapter = Self::new(instance, model, generation, factory)?;
+        adapter.bound_cwd = Some(private_directory(cwd).ok_or_else(invalid)?);
+        Ok(adapter)
     }
 
     /// Opt in only from the staged in-memory ACP peer.
@@ -175,6 +201,21 @@ impl AcpProviderAdapter {
             return Err(invalid());
         }
 
+        let (cwd, budget) = match &self.bound_cwd {
+            Some(path) => {
+                if allow_fixture_close
+                    || self.fixture_progress.is_some()
+                    || private_directory(path).as_ref() != Some(path)
+                {
+                    return Err(invalid());
+                }
+                (
+                    path.to_str().ok_or_else(invalid)?,
+                    worker::RuntimeBudget::BOUND_TRANSPORT,
+                )
+            }
+            None => (FIXTURE_CWD, worker::RuntimeBudget::FIXTURE),
+        };
         let (read, write) = split((self.transport)()?);
         let progress = match &self.fixture_progress {
             Some(progress) => Some(
@@ -191,19 +232,45 @@ impl AcpProviderAdapter {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             title: None,
         };
-        let worker = worker::launch_with_progress(
+        let worker = worker::launch_configured(
             BufReader::new(read),
             write,
             &client,
-            FIXTURE_CWD,
+            cwd,
             self.generation,
-            progress,
-            allow_fixture_close,
+            worker::LaunchOptions {
+                progress,
+                allow_fixture_close,
+                budget,
+            },
         )
         .await?;
         let session =
-            session::WireSession::new(self.instance.clone(), input, capabilities(), worker)?;
+            session::WireSession::new(self.instance.clone(), input, capabilities(), worker, cwd)?;
         Ok(Arc::new(session))
+    }
+}
+
+fn private_directory(path: &Path) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !path.is_absolute() {
+            return None;
+        }
+        let canonical = path.canonicalize().ok()?;
+        let metadata = canonical.metadata().ok()?;
+        (metadata.is_dir()
+            && metadata.permissions().mode() & 0o077 == 0
+            && entity(canonical.to_str()?, 4096))
+        .then_some(canonical)
+    }
+    #[cfg(not(unix))]
+    {
+        // Unix permission bits do not verify privacy on other platforms.
+        let _ = path;
+        None
     }
 }
 
@@ -369,6 +436,127 @@ mod tests {
     use crate::services::orch_engine::ids::{ProviderSessionId, ThreadId};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::DuplexStream;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bound_transport_sends_only_canonical_scope_on_session_new() {
+        use crate::acp_transport::{AcpTransport, Frame};
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::time::{Duration, timeout};
+
+        timeout(Duration::from_secs(3), async {
+            let scratch = tempfile::tempdir().unwrap();
+            let scope = scratch.path().join("private");
+            std::fs::create_dir(&scope).unwrap();
+            std::fs::set_permissions(&scope, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let expected = scope.canonicalize().unwrap();
+            let (stream, peer) = tokio::io::duplex(4096);
+            let stream = Mutex::new(Some(stream));
+            let adapter = AcpProviderAdapter::with_bound_transport(
+                ProviderInstanceId::new("isolated-acp"),
+                "text",
+                ProtocolGeneration::V1,
+                &scope.join("..").join("private"),
+                move || stream.lock().unwrap().take().ok_or_else(invalid),
+            )
+            .unwrap();
+            let peer = async move {
+                let (reader, writer) = split(peer);
+                let mut peer = AcpTransport::new(BufReader::new(reader), writer);
+                let Some(Frame::Request { id, method, .. }) = peer.read_frame().await.unwrap()
+                else {
+                    panic!("expected ACP initialization");
+                };
+                assert_eq!(method, "initialize");
+                peer.write_frame(&Frame::Success {
+                    id,
+                    result: json!({"protocolVersion": 1}),
+                })
+                .await
+                .unwrap();
+                let Some(Frame::Request {
+                    id,
+                    method,
+                    params: Some(params),
+                }) = peer.read_frame().await.unwrap()
+                else {
+                    panic!("expected ACP session creation");
+                };
+                assert_eq!(method, "session/new");
+                assert_eq!(
+                    params,
+                    json!({"cwd": expected.to_str().unwrap(), "mcpServers": []})
+                );
+                peer.write_frame(&Frame::Success {
+                    id,
+                    result: json!({"sessionId": "fixture-bound-session"}),
+                })
+                .await
+                .unwrap();
+            };
+            let opened = adapter.open_session(OpenSessionInput {
+                thread_id: ThreadId::new("known-thread"),
+                provider_session_id: ProviderSessionId::new("known-session"),
+                model_selection: json!({"instanceId":"isolated-acp","model":"text"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                runtime_policy: Map::new(),
+                rest: Map::new(),
+            });
+            let (session, ()) = tokio::join!(opened, peer);
+            assert!(session.is_ok());
+        })
+        .await
+        .expect("bound ACP handshake must be bounded");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bound_transport_refuses_nonprivate_or_stale_directories_before_factory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let scope = scratch.path().join("private");
+        std::fs::create_dir(&scope).unwrap();
+        std::fs::set_permissions(&scope, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let observed = invocations.clone();
+        let adapter = AcpProviderAdapter::with_bound_transport(
+            ProviderInstanceId::new("isolated-acp"),
+            "text",
+            ProtocolGeneration::V2,
+            &scope.join("..").join("private"),
+            move || {
+                observed.fetch_add(1, Ordering::Relaxed);
+                Err::<DuplexStream, _>(AdapterError::new("Forbidden", "unexpected factory"))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            adapter.bound_cwd.as_ref(),
+            Some(&scope.canonicalize().unwrap())
+        );
+
+        // A bound driver cannot claim the internal fixture close path.
+        let input = || OpenSessionInput {
+            thread_id: ThreadId::new("known-thread"),
+            provider_session_id: ProviderSessionId::new("known-session"),
+            model_selection: json!({"instanceId":"isolated-acp","model":"text"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            runtime_policy: Map::new(),
+            rest: Map::new(),
+        };
+        assert!(adapter.open_fixture_session(input()).await.is_err());
+        std::fs::set_permissions(&scope, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_directory(&scope).is_none());
+        assert!(private_directory(Path::new("relative")).is_none());
+        let error = adapter.open_session(input()).await.err().unwrap();
+        assert_eq!(error.tag, "AcpWireScope");
+        assert_eq!(invocations.load(Ordering::Relaxed), 0);
+    }
 
     #[tokio::test]
     async fn rejects_out_of_scope_before_invoking_transport_factory() {

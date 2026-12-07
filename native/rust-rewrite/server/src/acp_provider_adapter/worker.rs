@@ -34,6 +34,36 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// Fixed deadline profiles, selected by the trusted stream owner, never by
+/// request fields or adapter messages. No profile changes the transport's
+/// own limits or extends its cancellation grace.
+#[derive(Clone, Copy)]
+pub(super) struct RuntimeBudget {
+    startup: Duration,
+    prompt: Duration,
+    control: Duration,
+}
+
+impl RuntimeBudget {
+    pub(super) const FIXTURE: Self = Self {
+        startup: STARTUP_TIMEOUT,
+        prompt: PROMPT_TIMEOUT,
+        control: CONTROL_TIMEOUT,
+    };
+    pub(super) const BOUND_TRANSPORT: Self = Self {
+        startup: Duration::from_secs(20),
+        // ACP's bounded wire exchange caps a prompt at 60 seconds.
+        prompt: Duration::from_secs(60),
+        control: CONTROL_TIMEOUT,
+    };
+}
+
+pub(super) struct LaunchOptions {
+    pub(super) progress: Option<Progress>,
+    pub(super) allow_fixture_close: bool,
+    pub(super) budget: RuntimeBudget,
+}
+
 type Reply = oneshot::Sender<Adapted<()>>;
 
 enum Command {
@@ -48,6 +78,7 @@ pub(super) struct WorkerHandle {
     abort: AbortHandle,
     native_session: String,
     allow_fixture_close: bool,
+    control_timeout: Duration,
     #[cfg(test)]
     progress: Option<ProgressReader>,
 }
@@ -104,7 +135,7 @@ impl WorkerHandle {
         self.queue
             .try_send(build(reply))
             .map_err(|_| unavailable())?;
-        timeout(CONTROL_TIMEOUT, receive)
+        timeout(self.control_timeout, receive)
             .await
             .map_err(|_| unavailable())?
             .map_err(|_| unavailable())?
@@ -127,6 +158,7 @@ where
     launch_with_progress(reader, writer, client, cwd, expected, Some(progress), false).await
 }
 
+#[cfg(test)]
 pub(super) async fn launch_with_progress<R, W>(
     reader: R,
     writer: W,
@@ -140,8 +172,39 @@ where
     R: AsyncBufRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    launch_configured(
+        reader,
+        writer,
+        client,
+        cwd,
+        expected,
+        LaunchOptions {
+            progress,
+            allow_fixture_close,
+            budget: RuntimeBudget::FIXTURE,
+        },
+    )
+    .await
+}
+
+pub(super) async fn launch_configured<R, W>(
+    reader: R,
+    writer: W,
+    client: &ClientInfo,
+    cwd: &str,
+    expected: ProtocolGeneration,
+    LaunchOptions {
+        progress,
+        allow_fixture_close,
+        budget,
+    }: LaunchOptions,
+) -> Adapted<WorkerHandle>
+where
+    R: AsyncBufRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let session = timeout(
-        STARTUP_TIMEOUT,
+        budget.startup,
         AcpTextSession::open_expected(reader, writer, client, cwd, expected, pending()),
     )
     .await
@@ -158,6 +221,7 @@ where
         events.clone(),
         progress,
         allow_fixture_close,
+        budget.prompt,
     ));
     Ok(WorkerHandle {
         queue,
@@ -165,6 +229,7 @@ where
         abort: task.abort_handle(),
         native_session,
         allow_fixture_close,
+        control_timeout: budget.control,
         #[cfg(test)]
         progress: progress_reader,
     })
@@ -176,6 +241,7 @@ async fn own<R, W>(
     events: broadcast::Sender<AdapterEvent>,
     progress: Option<Progress>,
     allow_fixture_close: bool,
+    prompt_timeout: Duration,
 ) where
     R: AsyncBufRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
@@ -274,9 +340,12 @@ async fn own<R, W>(
             &mut commands,
             &events,
             &frames,
-            input.provider_turn_ordinal,
             prompt,
-            progress.as_ref(),
+            DriveOptions {
+                ordinal: input.provider_turn_ordinal,
+                progress: progress.as_ref(),
+                prompt_timeout,
+            },
         )
         .await
         {
@@ -285,14 +354,23 @@ async fn own<R, W>(
     }
 }
 
+struct DriveOptions<'a> {
+    ordinal: i64,
+    progress: Option<&'a Progress>,
+    prompt_timeout: Duration,
+}
+
 async fn drive<R, W>(
     session: &mut AcpTextSession<R, W>,
     commands: &mut mpsc::Receiver<Command>,
     events: &broadcast::Sender<AdapterEvent>,
     frames: &TurnFrames,
-    ordinal: i64,
     prompt: &str,
-    progress: Option<&Progress>,
+    DriveOptions {
+        ordinal,
+        progress,
+        prompt_timeout,
+    }: DriveOptions<'_>,
 ) -> bool
 where
     R: AsyncBufRead + Unpin + Send,
@@ -353,7 +431,7 @@ where
                     .await
             }
         };
-        let wire = timeout(PROMPT_TIMEOUT, wire);
+        let wire = timeout(prompt_timeout, wire);
         tokio::pin!(wire);
         loop {
             tokio::select! {
@@ -1029,6 +1107,7 @@ mod progress_observer_tests {
             abort: detached.abort_handle(),
             native_session: "fixture".to_owned(),
             allow_fixture_close: false,
+            control_timeout: RuntimeBudget::FIXTURE.control,
             progress: Some(observed),
         };
         let turn = ProviderTurnId::new("active-turn");

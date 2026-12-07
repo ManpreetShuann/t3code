@@ -32,11 +32,14 @@ impl WireSession {
         input: OpenSessionInput,
         capabilities: ProviderCapabilities,
         worker: WorkerHandle,
+        cwd: &str,
     ) -> Adapted<Self> {
         if !entity(instance.as_str())
             || !entity(input.thread_id.as_str())
             || !entity(input.provider_session_id.as_str())
             || !entity(worker.native_session_id())
+            || !super::entity(cwd, 4096)
+            || !std::path::Path::new(cwd).is_absolute()
             || input.model_selection.len() != 2
             || input
                 .model_selection
@@ -57,7 +60,7 @@ impl WireSession {
         let record = json!({
             "id":input.provider_session_id,"driver":"acp",
             "providerInstanceId":instance,"status":"ready",
-            "cwd":"/fixture-not-executed","model":null,"capabilities":capabilities,
+            "cwd":cwd,"model":null,"capabilities":capabilities,
             "extensionStatuses":[],"createdAt":now,"updatedAt":now,"lastError":null
         });
         let provider_thread = json!({
