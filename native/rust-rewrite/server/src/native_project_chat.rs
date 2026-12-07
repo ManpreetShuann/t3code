@@ -427,6 +427,70 @@ mod tests {
     }
 
     #[test]
+    fn uncommitted_sends_do_not_consume_dense_utf8_pages_or_cross_thread_receipts() {
+        use serde_json::json;
+
+        let (dir, store, a, b) = setup();
+        let mut abandoned = Vec::new();
+        let mut completed = Vec::new();
+        let reply = "界🧪".repeat(146); // 1,022 UTF-8 bytes, near the per-reply cap.
+        for ordinal in 1..=17_u64 {
+            if [1, 8, 9, 16, 17].contains(&ordinal) {
+                let pending = request("Prepared, never committed");
+                assert_eq!(
+                    store.prepare_chat(&a, &pending),
+                    Ok(ChatPreparation::Pending(0))
+                );
+                abandoned.push(pending);
+            }
+            let input = request(&format!("第{ordinal}回 café\t🧪\n끝  "));
+            let turn = store.commit_chat(&a, &input, &reply, 0).unwrap();
+            assert_eq!(turn.ordinal, ordinal);
+            completed.push(json!({
+                "ordinal": ordinal,
+                "commandId": input.command_id,
+                "text": input.text,
+                "reply": reply,
+            }));
+        }
+        // The same id is completed in a sibling, where it has its own prompt
+        // and ordinal. It remains uncommitted in the target thread.
+        let sibling = ChatRequest {
+            text: "Sibling café".into(),
+            ..abandoned[0].clone()
+        };
+        let sibling_row = store.commit_chat(&b, &sibling, "Sibling reply", 0).unwrap();
+        drop(store);
+        let store = ProjectStore::open(dir.path()).unwrap();
+        for pending in &abandoned {
+            assert_eq!(
+                store.chat_receipt(&a, &pending.command_id),
+                Err(StoreError::NotFound)
+            );
+            assert_eq!(
+                store.prepare_chat(&a, pending),
+                Ok(ChatPreparation::Pending(0))
+            );
+        }
+        assert_eq!(store.chat_receipt(&b, &sibling.command_id), Ok(sibling_row));
+
+        let mut cursor = None;
+        for (range, next) in [(9..17, Some(10)), (1..9, Some(2)), (0..1, None)] {
+            let page = store.chat_history(&a, cursor).unwrap();
+            assert_eq!(page.before, next);
+            assert_eq!(
+                serde_json::to_value(&page).unwrap(),
+                json!({"turns": &completed[range], "before": next})
+            );
+            cursor = next;
+        }
+        assert_eq!(
+            serde_json::to_value(store.chat_history(&a, Some(1)).unwrap()).unwrap(),
+            json!({"turns": [], "before": null})
+        );
+    }
+
+    #[test]
     fn compares_exact_request_and_archive_is_rechecked_before_commit() {
         let (_dir, store, a, _) = setup();
         let typed = request("Keep exact whitespace ");

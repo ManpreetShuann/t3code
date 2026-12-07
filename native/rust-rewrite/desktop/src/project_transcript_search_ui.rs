@@ -58,6 +58,7 @@ enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ListFocus {
     Query,
+    SearchControl,
     Result(usize),
 }
 
@@ -66,7 +67,7 @@ fn navigation_target(focus: ListFocus, key: &str, count: usize) -> Option<ListFo
         return None;
     }
     match (focus, key) {
-        (ListFocus::Query, "down") => Some(ListFocus::Result(0)),
+        (ListFocus::Query | ListFocus::SearchControl, "down") => Some(ListFocus::Result(0)),
         (ListFocus::Result(index), _) if index >= count => None,
         (ListFocus::Result(0), "up") => Some(ListFocus::Query),
         (ListFocus::Result(index), "up") => Some(ListFocus::Result(index - 1)),
@@ -272,6 +273,8 @@ impl View {
         }
         let current = if input.is_focused(window) {
             ListFocus::Query
+        } else if self.search_focus.is_focused(window) {
+            ListFocus::SearchControl
         } else if let Some(row) = self
             .row_focus
             .iter()
@@ -292,7 +295,7 @@ impl View {
                 // response has exactly one banner before the first hit.
                 self.scroll.scroll_to_item(index + 1);
             }
-            None => return false,
+            Some(ListFocus::SearchControl) | None => return false,
         }
         cx.notify();
         true
@@ -496,10 +499,7 @@ impl Render for View {
                     .child(self.input.clone())
                     .child(button(
                         "project-transcript-submit", if error { "Retry search" } else { "Search" },
-                        &self.search_focus, window, cx, |view, window, cx| {
-                            view.input.read(cx).focus(window);
-                            view.search(cx);
-                        },
+                        &self.search_focus, window, cx, |view, _, cx| view.search(cx),
                     ))
                     .child(button(
                         "project-transcript-archive-filter",
@@ -509,7 +509,7 @@ impl Render for View {
             )
             .children(matches!(&self.state, State::Ready(results) if current && !results.hits.is_empty()).then(|| {
                 div().text_xs().text_color(rgb(palette.muted)).child(
-                    "↓ to browse results · Enter to show the focused message",
+                    "↓ from the query or Search to browse · Enter to show the focused message",
                 )
             }))
             .children(self.open_error.map(|error| div().text_sm().text_color(rgb(palette.error)).child(error)))
@@ -523,6 +523,19 @@ impl Render for View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_control_enters_only_ready_results_without_stealing_other_keys() {
+        let control = ListFocus::SearchControl;
+        assert_eq!(navigation_target(control, "down", 0), None);
+        assert_eq!(
+            navigation_target(control, "down", 24),
+            Some(ListFocus::Result(0))
+        );
+        for key in ["up", "home", "end", "enter", "space", "tab"] {
+            assert_eq!(navigation_target(control, key, 24), None);
+        }
+    }
 
     #[test]
     fn transcript_search_navigation_preserves_query_editing_and_targets_only_real_rows() {

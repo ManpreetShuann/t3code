@@ -45,6 +45,14 @@ impl HistoryState {
         has_matches && !self.loading()
     }
 
+    const fn can_request_older(self, composing: bool) -> bool {
+        !composing && self.action().is_some()
+    }
+
+    const fn blocks_query_step(self, input_focused: bool, composing: bool) -> bool {
+        self.loading() && input_focused && !composing
+    }
+
     const fn error(self) -> Option<&'static str> {
         match self {
             Self::Failed(error) => Some(error),
@@ -55,6 +63,15 @@ impl HistoryState {
 
 fn find_step_key(key: &str, shift: bool, modifier_count: u8) -> bool {
     key == "enter" && (modifier_count == 0 || shift && modifier_count == 1)
+}
+
+fn step_if_settled(view: &mut Preview, backwards: bool, cx: &mut Context<Preview>) {
+    if view
+        .find_history_state()
+        .can_step(view.thread_find.has_matches())
+    {
+        view.step_thread_find(backwards, cx);
+    }
 }
 
 fn button(
@@ -132,7 +149,7 @@ pub(crate) fn bar(
         &controls[0],
         window,
         cx,
-        |view, _, cx| view.step_thread_find(true, cx),
+        |view, _, cx| step_if_settled(view, true, cx),
     );
     let next = button(
         "thread-find-next",
@@ -141,7 +158,7 @@ pub(crate) fn bar(
         &controls[1],
         window,
         cx,
-        |view, _, cx| view.step_thread_find(false, cx),
+        |view, _, cx| step_if_settled(view, false, cx),
     );
     let close = button(
         "thread-find-close",
@@ -161,9 +178,17 @@ pub(crate) fn bar(
             window,
             cx,
             |view, window, cx| {
+                let input = view.thread_find_input.read(cx);
+                if !view.thread_find_open
+                    || !view
+                        .find_history_state()
+                        .can_request_older(input.is_composing())
+                {
+                    return;
+                }
                 // Loading removes this control. Keep keyboard focus on a
                 // stable element rather than leaving it on a hidden button.
-                view.thread_find_input.read(cx).focus(window);
+                input.focus(window);
                 view.expand_find_history(cx);
             },
         )
@@ -183,17 +208,21 @@ pub(crate) fn bar(
         .text_color(rgb(colors.foreground))
         .capture_action(cx.listener(move |view, _: &Submit, window, cx| {
             let input = view.thread_find_input.read(cx);
-            if counting && input.is_focused(window) && !input.is_composing() {
+            if view
+                .find_history_state()
+                .blocks_query_step(input.is_focused(window), input.is_composing())
+            {
                 // GPUI dispatches bound actions before raw key listeners.
+                // Use live state: pending can change before the next paint.
                 cx.stop_propagation();
             }
         }))
         .capture_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
             let input = view.thread_find_input.read(cx);
             let modifiers = event.keystroke.modifiers;
-            if counting
-                && input.is_focused(window)
-                && !input.is_composing()
+            if view
+                .find_history_state()
+                .blocks_query_step(input.is_focused(window), input.is_composing())
                 && find_step_key(
                     event.keystroke.key.as_str(),
                     modifiers.shift,
@@ -281,6 +310,25 @@ mod tests {
         assert!(!find_step_key("enter", true, 2));
         assert!(!find_step_key("escape", false, 0));
         assert!(!find_step_key("tab", false, 0));
+    }
+
+    #[test]
+    fn live_loading_invalidates_a_rendered_action_and_only_blocks_focused_query_navigation() {
+        let rendered = HistoryState::Available;
+        assert!(rendered.can_request_older(false));
+        assert!(!rendered.can_request_older(true));
+        assert!(!rendered.blocks_query_step(true, false));
+
+        let pending = HistoryState::Loading;
+        assert!(!pending.can_request_older(false));
+        assert!(!pending.can_step(true));
+        assert!(pending.blocks_query_step(true, false));
+        assert!(!pending.blocks_query_step(false, false));
+        assert!(!pending.blocks_query_step(true, true));
+
+        let failure = HistoryState::Failed("Older history unavailable");
+        assert!(failure.can_request_older(false));
+        assert!(!failure.blocks_query_step(true, false));
     }
 
     #[test]

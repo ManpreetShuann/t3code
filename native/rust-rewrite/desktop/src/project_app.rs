@@ -641,22 +641,25 @@ impl ProjectChat {
         true
     }
 
-    fn install_page(&mut self, page: ChatPage, older: bool) -> Result<(), &'static str> {
-        if older {
-            if self.turns.len() + page.turns.len() > MAX_SHOWN_TURNS
-                || page
-                    .turns
-                    .last()
-                    .zip(self.turns.first())
-                    .is_some_and(|(older_turn, current)| older_turn.ordinal >= current.ordinal)
-                || page
-                    .before
-                    .zip(self.before)
-                    .is_some_and(|(next, prior)| next >= prior)
-            {
-                return Err("The older history page did not match the current transcript.");
+    fn install_page(
+        &mut self,
+        page: ChatPage,
+        requested_before: Option<u64>,
+    ) -> Result<(), &'static str> {
+        if let Some(cursor) = requested_before {
+            if self.before != Some(cursor) {
+                return Err(
+                    "The older history request no longer matches the displayed transcript.",
+                );
             }
+            page.check_prepend(cursor, &self.turns)?;
             self.turns.splice(..0, page.turns);
+        } else if let Some(prefix) = retained_history_prefix(&self.turns, &page.turns) {
+            self.turns.truncate(prefix);
+            self.turns.extend(page.turns);
+            self.initialized = true;
+            // The retained prefix keeps the cursor the server issued for it.
+            return Ok(());
         } else {
             self.turns = page.turns;
         }
@@ -664,6 +667,28 @@ impl ProjectChat {
         self.initialized = true;
         Ok(())
     }
+}
+
+/// Keep loaded older messages when a fresh latest page confirms the exact
+/// overlapping transcript. A gap or changed reply replaces from the server
+/// instead of joining across unrelated snapshots.
+fn retained_history_prefix(loaded: &[ChatTurn], latest: &[ChatTurn]) -> Option<usize> {
+    let first = latest.first()?.ordinal;
+    let split = loaded
+        .binary_search_by_key(&first, |turn| turn.ordinal)
+        .ok()?;
+    let overlap = &loaded[split..];
+    if split == 0
+        || latest.get(..overlap.len())? != overlap
+        || split.checked_add(latest.len())? > MAX_SHOWN_TURNS
+    {
+        return None;
+    }
+    let new_ids: BTreeSet<&str> = latest.iter().map(|turn| turn.command_id.as_str()).collect();
+    loaded[..split]
+        .iter()
+        .all(|turn| !new_ids.contains(turn.command_id.as_str()))
+        .then_some(split)
 }
 
 #[derive(Default)]
@@ -1733,7 +1758,7 @@ impl ProjectView {
                     f32::from(view.chat_scroll.max_offset().height),
                 );
                 view.chat.history_error = result
-                    .and_then(|page| view.chat.install_page(page, older))
+                    .and_then(|page| view.chat.install_page(page, before))
                     .err();
                 if view.chat.history_error.is_none() {
                     view.sync_chat_copy_focus(cx);
@@ -5216,6 +5241,67 @@ fn files_scope_matches(bound: Option<&str>, selection: Option<&str>) -> bool {
     bound.is_none_or(|id| selection == Some(id))
 }
 
+/// Read only the generated three-page conversation through the same reducer
+/// the projects window uses for Load older messages.
+pub(crate) fn check_older_history(session: &Session, thread_id: &str) -> Result<(), &'static str> {
+    const ERROR: &str = "The disposable older-history fixture did not match.";
+    if !session.can_chat_projects() || session.is_generated_project_composer() {
+        return Err(ERROR);
+    }
+    let catalog = session.project_snapshot()?;
+    let [project] = catalog.projects.as_slice() else {
+        return Err(ERROR);
+    };
+    let [thread] = catalog.threads.as_slice() else {
+        return Err(ERROR);
+    };
+    if catalog.sequence != 2
+        || project.title != "Synthetic older-history project"
+        || thread.title != "Synthetic older-history thread"
+        || thread.project_id != project.id
+        || thread.id != thread_id
+        || thread.archived_sequence.is_some()
+    {
+        return Err(ERROR);
+    }
+    let mut chat = ProjectChat::default();
+    for (requested, next, expected_len) in [
+        (None, Some(12), 8),
+        (Some(12), Some(4), 16),
+        (Some(4), None, 19),
+    ] {
+        let page = session.project_chat_history(thread_id, requested)?;
+        if page.before != next {
+            return Err(ERROR);
+        }
+        chat.install_page(page, requested)?;
+        if chat.turns.len() != expected_len || chat.before != next {
+            return Err(ERROR);
+        }
+    }
+    // An ordinary refresh should not discard the verified older rows.
+    let refreshed = session.project_chat_history(thread_id, None)?;
+    chat.install_page(refreshed, None)?;
+    if chat.turns.len() != 19 || chat.before.is_some() {
+        return Err(ERROR);
+    }
+    for (i, row) in chat.turns.iter().enumerate() {
+        let ordinal = (i + 1) as u64;
+        let message = format!("Completed older message {ordinal} café");
+        if row.ordinal != ordinal
+            || row.text != message
+            || row.reply != format!("ACP fixture: {message}")
+            || row.profile != ProjectAcpProfile::default()
+            || row.model != ProjectAcpModel::default()
+            || row.mode != ProjectAcpMode::default()
+        {
+            return Err(ERROR);
+        }
+    }
+    println!("Native project reopened all completed history without duplicates.");
+    Ok(())
+}
+
 pub fn run(
     session: Session,
     appearance: Appearance,
@@ -6057,28 +6143,44 @@ mod tests {
     }
 
     #[test]
-    fn chat_older_page_keeps_order_and_rejects_an_overlapping_tail() {
+    fn chat_older_page_rejects_stale_gapped_or_duplicate_rows_without_mutation() {
         let turn = |ordinal| ChatTurn {
             ordinal,
-            command_id: format!("turn-{ordinal}"),
+            command_id: format!("00000000-0000-4000-8000-{ordinal:012}"),
             text: "Question".into(),
             reply: "Synthetic reply".into(),
             profile: ProjectAcpProfile::default(),
             model: ProjectAcpModel::default(),
             mode: ProjectAcpMode::default(),
         };
-        let page = |ordinals: &[u64], before| ChatPage {
-            turns: ordinals.iter().map(|ordinal| turn(*ordinal)).collect(),
+        let page = |start, end, before| ChatPage {
+            turns: (start..=end).map(turn).collect(),
             before,
         };
         let mut chat = ProjectChat::default();
-        chat.install_page(page(&[3, 4], Some(3)), false).unwrap();
-        assert!(chat.install_page(page(&[2, 3], Some(2)), true).is_err());
-        assert_eq!(chat.turns, vec![turn(3), turn(4)]);
-        assert_eq!(chat.before, Some(3));
-        chat.install_page(page(&[1, 2], None), true).unwrap();
-        assert_eq!(chat.turns, vec![turn(1), turn(2), turn(3), turn(4)]);
+        let latest = page(9, 16, Some(9));
+        chat.install_page(latest.clone(), None).unwrap();
+        let old = page(1, 8, None);
+        assert!(chat.install_page(old.clone(), Some(10)).is_err());
+        assert!(chat.install_page(page(1, 7, None), Some(9)).is_err());
+        assert!(chat.install_page(page(1, 9, None), Some(9)).is_err());
+        let mut duplicate = old.clone();
+        duplicate.turns[0].command_id = latest.turns[0].command_id.clone();
+        assert!(chat.install_page(duplicate, Some(9)).is_err());
+        assert_eq!(chat.turns, latest.turns);
+        assert_eq!(chat.before, Some(9));
+        chat.install_page(old, Some(9)).unwrap();
+        assert_eq!(chat.turns, page(1, 16, None).turns);
         assert_eq!(chat.before, None);
+
+        chat.install_page(page(10, 17, Some(10)), None).unwrap();
+        assert_eq!(chat.turns, page(1, 17, None).turns);
+        assert_eq!(chat.before, None);
+        let mut changed = page(10, 17, Some(10));
+        changed.turns[0].reply = "A changed reply".into();
+        chat.install_page(changed.clone(), None).unwrap();
+        assert_eq!(chat.turns, changed.turns);
+        assert_eq!(chat.before, Some(10));
     }
 
     #[test]

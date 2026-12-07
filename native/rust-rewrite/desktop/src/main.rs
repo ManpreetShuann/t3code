@@ -103,6 +103,9 @@ struct Args {
     /// Check persisted synthetic history for an existing native thread without printing text.
     #[arg(long, value_name = "THREAD_ID", requires = "check_native_projects")]
     check_native_project_chat: Option<String>,
+    /// Check exactly three disposable project history pages using the native reducer.
+    #[arg(long, value_name = "THREAD_UUID", value_parser = native_files_project_id, requires = "check_native_projects")]
+    check_native_project_older_history: Option<String>,
     /// Verify stored disabled local ACP drafts using fresh generated state.
     #[arg(
         long,
@@ -4358,6 +4361,47 @@ fn main() {
                 std::process::exit(1);
             }
             println!("{message}");
+        }
+        return;
+    }
+    if let Some(thread_id) = args.check_native_project_older_history.as_deref() {
+        if command.get_arguments().any(|argument| {
+            let id = argument.get_id().as_str();
+            !matches!(
+                id,
+                "check_native_projects" | "check_native_project_older_history" | "server"
+            ) && arg_matches.value_source(id) == Some(ValueSource::CommandLine)
+        }) || arg_matches.value_source("server") != Some(ValueSource::CommandLine)
+            || !args.server.ip().is_loopback()
+            || args.server.port() == 0
+        {
+            eprintln!(
+                "Use the older-history check with --check-native-projects and an explicit loopback --server only."
+            );
+            std::process::exit(2);
+        }
+        let result = (|| {
+            let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
+                .map_err(|_| "The disposable older-history check requires a fresh credential.")?;
+            if nonce.len() != 64
+                || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || !std::env::var("T3_NATIVE_OLDER_HISTORY_LIFECYCLE")
+                    .is_ok_and(|lease| lease == nonce)
+            {
+                return Err("Start this check with the disposable native older-history smoke.");
+            }
+            if !read_environment(args.server)
+                .is_ok_and(|descriptor| descriptor.label == "T3 native project metadata")
+            {
+                return Err("The older-history check requires an isolated native metadata server.");
+            }
+            let session = thread::Session::login(args.server, &nonce)
+                .map_err(|_| "Could not sign in for the disposable older-history check.")?;
+            project_app::check_older_history(&session, thread_id)
+        })();
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
         }
         return;
     }

@@ -3,6 +3,11 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+- **Native older-message paging:** The project reducer accepts only the
+  adjacent older page for the issued cursor, without conflicting command IDs.
+  Latest-page refresh retains already loaded rows only when the overlap is
+  exact. The disposable restart smoke drives the same reducer with 19
+  committed messages across three pages and a later read-only refresh.
 - **Native synthetic chat reopen:** The headless native client checks committed
   replies and the absence of stopped text after a real Rust listener restart,
   with a fresh bootstrap lease and private generated state. Read-back does

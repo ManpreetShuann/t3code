@@ -103,6 +103,11 @@ fn required_nullable_cursor<'de, D: Deserializer<'de>>(value: D) -> Result<Optio
 
 impl ChatPage {
     pub(crate) fn checked(self, requested_before: Option<u64>) -> Result<Self, &'static str> {
+        self.validate_page(requested_before)?;
+        Ok(self)
+    }
+
+    fn validate_page(&self, requested_before: Option<u64>) -> Result<(), &'static str> {
         if self.turns.len() > PAGE_ROWS {
             return Err(INVALID_HISTORY);
         }
@@ -119,14 +124,50 @@ impl ChatPage {
             previous = Some(turn.ordinal);
         }
         match (self.turns.first().map(|row| row.ordinal), self.before) {
-            (None | Some(1), None) => Ok(self),
+            (None | Some(1), None) => Ok(()),
             (Some(first), Some(before))
                 if first > 1 && first == before && self.turns.len() == PAGE_ROWS =>
             {
-                Ok(self)
+                Ok(())
             }
             _ => Err(INVALID_HISTORY),
         }
+    }
+
+    /// Verify an explicit cursor issued by the currently displayed history.
+    /// A direct standalone read may return an empty page; an issued cursor
+    /// promises the next older contiguous completed rows.
+    pub(crate) fn check_prepend(
+        &self,
+        requested_before: u64,
+        loaded: &[ChatTurn],
+    ) -> Result<(), &'static str> {
+        let total = self.turns.len().saturating_add(loaded.len());
+        if !(2..=MAX_ORDINAL).contains(&requested_before)
+            || total > MAX_ORDINAL as usize
+            || loaded.first().map(|turn| turn.ordinal) != Some(requested_before)
+            || self
+                .turns
+                .last()
+                .and_then(|turn| turn.ordinal.checked_add(1))
+                != Some(requested_before)
+        {
+            return Err(INVALID_HISTORY);
+        }
+        self.validate_page(Some(requested_before))?;
+        let mut commands = HashSet::with_capacity(total);
+        commands.extend(self.turns.iter().map(|turn| turn.command_id.as_str()));
+        let mut previous = requested_before - 1;
+        for turn in loaded {
+            if !turn.valid()
+                || previous.checked_add(1) != Some(turn.ordinal)
+                || !commands.insert(turn.command_id.as_str())
+            {
+                return Err(INVALID_HISTORY);
+            }
+            previous = turn.ordinal;
+        }
+        Ok(())
     }
 }
 
@@ -371,6 +412,43 @@ pub fn validate_text(value: &str) -> Result<(), &'static str> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn prepend_requires_an_adjacent_page_with_unique_committed_identities() {
+        let loaded: Vec<_> = (9..=16).map(turn).collect();
+        let first = ChatPage {
+            turns: (1..=8).map(turn).collect(),
+            before: None,
+        };
+        assert_eq!(first.check_prepend(9, &loaded), Ok(()));
+        let middle = ChatPage {
+            turns: loaded.clone(),
+            before: Some(9),
+        };
+        let newest: Vec<_> = (17..=24).map(turn).collect();
+        assert_eq!(middle.check_prepend(17, &newest), Ok(()));
+        assert_eq!(first.check_prepend(8, &loaded), Err(INVALID_HISTORY));
+        assert_eq!(first.check_prepend(9, &[]), Err(INVALID_HISTORY));
+        let empty = ChatPage {
+            turns: Vec::new(),
+            before: None,
+        };
+        assert!(empty.clone().checked(Some(9)).is_ok());
+        assert_eq!(empty.check_prepend(9, &loaded), Err(INVALID_HISTORY));
+        let mut gap = first.clone();
+        gap.turns.pop();
+        assert!(gap.clone().checked(Some(9)).is_ok());
+        assert_eq!(gap.check_prepend(9, &loaded), Err(INVALID_HISTORY));
+        let mut repeated = first.clone();
+        repeated.turns[3].command_id = loaded[6].command_id.clone();
+        assert!(repeated.clone().checked(Some(9)).is_ok());
+        assert_eq!(repeated.check_prepend(9, &loaded), Err(INVALID_HISTORY));
+        let mut corrupted = loaded.clone();
+        corrupted[3].ordinal += 1;
+        assert_eq!(first.check_prepend(9, &corrupted), Err(INVALID_HISTORY));
+        let too_many = vec![turn(9); MAX_ORDINAL as usize];
+        assert_eq!(first.check_prepend(9, &too_many), Err(INVALID_HISTORY));
+    }
 
     #[test]
     fn running_plans_are_strict_bounded_and_optional() {

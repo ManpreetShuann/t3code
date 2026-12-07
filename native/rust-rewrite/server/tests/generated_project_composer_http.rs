@@ -539,7 +539,7 @@ fn shutdown(mut server: Server, scratch: &tempfile::TempDir) {
 }
 
 #[test]
-fn generated_binary_serves_two_completed_rows_and_exclusive_history_cursor() {
+fn generated_binary_keeps_reloaded_history_and_exclusive_cursors_thread_scoped() {
     let scratch = tempfile::tempdir().unwrap();
     let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let (server, mut http) = new_server(&scratch, &nonce);
@@ -563,6 +563,7 @@ fn generated_binary_serves_two_completed_rows_and_exclusive_history_cursor() {
     let next_id = Uuid::new_v4().to_string();
     let first_prompt = "First complete";
     let next_prompt = "Second complete";
+    let sibling_run = run(RIGHT);
     let run = run(LEFT);
     let urls = [format!("{run}/{first_id}"), format!("{run}/{next_id}")];
     let first_row = completed_row(&first_id, first_prompt, 1);
@@ -572,7 +573,23 @@ fn generated_binary_serves_two_completed_rows_and_exclusive_history_cursor() {
             .json(200),
         running()
     );
+    // Use the same external command ID in both threads, but different text
+    // so that a page served from the wrong scope cannot pass on ID alone.
+    let sibling_row = completed_row(&first_id, "Sibling only café", 1);
+    assert_eq!(
+        http.request(
+            "POST",
+            &sibling_run,
+            Some(send(&first_id, "Sibling only café"))
+        )
+        .json(200),
+        running()
+    );
     assert_eq!(wait_for_completion(&http, &urls[0]), completed(&first_row));
+    assert_eq!(
+        wait_for_completion(&http, &format!("{sibling_run}/{first_id}")),
+        completed(&sibling_row)
+    );
     assert_eq!(
         http.request("POST", &run, Some(send(&next_id, next_prompt)))
             .json(200),
@@ -587,5 +604,37 @@ fn generated_binary_serves_two_completed_rows_and_exclusive_history_cursor() {
         http.get(&format!("{}?before=2", turns(LEFT))),
         json!({"turns": [first_row], "before": null})
     );
+    let left = turns(LEFT);
+    let sibling = turns(RIGHT);
+    let sibling_page = json!({"turns": [sibling_row], "before": null});
+    let empty = json!({"turns": [], "before": null});
+    // A cursor is a bound inside the requested thread, not authority over
+    // the rows or thread that led the caller to pick that numeric value.
+    assert_eq!(http.get(&format!("{sibling}?before=2")), sibling_page);
+    assert_eq!(http.get(&format!("{sibling}?before=1")), empty);
+    assert_eq!(http.get(&format!("{left}?before=64")), history);
+    for scope in [&left, &sibling] {
+        for invalid in ["before=0", "before=65", "before=02", "before=2&before=1"] {
+            http.request("GET", &format!("{scope}?{invalid}"), None)
+                .json(400);
+        }
+    }
+    let unknown = turns(&Uuid::new_v4().to_string());
+    http.request("GET", &format!("{unknown}?before=2"), None)
+        .json(404);
+    http.call(
+        "GET",
+        &format!("{left}?before=2"),
+        Some(&http.origin),
+        None,
+        None,
+    )
+    .json(401);
+
+    // Alternating current-page reloads after rejected reads must preserve
+    // both scoped histories, with no stale pagination state.
+    assert_eq!(http.get(&sibling), sibling_page);
+    assert_eq!(http.get(&left), history);
+    assert_eq!(http.get(&sibling), sibling_page);
     shutdown(server, &scratch);
 }

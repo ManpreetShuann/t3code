@@ -172,6 +172,15 @@ the stopped reply stayed out. No command is resent during reopening.
 The isolated generated/wire composers still own ephemeral state. This
 diagnostic does not run a real provider or use an existing user database.
 
+## Check earlier messages after reopening
+
+Run `python3 tools/smoke_native_project_older_history.py /path/to/t3-native-server --desktop /path/to/t3-native-desktop`
+against disposable state. The smoke seeds exactly 19 completed messages, then
+starts a fresh listener and uses the same native reducer as **Load older
+messages**. It checks that all three pages appear in order, duplicate/invalid
+page boundaries cannot be merged, and a refresh retains the verified prefix.
+No real conversation or provider is read.
+
 ## Bundled terminal sample
 
 Open `--app --app-screen sample-terminal` to inspect and replay an
