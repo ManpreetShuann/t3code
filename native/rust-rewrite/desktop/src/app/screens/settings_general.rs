@@ -15,8 +15,8 @@
 //!   until the window closes. The screen still calls `server.getSettings`,
 //!   because the original greys every control out when the environment cannot
 //!   answer, and that is the state this reply decides.
-//! - A select shows its chosen option but opens no menu; the original's reset
-//!   buttons and inheritance markers are not drawn.
+//! - A select shows its chosen option but opens no menu. Only confirmation
+//!   switches expose reset controls; inheritance markers are not drawn.
 
 use gpui::{
     AnyElement, Context, FocusHandle, IntoElement, KeyDownEvent, Render, Window, div, prelude::*,
@@ -86,6 +86,18 @@ enum Toggle {
     ConfirmTerminalClose,
 }
 
+impl Toggle {
+    fn has_reset(self) -> bool {
+        matches!(
+            self,
+            Self::ConfirmUnpin
+                | Self::ConfirmArchive
+                | Self::ConfirmDelete
+                | Self::ConfirmTerminalClose
+        )
+    }
+}
+
 enum Environment {
     Reading,
     Ready,
@@ -104,6 +116,7 @@ pub(crate) struct View {
     settings: DeviceSettings,
     environment: Environment,
     switch_focus: [FocusHandle; SWITCH_COUNT],
+    reset_focus: [FocusHandle; SWITCH_COUNT],
 }
 
 impl DeviceSettings {
@@ -117,6 +130,21 @@ impl DeviceSettings {
             Toggle::ConfirmDelete => self.confirm_delete,
             Toggle::ConfirmTerminalClose => self.confirm_terminal_close,
         }
+    }
+
+    fn can_reset(&self, toggle: Toggle, environment: &Environment) -> bool {
+        environment.allows_changes()
+            && toggle.has_reset()
+            && self.value(toggle) != Self::default().value(toggle)
+    }
+
+    fn reset(&mut self, toggle: Toggle, environment: &Environment) -> bool {
+        if !self.can_reset(toggle, environment) {
+            return false;
+        }
+        // These settings are booleans, so flipping the one dirty field
+        // restores its default without touching any other row.
+        self.flip(toggle, environment)
     }
 
     fn flip(&mut self, toggle: Toggle, environment: &Environment) -> bool {
@@ -142,6 +170,22 @@ fn activation_key(key: &str, held: bool, modified: bool) -> bool {
 }
 
 impl View {
+    fn reset_confirmation(
+        &mut self,
+        toggle: Toggle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.settings.reset(toggle, &self.environment) {
+            return false;
+        }
+        // The reset button disappears after applying the default. Keep
+        // keyboard focus in the same row on its stable switch instead.
+        window.focus(&self.switch_focus[toggle as usize]);
+        cx.notify();
+        true
+    }
+
     fn switch_row(
         &self,
         theme: Theme,
@@ -192,7 +236,51 @@ impl View {
                     }))
             })
             .child(widgets::switch(theme, checked));
-        widgets::settings_row(theme, title, description, control)
+        let reset = self.settings.can_reset(toggle, &self.environment).then(|| {
+            let reset_focus = &self.reset_focus[toggle as usize];
+            div()
+                .id(("reset-general-confirmation", toggle as usize))
+                .track_focus(reset_focus)
+                .tab_stop(true)
+                .cursor_pointer()
+                .rounded(px(METRICS.radius_md))
+                .border_1()
+                .border_color(rgba(if reset_focus.is_focused(window) {
+                    theme.ring
+                } else {
+                    theme.border
+                }))
+                .px_2()
+                .py_1()
+                .text_size(px(METRICS.text_xs))
+                .text_color(rgba(theme.foreground))
+                .hover(|button| button.bg(rgba(theme.accent)))
+                .child("Reset to default")
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.reset_confirmation(toggle, window, cx);
+                }))
+                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                    if activation_key(
+                        &event.keystroke.key,
+                        event.is_held,
+                        event.keystroke.modifiers.number_of_modifiers() != 0,
+                    ) && view.reset_confirmation(toggle, window, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }))
+        });
+        widgets::settings_row(
+            theme,
+            title,
+            description,
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .children(reset)
+                .child(control),
+        )
     }
 
     fn notice(&self, theme: Theme) -> Option<AnyElement> {
@@ -223,11 +311,13 @@ impl Screen for View {
 
     fn open(app: &AppState, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let switch_focus = std::array::from_fn(|_| cx.focus_handle());
+        let reset_focus = std::array::from_fn(|_| cx.focus_handle());
         let Some(client) = app.client.clone() else {
             return Self {
                 settings: DeviceSettings::default(),
                 environment: Environment::Unavailable("The server is not connected.".into()),
                 switch_focus,
+                reset_focus,
             };
         };
         let call = client.request("server.getSettings", json!({}));
@@ -246,6 +336,7 @@ impl Screen for View {
             settings: DeviceSettings::default(),
             environment: Environment::Reading,
             switch_focus,
+            reset_focus,
         }
     }
 }
@@ -427,6 +518,50 @@ mod tests {
         ] {
             assert!(!settings.flip(Toggle::ConfirmDelete, &environment));
             assert!(settings.value(Toggle::ConfirmDelete));
+        }
+    }
+
+    #[test]
+    fn resets_only_a_dirty_confirmation_to_its_own_default() {
+        let mut settings = DeviceSettings::default();
+        let ready = Environment::Ready;
+        let confirmations = [
+            Toggle::ConfirmUnpin,
+            Toggle::ConfirmArchive,
+            Toggle::ConfirmDelete,
+            Toggle::ConfirmTerminalClose,
+        ];
+        assert!(settings.flip(Toggle::WorkingShelf, &ready));
+        assert!(!settings.can_reset(Toggle::WorkingShelf, &ready));
+        assert!(!settings.reset(Toggle::WorkingShelf, &ready));
+        for toggle in confirmations {
+            assert!(!settings.can_reset(toggle, &ready));
+            assert!(!settings.reset(toggle, &ready));
+            assert!(settings.flip(toggle, &ready));
+            assert!(settings.can_reset(toggle, &ready));
+        }
+        for (index, toggle) in confirmations.into_iter().enumerate() {
+            assert!(settings.reset(toggle, &ready));
+            assert!(!settings.can_reset(toggle, &ready));
+            for (other, remaining) in confirmations.into_iter().zip(0..) {
+                assert_eq!(settings.can_reset(other, &ready), remaining > index);
+            }
+        }
+        assert!(!settings.value(Toggle::WorkingShelf));
+    }
+
+    #[test]
+    fn reset_is_hidden_and_cannot_mutate_unavailable_settings() {
+        let mut settings = DeviceSettings::default();
+        let toggle = Toggle::ConfirmDelete;
+        assert!(settings.flip(toggle, &Environment::Ready));
+        for environment in [
+            Environment::Reading,
+            Environment::Unavailable("offline".into()),
+        ] {
+            assert!(!settings.can_reset(toggle, &environment));
+            assert!(!settings.reset(toggle, &environment));
+            assert!(!settings.value(toggle));
         }
     }
 

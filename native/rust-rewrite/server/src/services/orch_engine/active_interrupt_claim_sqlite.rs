@@ -42,7 +42,14 @@ pub fn require_claimed_active_interrupt(
     attempt: &RunAttemptId,
     session: &ProviderSessionId,
 ) -> Stored<()> {
-    require_claimed_interrupt_at_ordinal(tx, claim, binding, attempt, session, 1)
+    require_claimed_interrupt(
+        tx,
+        claim,
+        binding,
+        attempt,
+        session,
+        InterruptScope::Ordinary,
+    )
 }
 
 pub(super) fn require_claimed_generated_second_interrupt(
@@ -58,36 +65,69 @@ pub(super) fn require_claimed_generated_second_interrupt(
     {
         return Err(conflict());
     }
-    require_claimed_interrupt_at_ordinal(tx, claim, binding, attempt, session, 2)
+    require_claimed_interrupt(
+        tx,
+        claim,
+        binding,
+        attempt,
+        session,
+        InterruptScope::GeneratedSecond,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn require_claimed_wire_second_interrupt(
+    tx: &Transaction<'_>,
+    claim: &InterruptDeliveryClaim<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    session: &ProviderSessionId,
+) -> Stored<()> {
+    // A prior delivery is never retried against an uncertain live session.
+    if claim.claim_attempt_count != 1
+        || !exact_wire_second_interrupt_binding(binding, attempt)
+        || session.as_str() != format!("fixture-project:provider-session:{}", binding.thread)
+    {
+        return Err(conflict());
+    }
+    require_claimed_interrupt(
+        tx,
+        claim,
+        binding,
+        attempt,
+        session,
+        InterruptScope::WireSecond,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn exact_wire_second_interrupt_binding(
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+) -> bool {
+    let thread = binding.thread.as_str();
+    let Some(command) = fixture_run_command(binding) else {
+        return false;
+    };
+    exact_fixture_root(binding, attempt, command)
+        && binding.provider_thread.is_some_and(|provider_thread| {
+            provider_thread.as_str()
+                == format!("wire-acp:fixture-project:provider-session:{thread}")
+        })
+        && binding
+            .provider_turn
+            .is_some_and(|turn| turn.as_str() == format!("acp-text-turn:{attempt}:2"))
 }
 
 pub(super) fn exact_generated_interrupt_binding(
     binding: &TextBinding<'_>,
     attempt: &RunAttemptId,
 ) -> bool {
-    use uuid::{Uuid, Variant, Version};
-
-    fn canonical_v4(id: &str) -> bool {
-        Uuid::try_parse(id).is_ok_and(|parsed| {
-            parsed.get_variant() == Variant::RFC4122
-                && parsed.get_version() == Some(Version::Random)
-                && parsed.to_string() == id
-        })
-    }
     let thread = binding.thread.as_str();
-    let Some(command) = binding
-        .run
-        .as_str()
-        .strip_prefix(&format!("fixture-project:run:{thread}:"))
-    else {
+    let Some(command) = fixture_run_command(binding) else {
         return false;
     };
-    canonical_v4(thread)
-        && canonical_v4(command)
-        && binding.driver == "acp"
-        && binding.instance.as_str() == super::project_preview::PREVIEW_INSTANCE
-        && binding.node.as_str() == format!("fixture-project:root:{thread}:{command}")
-        && attempt.as_str() == format!("fixture-project:attempt:{thread}:{command}")
+    exact_fixture_root(binding, attempt, command)
         && binding.provider_thread.is_some_and(|native| {
             native.as_str() == format!("fixture-project:provider-thread:{thread}")
         })
@@ -97,14 +137,123 @@ pub(super) fn exact_generated_interrupt_binding(
         })
 }
 
-fn require_claimed_interrupt_at_ordinal(
+fn fixture_run_command<'a>(binding: &TextBinding<'a>) -> Option<&'a str> {
+    binding
+        .run
+        .as_str()
+        .strip_prefix(&format!("fixture-project:run:{}:", binding.thread))
+}
+
+fn exact_fixture_root(binding: &TextBinding<'_>, attempt: &RunAttemptId, command: &str) -> bool {
+    use uuid::{Uuid, Variant, Version};
+
+    let canonical_v4 = |id: &str| {
+        Uuid::try_parse(id).is_ok_and(|parsed| {
+            parsed.get_variant() == Variant::RFC4122
+                && parsed.get_version() == Some(Version::Random)
+                && parsed.to_string() == id
+        })
+    };
+    let thread = binding.thread.as_str();
+    canonical_v4(thread)
+        && canonical_v4(command)
+        && binding.driver == "acp"
+        && binding.instance.as_str() == super::project_preview::PREVIEW_INSTANCE
+        && binding.node.as_str() == format!("fixture-project:root:{thread}:{command}")
+        && attempt.as_str() == format!("fixture-project:attempt:{thread}:{command}")
+}
+
+#[derive(Clone, Copy)]
+enum InterruptScope {
+    Ordinary,
+    GeneratedSecond,
+    #[cfg(test)]
+    WireSecond,
+}
+
+impl InterruptScope {
+    fn ordinal(self) -> u64 {
+        match self {
+            Self::Ordinary => 1,
+            Self::GeneratedSecond => 2,
+            #[cfg(test)]
+            Self::WireSecond => 2,
+        }
+    }
+
+    fn wire_native_thread(self, _binding: &TextBinding<'_>) -> Option<String> {
+        match self {
+            #[cfg(test)]
+            Self::WireSecond => Some(format!("wire-preview-native:{}", _binding.thread)),
+            _ => None,
+        }
+    }
+}
+
+/// The durable second Start must have succeeded before the Stop intent can
+/// be written. This does not prove a live handle or an interrupt claim.
+#[cfg(test)]
+pub(super) fn require_succeeded_wire_second_start(
+    tx: &Transaction<'_>,
+    binding: &TextBinding<'_>,
+) -> Stored<()> {
+    let command = fixture_run_command(binding).ok_or_else(conflict)?;
+    let thread = binding.thread.as_str();
+    let attempt = RunAttemptId::new(format!("fixture-project:attempt:{thread}:{command}"));
+    if !exact_wire_second_interrupt_binding(binding, &attempt) {
+        return Err(conflict());
+    }
+    let send = format!("fixture-project:send:{thread}:{command}");
+    require_succeeded_second_start(tx, binding, &send, true)
+}
+
+fn require_succeeded_second_start(
+    tx: &Transaction<'_>,
+    binding: &TextBinding<'_>,
+    send: &str,
+    wire: bool,
+) -> Stored<()> {
+    let started: bool = tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM orchestration_v2_effect_outbox
+             WHERE effect_id=?1 AND command_id=?2 AND thread_id=?3
+               AND effect_type='provider-turn.start' AND status='succeeded'
+               AND attempt_count=1 AND lease_owner IS NULL AND lease_expires_at IS NULL
+               AND completed_at=updated_at AND completed_at IS NOT NULL AND last_error IS NULL
+               AND (?6=0 OR 1=(SELECT COUNT(*)
+                   FROM orchestration_v2_effect_outbox
+                   WHERE command_id=?2 AND thread_id=?3 AND effect_type='provider-turn.start'))
+               AND CASE WHEN octet_length(payload_json)<=?5 AND json_valid(payload_json)
+                   THEN json_extract(payload_json,'$.type')='provider-turn.start'
+                    AND json_extract(payload_json,'$.runId')=?4
+                    AND (SELECT COUNT(*) FROM json_each(payload_json))=2 ELSE 0 END
+        )",
+        params![
+            format!("effect:{send}:provider-turn.start:{}", binding.run),
+            send,
+            binding.thread.as_str(),
+            binding.run.as_str(),
+            MAX_REQUEST_BYTES,
+            wire,
+        ],
+        |row| row.get(0),
+    )?;
+    if !started {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+fn require_claimed_interrupt(
     tx: &Transaction<'_>,
     claim: &InterruptDeliveryClaim<'_>,
     binding: &TextBinding<'_>,
     attempt: &RunAttemptId,
     session: &ProviderSessionId,
-    ordinal: u64,
+    scope: InterruptScope,
 ) -> Stored<()> {
+    let ordinal = scope.ordinal();
+    let wire_native_thread = scope.wire_native_thread(binding);
     let native_thread = binding.provider_thread.ok_or_else(conflict)?.as_str();
     let native_turn = binding.provider_turn.ok_or_else(conflict)?.as_str();
     if binding.driver != "acp"
@@ -159,37 +308,33 @@ fn require_claimed_interrupt_at_ordinal(
         return Err(conflict());
     }
 
-    if ordinal == 2 {
-        let send = native_turn
-            .strip_prefix("fixture-project:provider-turn:")
-            .ok_or_else(conflict)?;
-        if command_id != format!("fixture-project:stop:{send}") {
+    let second = match scope {
+        InterruptScope::Ordinary => None,
+        InterruptScope::GeneratedSecond => Some((
+            std::borrow::Cow::Borrowed(
+                native_turn
+                    .strip_prefix("fixture-project:provider-turn:")
+                    .ok_or_else(conflict)?,
+            ),
+            "fixture-project:stop:",
+        )),
+        #[cfg(test)]
+        InterruptScope::WireSecond => {
+            let command = fixture_run_command(binding).ok_or_else(conflict)?;
+            Some((
+                std::borrow::Cow::Owned(format!(
+                    "fixture-project:send:{}:{command}",
+                    binding.thread
+                )),
+                "fixture-project:wire-stop:",
+            ))
+        }
+    };
+    if let Some((send, stop_prefix)) = second {
+        if command_id != format!("{stop_prefix}{send}") {
             return Err(conflict());
         }
-        let started: bool = tx.query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM orchestration_v2_effect_outbox
-                 WHERE effect_id=?1 AND command_id=?2 AND thread_id=?3
-                   AND effect_type='provider-turn.start' AND status='succeeded'
-                   AND attempt_count=1 AND lease_owner IS NULL AND lease_expires_at IS NULL
-                   AND completed_at=updated_at AND completed_at IS NOT NULL AND last_error IS NULL
-                   AND CASE WHEN octet_length(payload_json)<=?5 AND json_valid(payload_json)
-                       THEN json_extract(payload_json,'$.type')='provider-turn.start'
-                        AND json_extract(payload_json,'$.runId')=?4
-                        AND (SELECT COUNT(*) FROM json_each(payload_json))=2 ELSE 0 END
-            )",
-            params![
-                format!("effect:{send}:provider-turn.start:{}", binding.run),
-                send,
-                binding.thread.as_str(),
-                binding.run.as_str(),
-                MAX_REQUEST_BYTES,
-            ],
-            |row| row.get(0),
-        )?;
-        if !started {
-            return Err(conflict());
-        }
+        require_succeeded_second_start(tx, binding, send.as_ref(), wire_native_thread.is_some())?;
     }
 
     require_current_running_attempt(tx, binding.thread, binding.run, attempt)
@@ -224,6 +369,12 @@ fn require_claimed_interrupt_at_ordinal(
                AND native.thread_id=?1 AND native.provider_instance_id=?5 AND native.driver='acp'
                AND native.provider_session_id=?8 AND native.status='active'
                AND (native.owner_node_id IS NULL OR native.owner_node_id=?3)
+               AND (?12 IS NULL OR (
+                   native.owner_node_id IS NULL AND native.first_run_ordinal=1
+                   AND native.last_run_ordinal=2 AND event.occurred_at=receipt.accepted_at
+                   AND (SELECT COUNT(*) FROM (SELECT 1 FROM orchestration_events
+                            WHERE command_id=?9 LIMIT 2))=1
+               ))
                AND session.thread_id=?1 AND session.provider_instance_id=?5
                AND session.driver='acp' AND session.status='ready'
                AND turn.thread_id=?1 AND turn.provider_thread_id=?6 AND turn.node_id=?3
@@ -271,6 +422,7 @@ fn require_claimed_interrupt_at_ordinal(
                      AND json_extract(attempt.payload_json,'$.providerThreadId')=?6
                      AND json_extract(attempt.payload_json,'$.providerInstanceId')=?5
                      AND json_extract(attempt.payload_json,'$.status')='running'
+                     AND (?12 IS NULL OR json_extract(attempt.payload_json,'$.nativeThreadId')=?12)
                      AND ((attempt.provider_turn_id IS NULL
                            AND json_type(attempt.payload_json,'$.providerTurnId')='null')
                           OR json_extract(attempt.payload_json,'$.providerTurnId')=attempt.provider_turn_id)
@@ -305,6 +457,18 @@ fn require_claimed_interrupt_at_ordinal(
                      AND json_extract(native.payload_json,'$.providerInstanceId')=?5
                      AND json_extract(native.payload_json,'$.driver')='acp'
                      AND json_extract(native.payload_json,'$.status')='active'
+                     AND (?12 IS NULL OR (
+                         json_type(native.payload_json,'$.ownerNodeId')='null'
+                         AND json_extract(native.payload_json,'$.firstRunOrdinal')=1
+                         AND json_extract(native.payload_json,'$.lastRunOrdinal')=2
+                         AND json_type(native.payload_json,'$.nativeThreadRef')='object'
+                         AND (SELECT COUNT(*) FROM json_each(native.payload_json)
+                              WHERE key='nativeThreadRef')=1
+                         AND json_extract(native.payload_json,'$.nativeThreadRef.driver')='acp'
+                         AND json_extract(native.payload_json,'$.nativeThreadRef.nativeId')=?12
+                         AND json_extract(native.payload_json,'$.nativeThreadRef.strength')='strong'
+                         AND (SELECT COUNT(*) FROM json_each(native.payload_json,'$.nativeThreadRef'))=3
+                     ))
                    ELSE 0 END
                AND CASE WHEN octet_length(turn.payload_json)<=?10
                              AND json_valid(turn.payload_json) THEN
@@ -315,6 +479,18 @@ fn require_claimed_interrupt_at_ordinal(
                      AND json_extract(turn.payload_json,'$.status')='running'
                      AND (?11=1 OR json_extract(turn.payload_json,'$.ordinal')=?11)
                      AND json_type(turn.payload_json,'$.completedAt')='null'
+                     AND (?12 IS NULL OR (
+                         json_type(turn.payload_json,'$.nativeTurnRef')='null'
+                         AND (SELECT COUNT(*) FROM json_each(turn.payload_json)
+                              WHERE key='nativeTurnRef')=1
+                         AND (SELECT COUNT(*) FROM json_each(turn.payload_json)
+                              WHERE key='nativeThreadRef')=1
+                         AND json_type(turn.payload_json,'$.nativeThreadRef')='object'
+                         AND json_extract(turn.payload_json,'$.nativeThreadRef.driver')='acp'
+                         AND json_extract(turn.payload_json,'$.nativeThreadRef.nativeId')=?12
+                         AND json_extract(turn.payload_json,'$.nativeThreadRef.strength')='strong'
+                         AND (SELECT COUNT(*) FROM json_each(turn.payload_json,'$.nativeThreadRef'))=3
+                     ))
                    ELSE 0 END
                AND CASE WHEN octet_length(session.payload_json)<=?10
                              AND json_valid(session.payload_json) THEN
@@ -336,6 +512,7 @@ fn require_claimed_interrupt_at_ordinal(
                 command_id,
                 MAX_RECORD_BYTES,
                 ordinal,
+                wire_native_thread,
             ],
             |row| row.get(0),
         )

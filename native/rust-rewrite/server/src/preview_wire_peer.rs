@@ -55,6 +55,149 @@ impl PreviewPromptLimit {
     }
 }
 
+/// Optional test script controls only the second prompt. Stock peers and
+/// the first prompt keep their existing wire behavior.
+#[derive(Clone)]
+struct PeerScript {
+    limit: PreviewPromptLimit,
+    #[cfg(test)]
+    held_second: Option<HeldSecondScript>,
+}
+
+impl PeerScript {
+    fn stock(limit: PreviewPromptLimit) -> Self {
+        Self {
+            limit,
+            #[cfg(test)]
+            held_second: None,
+        }
+    }
+
+    async fn wait_natural(&self, _ordinal: usize) -> Option<()> {
+        #[cfg(test)]
+        if let Some(held) = self.second(_ordinal) {
+            return if held.cancel == SecondPromptCancel::LateEndTurn {
+                // In this scenario EndTurn cannot happen until the exact
+                // cancellation has arrived and the test releases it.
+                timeout(HELD_PROMPT_LIMIT, held.started.closed())
+                    .await
+                    .ok()?;
+                None
+            } else {
+                held.wait_release().await
+            };
+        }
+        sleep(REPLY_DELAY).await;
+        Some(())
+    }
+
+    #[cfg(test)]
+    fn second(&self, ordinal: usize) -> Option<&HeldSecondScript> {
+        self.held_second.as_ref().filter(|_| ordinal == 2)
+    }
+}
+
+#[cfg(test)]
+const HELD_PROMPT_LIMIT: Duration = Duration::from_secs(8);
+
+#[cfg(test)]
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum SecondPromptCancel {
+    Confirm,
+    LateEndTurn,
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+struct HeldSecondScript {
+    cancel: SecondPromptCancel,
+    started: tokio::sync::watch::Sender<bool>,
+    observed_cancel: tokio::sync::watch::Sender<bool>,
+    released: tokio::sync::watch::Receiver<bool>,
+}
+
+#[cfg(test)]
+impl HeldSecondScript {
+    async fn wait_release(&self) -> Option<()> {
+        let mut released = self.released.clone();
+        timeout(HELD_PROMPT_LIMIT, released.wait_for(|ready| *ready))
+            .await
+            .ok()?
+            .ok()?;
+        Some(())
+    }
+}
+
+/// Only fixture synchronization; no session data, IDs or frames escape.
+#[cfg(test)]
+pub(crate) struct HeldSecondPrompt {
+    cancel: SecondPromptCancel,
+    started: tokio::sync::watch::Receiver<bool>,
+    observed_cancel: tokio::sync::watch::Receiver<bool>,
+    release: tokio::sync::watch::Sender<bool>,
+}
+
+#[cfg(test)]
+impl HeldSecondPrompt {
+    pub(crate) async fn wait_started(&mut self) -> Adapted<()> {
+        Self::wait(&mut self.started).await
+    }
+
+    pub(crate) async fn wait_cancel(&mut self) -> Adapted<()> {
+        Self::wait(&mut self.observed_cancel).await
+    }
+
+    async fn wait(receiver: &mut tokio::sync::watch::Receiver<bool>) -> Adapted<()> {
+        timeout(HELD_PROMPT_LIMIT, receiver.wait_for(|ready| *ready))
+            .await
+            .map_err(|_| refused())?
+            .map_err(|_| refused())?;
+        Ok(())
+    }
+
+    pub(crate) fn release_natural(&self) -> Adapted<()> {
+        if !*self.started.borrow()
+            || (self.cancel == SecondPromptCancel::LateEndTurn && !*self.observed_cancel.borrow())
+        {
+            return Err(refused());
+        }
+        self.release.send(true).map_err(|_| refused())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn open_preview_peer_with_held_second(
+    instance: ProviderInstanceId,
+    model: &str,
+    generation: ProtocolGeneration,
+    native_session_id: &str,
+    cancel: SecondPromptCancel,
+) -> Adapted<(AcpProviderAdapter, HeldSecondPrompt)> {
+    let (release, released) = tokio::sync::watch::channel(false);
+    let (started_tx, started) = tokio::sync::watch::channel(false);
+    let (cancel_tx, observed_cancel) = tokio::sync::watch::channel(false);
+    let script = PeerScript {
+        limit: PreviewPromptLimit::Two,
+        held_second: Some(HeldSecondScript {
+            cancel,
+            started: started_tx,
+            observed_cancel: cancel_tx,
+            released,
+        }),
+    };
+    let adapter =
+        open_preview_peer_with_script(instance, model, generation, native_session_id, script)?;
+    Ok((
+        adapter,
+        HeldSecondPrompt {
+            cancel,
+            started,
+            observed_cancel,
+            release,
+        },
+    ))
+}
+
 /// The owned peer is created only when the adapter first opens a session.
 /// Dropping the adapter's stream ends a peer waiting for a prompt.
 pub(crate) fn open_preview_peer(
@@ -79,6 +222,22 @@ pub(crate) fn open_preview_peer_with_limit(
     native_session_id: &str,
     limit: PreviewPromptLimit,
 ) -> Adapted<AcpProviderAdapter> {
+    open_preview_peer_with_script(
+        instance,
+        model,
+        generation,
+        native_session_id,
+        PeerScript::stock(limit),
+    )
+}
+
+fn open_preview_peer_with_script(
+    instance: ProviderInstanceId,
+    model: &str,
+    generation: ProtocolGeneration,
+    native_session_id: &str,
+    script: PeerScript,
+) -> Adapted<AcpProviderAdapter> {
     if native_session_id.is_empty()
         || native_session_id.len() > 128
         || !native_session_id
@@ -96,7 +255,7 @@ pub(crate) fn open_preview_peer_with_limit(
         }
         let (client, peer) = duplex(4096);
         // The task exits when the selected prompt limit is reached or the client disconnects.
-        drop(runtime.spawn(serve(peer, generation, session.clone(), limit)));
+        drop(runtime.spawn(serve(peer, generation, session.clone(), script.clone())));
         Ok(client)
     })
 }
@@ -105,7 +264,7 @@ async fn serve(
     stream: DuplexStream,
     generation: ProtocolGeneration,
     session: String,
-    limit: PreviewPromptLimit,
+    script: PeerScript,
 ) {
     let (read, write) = split(stream);
     let mut peer = Peer {
@@ -117,7 +276,7 @@ async fn serve(
     else {
         return;
     };
-    let _ = serve_prompts(&mut peer, generation, &session, handshake_ids, limit).await;
+    let _ = serve_prompts(&mut peer, generation, &session, handshake_ids, script).await;
 }
 
 async fn handshake(
@@ -154,11 +313,11 @@ async fn serve_prompts(
     generation: ProtocolGeneration,
     session: &str,
     handshake_ids: [RequestId; 2],
-    limit: PreviewPromptLimit,
+    script: PeerScript,
 ) -> Option<()> {
     let mut seen = Vec::from(handshake_ids);
     let mut next_frame = peer.read.read_frame().await.ok()??;
-    for ordinal in 1..=limit.count() {
+    for ordinal in 1..=script.limit.count() {
         let (prompt, params) = request_frame(next_frame, "session/prompt")?;
         if seen.contains(&prompt) || !valid_prompt(&params, session) {
             return None;
@@ -169,12 +328,17 @@ async fn serve_prompts(
             reply(&mut peer.write, prompt.clone(), json!({})).await?;
         }
 
+        #[cfg(test)]
+        if let Some(held) = script.second(ordinal) {
+            held.started.send(true).ok()?;
+        }
+
         // Keep the same in-flight read alive past a natural terminal. Dropping it
         // poisons the transport, and it may already own part of the next frame.
         let pending_frame = {
             let inbound = peer.read.read_frame();
             tokio::pin!(inbound);
-            let cancelled = tokio::select! {
+            let received_cancel = tokio::select! {
                 biased;
                 frame = &mut inbound => match frame.ok()?? {
                     Frame::Notification { method, params: Some(params) }
@@ -182,7 +346,22 @@ async fn serve_prompts(
                             true,
                     _ => return None,
                 },
-                () = sleep(REPLY_DELAY) => false,
+                release = script.wait_natural(ordinal) => { release?; false },
+            };
+            #[cfg(not(test))]
+            let cancelled = received_cancel;
+            #[cfg(test)]
+            let cancelled = match (received_cancel, script.second(ordinal)) {
+                (true, Some(held)) => {
+                    held.observed_cancel.send(true).ok()?;
+                    if held.cancel == SecondPromptCancel::LateEndTurn {
+                        held.wait_release().await?;
+                        false
+                    } else {
+                        true
+                    }
+                }
+                (other, _) => other,
             };
             settle_prompt(
                 &mut peer.write,
@@ -193,12 +372,12 @@ async fn serve_prompts(
                 cancelled,
             )
             .await?;
-            if ordinal == limit.count() {
+            if ordinal == script.limit.count() {
                 return Some(());
             }
             // A completed cancel read can be dropped and replaced. An in-flight
             // read after a natural terminal must be awaited, not replaced.
-            if cancelled {
+            if received_cancel {
                 None
             } else {
                 Some(inbound.await.ok()??)

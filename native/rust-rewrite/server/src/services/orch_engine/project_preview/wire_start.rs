@@ -66,7 +66,42 @@ pub(super) async fn start_with_limit(
     if !send.wire() {
         return Err(PreviewError::Invalid);
     }
-    timeout(GENERATED_TURN_TIMEOUT, start_inner(store, send, limit))
+    let native_session = send.wire_native_session_id();
+    let adapter = match limit {
+        PreviewPromptLimit::One => open_preview_peer(
+            send.target().instance.clone(),
+            PREVIEW_MODEL,
+            ProtocolGeneration::V2,
+            &native_session,
+        ),
+        #[cfg(test)]
+        PreviewPromptLimit::Two => crate::preview_wire_peer::open_preview_peer_with_limit(
+            send.target().instance.clone(),
+            PREVIEW_MODEL,
+            ProtocolGeneration::V2,
+            &native_session,
+            limit,
+        ),
+    }
+    .map_err(|_| PreviewError::State)?;
+    timeout(GENERATED_TURN_TIMEOUT, start_inner(store, send, adapter))
+        .await
+        .map_err(|_| PreviewError::State)?
+}
+
+/// Inject an already prepared, process-free held fixture in unit tests.
+/// Handshake and durable identity checks are identical to the stock path.
+#[cfg(test)]
+pub(super) async fn start_with_adapter(
+    store: &PreviewStore,
+    send: &PreviewSend,
+    adapter: AcpProviderAdapter,
+) -> Result<WireActive, PreviewError> {
+    if !send.wire() || adapter.instance_id() != send.target().instance || adapter.driver() != "acp"
+    {
+        return Err(PreviewError::Invalid);
+    }
+    timeout(GENERATED_TURN_TIMEOUT, start_inner(store, send, adapter))
         .await
         .map_err(|_| PreviewError::State)?
 }
@@ -74,7 +109,7 @@ pub(super) async fn start_with_limit(
 async fn start_inner(
     store: &PreviewStore,
     send: &PreviewSend,
-    limit: PreviewPromptLimit,
+    adapter: AcpProviderAdapter,
 ) -> Result<WireActive, PreviewError> {
     let target = send.target();
     let identity = RunStartTarget {
@@ -88,23 +123,6 @@ async fn start_inner(
         driver: "acp",
     };
     let native_session = send.wire_native_session_id();
-    let adapter = match limit {
-        PreviewPromptLimit::One => open_preview_peer(
-            target.instance.clone(),
-            PREVIEW_MODEL,
-            ProtocolGeneration::V2,
-            &native_session,
-        ),
-        #[cfg(test)]
-        PreviewPromptLimit::Two => crate::preview_wire_peer::open_preview_peer_with_limit(
-            target.instance.clone(),
-            PREVIEW_MODEL,
-            ProtocolGeneration::V2,
-            &native_session,
-            limit,
-        ),
-    }
-    .map_err(|_| PreviewError::State)?;
     let model = model();
     let session = adapter
         .open_session(OpenSessionInput {

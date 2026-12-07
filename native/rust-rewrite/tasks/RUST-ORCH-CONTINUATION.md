@@ -79,3 +79,16 @@ sending another prompt. No checkpoint is captured.
 Second-turn confirmed Stop, history through the authenticated routes,
 and a tested native composer remain gates. The native wire preview still
 exposes one turn. Do not reuse a saved session across process restart.
+
+The isolated wire backend also confirms and saves a second Stop on
+the same held ACP session. The tests keep a natural terminal buffered
+or hold it until an exact cancel is observed, without relying on a
+wall-clock race. An already buffered natural finish can complete without
+creating Stop intent; a natural finish after cancel does not confirm
+Stop. A late SQLite failure rolls back the Stop acknowledgement and all
+terminal facts without redelivering the process-bound effect. Verified
+interruption remains readable after reopening, not resumable.
+
+The authenticated routes and native UI still enforce the one-turn wire
+preview. Enabling a bounded two-turn mode requires separate receipt,
+history, failure isolation, descriptor and native end-to-end checks.

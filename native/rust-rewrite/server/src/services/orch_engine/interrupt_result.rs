@@ -30,18 +30,127 @@ pub struct InterruptResultInput<'a> {
 /// ingestion and before run settlement. This does not establish a durable
 /// receipt, lease, or compare-and-swap, and never writes the result.
 pub fn plan_interrupt_result(input: InterruptResultInput<'_>) -> Decoded<DomainEvent> {
-    plan_interrupt_result_for(input, false)
+    plan_interrupt_result_for(input, InterruptResultBinding::Ordinary)
 }
 
 pub(super) fn plan_generated_second_interrupt_result(
     input: InterruptResultInput<'_>,
 ) -> Decoded<DomainEvent> {
-    plan_interrupt_result_for(input, true)
+    plan_interrupt_result_for(input, InterruptResultBinding::GeneratedSecond)
+}
+
+/// The owning settlement path must prove the confirmed ordinal-two Stop and
+/// its receipt independently. This test-only planner only checks bindings and
+/// constructs the resulting item from an already interrupted provider record.
+#[cfg(test)]
+pub(super) fn plan_wire_second_interrupt_result(
+    input: InterruptResultInput<'_>,
+) -> Decoded<DomainEvent> {
+    plan_interrupt_result_for(input, InterruptResultBinding::WireSecond)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum InterruptResultBinding {
+    Ordinary,
+    GeneratedSecond,
+    #[cfg(test)]
+    WireSecond,
+}
+
+impl InterruptResultBinding {
+    pub(super) fn ordinal(self) -> u64 {
+        match self {
+            Self::Ordinary => 1,
+            Self::GeneratedSecond => 2,
+            #[cfg(test)]
+            Self::WireSecond => 2,
+        }
+    }
+
+    pub(super) fn matches_scope(self, scope: &RootCompletionScope<'_>) -> bool {
+        match self {
+            Self::Ordinary => true,
+            Self::GeneratedSecond => {
+                super::active_interrupt_claim_sqlite::exact_generated_interrupt_binding(
+                    &TextBinding {
+                        thread: scope.thread,
+                        run: scope.run,
+                        node: scope.root_node,
+                        driver: scope.driver,
+                        instance: scope.instance,
+                        provider_thread: Some(scope.provider_thread),
+                        provider_turn: Some(scope.provider_turn),
+                    },
+                    scope.attempt,
+                )
+            }
+            #[cfg(test)]
+            Self::WireSecond => exact_wire_result_scope(scope),
+        }
+    }
+
+    pub(super) fn matches_provider_refs(
+        self,
+        _scope: &RootCompletionScope<'_>,
+        _provider_thread: &Value,
+        _provider_turn: &Value,
+    ) -> bool {
+        match self {
+            Self::Ordinary | Self::GeneratedSecond => true,
+            #[cfg(test)]
+            Self::WireSecond => {
+                let thread = _scope.thread.as_str();
+                let native = json!({
+                    "driver":"acp", "nativeId":format!("wire-preview-native:{thread}"),
+                    "strength":"strong"
+                });
+                _provider_thread["providerSessionId"]
+                    == format!("fixture-project:provider-session:{thread}")
+                    && _provider_thread["nativeThreadRef"] == native
+                    && _provider_thread["firstRunOrdinal"] == 1
+                    && _provider_thread["lastRunOrdinal"] == 2
+                    && _provider_turn["nativeThreadRef"] == native
+                    && _provider_turn.get("nativeTurnRef") == Some(&Value::Null)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn exact_wire_result_scope(scope: &RootCompletionScope<'_>) -> bool {
+    use uuid::{Uuid, Variant, Version};
+
+    let canonical = |id: &str| {
+        Uuid::try_parse(id).is_ok_and(|uuid| {
+            uuid.get_variant() == Variant::RFC4122
+                && uuid.get_version() == Some(Version::Random)
+                && uuid.to_string() == id
+        })
+    };
+    let thread = scope.thread.as_str();
+    let Some(command) = scope
+        .run
+        .as_str()
+        .strip_prefix(&format!("fixture-project:run:{thread}:"))
+    else {
+        return false;
+    };
+    canonical(thread)
+        && canonical(command)
+        && scope.driver == "acp"
+        && scope.instance.as_str() == super::project_preview::PREVIEW_INSTANCE
+        && scope.root_node.as_str() == format!("fixture-project:root:{thread}:{command}")
+        && scope.attempt.as_str() == format!("fixture-project:attempt:{thread}:{command}")
+        && scope.checkpoint_scope.as_str()
+            == format!("fixture-project:checkpoint:{thread}:{command}")
+        && scope.provider_thread.as_str()
+            == format!("wire-acp:fixture-project:provider-session:{thread}")
+        && scope.provider_turn.as_str() == format!("acp-text-turn:{}:2", scope.attempt)
 }
 
 fn plan_interrupt_result_for(
     input: InterruptResultInput<'_>,
-    generated_second: bool,
+    result_binding: InterruptResultBinding,
 ) -> Decoded<DomainEvent> {
     let InterruptResultInput {
         snapshot,
@@ -100,12 +209,9 @@ fn plan_interrupt_result_for(
         provider_thread: Some(scope.provider_thread),
         provider_turn: Some(scope.provider_turn),
     };
-    if generated_second
-        && (run_ordinal != 2
-            || !super::active_interrupt_claim_sqlite::exact_generated_interrupt_binding(
-                &binding,
-                scope.attempt,
-            ))
+    if (!matches!(result_binding, InterruptResultBinding::Ordinary) && run_ordinal != 2)
+        || !result_binding.matches_scope(&scope)
+        || !result_binding.matches_provider_refs(&scope, provider_thread, provider_turn)
     {
         return Err(conflict());
     }
@@ -197,7 +303,7 @@ fn plan_interrupt_result_for(
                 ("status", "interrupted"),
             ],
         )
-        || number(provider_turn, "ordinal") != Some(if generated_second { 2 } else { 1 })
+        || number(provider_turn, "ordinal") != Some(result_binding.ordinal())
     {
         return Err(conflict());
     }

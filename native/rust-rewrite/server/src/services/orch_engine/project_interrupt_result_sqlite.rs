@@ -6,6 +6,8 @@
 use rusqlite::{Transaction, params};
 use serde_json::Value;
 
+use super::interrupt_result::InterruptResultBinding;
+
 use crate::services::{
     orch_engine::{event::StoredEvent, run_completion::RootCompletionScope, state::field},
     orchestration::db::{StoreError, Stored},
@@ -23,7 +25,7 @@ pub fn project_interrupt_result(
     scope: &RootCompletionScope<'_>,
     event: &StoredEvent,
 ) -> Stored<()> {
-    project_interrupt_result_for(tx, scope, event, false)
+    project_interrupt_result_for(tx, scope, event, InterruptResultBinding::Ordinary)
 }
 
 pub(super) fn project_generated_second_interrupt_result(
@@ -31,30 +33,28 @@ pub(super) fn project_generated_second_interrupt_result(
     scope: &RootCompletionScope<'_>,
     event: &StoredEvent,
 ) -> Stored<()> {
-    project_interrupt_result_for(tx, scope, event, true)
+    project_interrupt_result_for(tx, scope, event, InterruptResultBinding::GeneratedSecond)
+}
+
+/// Requires the already settled wire-second core rows and their original
+/// exact interrupt request. The caller still owns terminal proof and commit.
+#[cfg(test)]
+pub(super) fn project_wire_second_interrupt_result(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    event: &StoredEvent,
+) -> Stored<()> {
+    project_interrupt_result_for(tx, scope, event, InterruptResultBinding::WireSecond)
 }
 
 fn project_interrupt_result_for(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,
     event: &StoredEvent,
-    generated_second: bool,
+    result_binding: InterruptResultBinding,
 ) -> Stored<()> {
-    let turn_ordinal: u64 = if generated_second { 2 } else { 1 };
-    if generated_second
-        && !super::active_interrupt_claim_sqlite::exact_generated_interrupt_binding(
-            &super::ingest::TextBinding {
-                thread: scope.thread,
-                run: scope.run,
-                node: scope.root_node,
-                driver: scope.driver,
-                instance: scope.instance,
-                provider_thread: Some(scope.provider_thread),
-                provider_turn: Some(scope.provider_turn),
-            },
-            scope.attempt,
-        )
-    {
+    let turn_ordinal = result_binding.ordinal();
+    if !result_binding.matches_scope(scope) {
         return Err(conflict());
     }
     let (thread, run, attempt, root, provider_thread, turn, instance) = (
@@ -296,6 +296,7 @@ fn project_interrupt_result_for(
             ],
         )
         || turn_json["ordinal"].as_u64() != Some(turn_ordinal)
+        || !result_binding.matches_provider_refs(scope, &provider_thread_json, &turn_json)
         || !matches_fields(
             &request_json,
             &[

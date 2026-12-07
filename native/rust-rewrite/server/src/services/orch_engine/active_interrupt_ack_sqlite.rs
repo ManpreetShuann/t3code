@@ -12,6 +12,17 @@ use super::{
     ingest::TextBinding,
 };
 
+#[cfg(test)]
+use super::active_interrupt_claim_sqlite::require_claimed_wire_second_interrupt;
+
+#[derive(Clone, Copy)]
+enum InterruptAckScope {
+    Ordinary,
+    GeneratedSecond,
+    #[cfg(test)]
+    WireSecond,
+}
+
 /// After the adapter returns success, recheck the claimed generation and
 /// its still-active turn before acknowledging the outbox row. This records
 /// delivery only: it does not settle the turn, publish, or notify a worker.
@@ -30,7 +41,7 @@ pub fn acknowledge_claimed_active_interrupt(
         attempt,
         session,
         acknowledged_at,
-        false,
+        InterruptAckScope::Ordinary,
     )
 }
 
@@ -49,7 +60,29 @@ pub(super) fn acknowledge_claimed_generated_second_interrupt(
         attempt,
         session,
         acknowledged_at,
-        true,
+        InterruptAckScope::GeneratedSecond,
+    )
+}
+
+/// The caller must already have validated the confirmed wire cancellation
+/// and terminal frames for this exact session and turn.
+#[cfg(test)]
+pub(super) fn acknowledge_claimed_wire_second_interrupt_in(
+    tx: &Transaction<'_>,
+    claim: &InterruptDeliveryClaim<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    session: &ProviderSessionId,
+    acknowledged_at: &Timestamp,
+) -> Stored<()> {
+    acknowledge_interrupt_in(
+        tx,
+        claim,
+        binding,
+        attempt,
+        session,
+        acknowledged_at,
+        InterruptAckScope::WireSecond,
     )
 }
 
@@ -60,14 +93,43 @@ fn acknowledge_interrupt(
     attempt: &RunAttemptId,
     session: &ProviderSessionId,
     acknowledged_at: &Timestamp,
-    generated_second: bool,
+    scope: InterruptAckScope,
+) -> Stored<()> {
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    acknowledge_interrupt_in(
+        &tx,
+        claim,
+        binding,
+        attempt,
+        session,
+        acknowledged_at,
+        scope,
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn acknowledge_interrupt_in(
+    tx: &Transaction<'_>,
+    claim: &InterruptDeliveryClaim<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    session: &ProviderSessionId,
+    acknowledged_at: &Timestamp,
+    scope: InterruptAckScope,
 ) -> Stored<()> {
     let acknowledged = timestamp(acknowledged_at.as_str()).ok_or_else(conflict)?;
-    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
-    if generated_second {
-        require_claimed_generated_second_interrupt(&tx, claim, binding, attempt, session)?;
-    } else {
-        require_claimed_active_interrupt(&tx, claim, binding, attempt, session)?;
+    match scope {
+        InterruptAckScope::Ordinary => {
+            require_claimed_active_interrupt(tx, claim, binding, attempt, session)?;
+        }
+        InterruptAckScope::GeneratedSecond => {
+            require_claimed_generated_second_interrupt(tx, claim, binding, attempt, session)?;
+        }
+        #[cfg(test)]
+        InterruptAckScope::WireSecond => {
+            require_claimed_wire_second_interrupt(tx, claim, binding, attempt, session)?;
+        }
     }
 
     let claimed_at: String = tx
@@ -102,7 +164,6 @@ fn acknowledge_interrupt(
     if changed != 1 {
         return Err(conflict());
     }
-    tx.commit()?;
     Ok(())
 }
 

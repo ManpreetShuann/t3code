@@ -16,8 +16,11 @@ use crate::services::orch_engine::ingest::{
     PendingNativeInputCounts, TextBinding, normalize_completed_root_terminal,
     normalize_interrupted_root_terminal,
 };
+#[cfg(test)]
+use crate::services::orch_engine::interrupt_result::plan_wire_second_interrupt_result;
 use crate::services::orch_engine::interrupt_result::{
-    InterruptResultInput, plan_generated_second_interrupt_result, plan_interrupt_result,
+    InterruptResultBinding, InterruptResultInput, plan_generated_second_interrupt_result,
+    plan_interrupt_result,
 };
 use crate::services::orch_engine::provider::AdapterEvent;
 use crate::services::orch_engine::state::{ThreadState, field, record_id};
@@ -102,9 +105,7 @@ pub fn plan_interrupted_root_run(
         terminal,
         completed_at,
         ids,
-        Outcome::Interrupted {
-            generated_second: false,
-        },
+        Outcome::Interrupted(InterruptResultBinding::Ordinary),
     )
 }
 
@@ -123,9 +124,28 @@ pub(super) fn plan_generated_second_interrupted_root_run(
         terminal,
         completed_at,
         ids,
-        Outcome::Interrupted {
-            generated_second: true,
-        },
+        Outcome::Interrupted(InterruptResultBinding::GeneratedSecond),
+    )
+}
+
+/// Plan the second interruption only for a proved, exact wire fixture.
+#[cfg(test)]
+pub(super) fn plan_wire_second_interrupted_root_run(
+    snapshot: &ThreadState,
+    scope: RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Decoded<InterruptedRootRunPlan> {
+    plan_interruption(
+        snapshot,
+        scope,
+        source,
+        terminal,
+        completed_at,
+        ids,
+        Outcome::Interrupted(InterruptResultBinding::WireSecond),
     )
 }
 
@@ -166,14 +186,14 @@ fn plan_interruption(
 #[derive(Clone, Copy)]
 enum Outcome {
     Completed,
-    Interrupted { generated_second: bool },
+    Interrupted(InterruptResultBinding),
 }
 
 impl Outcome {
     fn status(self) -> &'static str {
         match self {
             Self::Completed => "completed",
-            Self::Interrupted { .. } => "interrupted",
+            Self::Interrupted(_) => "interrupted",
         }
     }
 }
@@ -196,7 +216,7 @@ fn plan_root_run(
     ids: &mut IdAllocator,
     outcome: Outcome,
 ) -> Decoded<RootRunPlan> {
-    let interrupted = matches!(outcome, Outcome::Interrupted { .. });
+    let interrupted = matches!(outcome, Outcome::Interrupted(_));
     let status = outcome.status();
     let Some(thread) = snapshot.thread.as_ref() else {
         return Err(invalid("missing root completion thread"));
@@ -232,16 +252,27 @@ fn plan_root_run(
     }
     let run = unique(&snapshot.runs, run_id)?;
     let ordinal = number(run, "ordinal").ok_or_else(|| invalid("invalid root run ordinal"))?;
-    if let Outcome::Interrupted { generated_second } = outcome {
-        let expected = if generated_second { 2 } else { 1 };
-        if ordinal != expected
-            || (generated_second
-                && instance != crate::services::orch_engine::project_preview::PREVIEW_INSTANCE)
-        {
-            return Err(invalid(if generated_second {
-                "interrupted root is outside the generated second fixture"
-            } else {
-                "interrupted root is outside the first-run fixture"
+    if let Outcome::Interrupted(kind) = outcome {
+        let allowed = match kind {
+            InterruptResultBinding::Ordinary => true,
+            InterruptResultBinding::GeneratedSecond => {
+                instance == crate::services::orch_engine::project_preview::PREVIEW_INSTANCE
+            }
+            #[cfg(test)]
+            InterruptResultBinding::WireSecond => kind.matches_scope(&scope),
+        };
+        if u64::try_from(ordinal).ok() != Some(kind.ordinal()) || !allowed {
+            return Err(invalid(match kind {
+                InterruptResultBinding::Ordinary => {
+                    "interrupted root is outside the first-run fixture"
+                }
+                InterruptResultBinding::GeneratedSecond => {
+                    "interrupted root is outside the generated second fixture"
+                }
+                #[cfg(test)]
+                InterruptResultBinding::WireSecond => {
+                    "interrupted root is outside the wire second fixture"
+                }
             }));
         }
     }
@@ -395,10 +426,23 @@ fn plan_root_run(
     {
         return Err(invalid(match outcome {
             Outcome::Completed => "provider thread or already completed provider turn is not bound",
-            Outcome::Interrupted { .. } => {
+            Outcome::Interrupted(_) => {
                 "provider thread or already interrupted provider turn is not bound"
             }
         }));
+    }
+
+    #[cfg(test)]
+    if let Outcome::Interrupted(kind @ InterruptResultBinding::WireSecond) = outcome {
+        let native_id = format!("wire-preview-native:{thread_id}");
+        if !kind.matches_provider_refs(&scope, provider_thread, provider_turn)
+            || field(attempt, "nativeThreadId") != Some(native_id.as_str())
+            || number(provider_turn, "ordinal").and_then(|ordinal| u64::try_from(ordinal).ok())
+                != Some(kind.ordinal())
+            || !has_null(provider_thread, "ownerNodeId")
+        {
+            return Err(invalid("interrupted wire second root is not bound"));
+        }
     }
 
     if !matches_fields(
@@ -449,7 +493,7 @@ fn plan_root_run(
 
     let normalize = match outcome {
         Outcome::Completed => normalize_completed_root_terminal,
-        Outcome::Interrupted { .. } => normalize_interrupted_root_terminal,
+        Outcome::Interrupted(_) => normalize_interrupted_root_terminal,
     };
     let no_ingest_events = normalize(
         TextBinding {
@@ -478,7 +522,7 @@ fn plan_root_run(
     // replaced below using the pinned allocator order.
     let mut result = match outcome {
         Outcome::Completed => None,
-        Outcome::Interrupted { generated_second } => {
+        Outcome::Interrupted(kind) => {
             let input = InterruptResultInput {
                 snapshot,
                 scope,
@@ -487,10 +531,13 @@ fn plan_root_run(
                 completed_at,
                 event_id: EventId::new("interrupt-result-validation"),
             };
-            Some(if generated_second {
-                plan_generated_second_interrupt_result(input)?
-            } else {
-                plan_interrupt_result(input)?
+            Some(match kind {
+                InterruptResultBinding::Ordinary => plan_interrupt_result(input)?,
+                InterruptResultBinding::GeneratedSecond => {
+                    plan_generated_second_interrupt_result(input)?
+                }
+                #[cfg(test)]
+                InterruptResultBinding::WireSecond => plan_wire_second_interrupt_result(input)?,
             })
         }
     };

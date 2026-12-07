@@ -83,14 +83,27 @@ pub fn persist_interrupted_provider_turn(
     attempt: &RunAttemptId,
     event: &DomainEvent,
 ) -> Stored<StoredEvent> {
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    let stored = persist_interrupted_provider_turn_in(&tx, binding, attempt, event)?;
+    tx.commit()?;
+    Ok(stored)
+}
+
+/// Append and project the bound interruption on the caller's writer
+/// transaction. The owning path separately proves delivery and settlement.
+pub(super) fn persist_interrupted_provider_turn_in(
+    tx: &Transaction<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    event: &DomainEvent,
+) -> Stored<StoredEvent> {
     if event.kind.as_str() != "provider-turn.updated" || event.payload["status"] != "interrupted" {
         return Err(StoreError(
             "expected one interrupted provider-turn event".into(),
         ));
     }
-    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
-    require_current_running_attempt(&tx, binding.thread, binding.run, attempt)?;
-    let row = EventStore::append_in_transaction(&tx, None, &[agent_event(event)])?
+    require_current_running_attempt(tx, binding.thread, binding.run, attempt)?;
+    let row = EventStore::append_in_transaction(tx, None, &[agent_event(event)])?
         .pop()
         .ok_or_else(|| StoreError("interrupted provider-turn append returned no event".into()))?;
     let sequence = u64::try_from(row.sequence)
@@ -102,8 +115,7 @@ pub fn persist_interrupted_provider_turn(
         command_id: None,
         event: event.clone(),
     };
-    project_interrupted_provider_turn(&tx, binding, attempt, std::slice::from_ref(&stored))?;
-    tx.commit()?;
+    project_interrupted_provider_turn(tx, binding, attempt, std::slice::from_ref(&stored))?;
     Ok(stored)
 }
 
