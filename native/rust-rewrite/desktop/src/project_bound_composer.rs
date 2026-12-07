@@ -1,4 +1,4 @@
-//! The existing project composer can be given exactly one launch-owned ACP route.
+//! Launch-owned ACP composer with a first and optionally preissued second slot.
 use std::sync::Arc;
 
 use crate::{
@@ -14,10 +14,43 @@ pub(crate) struct BoundComposerHandoff {
     thread: String,
     client: Arc<BoundAcpProjectClient>,
     attempt: BoundProjectAttempt,
-    turn: Option<BoundTurn>,
-    in_flight: Option<BoundAttemptKey>,
-    last_observed: Option<BoundAttemptKey>,
+    second: Option<BoundProjectAttempt>,
+    turns: [Option<BoundTurn>; 2],
+    in_flight: Option<(BoundSlot, BoundAttemptKey)>,
+    last_observed: Option<(BoundSlot, BoundAttemptKey)>,
+    eligibility: Eligibility,
+    visit: u64,
     active_visit: bool,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum BoundSlot {
+    First,
+    Second,
+}
+
+impl BoundSlot {
+    fn ordinal(self) -> u64 {
+        match self {
+            Self::First => 1,
+            Self::Second => 2,
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::First => 0,
+            Self::Second => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Eligibility {
+    Unchecked,
+    Checking,
+    Eligible,
+    Refused,
 }
 
 impl BoundComposerHandoff {
@@ -35,11 +68,53 @@ impl BoundComposerHandoff {
             thread,
             client: Arc::new(client),
             attempt: BoundProjectAttempt::new(command)?,
-            turn: None,
+            second: None,
+            turns: [None, None],
             in_flight: None,
             last_observed: None,
+            eligibility: Eligibility::Unchecked,
+            visit: 0,
             active_visit: false,
         })
+    }
+
+    /// Keep the one-Send default. The only additional command is an exact,
+    /// distinct ID received in the explicit trusted startup handoff.
+    pub(crate) fn with_second_command(mut self, command: Option<String>) -> Option<Self> {
+        if let Some(command) = command {
+            if self.second.is_some()
+                || [self.attempt.command_id(), &self.thread, &self.project]
+                    .contains(&command.as_str())
+            {
+                return None;
+            }
+            self.second = Some(BoundProjectAttempt::new_for_ordinal(&command, 2)?);
+        }
+        Some(self)
+    }
+
+    fn active_slot(&self) -> BoundSlot {
+        if self.second.as_ref().is_some_and(|second| {
+            second.submitted().is_some() || self.eligibility == Eligibility::Eligible
+        }) {
+            BoundSlot::Second
+        } else {
+            BoundSlot::First
+        }
+    }
+
+    fn active_attempt(&self) -> &BoundProjectAttempt {
+        self.second
+            .as_ref()
+            .filter(|_| self.active_slot() == BoundSlot::Second)
+            .unwrap_or(&self.attempt)
+    }
+
+    fn attempt_mut(&mut self, slot: BoundSlot) -> Option<&mut BoundProjectAttempt> {
+        match slot {
+            BoundSlot::First => Some(&mut self.attempt),
+            BoundSlot::Second => self.second.as_mut(),
+        }
     }
 
     pub(super) fn catalog_request(&self) -> (Arc<BoundAcpProjectClient>, String, String) {
@@ -65,23 +140,58 @@ impl BoundComposerHandoff {
     }
 
     pub(super) fn phase(&self) -> BoundAttemptPhase {
-        self.attempt.phase()
+        self.active_attempt().phase()
     }
 
     pub(super) fn prefix(&self) -> &str {
-        self.attempt.prefix()
+        self.active_attempt().prefix()
     }
 
-    pub(super) fn turn(&self) -> Option<&BoundTurn> {
-        self.turn.as_ref()
+    pub(super) fn turns(&self) -> impl Iterator<Item = &BoundTurn> {
+        self.turns.iter().flatten()
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.in_flight.is_some()
+        self.in_flight.is_some() || self.eligibility == Eligibility::Checking
     }
 
     pub(super) fn can_send(&self) -> bool {
-        self.attempt.can_send() && !self.busy()
+        self.active_attempt().can_send() && !self.busy()
+    }
+
+    pub(super) fn can_stop(&self) -> bool {
+        self.active_slot() == BoundSlot::First && self.phase() == BoundAttemptPhase::Running
+    }
+
+    pub(super) fn can_check_eligibility(&self) -> bool {
+        self.active_visit
+            && self.turns[0].is_some()
+            && self
+                .second
+                .as_ref()
+                .is_some_and(|slot| slot.submitted().is_none())
+            && !self.busy()
+            && self.eligibility != Eligibility::Eligible
+    }
+
+    pub(super) fn notice(&self) -> &'static str {
+        if self.second.is_some() {
+            "Bound ACP composer · up to two approved messages"
+        } else {
+            "Bound ACP composer · one approved message"
+        }
+    }
+
+    pub(super) fn composer_hint(&self) -> &'static str {
+        if self.eligibility == Eligibility::Checking {
+            "Checking whether another message can be sent…"
+        } else if self.can_check_eligibility() {
+            "Another Send requires confirmation from the bound session."
+        } else if self.can_send() {
+            "Enter to send · Shift+Enter for a new line"
+        } else {
+            "This handoff does not allow another Send."
+        }
     }
 }
 
@@ -91,6 +201,7 @@ pub(super) enum BoundOp {
     Stop,
     Status,
     History,
+    Eligibility,
 }
 
 impl ProjectView {
@@ -112,7 +223,12 @@ impl ProjectView {
                 handoff.active_visit = active;
                 handoff.in_flight = None;
                 handoff.last_observed = None;
+                handoff.eligibility = Eligibility::Unchecked;
+                handoff.visit = handoff.visit.wrapping_add(1);
                 handoff.attempt.select(active);
+                if let Some(second) = &mut handoff.second {
+                    second.select(active);
+                }
             }
         }
         matches
@@ -135,6 +251,10 @@ impl ProjectView {
         {
             return;
         }
+        if matches!(op, BoundOp::Eligibility) {
+            self.check_bound_eligibility(cx);
+            return;
+        }
         let input = self.chat_input.read(cx);
         let draft = input.draft();
         let Some(handoff) = &mut self.bound_handoff else {
@@ -143,71 +263,100 @@ impl ProjectView {
         if !handoff.active_visit || (handoff.busy() && !matches!(op, BoundOp::Stop)) {
             return;
         }
+        let slot = handoff.active_slot();
+        let can_send = handoff.can_send();
+        let Some(attempt) = handoff.attempt_mut(slot) else {
+            return;
+        };
         let key = match op {
-            BoundOp::Send if input.can_send() => handoff.attempt.begin_send(draft),
+            BoundOp::Send if input.can_send() && can_send => attempt.begin_send(draft),
             BoundOp::Send => None,
-            BoundOp::Stop => handoff.attempt.begin_stop(),
-            BoundOp::Status | BoundOp::History => handoff.attempt.begin_read(),
+            BoundOp::Stop if slot == BoundSlot::First => attempt.begin_stop(),
+            BoundOp::Stop => None,
+            BoundOp::Status | BoundOp::History
+                if slot == BoundSlot::First || attempt.submitted().is_some() =>
+            {
+                attempt.begin_read()
+            }
+            BoundOp::Status | BoundOp::History => None,
+            BoundOp::Eligibility => unreachable!(),
         };
         let Some(key) = key else { return };
-        handoff.in_flight = Some(key);
+        let command = attempt.command_id().to_owned();
+        let submitted = attempt.submitted().map(str::to_owned);
+        handoff.in_flight = Some((slot, key));
         handoff.last_observed = None;
         let client = handoff.client.clone();
-        let command = handoff.attempt.command_id().to_owned();
-        let submitted = handoff.attempt.submitted().map(str::to_owned);
+        let ordinal = slot.ordinal();
         let executor = cx.background_executor().clone();
         let request = executor.spawn(async move {
             match op {
                 BoundOp::Send => submitted
                     .as_deref()
                     .ok_or("The original draft was not captured.")
-                    .and_then(|draft| client.send(&command, draft)),
+                    .and_then(|draft| client.send_slot(&command, draft, ordinal)),
                 BoundOp::Stop => client.stop(&command, submitted.as_deref()),
-                BoundOp::Status => client.status(&command, submitted.as_deref()),
-                BoundOp::History => client.history(&command, submitted.as_deref()),
+                BoundOp::Status => client.status_slot(&command, submitted.as_deref(), ordinal),
+                BoundOp::History => client.history_slot(&command, submitted.as_deref(), ordinal),
+                BoundOp::Eligibility => unreachable!(),
             }
         });
         cx.spawn(async move |view, cx| {
             let result = request.await;
-            let keep_polling = view
+            // Slot two acknowledges durable submission without claiming a
+            // provider was reached. Only the exact status is polled; a
+            // failed write is never resent and keeps manual reconciliation.
+            let accepted_second = slot == BoundSlot::Second
+                && matches!(op, BoundOp::Send | BoundOp::Status)
+                && matches!(
+                    &result,
+                    Ok(crate::bound_acp_project_wire::BoundRun::Unconfirmed)
+                );
+            let (keep_polling, check_eligibility) = view
                 .update(cx, |view, cx| {
                     if !view.sync_bound_selection() {
-                        return false;
+                        return (false, false);
                     }
                     let Some(handoff) = &mut view.bound_handoff else {
-                        return false;
+                        return (false, false);
                     };
-                    if handoff.in_flight != Some(key) {
-                        return false;
+                    if handoff.in_flight != Some((slot, key)) {
+                        return (false, false);
                     }
                     handoff.in_flight = None;
-                    handoff.last_observed = Some(key);
-                    if let Some(turn) = handoff.attempt.apply(key, result) {
+                    handoff.last_observed = Some((slot, key));
+                    let Some(attempt) = handoff.attempt_mut(slot) else {
+                        return (false, false);
+                    };
+                    let mut check_eligibility = false;
+                    if let Some(turn) = attempt.apply(key, result) {
                         view.chat_input.update(cx, |input, cx| {
                             if input.draft() == turn.text.as_str() {
                                 input.set_draft("", cx);
                             }
                         });
-                        handoff.turn = Some(turn);
+                        handoff.turns[slot.index()] = Some(turn);
+                        check_eligibility =
+                            slot == BoundSlot::First && handoff.can_check_eligibility();
                     }
-                    let keep_polling = matches!(
-                        handoff.phase(),
-                        BoundAttemptPhase::Running | BoundAttemptPhase::Stopping
-                    );
+                    let keep_polling = should_poll_bound(handoff.phase(), accepted_second);
                     cx.notify();
-                    keep_polling
+                    (keep_polling, check_eligibility)
                 })
-                .unwrap_or(false);
+                .unwrap_or((false, false));
+            if check_eligibility {
+                let _ = view.update(cx, |view, cx| {
+                    view.dispatch_bound(BoundOp::Eligibility, 0, cx)
+                });
+            }
             if keep_polling && polls_left > 0 {
                 executor.timer(Duration::from_secs(1)).await;
                 let _ = view.update(cx, |view, cx| {
                     let current = view.selected_bound().is_some_and(|handoff| {
                         handoff.active_visit
-                            && handoff.last_observed == Some(key)
-                            && matches!(
-                                handoff.phase(),
-                                BoundAttemptPhase::Running | BoundAttemptPhase::Stopping
-                            )
+                            && handoff.last_observed == Some((slot, key))
+                            && handoff.active_slot() == slot
+                            && should_poll_bound(handoff.phase(), accepted_second)
                     });
                     if current {
                         view.dispatch_bound(BoundOp::Status, polls_left - 1, cx);
@@ -218,12 +367,71 @@ impl ProjectView {
         .detach();
         cx.notify();
     }
+
+    fn check_bound_eligibility(&mut self, cx: &mut Context<Self>) {
+        let Some(handoff) = &mut self.bound_handoff else {
+            return;
+        };
+        if !handoff.can_check_eligibility() {
+            return;
+        }
+        let Some(second) = handoff.second.as_ref() else {
+            return;
+        };
+        let command = second.command_id().to_owned();
+        let client = handoff.client.clone();
+        let visit = handoff.visit;
+        handoff.eligibility = Eligibility::Checking;
+        let request = cx
+            .background_executor()
+            .spawn(async move { client.second_eligible(&command) });
+        cx.spawn(async move |view, cx| {
+            let eligible = request.await == Ok(true);
+            let _ = view.update(cx, |view, cx| {
+                if !view.sync_bound_selection() {
+                    return;
+                }
+                let Some(handoff) = &mut view.bound_handoff else {
+                    return;
+                };
+                if !handoff.active_visit
+                    || handoff.visit != visit
+                    || handoff.eligibility != Eligibility::Checking
+                {
+                    return;
+                }
+                handoff.eligibility = if eligible {
+                    Eligibility::Eligible
+                } else {
+                    Eligibility::Refused
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+fn should_poll_bound(phase: BoundAttemptPhase, accepted_second: bool) -> bool {
+    matches!(
+        phase,
+        BoundAttemptPhase::Running | BoundAttemptPhase::Stopping
+    ) || (accepted_second && phase == BoundAttemptPhase::Unconfirmed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bound_acp_project_wire::BoundRun;
     use crate::project_data::{Project, Snapshot, Thread};
+
+    #[test]
+    fn accepted_second_reconciles_only_by_read_while_unconfirmed() {
+        assert!(should_poll_bound(BoundAttemptPhase::Unconfirmed, true));
+        assert!(!should_poll_bound(BoundAttemptPhase::Unconfirmed, false));
+        assert!(!should_poll_bound(BoundAttemptPhase::Completed, true));
+    }
 
     #[test]
     fn only_exact_active_single_thread_catalog_can_attach() {
@@ -257,5 +465,64 @@ mod tests {
         snapshot.threads[0].project_id = PROJECT.into();
         snapshot.threads.push(snapshot.threads[0].clone());
         assert!(handoff.catalog_thread(&snapshot).is_none());
+    }
+
+    #[test]
+    fn completed_first_cannot_arm_second_without_server_confirmation() {
+        const PROJECT: &str = "417195bb-38c8-4659-8380-60f06db746a9";
+        const THREAD: &str = "2deee2d5-9f43-435d-8ff1-f6766cda6fd4";
+        const FIRST: &str = "f469df95-7a13-4b75-8e53-6835f5405398";
+        const SECOND: &str = "3fd656d4-36c8-4627-908e-c039e9746a2b";
+        let client =
+            BoundAcpProjectClient::new("127.0.0.1:20000".parse().unwrap(), &"a".repeat(64))
+                .unwrap();
+        let mut handoff = BoundComposerHandoff::new(PROJECT.into(), THREAD.into(), FIRST, client)
+            .unwrap()
+            .with_second_command(Some(SECOND.into()))
+            .unwrap();
+        handoff.active_visit = true;
+        handoff.attempt.select(true);
+        handoff.second.as_mut().unwrap().select(true);
+        let key = handoff.attempt.begin_send("First exact prompt").unwrap();
+        let first = BoundTurn {
+            ordinal: 1,
+            command_id: FIRST.into(),
+            text: "First exact prompt".into(),
+            reply: "First reply".into(),
+            completed_at: "2026-12-07T00:00:01.000Z".into(),
+        };
+        handoff.turns[0] = handoff.attempt.apply(key, Ok(BoundRun::Completed(first)));
+        assert_eq!(handoff.turns().count(), 1);
+        assert!(handoff.can_check_eligibility());
+        assert!(!handoff.can_send());
+        handoff.eligibility = Eligibility::Refused;
+        assert!(!handoff.can_send());
+
+        handoff.eligibility = Eligibility::Eligible;
+        assert!(handoff.can_send());
+        let key = handoff
+            .attempt_mut(BoundSlot::Second)
+            .unwrap()
+            .begin_send("Different prompt")
+            .unwrap();
+        assert!(!handoff.can_send());
+        let second = BoundTurn {
+            ordinal: 2,
+            command_id: SECOND.into(),
+            text: "Different prompt".into(),
+            reply: "Second reply".into(),
+            completed_at: "2026-12-07T00:00:02.000Z".into(),
+        };
+        handoff.turns[1] = handoff
+            .attempt_mut(BoundSlot::Second)
+            .unwrap()
+            .apply(key, Ok(BoundRun::Completed(second)));
+        assert_eq!(
+            handoff.turns().map(|turn| turn.ordinal).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(!handoff.can_check_eligibility());
+        assert!(!handoff.can_send());
+        assert!(!handoff.can_stop());
     }
 }

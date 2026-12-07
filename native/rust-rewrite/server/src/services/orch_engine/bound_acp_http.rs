@@ -18,16 +18,18 @@ use subtle::ConstantTimeEq;
 use crate::services::orchestration::db::{StoreError, Stored};
 
 use super::{
-    bound_acp_actor::BoundAcpOwner,
+    bound_acp_actor::{BoundAcpOwner, BoundAcpTwoTurnRead},
     bound_acp_http_intake::BoundAcpHttpIntake,
+    bound_acp_native_history::{BoundAcpNativeHistory, BoundAcpNativeTurn},
     bound_acp_original_bounded::BoundAcpOriginalBounded,
     bound_acp_original_cursor::BoundAcpOriginalCursor,
     bound_acp_original_history::{BoundAcpOriginalHistory, BoundAcpOriginalHistoryPage},
     bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
     bound_acp_owned_store::BoundAcpCatalog,
     bound_acp_project_wire::{
-        BOUND_PROJECT_MAX_SEND_BODY, BoundAcpProjectSend, bound_project_command_id,
-        bound_project_thread_id, project_bound_acp_history, project_bound_acp_run,
+        BOUND_PROJECT_MAX_SEND_BODY, BoundAcpProjectPhase, BoundAcpProjectSend,
+        bound_project_command_id, bound_project_thread_id, project_bound_acp_history,
+        project_bound_acp_run,
     },
     bound_acp_route_status::BoundAcpRouteStatus,
     ids::{CommandId, RunId},
@@ -48,6 +50,18 @@ pub struct BoundAcpHttpConfig {
     pub intake: BoundAcpHttpIntake,
 }
 
+/// Distinct explicit private mode. Neither request bodies nor query options
+/// can add a slot, and the second slot never acquires its own Stop route.
+pub struct BoundAcpTwoSlotHttpConfig {
+    pub first: BoundAcpHttpConfig,
+    pub second_command: CommandId,
+}
+
+struct SecondHttpSlot {
+    command: CommandId,
+    run: RunId,
+}
+
 struct HttpState {
     authority: String,
     config: BoundAcpHttpConfig,
@@ -55,6 +69,7 @@ struct HttpState {
     owner: BoundAcpOwner,
     catalog: Option<BoundAcpCatalog>,
     original_projects: Option<BoundAcpOriginalProjectSnapshot>,
+    second: Option<SecondHttpSlot>,
 }
 
 /// Construct the private router only. An exact loopback Host and same Origin
@@ -62,7 +77,30 @@ struct HttpState {
 /// even for read-only status. A rejected request never polls the request body
 /// or addresses the owner.
 pub fn bound_acp_http_router(owner: BoundAcpOwner, config: BoundAcpHttpConfig) -> Stored<Router> {
-    build_router(owner, config, None, None)
+    build_router(owner, config, None, None, None)
+}
+
+/// Ordinary private routes with exactly two preissued ordered slots. This
+/// never mounts the original contract routes or attaches a retained owner.
+pub fn bound_acp_two_slot_http_router(
+    owner: BoundAcpOwner,
+    config: BoundAcpTwoSlotHttpConfig,
+) -> Stored<Router> {
+    build_router(owner, config.first, None, None, Some(config.second_command))
+}
+
+pub(super) fn bound_acp_two_slot_http_router_with_catalog(
+    owner: BoundAcpOwner,
+    config: BoundAcpTwoSlotHttpConfig,
+    catalog: BoundAcpCatalog,
+) -> Stored<Router> {
+    build_router(
+        owner,
+        config.first,
+        Some(catalog),
+        None,
+        Some(config.second_command),
+    )
 }
 
 /// The app provisioning path alone may pair a scoped catalog snapshot with
@@ -73,7 +111,7 @@ pub(super) fn bound_acp_http_router_with_catalog(
     catalog: BoundAcpCatalog,
     original_projects: Option<BoundAcpOriginalProjectSnapshot>,
 ) -> Stored<Router> {
-    build_router(owner, config, Some(catalog), original_projects)
+    build_router(owner, config, Some(catalog), original_projects, None)
 }
 
 fn build_router(
@@ -81,9 +119,18 @@ fn build_router(
     config: BoundAcpHttpConfig,
     catalog: Option<BoundAcpCatalog>,
     original_projects: Option<BoundAcpOriginalProjectSnapshot>,
+    second_command: Option<CommandId>,
 ) -> Stored<Router> {
     let authority = config.bind.to_string();
-    if !config.bind.ip().is_loopback()
+    let exact_owner_slots = match (owner.ordered_commands(), &second_command) {
+        (None, None) => true,
+        (Some((first, second)), Some(configured_second)) => {
+            first == &config.command && second == configured_second
+        }
+        _ => false,
+    };
+    if !exact_owner_slots
+        || !config.bind.ip().is_loopback()
         || config.bind.port() == 0
         || config.origin != format!("http://{authority}")
         || config.token.len() != 64
@@ -102,12 +149,31 @@ fn build_router(
         || config.command == config.stop_command
         || bound_project_command_id(config.command.as_str()).is_err()
         || bound_project_command_id(config.stop_command.as_str()).is_err()
+        || second_command.as_ref().is_some_and(|second| {
+            original_projects.is_some()
+                || second == &config.command
+                || second == &config.stop_command
+                || bound_project_command_id(second.as_str()).is_err()
+        })
     {
         return Err(StoreError(
             "invalid bound ACP private HTTP configuration".into(),
         ));
     }
     let run = config.intake.run_for(&config.command)?;
+    let second = second_command
+        .map(|command| -> Stored<SecondHttpSlot> {
+            let second_run = config.intake.run_for(&command)?;
+            if second_run == run {
+                return Err(StoreError("ambiguous bound ACP private slot run".into()));
+            }
+            Ok(SecondHttpSlot {
+                command,
+                run: second_run,
+            })
+        })
+        .transpose()?;
+    let has_second = second.is_some();
     let has_catalog = catalog.is_some();
     let has_original_projects = original_projects.is_some();
     let state = Arc::new(HttpState {
@@ -117,6 +183,7 @@ fn build_router(
         owner,
         catalog,
         original_projects,
+        second,
     });
     let router = Router::new()
         .route("/bound-acp/send", post(send))
@@ -125,6 +192,16 @@ fn build_router(
         .route("/bound-acp/{command}/history", get(history));
     let router = if has_catalog {
         router.route("/api/native-projects", get(catalog_snapshot))
+    } else {
+        router
+    };
+    let router = if has_second {
+        router
+            .route(
+                "/bound-acp/{command}/two-turn-history",
+                get(two_turn_history),
+            )
+            .route("/bound-acp/{command}/eligibility", get(second_eligibility))
     } else {
         router
     };
@@ -315,14 +392,31 @@ async fn send(State(state): State<Arc<HttpState>>, request: Request) -> Response
         Err(_) => return rejected(StatusCode::REQUEST_TIMEOUT),
     };
     let input = match serde_json::from_slice::<BoundAcpProjectSend>(&bytes) {
-        Ok(input) if input.command_id() == &state.config.command => input,
+        Ok(input) => input,
         _ => return rejected(StatusCode::BAD_REQUEST),
+    };
+    let command = input.command_id();
+    let (expected_run, second) = if command == &state.config.command {
+        (&state.run, false)
+    } else if let Some(slot) = state
+        .second
+        .as_ref()
+        .filter(|slot| &slot.command == command)
+    {
+        (&slot.run, true)
+    } else {
+        return rejected(StatusCode::BAD_REQUEST);
     };
     let trusted = match state.config.intake.send(input.command_id(), input.text()) {
-        Ok(trusted) if trusted.run == state.run => trusted,
+        Ok(trusted) if &trusted.run == expected_run => trusted,
         _ => return rejected(StatusCode::BAD_REQUEST),
     };
-    projected_status(&state, state.owner.send(trusted).await).await
+    let status = state.owner.send(trusted).await;
+    if second {
+        projected_second_status(&state, command, status).await
+    } else {
+        projected_status(&state, status).await
+    }
 }
 
 async fn stop(
@@ -330,6 +424,9 @@ async fn stop(
     Path(command): Path<String>,
     request: Request,
 ) -> Response {
+    if state.second.is_some() && request.uri().path() != format!("/bound-acp/{command}/stop") {
+        return unauthorized_or_missing(&state, &request);
+    }
     if let Err(response) = authorize_empty(&state, &command, request).await {
         return response;
     }
@@ -351,6 +448,22 @@ async fn status(
     Path(command): Path<String>,
     request: Request,
 ) -> Response {
+    if let Some(slot) = state.second.as_ref() {
+        if let Err(response) = authorize_slot_read(&state, &request, &command, "status", false) {
+            return response;
+        }
+        if command == slot.command.as_str() {
+            if let Err(response) = require_empty(request).await {
+                return response;
+            }
+            return projected_second_status(
+                &state,
+                &slot.command,
+                state.owner.status(&slot.command).await,
+            )
+            .await;
+        }
+    }
     if let Err(response) = authorize_empty(&state, &command, request).await {
         return response;
     }
@@ -362,6 +475,17 @@ async fn history(
     Path(command): Path<String>,
     request: Request,
 ) -> Response {
+    if let Some(slot) = state.second.as_ref() {
+        if let Err(response) = authorize_slot_read(&state, &request, &command, "history", false) {
+            return response;
+        }
+        if command == slot.command.as_str() {
+            if let Err(response) = require_empty(request).await {
+                return response;
+            }
+            return projected_second_history(&state, &slot.command).await;
+        }
+    }
     if let Err(response) = authorize_empty(&state, &command, request).await {
         return response;
     }
@@ -390,6 +514,185 @@ async fn projected_status(state: &HttpState, result: Stored<BoundAcpRouteStatus>
     match project_bound_acp_run(&state.config.command, &status, history.as_ref()) {
         Ok(result) => private(Json(result).into_response()),
         Err(_) => rejected(StatusCode::CONFLICT),
+    }
+}
+
+async fn projected_second_status(
+    state: &HttpState,
+    command: &CommandId,
+    result: Stored<BoundAcpRouteStatus>,
+) -> Response {
+    use BoundAcpProjectPhase as P;
+    let phase =
+        match result {
+            Ok(BoundAcpRouteStatus::Unknown) => P::Unknown,
+            Ok(BoundAcpRouteStatus::Unconfirmed) => P::Unconfirmed,
+            // This lane does not expose provisional text or Stop for slot two.
+            Ok(BoundAcpRouteStatus::Running { .. }) => P::Running,
+            Ok(BoundAcpRouteStatus::Completed {
+                reply,
+                completed_at,
+            }) => {
+                let Ok(BoundAcpNativeHistory::Completed(turn)) = state.owner.history(command).await
+                else {
+                    return rejected(StatusCode::CONFLICT);
+                };
+                if turn.reply != reply || turn.completed_at != completed_at {
+                    return rejected(StatusCode::CONFLICT);
+                }
+                let Some((phase, turn)) = second_completed(command, &turn) else {
+                    return rejected(StatusCode::CONFLICT);
+                };
+                return private(Json(json!({
+                "phase":phase,"text":turn.map_or("", |draft| draft.reply.as_str()),"turn":turn,
+            })).into_response());
+            }
+            Ok(BoundAcpRouteStatus::Stopping | BoundAcpRouteStatus::Interrupted) | Err(_) => {
+                return rejected(StatusCode::CONFLICT);
+            }
+        };
+    private(Json(json!({"phase":phase,"text":"","turn":null})).into_response())
+}
+
+async fn projected_second_history(state: &HttpState, command: &CommandId) -> Response {
+    use BoundAcpProjectPhase as P;
+    let history = match state.owner.history(command).await {
+        Ok(history) => history,
+        Err(_) => return rejected(StatusCode::CONFLICT),
+    };
+    let (phase, turn) = match &history {
+        BoundAcpNativeHistory::Absent => (P::Unknown, None),
+        BoundAcpNativeHistory::Pending => (P::Unconfirmed, None),
+        BoundAcpNativeHistory::Interrupted => return rejected(StatusCode::CONFLICT),
+        BoundAcpNativeHistory::Completed(turn) => {
+            let Some(pair) = second_completed(command, turn) else {
+                return rejected(StatusCode::CONFLICT);
+            };
+            pair
+        }
+    };
+    private(
+        Json(json!({"phase":phase,"turns":turn.into_iter().collect::<Vec<_>>(),"before":null}))
+            .into_response(),
+    )
+}
+
+async fn second_eligibility(
+    State(state): State<Arc<HttpState>>,
+    Path(command): Path<String>,
+    request: Request,
+) -> Response {
+    if let Err(response) = authorize_slot_read(&state, &request, &command, "eligibility", true) {
+        return response;
+    }
+    if let Err(response) = require_empty(request).await {
+        return response;
+    }
+    match state.owner.second_send_eligible().await {
+        Ok(eligible) => private(Json(json!({"eligible":eligible})).into_response()),
+        Err(_) => rejected(StatusCode::CONFLICT),
+    }
+}
+
+async fn two_turn_history(
+    State(state): State<Arc<HttpState>>,
+    Path(command): Path<String>,
+    request: Request,
+) -> Response {
+    if let Err(response) = authorize_slot_read(&state, &request, &command, "two-turn-history", true)
+    {
+        return response;
+    }
+    if let Err(response) = require_empty(request).await {
+        return response;
+    }
+    let Some(second) = state.second.as_ref() else {
+        return rejected(StatusCode::NOT_FOUND);
+    };
+    let Ok(BoundAcpTwoTurnRead::Completed(pair)) = state.owner.two_turn_history().await else {
+        return rejected(StatusCode::CONFLICT);
+    };
+    let [first, last] = &pair.turns;
+    if first.command_id != state.config.command
+        || last.command_id != second.command
+        || first.ordinal != 1
+        || last.ordinal != 2
+        || pair.turns.iter().any(|turn| {
+            !displayable(&turn.text, 512)
+                || !displayable(&turn.reply, 1024)
+                || !canonical_completed(&turn.completed_at)
+        })
+    {
+        return rejected(StatusCode::CONFLICT);
+    }
+    private(Json(pair).into_response())
+}
+
+fn second_completed<'a>(
+    command: &CommandId,
+    turn: &'a BoundAcpNativeTurn,
+) -> Option<(BoundAcpProjectPhase, Option<&'a BoundAcpNativeTurn>)> {
+    use BoundAcpProjectPhase as P;
+    if &turn.command_id != command
+        || turn.ordinal != 2
+        || !canonical_completed(&turn.completed_at)
+        || !displayable(&turn.text, 512)
+    {
+        return None;
+    }
+    Some(if displayable(&turn.reply, 1024) {
+        (P::Completed, Some(turn))
+    } else {
+        (P::CompletedUnavailable, None)
+    })
+}
+
+fn canonical_completed(value: &str) -> bool {
+    value.len() == 24
+        && value
+            .parse::<jiff::Timestamp>()
+            .is_ok_and(|at| at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string() == value)
+}
+
+fn displayable(value: &str, max: usize) -> bool {
+    value.len() <= max && !value.trim().is_empty() && value.chars().all(|ch| {
+        (!ch.is_control() || matches!(ch, '\n' | '\t'))
+            && !matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
+}
+
+fn authorize_slot_read(
+    state: &HttpState,
+    request: &Request,
+    command: &str,
+    suffix: &str,
+    second_only: bool,
+) -> Result<(), Response> {
+    if !authorized(state, request) {
+        return Err(rejected(StatusCode::FORBIDDEN));
+    }
+    if request.method() != Method::GET {
+        return Err(private(
+            (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]).into_response(),
+        ));
+    }
+    let second = state
+        .second
+        .as_ref()
+        .is_some_and(|slot| slot.command.as_str() == command);
+    if request.uri().path() != format!("/bound-acp/{command}/{suffix}")
+        || !(second || !second_only && command == state.config.command.as_str())
+    {
+        return Err(rejected(StatusCode::NOT_FOUND));
+    }
+    Ok(())
+}
+
+fn unauthorized_or_missing(state: &HttpState, request: &Request) -> Response {
+    if authorized(state, request) {
+        rejected(StatusCode::NOT_FOUND)
+    } else {
+        rejected(StatusCode::FORBIDDEN)
     }
 }
 

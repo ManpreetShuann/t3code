@@ -4516,13 +4516,16 @@ fn main() {
     if args.private_bound_acp_handoff_stdin {
         let result =
             bound_acp_project_handoff::BoundAcpProjectHandoff::load_stdin().and_then(|access| {
-                project_app::BoundComposerHandoff::new(
-                    access.project,
-                    access.thread,
-                    &access.command,
-                    access.client,
-                )
-                .ok_or("The bound ACP handoff was invalid.")
+                let bound_acp_project_handoff::BoundAcpProjectHandoff {
+                    project,
+                    thread,
+                    command,
+                    second_command,
+                    client,
+                } = access;
+                project_app::BoundComposerHandoff::new(project, thread, &command, client)
+                    .and_then(|handoff| handoff.with_second_command(second_command))
+                    .ok_or("The bound ACP handoff was invalid.")
             });
         match result {
             Ok(handoff) => project_app::run(

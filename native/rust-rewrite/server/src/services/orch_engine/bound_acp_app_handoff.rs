@@ -12,8 +12,13 @@ use serde_json::{Map, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{
-    bound_acp_actor::{new_bound_acp_owner, new_retained_bound_acp_owner},
-    bound_acp_http::{BoundAcpHttpConfig, bound_acp_http_router_with_catalog},
+    bound_acp_actor::{
+        new_bound_acp_owner, new_retained_bound_acp_owner, new_two_slot_bound_acp_owner,
+    },
+    bound_acp_http::{
+        BoundAcpHttpConfig, BoundAcpTwoSlotHttpConfig, bound_acp_http_router_with_catalog,
+        bound_acp_two_slot_http_router_with_catalog,
+    },
     bound_acp_http_intake::BoundAcpHttpIntake,
     bound_acp_model_policy::{BoundAcpModelPreference, authorize_first_model},
     bound_acp_original_projects::read_bound_acp_original_projects,
@@ -37,6 +42,14 @@ enum ProvisionedOwner {
     Retained(RetainedOwnerTask),
 }
 
+#[derive(Clone, Copy)]
+enum ProvisionMode {
+    Native,
+    OriginalProjects,
+    Retained,
+    TwoSlot,
+}
+
 /// Trusted host data; never populate it from HTTP headers or a request body.
 /// Bind is the exact nonzero loopback endpoint the caller plans to serve.
 pub struct BoundAcpAppHost {
@@ -53,6 +66,8 @@ pub struct BoundAcpAppAccess {
     pub project: ProjectId,
     pub thread: ThreadId,
     pub command: CommandId,
+    /// Present only in the separately trusted two-slot scratch provision.
+    pub second_command: Option<CommandId>,
     authorization: HeaderValue,
 }
 
@@ -75,7 +90,7 @@ pub async fn provision_bound_acp_app<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (router, owner) = provision(host, peer, deliver, false, false).await?;
+    let (router, owner) = provision(host, peer, deliver, ProvisionMode::Native).await?;
     let ProvisionedOwner::Temporary(owner) = owner else {
         return Err(refused());
     };
@@ -93,7 +108,7 @@ pub async fn provision_bound_acp_app_with_original_projects<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (router, owner) = provision(host, peer, deliver, true, false).await?;
+    let (router, owner) = provision(host, peer, deliver, ProvisionMode::OriginalProjects).await?;
     let ProvisionedOwner::Temporary(owner) = owner else {
         return Err(refused());
     };
@@ -110,8 +125,25 @@ pub async fn provision_retained_bound_acp_app<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (router, owner) = provision(host, peer, deliver, true, true).await?;
+    let (router, owner) = provision(host, peer, deliver, ProvisionMode::Retained).await?;
     let ProvisionedOwner::Retained(owner) = owner else {
+        return Err(refused());
+    };
+    Ok((router, owner))
+}
+
+/// Independently chosen two-Send, non-retained private scratch mode.
+/// Exactly one injected ACP session; no pinned original or default routes.
+pub async fn provision_two_slot_bound_acp_app<T>(
+    host: BoundAcpAppHost,
+    peer: T,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, OwnerTask)>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (router, owner) = provision(host, peer, deliver, ProvisionMode::TwoSlot).await?;
+    let ProvisionedOwner::Temporary(owner) = owner else {
         return Err(refused());
     };
     Ok((router, owner))
@@ -121,8 +153,7 @@ async fn provision<T>(
     host: BoundAcpAppHost,
     peer: T,
     deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
-    original_projects: bool,
-    retain: bool,
+    mode: ProvisionMode,
 ) -> Stored<(Router, ProvisionedOwner)>
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -141,6 +172,13 @@ where
     authorization.set_sensitive(true);
     let command = CommandId::new(uuid::Uuid::new_v4().to_string());
     let stop_command = CommandId::new(uuid::Uuid::new_v4().to_string());
+    let second_command = matches!(mode, ProvisionMode::TwoSlot)
+        .then(|| CommandId::new(uuid::Uuid::new_v4().to_string()));
+    let retain = matches!(mode, ProvisionMode::Retained);
+    let original_projects = matches!(
+        mode,
+        ProvisionMode::OriginalProjects | ProvisionMode::Retained
+    );
     let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
     let origin = format!("http://{}", host.bind);
 
@@ -204,10 +242,14 @@ where
     .await
     .map_err(|_| refused())??;
 
-    if original_projects {
+    if original_projects || second_command.is_some() {
         let verified = authorize_first_model(preference, live.confirmed_startup_model(), true)
             .map_err(|_| refused())?;
-        owned.seal_original_model(verified)?;
+        if second_command.is_some() {
+            owned.seal_two_slot_model(verified)?;
+        } else {
+            owned.seal_original_model(verified)?;
+        }
     }
     let binding = BoundAcpStart::capture(
         &project,
@@ -218,31 +260,47 @@ where
         live.provider_session(),
         &idle,
     )?;
-    let (owner, actor) = if retain {
+    let config = BoundAcpHttpConfig {
+        bind: host.bind,
+        origin: origin.clone(),
+        token,
+        command: command.clone(),
+        stop_command,
+        intake: BoundAcpHttpIntake::new(thread.clone(), model),
+    };
+    let (router, actor) = if let Some(second) = &second_command {
+        let (owner, task) = new_two_slot_bound_acp_owner(
+            owned,
+            binding,
+            adapter,
+            live,
+            command.clone(),
+            second.clone(),
+        )?;
+        let router = bound_acp_two_slot_http_router_with_catalog(
+            owner,
+            BoundAcpTwoSlotHttpConfig {
+                first: config,
+                second_command: second.clone(),
+            },
+            catalog,
+        )?;
+        (router, ProvisionedOwner::Temporary(Box::pin(task)))
+    } else if retain {
         let (owner, task) = new_retained_bound_acp_owner(owned, binding, adapter, live)?;
-        (owner, ProvisionedOwner::Retained(Box::pin(task)))
+        let router = bound_acp_http_router_with_catalog(owner, config, catalog, original_snapshot)?;
+        (router, ProvisionedOwner::Retained(Box::pin(task)))
     } else {
         let (owner, task) = new_bound_acp_owner(owned, binding, adapter, live)?;
-        (owner, ProvisionedOwner::Temporary(Box::pin(task)))
+        let router = bound_acp_http_router_with_catalog(owner, config, catalog, original_snapshot)?;
+        (router, ProvisionedOwner::Temporary(Box::pin(task)))
     };
-    let router = bound_acp_http_router_with_catalog(
-        owner,
-        BoundAcpHttpConfig {
-            bind: host.bind,
-            origin: origin.clone(),
-            token,
-            command: command.clone(),
-            stop_command,
-            intake: BoundAcpHttpIntake::new(thread.clone(), model),
-        },
-        catalog,
-        original_snapshot,
-    )?;
     deliver(BoundAcpAppAccess {
         origin,
         project,
         thread,
         command,
+        second_command,
         authorization,
     })
     .map_err(|_| refused())?;

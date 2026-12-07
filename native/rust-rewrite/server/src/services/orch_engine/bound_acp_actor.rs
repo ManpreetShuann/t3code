@@ -3,6 +3,7 @@
 
 use std::{future::Future, sync::Arc, time::Duration};
 
+use rusqlite::params;
 use serde_json::Value;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -11,20 +12,26 @@ use tokio::{
 
 use super::{
     bound_acp_begin::BoundAcpBeginRequest,
+    bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
     bound_acp_dispatch::dispatch_bound_acp_turn,
     bound_acp_finalize::{BoundAcpFinalizePoll, BoundAcpFinalizer},
     bound_acp_native_history::{
-        BoundAcpNativeHistory, BoundAcpNativeHistoryScope, read_bound_acp_native_history,
+        BoundAcpNativeHistory, BoundAcpNativeHistoryScope, BoundAcpNativeTurn,
+        read_bound_acp_native_history,
     },
     bound_acp_original_bounded::{BoundAcpOriginalBounded, read_bound_acp_original_bounded},
     bound_acp_original_history::{BoundAcpOriginalHistory, read_bound_acp_original_history},
     bound_acp_owned_store::{BoundAcpOwnedStore, BoundAcpRetainedArtifact},
+    bound_acp_project_wire::bound_project_command_id,
     bound_acp_route_status::{
         BoundAcpRouteStatus, OwnedBoundAcpRouteStatus, read_bound_acp_route_status,
     },
+    bound_acp_second_owner::run_bound_acp_second_send,
     bound_acp_start::BoundAcpStart,
     bound_acp_stop_begin::begin_bound_acp_stop,
+    bound_acp_two_turn_history::{BoundAcpTwoTurnHistory, read_bound_acp_two_turn_history},
     command::ServerCommand,
+    continuation_sqlite::ContinuationRequest,
     first_send::FirstSendIds,
     first_send_sqlite::FirstSendRequest,
     ids::{
@@ -96,6 +103,11 @@ impl BoundAcpOwnerSend {
 
 type Reply = oneshot::Sender<Stored<BoundAcpRouteStatus>>;
 
+pub enum BoundAcpTwoTurnRead {
+    Unavailable,
+    Completed(Box<BoundAcpTwoTurnHistory>),
+}
+
 enum Request {
     Send(Box<BoundAcpOwnerSend>, Reply),
     Stop(ServerCommand, Reply),
@@ -103,6 +115,8 @@ enum Request {
     History(CommandId, oneshot::Sender<Stored<BoundAcpNativeHistory>>),
     OriginalHistory(oneshot::Sender<Stored<BoundAcpOriginalHistory>>),
     OriginalBounded(oneshot::Sender<Stored<BoundAcpOriginalBounded>>),
+    TwoTurnHistory(oneshot::Sender<Stored<BoundAcpTwoTurnRead>>),
+    SecondEligible(oneshot::Sender<Stored<bool>>),
 }
 
 /// Clone the mailbox capability for local callers only. Neither the handle
@@ -111,11 +125,18 @@ enum Request {
 pub struct BoundAcpOwner {
     tx: mpsc::Sender<Request>,
     thread: ThreadId,
+    ordered_commands: Option<(CommandId, CommandId)>,
 }
 
 impl BoundAcpOwner {
     pub fn thread(&self) -> &ThreadId {
         &self.thread
+    }
+
+    pub(super) fn ordered_commands(&self) -> Option<(&CommandId, &CommandId)> {
+        self.ordered_commands
+            .as_ref()
+            .map(|(first, second)| (first, second))
     }
 
     pub async fn send(&self, send: BoundAcpOwnerSend) -> Stored<BoundAcpRouteStatus> {
@@ -183,6 +204,24 @@ impl BoundAcpOwner {
         response.await.map_err(|_| unresolved())?
     }
 
+    pub async fn two_turn_history(&self) -> Stored<BoundAcpTwoTurnRead> {
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::TwoTurnHistory(respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    /// True is evidence that this owner may attempt its reserved second
+    /// slot now. It is not a health check or a promise the peer will accept.
+    pub async fn second_send_eligible(&self) -> Stored<bool> {
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::SecondEligible(respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
     async fn submit(&self, make: impl FnOnce(Reply) -> Request) -> Stored<BoundAcpRouteStatus> {
         let (respond, response) = oneshot::channel();
         self.tx.try_send(make(respond)).map_err(|_| refused())?;
@@ -202,7 +241,43 @@ pub fn new_bound_acp_owner(
 ) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
     let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
     Ok((owner, async move {
-        let (owned, _) = run(owned, &binding, &adapter, live.as_ref(), rx).await;
+        let (owned, _) = run(owned, &binding, &adapter, live.as_ref(), rx, None).await;
+        drop(live);
+        drop(adapter);
+        drop(owned);
+    }))
+}
+
+struct TwoSlots {
+    first: CommandId,
+    second: CommandId,
+}
+
+/// Explicit private two-slot owner with immutable ordered command IDs and
+/// one held peer. Never combine with retained or default application mode.
+pub fn new_two_slot_bound_acp_owner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+    first_command: CommandId,
+    second_command: CommandId,
+) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
+    if owned.retention_enrolled()
+        || first_command == second_command
+        || bound_project_command_id(first_command.as_str()).is_err()
+        || bound_project_command_id(second_command.as_str()).is_err()
+    {
+        return Err(refused());
+    }
+    let (mut owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
+    owner.ordered_commands = Some((first_command.clone(), second_command.clone()));
+    let slots = TwoSlots {
+        first: first_command,
+        second: second_command,
+    };
+    Ok((owner, async move {
+        let (owned, _) = run(owned, &binding, &adapter, live.as_ref(), rx, Some(slots)).await;
         drop(live);
         drop(adapter);
         drop(owned);
@@ -227,7 +302,7 @@ pub(super) fn new_retained_bound_acp_owner(
     }
     let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
     Ok((owner, async move {
-        let (owned, saved) = run(owned, &binding, &adapter, live.as_ref(), rx).await;
+        let (owned, saved) = run(owned, &binding, &adapter, live.as_ref(), rx, None).await;
         let terminal = match saved {
             None => Ok(()),
             Some(send) => status(&owned, &binding, &send, None).and_then(|result| match result {
@@ -271,7 +346,14 @@ fn owner_channel(
     }
     let (tx, rx) = mpsc::channel(MAILBOX_LIMIT);
     let thread = binding.thread().clone();
-    Ok((BoundAcpOwner { tx, thread }, rx))
+    Ok((
+        BoundAcpOwner {
+            tx,
+            thread,
+            ordered_commands: None,
+        },
+        rx,
+    ))
 }
 
 struct Active<'a> {
@@ -286,31 +368,79 @@ async fn run(
     adapter: &AcpProviderAdapter,
     live: &dyn ProviderSession,
     mut rx: mpsc::Receiver<Request>,
+    slots: Option<TwoSlots>,
 ) -> (BoundAcpOwnedStore, Option<Box<BoundAcpOwnerSend>>) {
     let mut saved: Option<Box<BoundAcpOwnerSend>> = None;
+    let mut second: Option<SecondSlot> = None;
     let mut active: Option<Active<'_>> = None;
+    let mut naturally_completed = None;
     let mut ids = IdAllocator::random();
     let mut tick = interval(POLL_PERIOD);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
-        if let Some(current) = &mut active
-            && (Instant::now() >= current.deadline
-                || !matches!(
-                    current.pump.poll(owned.store(), &mut ids),
-                    Ok(BoundAcpFinalizePoll::Pending)
-                ))
-        {
-            current.pump.abandon();
-            active = None;
-        }
+        poll_first(
+            &owned,
+            &mut active,
+            &mut naturally_completed,
+            slots.is_some(),
+            &mut ids,
+        );
         let next = tokio::select! {
             next = rx.recv() => next,
             _ = tick.tick(), if active.is_some() => continue,
         };
         match next {
             Some(Request::Send(send, respond)) => {
-                if saved.is_some() || send.command.thread_id() != binding.thread() {
+                if send.command.thread_id() != binding.thread() {
+                    let _ = respond.send(Err(refused()));
+                    continue;
+                }
+                if let Some(slots) = &slots
+                    && send.command.command_id() == &slots.second
+                {
+                    let (Some(first), Some(completed), None) = (
+                        saved.as_deref(),
+                        naturally_completed.as_ref(),
+                        second.as_ref(),
+                    ) else {
+                        let _ = respond.send(Err(refused()));
+                        continue;
+                    };
+                    if !eligible(&owned, binding, first, completed, &slots.second).unwrap_or(false)
+                    {
+                        let _ = respond.send(Err(refused()));
+                        continue;
+                    }
+                    let mut held = SecondSlot {
+                        send,
+                        accepted_at: canonical_now(),
+                        admitted: false,
+                        settled: false,
+                    };
+                    // The attempt is now consumed irrevocably in this owner;
+                    // a missing HTTP response cannot authorize a repeat.
+                    (held.admitted, held.settled) = drive_second(
+                        &owned,
+                        adapter,
+                        SecondAdmission {
+                            completed,
+                            first,
+                            held: &held,
+                        },
+                        &mut rx,
+                        &mut ids,
+                        respond,
+                    )
+                    .await;
+                    second = Some(held);
+                    continue;
+                }
+                if saved.is_some()
+                    || slots
+                        .as_ref()
+                        .is_some_and(|ids| send.command.command_id() != &ids.first)
+                {
                     let _ = respond.send(Err(refused()));
                     continue;
                 }
@@ -367,14 +497,19 @@ async fn run(
                 }
                 // Poll again after dequeuing: the natural outcome may have
                 // landed while the mailbox was waiting for an event.
-                match current.pump.poll(owned.store(), &mut ids) {
-                    Ok(BoundAcpFinalizePoll::Pending) => {}
-                    _ => {
-                        active = None;
-                        let _ = respond.send(status(&owned, binding, send, None));
-                        continue;
-                    }
+                if poll_first(
+                    &owned,
+                    &mut active,
+                    &mut naturally_completed,
+                    slots.is_some(),
+                    &mut ids,
+                ) {
+                    let _ = respond.send(status(&owned, binding, send, None));
+                    continue;
                 }
+                let Some(current) = &mut active else {
+                    unreachable!()
+                };
                 if current.pump.mark_stopping().is_err() {
                     // A suffix is already in progress. Do not send Stop or
                     // discard the original terminal stream.
@@ -414,34 +549,69 @@ async fn run(
                 }
             }
             Some(Request::Status(id, respond)) => {
-                let answer = match &saved {
-                    Some(send) if send.command.command_id() == &id => {
-                        status(&owned, binding, send, active.as_mut())
+                let answer = if let Some(held) = second
+                    .as_ref()
+                    .filter(|held| held.send.command.command_id() == &id)
+                {
+                    if !held.settled {
+                        Ok(BoundAcpRouteStatus::Unconfirmed)
+                    } else {
+                        second_history(
+                            &owned,
+                            binding,
+                            saved.as_deref(),
+                            naturally_completed.as_ref(),
+                            held,
+                        )
+                        .map(second_status)
                     }
-                    _ => Ok(BoundAcpRouteStatus::Unknown),
+                } else {
+                    match &saved {
+                        Some(send) if send.command.command_id() == &id => {
+                            status(&owned, binding, send, active.as_mut())
+                        }
+                        _ => Ok(BoundAcpRouteStatus::Unknown),
+                    }
                 };
                 let _ = respond.send(answer);
             }
             Some(Request::History(id, respond)) => {
-                let answer = match &saved {
-                    Some(send) if send.command.command_id() == &id => {
-                        read_bound_acp_native_history(
-                            owned.store(),
-                            BoundAcpNativeHistoryScope {
-                                project: binding.project(),
-                                thread: binding.thread(),
-                                command: &id,
-                            },
-                            binding,
-                            &send.command,
-                            send.status_request(binding, &canonical_now()),
-                        )
+                let answer = if let Some(held) = second
+                    .as_ref()
+                    .filter(|held| held.send.command.command_id() == &id)
+                {
+                    second_history(
+                        &owned,
+                        binding,
+                        saved.as_deref(),
+                        naturally_completed.as_ref(),
+                        held,
+                    )
+                } else {
+                    match &saved {
+                        Some(send) if send.command.command_id() == &id => {
+                            read_bound_acp_native_history(
+                                owned.store(),
+                                BoundAcpNativeHistoryScope {
+                                    project: binding.project(),
+                                    thread: binding.thread(),
+                                    command: &id,
+                                },
+                                binding,
+                                &send.command,
+                                send.status_request(binding, &canonical_now()),
+                            )
+                        }
+                        _ => Ok(BoundAcpNativeHistory::Absent),
                     }
-                    _ => Ok(BoundAcpNativeHistory::Absent),
                 };
                 let _ = respond.send(answer);
             }
             Some(Request::OriginalHistory(respond)) => {
+                if second.is_some() {
+                    let _ = respond.send(Err(refused()));
+                    continue;
+                }
                 let answer = match &saved {
                     Some(send) => read_bound_acp_original_history(
                         owned.store(),
@@ -459,6 +629,10 @@ async fn run(
                 let _ = respond.send(answer);
             }
             Some(Request::OriginalBounded(respond)) => {
+                if second.is_some() {
+                    let _ = respond.send(Err(refused()));
+                    continue;
+                }
                 let answer = match &saved {
                     Some(send) => read_bound_acp_original_bounded(
                         owned.store(),
@@ -475,6 +649,34 @@ async fn run(
                 };
                 let _ = respond.send(answer);
             }
+            Some(Request::TwoTurnHistory(respond)) => {
+                let answer = match (
+                    saved.as_deref(),
+                    naturally_completed.as_ref(),
+                    second.as_ref(),
+                ) {
+                    (Some(first), Some(completed), Some(held)) if held.settled => {
+                        pair(&owned, binding, first, completed, held)
+                            .map(|pair| BoundAcpTwoTurnRead::Completed(Box::new(pair)))
+                    }
+                    _ => Ok(BoundAcpTwoTurnRead::Unavailable),
+                };
+                let _ = respond.send(answer);
+            }
+            Some(Request::SecondEligible(respond)) => {
+                let answer = match (
+                    &slots,
+                    saved.as_deref(),
+                    naturally_completed.as_ref(),
+                    second.as_ref(),
+                ) {
+                    (Some(slots), Some(first), Some(completed), None) => {
+                        eligible(&owned, binding, first, completed, &slots.second)
+                    }
+                    _ => Ok(false),
+                };
+                let _ = respond.send(answer);
+            }
             None => {
                 if active.is_none() {
                     break;
@@ -486,6 +688,337 @@ async fn run(
         }
     }
     (owned, saved)
+}
+
+struct SecondSlot {
+    send: Box<BoundAcpOwnerSend>,
+    accepted_at: Timestamp,
+    admitted: bool,
+    settled: bool,
+}
+
+struct SecondAdmission<'a> {
+    first: &'a BoundAcpOwnerSend,
+    completed: &'a BoundAcpFinalizer<'a>,
+    held: &'a SecondSlot,
+}
+
+impl<'a> SecondAdmission<'a> {
+    fn input(
+        &self,
+        binding: &'a BoundAcpStart,
+        first_at: &'a Timestamp,
+    ) -> BoundAcpContinuationInput<'a> {
+        let held = self.held;
+        let next = &held.send;
+        BoundAcpContinuationInput {
+            binding,
+            live: self.completed.running().live(),
+            first_command: &self.first.command,
+            first: self.first.status_request(binding, first_at),
+            second_command: &next.command,
+            second: ContinuationRequest {
+                project: binding.project(),
+                thread: binding.thread(),
+                message: &next.message,
+                target: FirstSendIds {
+                    run: &next.run,
+                    attempt: &next.attempt,
+                    root: &next.root,
+                    provider_thread: binding.provider_thread(),
+                    checkpoint_scope: &next.checkpoint_scope,
+                    instance: binding.instance(),
+                },
+                prior_run: &self.first.run,
+                prior_ordinal: 1,
+                model: &next.model,
+                accepted_at: &held.accepted_at,
+            },
+        }
+    }
+}
+
+fn poll_first<'a>(
+    owned: &BoundAcpOwnedStore,
+    active: &mut Option<Active<'a>>,
+    completed: &mut Option<BoundAcpFinalizer<'a>>,
+    allow_second: bool,
+    ids: &mut IdAllocator,
+) -> bool {
+    let Some(current) = active.as_mut() else {
+        return false;
+    };
+    let natural = if Instant::now() < current.deadline {
+        match current.pump.poll(owned.store(), ids) {
+            Ok(BoundAcpFinalizePoll::Pending) => return false,
+            Ok(BoundAcpFinalizePoll::Completed(_)) => !current.stopping,
+            Ok(BoundAcpFinalizePoll::Interrupted(_)) | Err(_) => false,
+        }
+    } else {
+        false
+    };
+    let mut pump = active.take().expect("active first pump").pump;
+    if allow_second && natural {
+        *completed = Some(pump);
+    } else {
+        pump.abandon();
+    }
+    true
+}
+
+async fn drive_second(
+    owned: &BoundAcpOwnedStore,
+    adapter: &AcpProviderAdapter,
+    launch: SecondAdmission<'_>,
+    inbox: &mut mpsc::Receiver<Request>,
+    ids: &mut IdAllocator,
+    respond: Reply,
+) -> (bool, bool) {
+    let first = launch.first;
+    let command = launch.held.send.command.command_id();
+    let binding = launch.completed.running().binding();
+    let predecessor = launch.completed.running();
+    let Ok(first_at) = first_accepted_at(owned.store().connection(), binding, first) else {
+        let _ = respond.send(Err(unresolved()));
+        return (false, false);
+    };
+    let input = launch.input(binding, &first_at);
+    let mut admission_reply = Some(respond);
+    let settled = {
+        let operation = run_bound_acp_second_send(
+            owned.store(),
+            owned.outbox(),
+            adapter,
+            predecessor,
+            &input,
+            ids,
+            || {
+                if let Some(respond) = admission_reply.take() {
+                    let _ = respond.send(Ok(BoundAcpRouteStatus::Unconfirmed));
+                }
+            },
+        );
+        tokio::pin!(operation);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut operation => break result.is_ok(),
+                request = inbox.recv() => match request {
+                    Some(Request::Status(id, respond)) => {
+                        let result = if &id == command {
+                            Ok(BoundAcpRouteStatus::Unconfirmed)
+                        } else if &id == first.command.command_id() {
+                            status(owned, binding, first, None)
+                        } else {
+                            Ok(BoundAcpRouteStatus::Unknown)
+                        };
+                        let _ = respond.send(result);
+                    }
+                    Some(Request::History(id, respond)) => {
+                        let result = if &id == command {
+                            Ok(BoundAcpNativeHistory::Pending)
+                        } else if &id == first.command.command_id() {
+                            first_history(owned, binding, first)
+                        } else {
+                            Ok(BoundAcpNativeHistory::Absent)
+                        };
+                        let _ = respond.send(result);
+                    }
+                    Some(Request::TwoTurnHistory(respond)) => {
+                        let _ = respond.send(Ok(BoundAcpTwoTurnRead::Unavailable));
+                    }
+                    Some(Request::SecondEligible(respond)) => {
+                        let _ = respond.send(Ok(false));
+                    }
+                    Some(Request::Send(_, respond) | Request::Stop(_, respond)) => {
+                        let _ = respond.send(Err(refused()));
+                    }
+                    Some(Request::OriginalHistory(respond)) => {
+                        let _ = respond.send(Err(refused()));
+                    }
+                    Some(Request::OriginalBounded(respond)) => {
+                        let _ = respond.send(Err(refused()));
+                    }
+                    None => break operation.await.is_ok(),
+                },
+            }
+        }
+    };
+    let admitted = admission_reply.is_none();
+    if let Some(respond) = admission_reply {
+        let _ = respond.send(Err(unresolved()));
+    }
+    (admitted, settled)
+}
+
+fn eligible(
+    owned: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    first: &BoundAcpOwnerSend,
+    completed: &BoundAcpFinalizer<'_>,
+    second: &CommandId,
+) -> Stored<bool> {
+    let store = owned.store();
+    let held = completed.running();
+    if held.command_id() != first.command.command_id() {
+        return Ok(false);
+    }
+    let tx = store
+        .connection()
+        .unchecked_transaction()
+        .map_err(|_| refused())?;
+    let at = first_accepted_at(&tx, binding, first)?;
+    let finished = require_bound_predecessor_terminal(
+        store,
+        &tx,
+        binding,
+        &first.command,
+        &first.status_request(binding, &at),
+        held.live(),
+    )?;
+    let checkpoint = format!("effect:checkpoint.capture:{}", first.run);
+    let start = format!(
+        "effect:{}:provider-turn.start:{}",
+        first.command.command_id(),
+        first.run
+    );
+    let still_open: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_provider_threads
+             WHERE thread_id=?1 AND provider_thread_id=?2 AND provider_session_id=?3
+               AND provider_instance_id=?4 AND driver='acp' AND status='idle'
+               AND first_run_ordinal=1 AND last_run_ordinal=1 AND owner_node_id IS NULL
+               AND updated_at=?5)
+         AND EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox
+             WHERE effect_id=?6 AND command_id=?7 AND thread_id=?1 AND effect_type='checkpoint.capture'
+               AND status='pending' AND attempt_count=0 AND lease_owner IS NULL AND lease_expires_at IS NULL
+               AND completed_at IS NULL AND last_error IS NULL AND created_at=?5 AND updated_at=?5
+               AND available_at=?5 AND payload_json=?8)
+         AND EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox
+              WHERE effect_id=?9 AND command_id=?10 AND thread_id=?1 AND effect_type='provider-turn.start'
+                AND status='succeeded' AND attempt_count=1 AND lease_owner IS NULL AND lease_expires_at IS NULL
+                AND completed_at=updated_at AND last_error IS NULL AND payload_json=?11)
+         AND NOT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?1
+             AND effect_id<>?6 AND status IN ('pending','running'))
+         AND NOT EXISTS(SELECT 1 FROM orchestration_command_receipts WHERE command_id=?12
+             UNION ALL SELECT 1 FROM orchestration_v2_command_receipts WHERE command_id=?12
+             UNION ALL SELECT 1 FROM orchestration_events WHERE command_id=?12
+             UNION ALL SELECT 1 FROM orchestration_v2_effect_outbox WHERE command_id=?12
+             UNION ALL SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE thread_id=?1)
+         AND (SELECT COUNT(*) FROM (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1 LIMIT 2))=1
+         AND (SELECT COUNT(*) FROM (SELECT 1 FROM orchestration_v2_projection_provider_turns WHERE thread_id=?1 LIMIT 2))=1",
+        params![binding.thread().as_str(),binding.provider_thread().as_str(),binding.session().as_str(),
+            binding.instance().as_str(),finished,checkpoint,format!("command:{checkpoint}"),
+            serde_json::json!({"type":"checkpoint.capture","runId":first.run,"scopeId":first.checkpoint_scope}).to_string(),
+            start,first.command.command_id().as_str(),
+            serde_json::json!({"type":"provider-turn.start","runId":first.run}).to_string(),
+            second.as_str()],
+        |row| row.get(0),
+    ).map_err(|_| refused())?;
+    tx.commit().map_err(|_| refused())?;
+    Ok(still_open)
+}
+
+fn first_accepted_at(
+    connection: &rusqlite::Connection,
+    binding: &BoundAcpStart,
+    first: &BoundAcpOwnerSend,
+) -> Stored<Timestamp> {
+    let raw: String = connection
+        .query_row(
+            "SELECT accepted_at FROM orchestration_command_receipts
+         WHERE command_id=?1 AND aggregate_kind='thread' AND aggregate_id=?2
+           AND command_type='message.dispatch' AND status='accepted' AND error IS NULL
+           AND result_sequence>0 AND typeof(accepted_at)='text' AND octet_length(accepted_at)=24",
+            params![
+                first.command.command_id().as_str(),
+                binding.thread().as_str()
+            ],
+            |row| row.get(0),
+        )
+        .map_err(|_| refused())?;
+    if !raw
+        .parse::<jiff::Timestamp>()
+        .is_ok_and(|time| time.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string() == raw)
+    {
+        return Err(refused());
+    }
+    Ok(Timestamp::new(raw))
+}
+
+fn first_history(
+    owned: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    first: &BoundAcpOwnerSend,
+) -> Stored<BoundAcpNativeHistory> {
+    read_bound_acp_native_history(
+        owned.store(),
+        BoundAcpNativeHistoryScope {
+            project: binding.project(),
+            thread: binding.thread(),
+            command: first.command.command_id(),
+        },
+        binding,
+        &first.command,
+        first.status_request(binding, &canonical_now()),
+    )
+}
+
+fn pair(
+    owned: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    first: &BoundAcpOwnerSend,
+    completed: &BoundAcpFinalizer<'_>,
+    held: &SecondSlot,
+) -> Stored<BoundAcpTwoTurnHistory> {
+    let launch = SecondAdmission {
+        first,
+        completed,
+        held,
+    };
+    let first_at = first_accepted_at(owned.store().connection(), binding, first)?;
+    read_bound_acp_two_turn_history(owned.store(), &launch.input(binding, &first_at))
+}
+
+fn second_history(
+    owned: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    first: Option<&BoundAcpOwnerSend>,
+    completed: Option<&BoundAcpFinalizer<'_>>,
+    held: &SecondSlot,
+) -> Stored<BoundAcpNativeHistory> {
+    if !held.admitted {
+        return Err(unresolved());
+    }
+    if !held.settled {
+        return Ok(BoundAcpNativeHistory::Pending);
+    }
+    let [_, second] = pair(
+        owned,
+        binding,
+        first.ok_or_else(refused)?,
+        completed.ok_or_else(refused)?,
+        held,
+    )?
+    .turns;
+    Ok(BoundAcpNativeHistory::Completed(BoundAcpNativeTurn {
+        ordinal: second.ordinal,
+        command_id: second.command_id,
+        text: second.text,
+        reply: second.reply,
+        completed_at: second.completed_at,
+    }))
+}
+
+fn second_status(history: BoundAcpNativeHistory) -> BoundAcpRouteStatus {
+    match history {
+        BoundAcpNativeHistory::Completed(turn) => BoundAcpRouteStatus::Completed {
+            reply: turn.reply,
+            completed_at: turn.completed_at,
+        },
+        BoundAcpNativeHistory::Absent
+        | BoundAcpNativeHistory::Pending
+        | BoundAcpNativeHistory::Interrupted => BoundAcpRouteStatus::Unconfirmed,
+    }
 }
 
 fn status(

@@ -4,25 +4,29 @@
 
 use std::{net::SocketAddr, time::Duration};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ureq::{Agent, Body, http::Response};
 
 use crate::project_data::{self, Snapshot};
 
 use super::bound_acp_project_wire::{
-    BoundRun, decode_bound_history, decode_bound_run, valid_command_id, valid_prompt,
+    BoundRun, decode_bound_history, decode_bound_history_slot, decode_bound_run,
+    decode_bound_run_slot, valid_command_id, valid_prompt,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_REQUEST: usize = 2048;
 const MAX_RESPONSE: u64 = 8 * 1024;
+const MAX_ELIGIBILITY_RESPONSE: usize = 128;
 const INVALID_TARGET: &str = "Use an explicit loopback address and a bound ACP credential.";
 const INVALID_COMMAND: &str = "The bound ACP command ID is invalid.";
+const INVALID_SLOT: &str = "The bound ACP command slot is invalid.";
 const INVALID_PROMPT: &str = "The bound ACP prompt is invalid.";
 const UNCONFIRMED: &str =
     "Bound ACP did not confirm the request. Check status or history without resending.";
 const READ_FAILED: &str = "Unable to read the bound ACP route.";
 const CATALOG_FAILED: &str = "Unable to read the bound ACP project and thread.";
+const ELIGIBILITY_FAILED: &str = "Unable to confirm whether the bound ACP follow-up is available.";
 
 pub(crate) struct BoundAcpProjectClient {
     agent: Agent,
@@ -36,6 +40,12 @@ pub(crate) struct BoundAcpProjectClient {
 struct SendBody<'a> {
     command_id: &'a str,
     text: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Eligibility {
+    eligible: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -76,6 +86,28 @@ impl BoundAcpProjectClient {
     }
 
     pub(crate) fn send(&self, command_id: &str, text: &str) -> Result<BoundRun, &'static str> {
+        self.send_for(command_id, text, 1)
+    }
+
+    pub(crate) fn send_slot(
+        &self,
+        command_id: &str,
+        text: &str,
+        ordinal: u64,
+    ) -> Result<BoundRun, &'static str> {
+        match ordinal {
+            1 => self.send(command_id, text),
+            2 => self.send_for(command_id, text, ordinal),
+            _ => Err(INVALID_SLOT),
+        }
+    }
+
+    fn send_for(
+        &self,
+        command_id: &str,
+        text: &str,
+        ordinal: u64,
+    ) -> Result<BoundRun, &'static str> {
         check_command(command_id, Some(text))?;
         let body = serde_json::to_vec(&SendBody { command_id, text })
             .ok()
@@ -90,7 +122,7 @@ impl BoundAcpProjectClient {
             .header("Connection", "close")
             .header("Content-Type", "application/json")
             .send(body);
-        decode_write(response, command_id, Some(text))
+        decode_write(response, command_id, Some(text), ordinal)
     }
 
     pub(crate) fn stop(
@@ -107,7 +139,7 @@ impl BoundAcpProjectClient {
             .header("Authorization", &self.authorization)
             .header("Connection", "close")
             .send(());
-        decode_write(response, command_id, submitted)
+        decode_write(response, command_id, submitted, 1)
     }
 
     pub(crate) fn status(
@@ -115,7 +147,20 @@ impl BoundAcpProjectClient {
         command_id: &str,
         submitted: Option<&str>,
     ) -> Result<BoundRun, &'static str> {
-        self.read(ReadRoute::Status, command_id, submitted)
+        self.read(ReadRoute::Status, command_id, submitted, 1)
+    }
+
+    pub(crate) fn status_slot(
+        &self,
+        command_id: &str,
+        submitted: Option<&str>,
+        ordinal: u64,
+    ) -> Result<BoundRun, &'static str> {
+        match ordinal {
+            1 => self.status(command_id, submitted),
+            2 => self.read(ReadRoute::Status, command_id, submitted, ordinal),
+            _ => Err(INVALID_SLOT),
+        }
     }
 
     pub(crate) fn history(
@@ -123,7 +168,33 @@ impl BoundAcpProjectClient {
         command_id: &str,
         submitted: Option<&str>,
     ) -> Result<BoundRun, &'static str> {
-        self.read(ReadRoute::History, command_id, submitted)
+        self.read(ReadRoute::History, command_id, submitted, 1)
+    }
+
+    pub(crate) fn history_slot(
+        &self,
+        command_id: &str,
+        submitted: Option<&str>,
+        ordinal: u64,
+    ) -> Result<BoundRun, &'static str> {
+        match ordinal {
+            1 => self.history(command_id, submitted),
+            2 => self.read(ReadRoute::History, command_id, submitted, ordinal),
+            _ => Err(INVALID_SLOT),
+        }
+    }
+
+    /// Only an exact positive reply may arm the second preissued command.
+    /// A missing, failed, or malformed check never permits a Send.
+    pub(crate) fn second_eligible(&self, second_command_id: &str) -> Result<bool, &'static str> {
+        check_command(second_command_id, None)?;
+        let bytes = self
+            .get_limit(
+                &format!("/bound-acp/{second_command_id}/eligibility"),
+                MAX_ELIGIBILITY_RESPONSE as u64,
+            )
+            .ok_or(ELIGIBILITY_FAILED)?;
+        decode_eligibility(&bytes)
     }
 
     /// Read the server-owned catalog only after the explicit handoff names its
@@ -141,6 +212,7 @@ impl BoundAcpProjectClient {
         route: ReadRoute,
         command_id: &str,
         submitted: Option<&str>,
+        ordinal: u64,
     ) -> Result<BoundRun, &'static str> {
         check_command(command_id, submitted)?;
         let suffix = match route {
@@ -150,13 +222,21 @@ impl BoundAcpProjectClient {
         let bytes = self
             .get(&format!("/bound-acp/{command_id}/{suffix}"))
             .ok_or(READ_FAILED)?;
-        match route {
-            ReadRoute::Status => decode_bound_run(&bytes, command_id, submitted),
-            ReadRoute::History => decode_bound_history(&bytes, command_id, submitted),
+        match (route, ordinal) {
+            (ReadRoute::Status, 1) => decode_bound_run(&bytes, command_id, submitted),
+            (ReadRoute::History, 1) => decode_bound_history(&bytes, command_id, submitted),
+            (ReadRoute::Status, _) => decode_bound_run_slot(&bytes, command_id, submitted, ordinal),
+            (ReadRoute::History, _) => {
+                decode_bound_history_slot(&bytes, command_id, submitted, ordinal)
+            }
         }
     }
 
     fn get(&self, path: &str) -> Option<Vec<u8>> {
+        self.get_limit(path, MAX_RESPONSE)
+    }
+
+    fn get_limit(&self, path: &str, limit: u64) -> Option<Vec<u8>> {
         self.agent
             .get(format!("{}{path}", self.origin))
             .header("Host", &self.authority)
@@ -165,8 +245,17 @@ impl BoundAcpProjectClient {
             .header("Connection", "close")
             .call()
             .ok()
-            .and_then(read_json)
+            .and_then(|response| read_json_limit(response, limit))
     }
+}
+
+fn decode_eligibility(bytes: &[u8]) -> Result<bool, &'static str> {
+    if bytes.len() > MAX_ELIGIBILITY_RESPONSE {
+        return Err(ELIGIBILITY_FAILED);
+    }
+    serde_json::from_slice::<Eligibility>(bytes)
+        .map(|response| response.eligible)
+        .map_err(|_| ELIGIBILITY_FAILED)
 }
 
 fn decode_catalog(bytes: &[u8], project: &str, thread: &str) -> Result<Snapshot, &'static str> {
@@ -201,12 +290,22 @@ fn decode_write(
     response: Result<Response<Body>, ureq::Error>,
     command_id: &str,
     submitted: Option<&str>,
+    ordinal: u64,
 ) -> Result<BoundRun, &'static str> {
     let bytes = response.ok().and_then(read_json).ok_or(UNCONFIRMED)?;
-    decode_bound_run(&bytes, command_id, submitted).map_err(|_| UNCONFIRMED)
+    let decoded = if ordinal == 1 {
+        decode_bound_run(&bytes, command_id, submitted)
+    } else {
+        decode_bound_run_slot(&bytes, command_id, submitted, ordinal)
+    };
+    decoded.map_err(|_| UNCONFIRMED)
 }
 
-fn read_json(mut response: Response<Body>) -> Option<Vec<u8>> {
+fn read_json(response: Response<Body>) -> Option<Vec<u8>> {
+    read_json_limit(response, MAX_RESPONSE)
+}
+
+fn read_json_limit(mut response: Response<Body>, limit: u64) -> Option<Vec<u8>> {
     let content_types = response.headers().get_all("Content-Type");
     let mut content_types = content_types.iter();
     if response.status() != 200
@@ -227,7 +326,7 @@ fn read_json(mut response: Response<Body>) -> Option<Vec<u8>> {
     response
         .body_mut()
         .with_config()
-        .limit(MAX_RESPONSE)
+        .limit(limit)
         .read_to_vec()
         .ok()
 }
@@ -243,6 +342,7 @@ mod tests {
     use super::*;
 
     const COMMAND: &str = "417195bb-38c8-4659-8380-60f06db746a9";
+    const SECOND: &str = "517195bb-38c8-4659-8380-60f06db746a8";
     const TOKEN: &str = "abcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd";
     const PROMPT: &str = "Exact prompt";
     const PROJECT: &str = "194036bb-978c-4895-a932-ee9114492e83";
@@ -271,6 +371,10 @@ mod tests {
         );
         assert_eq!(client.send(COMMAND, "a\u{202e}b"), Err(INVALID_PROMPT));
         assert_eq!(client.catalog("../send", THREAD), Err(CATALOG_FAILED));
+        assert_eq!(client.send_slot(COMMAND, PROMPT, 3), Err(INVALID_SLOT));
+        assert_eq!(client.status_slot(COMMAND, None, 0), Err(INVALID_SLOT));
+        assert_eq!(client.history_slot(COMMAND, None, 3), Err(INVALID_SLOT));
+        assert_eq!(client.second_eligible("../send"), Err(INVALID_COMMAND));
     }
 
     #[test]
@@ -298,6 +402,19 @@ mod tests {
                     r#"{"phase":"stopping","text":"","turn":null}"#,
                 ),
                 ("GET /api/native-projects", CATALOG),
+                ("GET /bound-acp/", r#"{"eligible":true}"#),
+                (
+                    "POST /bound-acp/send",
+                    r#"{"phase":"running","text":"","turn":null}"#,
+                ),
+                (
+                    "GET /bound-acp/",
+                    r#"{"phase":"completedUnavailable","text":"","turn":null}"#,
+                ),
+                (
+                    "GET /bound-acp/",
+                    r#"{"phase":"completed","turns":[{"ordinal":2,"commandId":"517195bb-38c8-4659-8380-60f06db746a8","text":"Exact prompt","reply":"done","completedAt":"2026-12-07T12:00:00.000Z"}],"before":null}"#,
+                ),
             ];
             for (index, (prefix, response)) in cases.into_iter().enumerate() {
                 let stream = accept(&listener);
@@ -306,6 +423,9 @@ mod tests {
                     1 => format!("{prefix}{COMMAND}/status"),
                     2 => format!("{prefix}{COMMAND}/history"),
                     3 => format!("{prefix}{COMMAND}/stop"),
+                    5 => format!("{prefix}{SECOND}/eligibility"),
+                    7 => format!("{prefix}{SECOND}/status"),
+                    8 => format!("{prefix}{SECOND}/history"),
                     _ => prefix.to_owned(),
                 };
                 let mut stream = BufReader::new(stream);
@@ -331,9 +451,13 @@ mod tests {
                 assert!(length <= MAX_REQUEST);
                 let mut body = vec![0; length];
                 stream.read_exact(&mut body).unwrap();
-                if index == 0 {
+                if index == 0 || index == 6 {
                     assert_eq!(headers["content-type"], "application/json");
-                    assert_eq!(body, br#"{"commandId":"417195bb-38c8-4659-8380-60f06db746a9","text":"Exact prompt"}"#);
+                    let id = if index == 0 { COMMAND } else { SECOND };
+                    assert_eq!(
+                        body,
+                        format!(r#"{{"commandId":"{id}","text":"{PROMPT}"}}"#).as_bytes()
+                    );
                 } else {
                     assert!(body.is_empty());
                 }
@@ -363,7 +487,46 @@ mod tests {
             (&*catalog.projects[0].title, &*catalog.threads[0].title),
             ("Native", "Scoped")
         );
+        assert_eq!(client.second_eligible(SECOND), Ok(true));
+        assert_eq!(
+            client.send_slot(SECOND, PROMPT, 2),
+            Ok(BoundRun::Running {
+                prefix: String::new()
+            })
+        );
+        assert_eq!(
+            client.status_slot(SECOND, Some(PROMPT), 2),
+            Ok(BoundRun::CompletedUnavailable)
+        );
+        assert!(matches!(
+            client.history_slot(SECOND, Some(PROMPT), 2),
+            Ok(BoundRun::Completed(turn)) if turn.ordinal == 2 && turn.command_id == SECOND
+        ));
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn follow_up_eligibility_requires_one_bounded_boolean() {
+        assert_eq!(decode_eligibility(br#"{"eligible":true}"#), Ok(true));
+        assert_eq!(decode_eligibility(br#"{"eligible":false}"#), Ok(false));
+        for bad in [
+            &br#"{}"#[..],
+            br#"{"eligible":"true"}"#,
+            br#"{"eligible":null}"#,
+            br#"{"eligible":true,"eligible":true}"#,
+            br#"{"eligible":true,"mode":"other"}"#,
+            br#"{"eligible":true}{}"#,
+        ] {
+            assert_eq!(decode_eligibility(bad), Err(ELIGIBILITY_FAILED));
+        }
+        let oversized = format!(
+            "{}{{\"eligible\":true}}",
+            " ".repeat(MAX_ELIGIBILITY_RESPONSE)
+        );
+        assert_eq!(
+            decode_eligibility(oversized.as_bytes()),
+            Err(ELIGIBILITY_FAILED)
+        );
     }
 
     #[test]

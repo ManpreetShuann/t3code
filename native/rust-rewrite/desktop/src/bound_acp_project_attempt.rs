@@ -34,6 +34,7 @@ pub(crate) struct BoundAttemptKey {
 
 pub(crate) struct BoundProjectAttempt {
     command: String,
+    ordinal: u64,
     // Captured before dispatch; exact, not normalized or reconstructed from
     // the currently editable UI. Once present this is never replaced.
     submitted: Option<String>,
@@ -49,8 +50,15 @@ impl BoundProjectAttempt {
     /// Only a fresh, trusted provisioning may mark the preissued command
     /// Ready. Recovery instead uses `resume` with retained submission data.
     pub(crate) fn new(command: &str) -> Option<Self> {
-        valid_command_id(command).then(|| Self {
+        Self::new_for_ordinal(command, 1)
+    }
+
+    /// A separate attempt for an already preissued command, not a continuation
+    /// permission. The caller must verify eligibility before using slot two.
+    pub(crate) fn new_for_ordinal(command: &str, ordinal: u64) -> Option<Self> {
+        (valid_command_id(command) && matches!(ordinal, 1 | 2)).then(|| Self {
             command: command.to_owned(),
+            ordinal,
             submitted: None,
             phase: BoundAttemptPhase::Ready,
             prefix: String::new(),
@@ -123,7 +131,11 @@ impl BoundProjectAttempt {
     }
 
     pub(crate) fn begin_stop(&mut self) -> Option<BoundAttemptKey> {
-        if !self.selected || self.stop_requested || self.phase != BoundAttemptPhase::Running {
+        if self.ordinal != 1
+            || !self.selected
+            || self.stop_requested
+            || self.phase != BoundAttemptPhase::Running
+        {
             return None;
         }
         self.stop_requested = true;
@@ -158,17 +170,19 @@ impl BoundProjectAttempt {
                     self.phase = P::Stopping;
                 } else {
                     self.phase = P::Running;
-                    self.prefix = prefix;
+                    if self.ordinal == 1 {
+                        self.prefix = prefix;
+                    }
                 }
             }
-            Ok(BoundRun::Stopping) if self.submitted.is_some() => {
+            Ok(BoundRun::Stopping) if self.ordinal == 1 && self.submitted.is_some() => {
                 self.stop_requested = true;
                 self.phase = P::Stopping;
             }
-            Ok(BoundRun::Stopped) => self.phase = P::Stopped,
+            Ok(BoundRun::Stopped) if self.ordinal == 1 => self.phase = P::Stopped,
             Ok(BoundRun::CompletedUnavailable) => self.phase = P::CompletedUnavailable,
             Ok(BoundRun::Completed(turn))
-                if turn.ordinal == 1
+                if turn.ordinal == self.ordinal
                     && self.command == turn.command_id
                     && self.submitted() == Some(turn.text.as_str()) =>
             {
@@ -301,6 +315,39 @@ mod tests {
         attempt.select(true);
         let key = attempt.begin_read().unwrap();
         assert!(attempt.apply(key, Ok(BoundRun::Unknown)).is_none());
+        assert!(!attempt.can_send());
+    }
+
+    #[test]
+    fn second_attempt_never_stops_and_only_its_exact_ordinal_can_complete() {
+        assert!(BoundProjectAttempt::new_for_ordinal(COMMAND, 0).is_none());
+        assert!(BoundProjectAttempt::new_for_ordinal(COMMAND, 3).is_none());
+        let mut attempt = BoundProjectAttempt::new_for_ordinal(COMMAND, 2).unwrap();
+        assert!(!attempt.can_send());
+        attempt.select(true);
+        let send = attempt.begin_send(PROMPT).unwrap();
+        attempt.apply(
+            send,
+            Ok(BoundRun::Running {
+                prefix: "not published".into(),
+            }),
+        );
+        assert_eq!(attempt.phase(), BoundAttemptPhase::Running);
+        assert_eq!(attempt.prefix(), "");
+        assert!(attempt.begin_stop().is_none());
+        let read = attempt.begin_read().unwrap();
+        assert!(
+            attempt
+                .apply(read, Ok(BoundRun::Completed(turn(PROMPT))))
+                .is_none()
+        );
+        assert_eq!(attempt.phase(), BoundAttemptPhase::Unconfirmed);
+        assert!(!attempt.can_send());
+        let read = attempt.begin_read().unwrap();
+        let mut row = turn(PROMPT);
+        row.ordinal = 2;
+        assert!(attempt.apply(read, Ok(BoundRun::Completed(row))).is_some());
+        assert_eq!(attempt.phase(), BoundAttemptPhase::Completed);
         assert!(!attempt.can_send());
     }
 }

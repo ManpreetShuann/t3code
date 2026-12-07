@@ -76,6 +76,13 @@ and all four authored items commit, and repeating settlement is refused.
 That proof does not turn on a two-Send HTTP/GPUI mode, Stop for the second
 turn, or multi-turn retained recovery.
 
+The private composer can also opt in to a second Send. The same owned peer
+handles both prompts, with the second unlocked only after the first reply
+settles naturally. Both replies are readable after completion. Replay, a
+third Send, Stop for the second turn, and two-turn retained recovery stay
+disabled. This wiring does not change the default routes, use a live
+provider, or verify a rendered desktop window.
+
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,
 provision a disposable provider account/service and an isolated execution

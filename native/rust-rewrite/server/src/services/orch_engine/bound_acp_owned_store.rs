@@ -545,12 +545,36 @@ impl BoundAcpOwnedStore {
         &self,
         eligibility: BoundAcpModelEligibility<'_>,
     ) -> Stored<()> {
+        self.seal_scratch_model(eligibility, false)
+    }
+
+    pub(super) fn seal_two_slot_model(
+        &self,
+        eligibility: BoundAcpModelEligibility<'_>,
+    ) -> Stored<()> {
+        self.seal_scratch_model(eligibility, true)
+    }
+
+    fn seal_scratch_model(
+        &self,
+        eligibility: BoundAcpModelEligibility<'_>,
+        canonical: bool,
+    ) -> Stored<()> {
         let model = eligibility.confirmed_model().ok_or_else(seal_error)?;
         let cwd = self.cwd.to_str().ok_or_else(seal_error)?;
         let at = self.created_at.as_str();
         let unsealed = initial_thread_json(&self.project, &self.thread, &self.instance, at, None)?;
         let sealed =
             initial_thread_json(&self.project, &self.thread, &self.instance, at, Some(model))?;
+        // Only the continuation reader requires a canonical projection. Do
+        // this at trusted creation rather than normalizing evidence on read.
+        let sealed = if canonical {
+            serde_json::from_str::<serde_json::Value>(&sealed)
+                .map_err(|_| seal_error())?
+                .to_string()
+        } else {
+            sealed
+        };
         let tx =
             Transaction::new_unchecked(self.store.connection(), TransactionBehavior::Immediate)
                 .map_err(|_| seal_error())?;

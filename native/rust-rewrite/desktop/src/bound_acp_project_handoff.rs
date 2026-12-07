@@ -7,6 +7,7 @@ pub(crate) struct BoundAcpProjectHandoff {
     pub(crate) project: String,
     pub(crate) thread: String,
     pub(crate) command: String,
+    pub(crate) second_command: Option<String>,
     pub(crate) client: BoundAcpProjectClient,
 }
 
@@ -37,6 +38,14 @@ mod record {
         project_id: &'a str,
         thread_id: &'a str,
         command_id: &'a str,
+        #[serde(default, borrow, deserialize_with = "present_second_command")]
+        second_command_id: Option<&'a str>,
+    }
+
+    fn present_second_command<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<&'de str>, D::Error> {
+        <&str as serde::Deserialize>::deserialize(deserializer).map(Some)
     }
 
     pub(super) fn parse(input: &[u8]) -> Result<BoundAcpProjectHandoff, &'static str> {
@@ -47,6 +56,10 @@ mod record {
         if ![record.project_id, record.thread_id, record.command_id]
             .into_iter()
             .all(valid_command_id)
+            || record.second_command_id.is_some_and(|second| {
+                !valid_command_id(second)
+                    || [record.command_id, record.project_id, record.thread_id].contains(&second)
+            })
         {
             return Err(INVALID);
         }
@@ -57,6 +70,7 @@ mod record {
             project: record.project_id.to_owned(),
             thread: record.thread_id.to_owned(),
             command: record.command_id.to_owned(),
+            second_command: record.second_command_id.map(str::to_owned),
             client,
         })
     }
@@ -147,6 +161,7 @@ mod tests {
     const PROJECT: &str = "417195bb-38c8-4659-8380-60f06db746a9";
     const THREAD: &str = "194036bb-978c-4895-a932-ee9114492e83";
     const COMMAND: &str = "453550d6-bb6c-4fae-bf98-959c1dfb36ff";
+    const SECOND: &str = "953550d6-bb6c-4fae-bf98-959c1dfb36ef";
     const TOKEN: &str = "abcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd";
 
     fn record() -> serde_json::Value {
@@ -200,5 +215,34 @@ mod tests {
             malformed[key] = serde_json::Value::String(value);
             assert_eq!(parse(malformed.to_string().as_bytes()).err(), Some(INVALID));
         }
+    }
+
+    #[test]
+    fn only_a_distinct_canonical_preissued_second_command_is_accepted() {
+        let decode = |value: &serde_json::Value| parse(value.to_string().as_bytes());
+        let mut value = record();
+        assert!(decode(&value).unwrap().second_command.is_none());
+        value["secondCommandId"] = serde_json::json!(SECOND);
+        assert_eq!(
+            decode(&value).unwrap().second_command.as_deref(),
+            Some(SECOND)
+        );
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!(4),
+            serde_json::json!(COMMAND),
+            serde_json::json!(PROJECT),
+            serde_json::json!(THREAD),
+            serde_json::json!(SECOND.to_uppercase()),
+        ] {
+            value["secondCommandId"] = invalid;
+            assert_eq!(decode(&value).err(), Some(INVALID));
+        }
+        value["secondCommandId"] = serde_json::json!(SECOND);
+        let duplicate = value.to_string().replace(
+            "\"secondCommandId\":",
+            &format!("\"secondCommandId\":\"{SECOND}\",\"secondCommandId\":"),
+        );
+        assert_eq!(parse(duplicate.as_bytes()).err(), Some(INVALID));
     }
 }

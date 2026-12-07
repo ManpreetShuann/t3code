@@ -3613,7 +3613,7 @@ impl ProjectView {
                 self.chat.writing
                     && !self.chat.stop_pending
                     && self.chat.phase == Some(RunPhase::Running),
-                |handoff| !archived && !self.stale && handoff.phase() == BoundAttemptPhase::Running,
+                |handoff| !archived && !self.stale && handoff.can_stop(),
             )
             .then(|| {
                 control(
@@ -3665,6 +3665,19 @@ impl ProjectView {
                         |view, _, cx| view.bound_action(BoundOp::History, cx),
                     ),
                 ]
+            });
+        let bound_eligibility = bound
+            .filter(|handoff| !archived && !self.stale && handoff.can_check_eligibility())
+            .map(|_| {
+                control(
+                    palette,
+                    "bound-chat-eligibility",
+                    "Check if another message can be sent".into(),
+                    &self.chat_check_status_focus,
+                    window,
+                    cx,
+                    |view, _, cx| view.bound_action(BoundOp::Eligibility, cx),
+                )
             });
         let history = (bound.is_none() && !self.chat.loading && !self.chat.writing && !pending)
             .then(|| {
@@ -3785,7 +3798,7 @@ impl ProjectView {
                 })
             })
             .collect::<Vec<_>>();
-        if let Some(turn) = bound.and_then(BoundComposerHandoff::turn) {
+        for turn in bound.into_iter().flat_map(BoundComposerHandoff::turns) {
             stored_rows.extend(
                 [
                     ("You", turn.text.as_str()),
@@ -3807,8 +3820,8 @@ impl ProjectView {
                 .flex_col()
                 .gap_2()
                 .child(div().text_sm().text_color(rgb(palette.muted)).child(
-                    if bound.is_some() {
-                        "Bound ACP composer · one approved message"
+                    if let Some(handoff) = bound {
+                        handoff.notice()
                     } else { self.wire_preview.chat_notice().unwrap_or(if generated {
                         "Generated preview. Up to two turns per thread, including stopped turns. No real provider, account, or workspace access."
                     } else {
@@ -3929,14 +3942,12 @@ impl ProjectView {
                             div()
                                 .text_xs()
                                 .text_color(rgb(palette.muted))
-                                .child(if !self.chat.turns.is_empty() {
+                                .child(if let Some(handoff) = bound {
+                                    handoff.composer_hint()
+                                } else if !self.chat.turns.is_empty() {
                                     "Enter to send · Shift+Enter for a new line · ↑ from empty recalls loaded prompts"
                                 } else {
-                                    if bound.is_some_and(|handoff| !handoff.can_send()) {
-                                        "This handoff does not allow another Send."
-                                    } else {
-                                        "Enter to send · Shift+Enter for a new line"
-                                    }
+                                    "Enter to send · Shift+Enter for a new line"
                                 }),
                         )
                 }))
@@ -3977,6 +3988,7 @@ impl ProjectView {
                         .children(stop)
                         .children(check_status)
                         .children(bound_reads.into_iter().flatten())
+                        .children(bound_eligibility)
                         .children(retry)
                         .children(recover),
                 ),

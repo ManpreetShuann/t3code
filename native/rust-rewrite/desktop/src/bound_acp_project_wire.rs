@@ -90,11 +90,21 @@ pub(crate) fn decode_bound_run(
     command_id: &str,
     submitted: Option<&str>,
 ) -> Result<BoundRun, &'static str> {
+    decode_bound_run_slot(bytes, command_id, submitted, 1)
+}
+
+pub(crate) fn decode_bound_run_slot(
+    bytes: &[u8],
+    command_id: &str,
+    submitted: Option<&str>,
+    ordinal: u64,
+) -> Result<BoundRun, &'static str> {
+    check_slot(ordinal)?;
     check_read(bytes, command_id, submitted)?;
     let RunWire { phase, text, turn } = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     match (phase, turn) {
         (Phase::Completed, Some(turn)) if turn.reply == text => {
-            completed(turn, command_id, submitted)
+            completed(turn, command_id, submitted, ordinal)
         }
         (Phase::Running, None)
             if text.is_empty()
@@ -103,7 +113,7 @@ pub(crate) fn decode_bound_run(
         {
             Ok(BoundRun::Running { prefix: text })
         }
-        (phase, None) if text.is_empty() => read_only_phase(phase),
+        (phase, None) if text.is_empty() => read_only_phase(phase, ordinal),
         _ => Err(INVALID),
     }
 }
@@ -114,31 +124,47 @@ pub(crate) fn decode_bound_history(
     command_id: &str,
     submitted: Option<&str>,
 ) -> Result<BoundRun, &'static str> {
+    decode_bound_history_slot(bytes, command_id, submitted, 1)
+}
+
+pub(crate) fn decode_bound_history_slot(
+    bytes: &[u8],
+    command_id: &str,
+    submitted: Option<&str>,
+    ordinal: u64,
+) -> Result<BoundRun, &'static str> {
+    check_slot(ordinal)?;
     check_read(bytes, command_id, submitted)?;
     let HistoryWire {
         phase, mut turns, ..
     } = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     match (phase, turns.len()) {
-        (Phase::Completed, 1) => completed(turns.pop().ok_or(INVALID)?, command_id, submitted),
+        (Phase::Completed, 1) => {
+            completed(turns.pop().ok_or(INVALID)?, command_id, submitted, ordinal)
+        }
         (
             phase @ (Phase::Unknown
             | Phase::Unconfirmed
             | Phase::Stopped
             | Phase::CompletedUnavailable),
             0,
-        ) => read_only_phase(phase),
+        ) => read_only_phase(phase, ordinal),
         _ => Err(INVALID),
     }
 }
 
-fn read_only_phase(phase: Phase) -> Result<BoundRun, &'static str> {
+fn check_slot(ordinal: u64) -> Result<(), &'static str> {
+    matches!(ordinal, 1 | 2).then_some(()).ok_or(INVALID)
+}
+
+fn read_only_phase(phase: Phase, ordinal: u64) -> Result<BoundRun, &'static str> {
     match phase {
         Phase::Unknown => Ok(BoundRun::Unknown),
         Phase::Unconfirmed => Ok(BoundRun::Unconfirmed),
-        Phase::Stopping => Ok(BoundRun::Stopping),
-        Phase::Stopped => Ok(BoundRun::Stopped),
+        Phase::Stopping if ordinal == 1 => Ok(BoundRun::Stopping),
+        Phase::Stopped if ordinal == 1 => Ok(BoundRun::Stopped),
         Phase::CompletedUnavailable => Ok(BoundRun::CompletedUnavailable),
-        Phase::Running | Phase::Completed => Err(INVALID),
+        Phase::Running | Phase::Completed | Phase::Stopping | Phase::Stopped => Err(INVALID),
     }
 }
 
@@ -146,9 +172,10 @@ fn completed(
     turn: BoundTurn,
     command_id: &str,
     submitted: Option<&str>,
+    ordinal: u64,
 ) -> Result<BoundRun, &'static str> {
     if turn.command_id != command_id
-        || turn.ordinal != 1
+        || turn.ordinal != ordinal
         || !valid_message(&turn.text, MAX_PROMPT)
         || submitted.is_some_and(|text| turn.text != text)
         || !valid_message(&turn.reply, MAX_REPLY)
@@ -341,5 +368,50 @@ mod tests {
         ));
         assert!(decode(json!({"phase":"running","text":"short","turn":null})).is_err());
         assert!(decode(json!({"phase":"running","text":"line\n\u{202e}","turn":null})).is_err());
+    }
+
+    #[test]
+    fn second_slot_requires_its_exact_command_ordinal_and_draft() {
+        const SECOND: &str = "417195bb-38c8-4659-8380-60f06db746a8";
+        let row = json!({
+            "ordinal":2,"commandId":SECOND,"text":"second draft","reply":"done",
+            "completedAt":"2028-02-29T12:00:00.001Z"
+        });
+        let status =
+            serde_json::to_vec(&json!({"phase":"completed","text":"done","turn":row})).unwrap();
+        let history =
+            serde_json::to_vec(&json!({"phase":"completed","turns":[row],"before":null})).unwrap();
+        for (decode_slot, bytes) in [
+            (
+                decode_bound_run_slot as fn(&[u8], &str, Option<&str>, u64) -> _,
+                status.as_slice(),
+            ),
+            (decode_bound_history_slot, history.as_slice()),
+        ] {
+            assert!(matches!(
+                decode_slot(bytes, SECOND, Some("second draft"), 2),
+                Ok(BoundRun::Completed(turn)) if turn.ordinal == 2
+            ));
+            assert!(decode_slot(bytes, COMMAND, Some("second draft"), 2).is_err());
+            assert!(decode_slot(bytes, SECOND, Some("Second draft"), 2).is_err());
+            for invalid in [0, 1, 3] {
+                assert!(decode_slot(bytes, SECOND, Some("second draft"), invalid).is_err());
+            }
+        }
+        assert!(decode_bound_run(&status, SECOND, None).is_err());
+        assert!(decode_bound_history(&history, SECOND, None).is_err());
+        assert_eq!(
+            decode_bound_run_slot(
+                br#"{"phase":"completedUnavailable","text":"","turn":null}"#,
+                SECOND,
+                None,
+                2
+            ),
+            Ok(BoundRun::CompletedUnavailable)
+        );
+        for phase in ["stopping", "stopped"] {
+            let bytes = serde_json::to_vec(&json!({"phase":phase,"text":"","turn":null})).unwrap();
+            assert!(decode_bound_run_slot(&bytes, SECOND, None, 2).is_err());
+        }
     }
 }
