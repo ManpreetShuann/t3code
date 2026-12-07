@@ -35,6 +35,8 @@ use crate::{
 };
 
 const BOOTSTRAP_TTL: Duration = Duration::from_secs(300);
+const SEARCH_TICKET_TTL: Duration = Duration::from_secs(30);
+const MAX_SEARCH_TICKETS: usize = 8;
 const SESSION_TTL: Duration = Duration::from_secs(3600);
 const COOKIE_METHOD: &str = "browser-session-cookie";
 const SCOPES: &[&str] = &["orchestration:read"];
@@ -78,6 +80,7 @@ pub struct BrowserAuth {
     test_dormant_projection: Option<Arc<rpc::dormant_projection::DormantLane>>,
     test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
     test_web_startup: bool,
+    search_fixture: bool,
     project_metadata: Option<Arc<ProjectStore>>,
     generated_project_composer: Option<Arc<GeneratedProjectComposer>>,
     project_rpc_metadata_lane: Option<Arc<rpc::native_metadata::Lane>>,
@@ -109,6 +112,13 @@ struct AuthState {
     bootstrap: Option<Bootstrap>,
     session: Option<Session>,
     tickets: Vec<rpc::Ticket>,
+    search_tickets: Vec<SearchTicket>,
+}
+
+struct SearchTicket {
+    digest: [u8; 32],
+    parent: Uuid,
+    deadline: Instant,
 }
 
 struct Bootstrap {
@@ -207,6 +217,7 @@ impl BrowserAuth {
             test_dormant_projection: None,
             test_acp_drafts: None,
             test_web_startup: false,
+            search_fixture: false,
             project_metadata: None,
             generated_project_composer: None,
             project_rpc_metadata_lane: None,
@@ -228,9 +239,122 @@ impl BrowserAuth {
                     bootstrap,
                     session: None,
                     tickets: Vec::new(),
+                    search_tickets: Vec::new(),
                 }),
             }),
         })
+    }
+
+    /// Opt into an isolated read-only RPC listener backed only by seeded search data.
+    pub fn with_search_fixture(mut self) -> io::Result<Self> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Search fixture requires its own fresh loopback bootstrap.",
+            )
+        };
+        // Refuse already shared auth: no normal listener may share this bootstrap.
+        let state = Arc::get_mut(&mut self.shared)
+            .ok_or_else(invalid)?
+            .state
+            .get_mut()
+            .map_err(|_| invalid())?;
+        if self.search_fixture
+            || self.config.is_some()
+            || self.test_thread.is_some()
+            || self.test_dormant_projection.is_some()
+            || self.project_metadata.is_some()
+            || self.generated_project_composer.is_some()
+            || self.workspace_services.is_some()
+            || state.session.is_some()
+            || !state
+                .bootstrap
+                .as_ref()
+                .is_some_and(|entry| entry.deadline > Instant::now())
+        {
+            return Err(invalid());
+        }
+        self.search_fixture = true;
+        Ok(self)
+    }
+
+    fn mint_search_ticket(&self, headers: &HeaderMap) -> Result<(String, String), Response> {
+        if !self.search_fixture || !self.local_request(headers) {
+            return Err(no_store(StatusCode::FORBIDDEN));
+        }
+        let mut state = self
+            .shared
+            .state
+            .lock()
+            .map_err(|_| no_store(StatusCode::SERVICE_UNAVAILABLE))?;
+        let now = Instant::now();
+        let session = authenticated_session(&state, headers, &self.shared.cookie_name, now)
+            .ok_or_else(denied)?;
+        let parent = session.id;
+        let ttl = SEARCH_TICKET_TTL.min(session.deadline - now);
+        state
+            .search_tickets
+            .retain(|ticket| ticket.parent == parent && ticket.deadline > now);
+        if state.search_tickets.len() >= MAX_SEARCH_TICKETS {
+            return Err(no_store(StatusCode::TOO_MANY_REQUESTS));
+        }
+        let expires_at = time::Duration::try_from(ttl)
+            .ok()
+            .and_then(|ttl| OffsetDateTime::now_utc().checked_add(ttl))
+            .and_then(|date| date.format(&Rfc3339).ok())
+            .ok_or_else(|| no_store(StatusCode::SERVICE_UNAVAILABLE))?;
+        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        state.search_tickets.push(SearchTicket {
+            parent,
+            deadline: now + ttl,
+            digest: Sha256::digest(&token).into(),
+        });
+        Ok((token, expires_at))
+    }
+
+    fn consume_search_ticket(&self, headers: &HeaderMap, ticket: &str) -> Result<Uuid, Response> {
+        if !self.search_fixture || !self.local_request(headers) {
+            return Err(no_store(StatusCode::FORBIDDEN));
+        }
+        if ticket.len() != 64
+            || !ticket
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(denied());
+        }
+        let mut state = self
+            .shared
+            .state
+            .lock()
+            .map_err(|_| no_store(StatusCode::SERVICE_UNAVAILABLE))?;
+        let now = Instant::now();
+        let parent = state
+            .session
+            .as_ref()
+            .filter(|session| session.deadline > now)
+            .map(|session| session.id)
+            .ok_or_else(denied)?;
+        state
+            .search_tickets
+            .retain(|ticket| ticket.parent == parent && ticket.deadline > now);
+        let digest: [u8; 32] = Sha256::digest(ticket).into();
+        let index = state
+            .search_tickets
+            .iter()
+            .position(|ticket| bool::from(ticket.digest.ct_eq(&digest)))
+            .ok_or_else(denied)?;
+        state.search_tickets.swap_remove(index);
+        Ok(parent)
+    }
+
+    fn search_session_active(&self, parent: Uuid) -> bool {
+        self.search_fixture
+            && self.shared.state.lock().is_ok_and(|state| {
+                state.session.as_ref().is_some_and(|session| {
+                    session.id == parent && session.deadline > Instant::now()
+                })
+            })
     }
 
     pub fn with_server_config(
@@ -240,7 +364,10 @@ impl BrowserAuth {
         state_dir: PathBuf,
     ) -> Self {
         // Disposable lanes must never expose host config.
-        if self.test_dormant_projection.is_none() && self.generated_project_composer.is_none() {
+        if !self.search_fixture
+            && self.test_dormant_projection.is_none()
+            && self.generated_project_composer.is_none()
+        {
             self.config = Some(Arc::new(rpc::ConfigSource {
                 environment,
                 cwd,
@@ -269,6 +396,7 @@ impl BrowserAuth {
                     .is_some_and(|entry| entry.deadline > Instant::now())
         };
         if !ready
+            || self.search_fixture
             || self.config.is_some()
             || self.test_thread.is_some()
             || self.test_dormant_projection.is_some()
@@ -300,6 +428,7 @@ impl BrowserAuth {
             .bootstrap
             .is_some();
         if !has_bootstrap
+            || self.search_fixture
             || self.test_thread.is_some()
             || self.config.is_some()
             || self.test_dormant_projection.is_some()
@@ -480,6 +609,7 @@ impl BrowserAuth {
                     .is_some_and(|entry| entry.deadline > Instant::now())
         };
         if !ready
+            || self.search_fixture
             || self.config.is_some()
             || self.test_thread.is_some()
             || self.test_acp_drafts.is_some()
@@ -510,7 +640,8 @@ impl BrowserAuth {
         state_dir: &Path,
         writable: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        if self.project_metadata.is_some()
+        if self.search_fixture
+            || self.project_metadata.is_some()
             || self.generated_project_composer.is_some()
             || self.test_dormant_projection.is_some()
         {
@@ -548,6 +679,7 @@ impl BrowserAuth {
             .bootstrap
             .is_some();
         if !can_bootstrap
+            || self.search_fixture
             || self.test_thread.is_some()
             || self.project_metadata.is_some()
             || self.generated_project_composer.is_some()
@@ -600,7 +732,9 @@ impl BrowserAuth {
 
         match unique_header(headers, header::ORIGIN) {
             Some(None) => {
-                self.test_dormant_projection.is_none() && self.generated_project_composer.is_none()
+                !self.search_fixture
+                    && self.test_dormant_projection.is_none()
+                    && self.generated_project_composer.is_none()
             }
             Some(Some(origin)) => origin == self.shared.origin,
             None => false,
@@ -621,7 +755,9 @@ pub fn routes(state: BrowserAuth) -> Router {
     let router = Router::new()
         .route(AUTH_SESSION_PATH, get(get_session))
         .route(AUTH_BROWSER_SESSION_PATH, post(create_session));
-    let router = if state.generated_project_composer.is_some() {
+    let router = if state.search_fixture {
+        router.merge(rpc::search_lane_routes())
+    } else if state.generated_project_composer.is_some() {
         router.merge(project_metadata::generated_routes())
     } else if state.test_dormant_projection.is_some() {
         router.merge(rpc::ticket_routes())
@@ -790,6 +926,7 @@ async fn create_session(
     state.bootstrap = None;
     state.session = Some(session);
     state.tickets.clear();
+    state.search_tickets.clear();
     let mut response = no_store(Json(response));
     response.headers_mut().insert(header::SET_COOKIE, cookie);
     response
@@ -902,6 +1039,94 @@ mod tests {
             &lane,
             combined.project_rpc_metadata_lane.as_ref().unwrap()
         ));
+    }
+
+    fn search_fixture_bootstrap() -> (BrowserAuth, String, HeaderMap) {
+        let nonce = "f".repeat(64);
+        let auth = BrowserAuth::new(
+            "127.0.0.1:1234".parse().unwrap(),
+            Uuid::new_v4(),
+            Some(&nonce),
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:1234"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:1234"),
+        );
+        (auth, nonce, headers)
+    }
+
+    #[test]
+    fn search_fixture_requires_unshared_fresh_bootstrap() {
+        let (base, _, _) = search_fixture_bootstrap();
+        assert!(base.clone().with_search_fixture().is_err());
+        assert!(
+            base.with_search_fixture()
+                .unwrap()
+                .with_search_fixture()
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn search_ticket_is_exact_origin_one_use_and_session_bound() {
+        let (base, nonce, headers) = search_fixture_bootstrap();
+        let auth = base.with_search_fixture().unwrap();
+        assert_eq!(
+            auth.mint_search_ticket(&headers).unwrap_err().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response = create_session(
+            State(auth.clone()),
+            headers.clone(),
+            Json(BrowserSessionRequest { credential: nonce }),
+        )
+        .await;
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let mut mint = headers.clone();
+        mint.insert(header::COOKIE, HeaderValue::from_str(cookie).unwrap());
+        let (ticket, expires) = auth.mint_search_ticket(&mint).unwrap();
+        assert_eq!(ticket.len(), 64);
+        assert!(OffsetDateTime::parse(&expires, &Rfc3339).is_ok());
+        let mut missing_origin = headers.clone();
+        missing_origin.remove(header::ORIGIN);
+        assert_eq!(
+            auth.consume_search_ticket(&missing_origin, &ticket)
+                .unwrap_err()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let parent = auth.consume_search_ticket(&headers, &ticket).unwrap();
+        assert!(auth.search_session_active(parent));
+        assert_eq!(
+            auth.consume_search_ticket(&headers, &ticket)
+                .unwrap_err()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let (next, _) = auth.mint_search_ticket(&mint).unwrap();
+        auth.shared
+            .state
+            .lock()
+            .unwrap()
+            .session
+            .as_mut()
+            .unwrap()
+            .id = Uuid::new_v4();
+        assert!(!auth.search_session_active(parent));
+        assert_eq!(
+            auth.consume_search_ticket(&headers, &next)
+                .unwrap_err()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 
     #[tokio::test]

@@ -1,9 +1,12 @@
 //! Connect the bounded SQLite reader to finite RPC framing using an immutable
-//! synthetic fixture. This module mounts no route and accepts no caller paths.
+//! synthetic fixture. This module accepts no caller paths or external data.
 
 use rusqlite::{Connection, params};
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::Value;
+use serde_json::json;
 
+#[cfg(test)]
 use super::search_lane_state::{Reservation, SearchLaneState};
 use crate::services::{
     orch_engine::search_stream::{FrozenThreadSearch, freeze},
@@ -17,10 +20,10 @@ const RUN_ID: &str = "010fc028-b374-4eea-993e-197df746c2ca";
 const FIRST_ENTRY: &str = "02cbf2ae-e85f-4bef-9490-6ce04ebd0008";
 const SECOND_ENTRY: &str = "f3a5ed18-6c93-4d5d-b4c8-d191808eef24";
 
-struct SearchFixture(Connection);
+pub(super) struct SearchFixture(Connection);
 
 impl SearchFixture {
-    fn new() -> Stored<Self> {
+    pub(super) fn new() -> Stored<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(
             "CREATE TABLE projection_projects(project_id TEXT, deleted_at TEXT);
@@ -76,7 +79,7 @@ impl SearchFixture {
         Ok(Self(db))
     }
 
-    fn snapshot(&self, request: &Request) -> Stored<Option<FrozenThreadSearch>> {
+    pub(super) fn snapshot(&self, request: &Request) -> Stored<Option<FrozenThreadSearch>> {
         if request.thread_id != THREAD_ID {
             return Ok(None);
         }
@@ -84,6 +87,7 @@ impl SearchFixture {
     }
 }
 
+#[cfg(test)]
 fn request() -> Request {
     Request {
         thread_id: THREAD_ID.into(),
@@ -94,6 +98,7 @@ fn request() -> Request {
     }
 }
 
+#[cfg(test)]
 fn emit(
     state: &mut SearchLaneState,
     reservation: Reservation,
@@ -102,6 +107,7 @@ fn emit(
     state.ready(reservation, snapshot.provisional(), snapshot.complete())
 }
 
+#[cfg(test)]
 #[test]
 fn framed_search_keeps_immutable_snapshot_and_the_anchored_occurrence() {
     let fixture = SearchFixture::new().unwrap();
@@ -140,6 +146,7 @@ fn framed_search_keeps_immutable_snapshot_and_the_anchored_occurrence() {
     assert!(state.ack(&id).is_none());
 }
 
+#[cfg(test)]
 #[test]
 fn scoped_search_rejects_seeded_sibling_and_interrupt_drops_late_frozen_result() {
     let fixture = SearchFixture::new().unwrap();

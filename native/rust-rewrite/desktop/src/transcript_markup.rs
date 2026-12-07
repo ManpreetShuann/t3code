@@ -904,6 +904,16 @@ fn append_table_line(payload: &mut String, cells: &[&str]) -> Option<()> {
     Some(())
 }
 
+/// Keep the reference's “Copy table” action name explicit in the native
+/// control: there is no separate format menu for the single supported format.
+fn table_copy_action(
+    header: &[&str],
+    alignments: &[Alignment],
+    rows: &[Vec<&str>],
+) -> Option<(&'static str, String)> {
+    table_payload(header, alignments, rows).map(|payload| ("Copy table as Markdown", payload))
+}
+
 fn table(
     header: &[&str],
     alignments: &[Alignment],
@@ -920,18 +930,21 @@ fn table(
         .border_1()
         .border_color(rgba(palette.border_rgba))
         .text_sm()
-        .children(table_payload(header, alignments, rows).map(|payload| {
-            div()
-                .flex()
-                .justify_end()
-                .px_2()
-                .py_1()
-                .child(clipboard_button(payload, "Copy as Markdown", palette))
-        }))
         .child(table_row(header, alignments, true, palette))
         .children(
             rows.iter()
                 .map(|row| table_row(row, alignments, false, palette)),
+        )
+        // Like the reference, put the table-only action after its contents.
+        .children(
+            table_copy_action(header, alignments, rows).map(|(label, payload)| {
+                div()
+                    .flex()
+                    .justify_end()
+                    .px_2()
+                    .py_1()
+                    .child(clipboard_button(payload, label, palette))
+            }),
         )
         .into_any_element()
 }
@@ -1549,6 +1562,16 @@ mod tests {
                 Block::Text("markdown [link](https://example.invalid)"),
             ],
         );
+    }
+
+    #[test]
+    fn table_copy_action_names_its_scope_and_only_exists_for_exportable_tables() {
+        let (label, payload) =
+            table_copy_action(&["Column"], &[Alignment::Left], &[vec!["cell"]]).unwrap();
+        assert_eq!(label, "Copy table as Markdown");
+        assert_eq!(payload, "| Column |\n| --- |\n| cell |");
+        assert!(table_copy_action(&["<i>literal</i>"], &[], &[]).is_none());
+        assert!(table_copy_action(&["unescaped|separator"], &[Alignment::Left], &[]).is_none());
     }
 
     #[test]

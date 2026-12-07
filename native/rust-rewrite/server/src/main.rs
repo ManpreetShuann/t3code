@@ -34,7 +34,16 @@ use t3_native_server::{
         .multiple(false)
 ))]
 struct Args {
-    #[arg(long, default_value = "127.0.0.1:43831", value_parser = parse_loopback)]
+    #[arg(
+        long,
+        default_value = "127.0.0.1:43831",
+        default_value_if(
+            "enable_search_stream_fixture",
+            clap::builder::ArgPredicate::IsPresent,
+            Some("127.0.0.1:0")
+        ),
+        value_parser = parse_loopback
+    )]
     listen: SocketAddr,
     #[arg(long)]
     state_dir: Option<PathBuf>,
@@ -88,6 +97,23 @@ struct Args {
         "workspace_services", "workspace_file", "workspace_git_compare",
     ])]
     enable_wire_two_project_composer: bool,
+    /// Serve an isolated search stream backed only by generated in-memory data.
+    #[arg(long, conflicts_with_all = [
+        "state_dir", "native_project_metadata", "enable_synthetic_project_chat",
+        "enable_generated_project_composer", "enable_wire_project_composer",
+        "enable_wire_two_project_composer", "enable_project_acp_drafts",
+        "enable_project_rpc_title_compat", "enable_project_rpc_archive_compat",
+        "enable_project_rpc_pin_compat", "enable_project_rpc_shell_compat",
+        "enable_project_git_index", "enable_project_git_head", "readiness_secret",
+        "test_thread_fixture", "test_dormant_projection", "test_turn_submit",
+        "test_acp_drafts", "test_web_startup", "probe_codex_app_server",
+        "probe_mock_codex_turn", "probe_mock_codex_interrupt", "probe_acp_agent",
+        "probe_generated_git_status", "probe_generated_git_diff",
+        "link_native_project_workspace", "unlink_native_project_workspace",
+        "native_project_workspace_path", "workspace_root", "workspace_services",
+        "workspace_file", "workspace_git_compare",
+    ])]
+    enable_search_stream_fixture: bool,
     /// Manage disabled custom ACP configuration drafts, without launching an executable.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_acp_drafts: bool,
@@ -231,6 +257,9 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
+    if args.enable_search_stream_fixture {
+        return serve_search_stream_fixture(args.listen).await;
+    }
     let isolated_composer = if args.enable_wire_two_project_composer {
         Some(IsolatedComposer::WireTwo)
     } else if args.enable_wire_project_composer {
@@ -512,6 +541,39 @@ fn dormant_state_parent(path: &Path) -> io::Result<PathBuf> {
         return Err(invalid());
     }
     Ok(parent)
+}
+
+async fn serve_search_stream_fixture(listen: SocketAddr) -> Result<(), Box<dyn Error>> {
+    let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
+        .map_err(|_| "The search stream fixture requires an explicit bootstrap credential.")?;
+    if nonce.len() != 64
+        || nonce.bytes().all(|byte| byte == b'0')
+        || !nonce
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err("The search stream fixture requires a random bootstrap credential.".into());
+    }
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let address = listener.local_addr()?;
+    let id = uuid::Uuid::new_v4();
+    let auth = BrowserAuth::new(address, id, Some(&nonce))?.with_search_fixture()?;
+    let state = AppState {
+        descriptor: EnvironmentDescriptor {
+            environment_id: id.to_string(),
+            label: "T3 search stream fixture".into(),
+            platform: Platform::current(),
+            server_version: format!("{}-rust-preview", env!("CARGO_PKG_VERSION")),
+            capabilities: Capabilities::default(),
+            orchestration_protocol_version: Some(2),
+        },
+        readiness_secret: None,
+    };
+    eprintln!("Listening on http://{address} (search stream fixture, loopback only)");
+    axum::serve(listener, router(state).merge(auth_routes(auth)))
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    Ok(())
 }
 
 async fn serve_dormant_projection(
@@ -912,6 +974,56 @@ mod project_mode_tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn search_stream_fixture_accepts_only_loopback_listen_and_no_other_mode_args() {
+        use clap::{CommandFactory, error::ErrorKind};
+
+        const MODE: &str = "--enable-search-stream-fixture";
+        assert_eq!(
+            Args::try_parse_from(["app", MODE]).unwrap().listen,
+            "127.0.0.1:0".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            Args::try_parse_from(["app", MODE, "--listen", "[::1]:48437"])
+                .unwrap()
+                .listen,
+            "[::1]:48437".parse::<SocketAddr>().unwrap()
+        );
+        for addr in ["0.0.0.0:0", "192.0.2.1:48437", "[::]:0", "localhost:0"] {
+            assert_eq!(
+                Args::try_parse_from(["app", MODE, "--listen", addr])
+                    .err()
+                    .unwrap()
+                    .kind(),
+                ErrorKind::ValueValidation
+            );
+        }
+
+        // Walk all current CLI args: any new service flag must also conflict
+        // with this fixture unless it merely selects the local socket.
+        for option in Args::command().get_arguments() {
+            let Some(long) = option.get_long() else {
+                continue;
+            };
+            if matches!(
+                long,
+                "enable-search-stream-fixture" | "listen" | "help" | "version"
+            ) {
+                continue;
+            }
+            let flag = format!("--{long}");
+            let mut args = vec!["app", MODE, flag.as_str()];
+            if option.get_action().takes_values() {
+                args.push("/unused");
+            }
+            assert_eq!(
+                Args::try_parse_from(args).err().unwrap().kind(),
+                ErrorKind::ArgumentConflict,
+                "{flag}"
+            );
+        }
     }
 
     #[test]

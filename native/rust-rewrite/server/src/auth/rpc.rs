@@ -4,14 +4,18 @@ pub(super) mod dormant_projection;
 pub(super) mod native_metadata;
 #[path = "rpc/native_shell.rs"]
 pub(super) mod native_shell;
-#[path = "rpc/service_lane.rs"]
-mod service_lane;
-#[cfg(test)]
-#[path = "rpc/search_lane_state.rs"]
-mod search_lane_state;
-#[cfg(test)]
 #[path = "rpc/search_lane_fixture.rs"]
 mod search_lane_fixture;
+#[path = "rpc/search_lane_socket.rs"]
+mod search_lane_socket;
+#[path = "rpc/search_lane_state.rs"]
+mod search_lane_state;
+#[path = "rpc/service_lane.rs"]
+mod service_lane;
+
+pub(super) fn search_lane_routes() -> Router<BrowserAuth> {
+    search_lane_socket::routes()
+}
 
 use axum::{
     Json, Router,
@@ -1080,6 +1084,7 @@ mod tests {
             }),
             bootstrap: None,
             tickets: vec![],
+            search_tickets: vec![],
         };
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:12345"));

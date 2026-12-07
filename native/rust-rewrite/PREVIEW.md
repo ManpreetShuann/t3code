@@ -329,3 +329,10 @@ bash tools/run_native_projects.sh --headless --draft-lifecycle
 This check uses a fresh disposable catalog. It covers revision conflicts,
 archive and restore, clearing, and isolation from other threads, without
 sending a chat message or connecting a real provider.
+
+The server's `--enable-search-stream-fixture` mode is a separate, read-only
+diagnostic for `orchestration.searchThreadStream`. It accepts an explicit
+bootstrap and a loopback address only, serves a fixed synthetic thread from
+in-memory SQLite, and does not open the ordinary WebSocket, saved catalogs,
+or mutation routes. Its integration test exercises the provisional and final
+frames, exact acknowledgments, cancellation, and single-use fixture tickets.

@@ -502,14 +502,42 @@ impl View {
     }
 }
 
+fn details_action_label(name: &str, open: bool) -> String {
+    let mut chars = name.trim().chars();
+    let mut name: String = chars
+        .by_ref()
+        .take(40)
+        .map(|ch| {
+            if ch.is_whitespace() || ch.is_control() {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    name.truncate(name.trim_end().len());
+    if name.is_empty() {
+        return if open { "Hide details" } else { "About agent" }.into();
+    }
+    if chars.next().is_some() {
+        name.push('…');
+    }
+    if open {
+        format!("Hide details for {name}")
+    } else {
+        format!("About {name}")
+    }
+}
+
 fn button(
-    label: &'static str,
+    label: impl Into<gpui::SharedString>,
     id: impl Into<gpui::ElementId>,
     focus: &FocusHandle,
     window: &Window,
     cx: &mut Context<View>,
     run: impl Fn(&mut View, &mut Window, &mut Context<View>) + Clone + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    let label: gpui::SharedString = label.into();
     let palette = appearance::current(cx);
     let click = run.clone();
     let click_focus = focus.clone();
@@ -645,11 +673,7 @@ impl Render for View {
                                                 ),
                                         )
                                         .child(button(
-                                            if is_selected {
-                                                "Hide details"
-                                            } else {
-                                                "Details"
-                                            },
+                                            details_action_label(&row.name, is_selected),
                                             "project-registry-details",
                                             focus,
                                             window,
@@ -817,6 +841,21 @@ mod tests {
         AboutAgent, BrowseFocus, Navigate, RegistryAgent, RequestGate, State, navigation_target,
         selected_registry_id,
     };
+
+    #[test]
+    fn details_actions_name_the_agent_within_a_small_display_budget() {
+        use super::details_action_label;
+        assert_eq!(details_action_label("Café 東京", false), "About Café 東京");
+        assert_eq!(
+            details_action_label("  A\nB  ", true),
+            "Hide details for A B"
+        );
+        assert_eq!(details_action_label("", false), "About agent");
+        assert_eq!(
+            details_action_label(&"界".repeat(41), false),
+            format!("About {}…", "界".repeat(40))
+        );
+    }
 
     #[test]
     fn about_disclosure_labels_bundled_fields_without_rewriting_fixture_text() {
