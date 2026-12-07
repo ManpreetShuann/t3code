@@ -1,5 +1,5 @@
-//! Passive event/projection transactions for normalized running and completed
-//! provider turns. Ordinary root settlement follows the completed fact.
+//! Passive event/projection transactions for normalized provider-turn facts.
+//! Persisting an observation is separate from settling the root run.
 
 use rusqlite::{Transaction, TransactionBehavior};
 
@@ -10,7 +10,9 @@ use super::super::orchestration::{
 use super::event::{DomainEvent, StoredEvent};
 use super::ids::{ProviderTurnId, RunAttemptId};
 use super::ingest::TextBinding;
-use super::project_provider_turn_sqlite::project_completed_provider_turn;
+use super::project_provider_turn_sqlite::{
+    project_completed_provider_turn, project_interrupted_provider_turn,
+};
 use super::project_running_provider_turn_sqlite::project_running_provider_turn;
 use super::run_fence_sqlite::require_current_running_attempt;
 use super::run_start_sqlite::RunStartTarget;
@@ -48,6 +50,38 @@ pub fn persist_completed_provider_turn(
         event: event.clone(),
     };
     project_completed_provider_turn(&tx, binding, attempt, std::slice::from_ref(&stored))?;
+    tx.commit()?;
+    Ok(stored)
+}
+
+/// Append an observed interruption and update the exact provider-turn row.
+/// This does not settle the application run or acknowledge an outbox effect.
+pub fn persist_interrupted_provider_turn(
+    store: &Store,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    event: &DomainEvent,
+) -> Stored<StoredEvent> {
+    if event.kind.as_str() != "provider-turn.updated" || event.payload["status"] != "interrupted" {
+        return Err(StoreError(
+            "expected one interrupted provider-turn event".into(),
+        ));
+    }
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    require_current_running_attempt(&tx, binding.thread, binding.run, attempt)?;
+    let row = EventStore::append_in_transaction(&tx, None, &[agent_event(event)])?
+        .pop()
+        .ok_or_else(|| StoreError("interrupted provider-turn append returned no event".into()))?;
+    let sequence = u64::try_from(row.sequence)
+        .ok()
+        .filter(|sequence| (1..=9_007_199_254_740_991).contains(sequence))
+        .ok_or_else(|| StoreError("invalid interrupted provider-turn sequence".into()))?;
+    let stored = StoredEvent {
+        sequence,
+        command_id: None,
+        event: event.clone(),
+    };
+    project_interrupted_provider_turn(&tx, binding, attempt, std::slice::from_ref(&stored))?;
     tx.commit()?;
     Ok(stored)
 }

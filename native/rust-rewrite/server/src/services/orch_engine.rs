@@ -96,6 +96,7 @@ pub mod fork;
 pub mod guest;
 pub mod handoff;
 pub mod ingest;
+pub mod interrupt_result;
 pub mod launch;
 pub mod prompt_suggestion;
 pub mod search_stream;

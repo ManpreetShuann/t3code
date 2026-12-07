@@ -1,4 +1,4 @@
-//! UPDATE-only projection for the normalized completed root provider turn.
+//! UPDATE-only projection for normalized completed and interrupted root provider turns.
 //!
 //! The pinned upsert keeps recorded tokenUsage if the event omits it. This
 //! slice preserves every other existing nontransition field and refuses
@@ -18,11 +18,56 @@ use crate::services::orchestration::db::{StoreError, Stored};
 
 const MAX_JSON_BYTES: i64 = 128 * 1024;
 
+#[derive(Clone, Copy)]
+enum TerminalStatus {
+    Completed,
+    Interrupted,
+}
+
+impl TerminalStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
 pub fn project_completed_provider_turn(
     tx: &Transaction<'_>,
     binding: &TextBinding<'_>,
     attempt: &RunAttemptId,
     events: &[StoredEvent],
+) -> Stored<()> {
+    project_terminal_provider_turn(tx, binding, attempt, events, TerminalStatus::Completed)
+}
+
+/// Project only a provider fact, not a command-attributed Stop request.
+/// The active run itself remains running until separate terminal settlement.
+pub fn project_interrupted_provider_turn(
+    tx: &Transaction<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    events: &[StoredEvent],
+) -> Stored<()> {
+    project_terminal_provider_turn(tx, binding, attempt, events, TerminalStatus::Interrupted)
+        .map_err(|err| match err.0.as_str() {
+            "unsupported completed provider turn projection" => {
+                StoreError("unsupported interrupted provider turn projection".into())
+            }
+            "completed provider turn projection conflict" => {
+                StoreError("interrupted provider turn projection conflict".into())
+            }
+            _ => err,
+        })
+}
+
+fn project_terminal_provider_turn(
+    tx: &Transaction<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    events: &[StoredEvent],
+    terminal: TerminalStatus,
 ) -> Stored<()> {
     let [record] = events else {
         return Err(unsupported());
@@ -52,6 +97,7 @@ pub fn project_completed_provider_turn(
     let event = &record.event;
     let base = &event.base;
     if event.kind.as_str() != "provider-turn.updated"
+        || (matches!(terminal, TerminalStatus::Interrupted) && record.command_id.is_some())
         || &base.thread_id != binding.thread
         || base.run_id.as_ref() != Some(binding.run)
         || base.node_id.as_ref() != Some(binding.node)
@@ -69,7 +115,7 @@ pub fn project_completed_provider_turn(
             ("providerThreadId", provider_thread),
             ("nodeId", node),
             ("runAttemptId", attempt_id),
-            ("status", "completed"),
+            ("status", terminal.as_str()),
         ],
     ) {
         return Err(unsupported());
@@ -137,7 +183,7 @@ pub fn project_completed_provider_turn(
     {
         projected.insert("tokenUsage".into(), recorded.clone());
     }
-    old.insert("status".into(), Value::from("completed"));
+    old.insert("status".into(), Value::from(terminal.as_str()));
     old.insert("completedAt".into(), Value::from(completed_at.as_str()));
     // Effect's DateTime JSON uses canonical UTC milliseconds.
     let old_started =
@@ -157,9 +203,9 @@ pub fn project_completed_provider_turn(
     }
     if tx.execute(
         "UPDATE orchestration_v2_projection_provider_turns
-         SET status='completed',completed_at=?1,payload_json=?2
-         WHERE provider_turn_id=?3 AND thread_id=?4 AND status='running'",
-        params![completed_at, projected, turn, thread],
+         SET status=?1,completed_at=?2,payload_json=?3
+         WHERE provider_turn_id=?4 AND thread_id=?5 AND status='running'",
+        params![terminal.as_str(), completed_at, projected, turn, thread],
     )? != 1
     {
         return Err(conflict());

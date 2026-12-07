@@ -1,4 +1,4 @@
-//! Pure normalization of narrow assistant-text and completed-terminal subsets.
+//! Pure normalization of narrow assistant-text and ordinary terminal subsets.
 //!
 //! The pinned ProviderEventIngestor maps conversation messages directly and
 //! strips special tool/file payloads from turn items. We only accept plain
@@ -155,6 +155,26 @@ pub fn normalize_completed_provider_turn(
     )
 }
 
+/// Preserve the adapter's explicit interrupted ACP provider-turn fact. This
+/// does not treat a command acknowledgement as a terminal observation or
+/// settle the application run.
+pub fn normalize_interrupted_provider_turn(
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    scope: ProviderTurnUpdateScope<'_>,
+    stamp: ProviderTurnEventStamp,
+) -> Decoded<DomainEvent> {
+    normalize_ordinary_provider_turn(
+        binding,
+        source,
+        event,
+        scope,
+        stamp,
+        ProviderTurnPhase::Interrupted,
+    )
+}
+
 /// Initial running provider fact for one ordinary first root turn. This
 /// preserves the adapter payload and does not create the attempt/node links
 /// (those come from separate adapter facts), claim a lease, or start a turn.
@@ -179,6 +199,7 @@ pub fn normalize_running_provider_turn(
 enum ProviderTurnPhase {
     Running,
     Completed,
+    Interrupted,
 }
 
 fn normalize_ordinary_provider_turn(
@@ -192,6 +213,7 @@ fn normalize_ordinary_provider_turn(
     let expected_status = match phase {
         ProviderTurnPhase::Running => "running",
         ProviderTurnPhase::Completed => "completed",
+        ProviderTurnPhase::Interrupted => "interrupted",
     };
     const ALLOWED_BODY: &[&str] = &[
         "driver",
@@ -213,7 +235,8 @@ fn normalize_ordinary_provider_turn(
     ];
     let provider_thread = binding.provider_thread.map(|id| id.as_str());
     let provider_turn = binding.provider_turn.map(|id| id.as_str());
-    if source != binding.instance
+    if (matches!(phase, ProviderTurnPhase::Interrupted) && binding.driver != "acp")
+        || source != binding.instance
         || event.str_field("driver") != Some(binding.driver)
         || !slug(binding.driver)
         || !slug(source.as_str())
@@ -288,9 +311,11 @@ fn normalize_ordinary_provider_turn(
             ProviderTurnPhase::Running => {
                 started <= occurred && record.get("completedAt").is_some_and(Value::is_null)
             }
-            ProviderTurnPhase::Completed => string(record, "completedAt")
-                .and_then(utc)
-                .is_some_and(|completed| started <= completed && completed <= occurred),
+            ProviderTurnPhase::Completed | ProviderTurnPhase::Interrupted => {
+                string(record, "completedAt")
+                    .and_then(utc)
+                    .is_some_and(|completed| started <= completed && completed <= occurred)
+            }
         });
     if !valid_times {
         return Err(invalid(
@@ -334,6 +359,63 @@ pub fn normalize_completed_root_terminal(
     expected_run_ordinal: i64,
     pending: PendingNativeInputCounts,
 ) -> Decoded<Vec<DomainEvent>> {
+    normalize_ordinary_root_terminal(
+        binding,
+        source,
+        event,
+        expected_run_ordinal,
+        pending,
+        RootTerminalPhase::Completed,
+    )
+}
+
+/// Validate a separately observed interrupted ACP terminal with no native
+/// inputs to dismiss. The empty event batch does not itself settle the run;
+/// a separate settlement step uses the terminal's thread disposition.
+pub fn normalize_interrupted_root_terminal(
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    expected_run_ordinal: i64,
+    pending: PendingNativeInputCounts,
+) -> Decoded<Vec<DomainEvent>> {
+    normalize_ordinary_root_terminal(
+        binding,
+        source,
+        event,
+        expected_run_ordinal,
+        pending,
+        RootTerminalPhase::Interrupted,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum RootTerminalPhase {
+    Completed,
+    Interrupted,
+}
+
+fn normalize_ordinary_root_terminal(
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    expected_run_ordinal: i64,
+    pending: PendingNativeInputCounts,
+    phase: RootTerminalPhase,
+) -> Decoded<Vec<DomainEvent>> {
+    const MAX_INTERRUPT_REASON_BYTES: usize = 64 * 1024;
+    let (status, malformed, dismissal) = match phase {
+        RootTerminalPhase::Completed => (
+            "completed",
+            "unsupported or malformed completed root terminal",
+            "completed root terminal needs native-input dismissal",
+        ),
+        RootTerminalPhase::Interrupted => (
+            "interrupted",
+            "unsupported or malformed interrupted root terminal",
+            "interrupted root terminal needs native-input dismissal",
+        ),
+    };
     const ALLOWED: &[&str] = &[
         "driver",
         "providerThreadId",
@@ -347,7 +429,8 @@ pub fn normalize_completed_root_terminal(
     ];
     let provider_thread = binding.provider_thread.map(|id| id.as_str());
     let provider_turn = binding.provider_turn.map(|id| id.as_str());
-    if source != binding.instance
+    if (matches!(phase, RootTerminalPhase::Interrupted) && binding.driver != "acp")
+        || source != binding.instance
         || event.str_field("driver") != Some(binding.driver)
         || !slug(binding.driver)
         || !slug(source.as_str())
@@ -368,25 +451,38 @@ pub fn normalize_completed_root_terminal(
         return Err(invalid("terminal event does not match the bound root turn"));
     }
     if event.kind.as_str() != "turn.terminal"
-        || event.str_field("status") != Some("completed")
+        || event.str_field("status") != Some(status)
         || !event.body.get("failure").is_some_and(Value::is_null)
-        || event.str_field("threadDisposition") != Some("reusable")
+        || !match phase {
+            RootTerminalPhase::Completed => {
+                event.str_field("threadDisposition") == Some("reusable")
+            }
+            RootTerminalPhase::Interrupted => matches!(
+                event.str_field("threadDisposition"),
+                Some("reusable" | "broken")
+            ),
+        }
         || !fields_allowed(&event.body, ALLOWED)
-        || event
-            .body
-            .get("reason")
-            .is_some_and(|value| !value.is_string())
+        || event.body.get("reason").is_some_and(|value| {
+            !value.as_str().is_some_and(|reason| match phase {
+                RootTerminalPhase::Completed => true,
+                RootTerminalPhase::Interrupted => {
+                    reason.len() <= MAX_INTERRUPT_REASON_BYTES
+                        && !reason
+                            .chars()
+                            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                }
+            })
+        })
         || event
             .body
             .get("retainedRuntimeRequestIds")
             .is_some_and(|value| !empty_array(value))
     {
-        return Err(invalid("unsupported or malformed completed root terminal"));
+        return Err(invalid(malformed));
     }
     if pending.requests != 0 || pending.nodes != 0 || pending.turn_items != 0 {
-        return Err(invalid(
-            "completed root terminal needs native-input dismissal",
-        ));
+        return Err(invalid(dismissal));
     }
     Ok(Vec::new())
 }

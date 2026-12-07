@@ -1,5 +1,6 @@
 //! A generated Stop request against the exact provider turn opened by Send.
-//! An acknowledged interrupt effect is not a terminal provider observation.
+//! An acknowledged interrupt effect is not a terminal provider observation;
+//! the fixture separately feeds generated observations and leaves app settlement out.
 
 use serde_json::{Value, json};
 use t3_native_server::services::{
@@ -11,25 +12,34 @@ use t3_native_server::services::{
         decide_run::stop::{ActiveInterrupt, plan_active_interrupt},
         decider::{DecideInput, RuntimePolicy},
         effect::EffectStatus,
-        ids::{IdAllocator, ProviderSessionId, ProviderThreadId, ProviderTurnId, Timestamp},
+        ids::{
+            EventId, IdAllocator, ProviderSessionId, ProviderThreadId, ProviderTurnId, RawEventId,
+            Timestamp,
+        },
+        ingest::{
+            PendingNativeInputCounts, ProviderTurnEventStamp, ProviderTurnUpdateScope,
+            normalize_interrupted_provider_turn, normalize_interrupted_root_terminal,
+        },
         outbox::{ClaimRequest, Outbox},
         outbox_sqlite::SqliteOutbox,
         project_active_interrupt_sqlite::project_active_interrupt_request,
-        provider::ProviderAdapter,
+        provider::{AdapterEvent, ProviderAdapter},
+        provider_turn_sqlite::persist_interrupted_provider_turn,
         store::CommitInput,
-        store_read_sqlite::read_command_events,
+        store_read_sqlite::{decode_stored_event, read_command_events},
         store_sqlite::commit_single_thread,
         turn_control::{BoundInterrupt, InterruptRecords, prepare_bound_interrupt},
     },
     orchestration::{
         db::{DATABASE_FILE, Store},
-        events::EventStore,
+        events::{EventStore, ReadQuery},
     },
 };
 
 use crate::scripted_engine::start_fixture;
 
 const STOP_TIME: &str = "2026-12-06T19:00:02.000Z";
+const OBSERVATION_TIME: &str = "2026-12-06T19:00:03.000Z";
 const WORKER: &str = "fixture-stop-worker";
 
 fn outbox(path: &std::path::Path) -> SqliteOutbox {
@@ -37,6 +47,19 @@ fn outbox(path: &std::path::Path) -> SqliteOutbox {
         rusqlite::Connection::open(path.join(DATABASE_FILE)).unwrap(),
         || STOP_TIME.parse().unwrap(),
     )
+}
+
+fn statuses(db: &Store, thread_id: &str, run_id: &str, turn_id: &str) -> (String, String) {
+    db.connection()
+        .query_row(
+            "SELECT r.status, t.status
+             FROM orchestration_v2_projection_runs AS r
+             CROSS JOIN orchestration_v2_projection_provider_turns AS t
+             WHERE r.thread_id=?1 AND r.run_id=?2 AND t.thread_id=?1 AND t.provider_turn_id=?3",
+            (thread_id, run_id, turn_id),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
 }
 
 pub async fn run() {
@@ -260,6 +283,85 @@ pub async fn run() {
     let thread_id = ids.thread.clone();
     let turn_id = ids.provider_turn.clone();
     let run_id = ids.run.clone();
+    assert_eq!(
+        statuses(
+            &fixture.db,
+            thread_id.as_str(),
+            run_id.as_str(),
+            turn_id.as_str()
+        ),
+        ("running".into(), "running".into()),
+    );
+    assert_eq!(
+        EventStore::new(&fixture.db)
+            .latest_agent_sequence(Some(thread_id.as_str()))
+            .unwrap() as u64,
+        committed.result.sequence,
+    );
+
+    // FakeSession only logs interrupt delivery. Explicitly feed a generated
+    // observation for the already persisted turn instead of claiming that
+    // the effect acknowledgement or FakeSession itself produced one.
+    let mut observed_turn = state.provider_turns[0].clone();
+    observed_turn["status"] = json!("interrupted");
+    observed_turn["completedAt"] = json!(OBSERVATION_TIME);
+    let provider_update = AdapterEvent::decode(&json!({
+        "type": "provider_turn.updated", "driver": "acp", "threadId": thread_id,
+        "providerTurn": observed_turn,
+    }))
+    .unwrap();
+    let counts = || PendingNativeInputCounts {
+        requests: 0,
+        nodes: 0,
+        turn_items: 0,
+    };
+    let observation = normalize_interrupted_provider_turn(
+        ids.text_binding(),
+        &ids.provider,
+        &provider_update,
+        ProviderTurnUpdateScope {
+            attempt: &ids.attempt,
+            ordinal: 1,
+            native_turn_id: Some("fixture-native-turn"),
+            native_thread_id: Some("fixture-only"),
+            pending: counts(),
+        },
+        ProviderTurnEventStamp {
+            event_id: EventId::new("fixture-active-turn-interrupted"),
+            raw_event_id: Some(RawEventId::new("fixture-raw-active-turn-interrupted")),
+            occurred_at: Timestamp::new(OBSERVATION_TIME),
+        },
+    )
+    .unwrap();
+    assert_eq!(observation.payload, observed_turn);
+    let provider_stored =
+        persist_interrupted_provider_turn(&fixture.db, &binding, &ids.attempt, &observation)
+            .unwrap();
+    assert!(provider_stored.sequence > committed.result.sequence);
+    assert!(provider_stored.command_id.is_none());
+
+    // The distinct terminal notification with no pending native inputs is
+    // valid evidence but emits no domain events; this fixture does not run
+    // the separate root settlement stage.
+    let terminal = AdapterEvent::decode(&json!({
+        "type": "turn.terminal", "driver": "acp",
+        "providerThreadId": provider_thread, "providerTurnId": provider_turn,
+        "runOrdinal": 1, "status": "interrupted",
+        "threadDisposition": "reusable", "failure": null,
+    }))
+    .unwrap();
+    assert!(
+        normalize_interrupted_root_terminal(
+            ids.text_binding(),
+            &ids.provider,
+            &terminal,
+            1,
+            counts(),
+        )
+        .unwrap()
+        .is_empty()
+    );
+
     let dir_path = fixture.dir.path().to_path_buf();
     let calls = fixture.calls.clone();
     // Explicitly drop the original store/session to prove the disk state.
@@ -330,20 +432,65 @@ pub async fn run() {
     );
     assert!(out.claim_next(&worker).await.unwrap().is_none());
 
-    // Interrupt dispatch was acknowledged, but nothing emitted a terminal
-    // observation. Do not claim the turn or run became canceled.
-    let statuses: (String, String) = reopened
+    // Only the explicit provider observation persisted after the Stop
+    // command; neither delivery nor the empty terminal normalization settled the app run.
+    let post_stop = EventStore::new(&reopened)
+        .read_agent_events(&ReadQuery {
+            after_sequence: i64::try_from(committed.result.sequence).unwrap(),
+            thread_id: Some(thread_id.as_str().into()),
+            limit: Some(2),
+            ..ReadQuery::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(decode_stored_event)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(post_stop, [provider_stored]);
+    assert_eq!(
+        statuses(
+            &reopened,
+            thread_id.as_str(),
+            run_id.as_str(),
+            turn_id.as_str()
+        ),
+        ("running".into(), "interrupted".into()),
+    );
+    let (provider_completed_at, provider_json): (String, String) = reopened
         .connection()
         .query_row(
-            "SELECT r.status, t.status
-             FROM orchestration_v2_projection_runs AS r
-             CROSS JOIN orchestration_v2_projection_provider_turns AS t
-             WHERE r.thread_id=?1 AND r.run_id=?2 AND t.thread_id=?1 AND t.provider_turn_id=?3",
-            (thread_id.as_str(), run_id.as_str(), turn_id.as_str()),
+            "SELECT completed_at, payload_json FROM orchestration_v2_projection_provider_turns
+             WHERE thread_id=?1 AND provider_turn_id=?2 AND run_attempt_id=?3",
+            (thread_id.as_str(), turn_id.as_str(), ids.attempt.as_str()),
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(statuses, ("running".into(), "running".into()));
+    assert_eq!(provider_completed_at, OBSERVATION_TIME);
+    assert_eq!(
+        serde_json::from_str::<Value>(&provider_json).unwrap(),
+        observed_turn
+    );
+    let completion: Option<String> = reopened
+        .connection()
+        .query_row(
+            "SELECT completed_at FROM orchestration_v2_projection_runs WHERE run_id=?1",
+            [run_id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(completion, None);
+    let (checkpoints, checkpoint_effects): (i64, i64) = reopened
+        .connection()
+        .query_row(
+            "SELECT
+                (SELECT COUNT(*) FROM orchestration_v2_projection_checkpoints WHERE thread_id=?1),
+                (SELECT COUNT(*) FROM orchestration_v2_effect_outbox
+                 WHERE thread_id=?1 AND effect_type='checkpoint.capture')",
+            [thread_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((checkpoints, checkpoint_effects), (0, 0));
     assert_eq!(
         calls.names(),
         ["open_session", "start_turn", "interrupt_turn"]

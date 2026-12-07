@@ -1201,3 +1201,14 @@ performance, or live provider validation was performed.
 - The run is still running in this fixture: an adapter acknowledging the
   interrupt request is not a terminal observation. The preview has not gained
   a Stop button and no live provider was used.
+
+### Record an explicit interruption observation
+
+- After same-turn Stop delivery, the fixture separately supplies synthetic
+  ACP interruption observations. The provider-turn event and its interrupted
+  projection persist together, with the original attempt and nullable links
+  left intact. Duplicate or cross-scope facts cannot amend that turn.
+- The app run stays running at this stage. The validated terminal frame has
+  not yet driven root settlement, checkpoint intent, or a desktop Stop state.
+  A separate planner can prepare the linked interrupt-result item from an
+  accepted Stop request and the observed interrupted turn; it writes nothing.

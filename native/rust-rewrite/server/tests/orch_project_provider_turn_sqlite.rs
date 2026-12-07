@@ -3,11 +3,13 @@ use serde_json::{Value, json};
 use services::orch_engine::{
     event::{DomainEvent, EventBase, EventKind, StoredEvent},
     ids::{
-        CheckpointScopeId, EventId, NodeId, ProviderInstanceId, ProviderThreadId, ProviderTurnId,
-        RunAttemptId, RunId, ThreadId, Timestamp,
+        CheckpointScopeId, CommandId, EventId, NodeId, ProviderInstanceId, ProviderThreadId,
+        ProviderTurnId, RunAttemptId, RunId, ThreadId, Timestamp,
     },
     ingest::TextBinding,
-    project_provider_turn_sqlite::project_completed_provider_turn,
+    project_provider_turn_sqlite::{
+        project_completed_provider_turn, project_interrupted_provider_turn,
+    },
     run_completion::RootCompletionScope,
     state::ThreadState,
 };
@@ -360,4 +362,102 @@ fn rejects_wrong_event_metadata_and_rolls_back_caller_transaction() {
         )
         .unwrap();
     assert_eq!(touched, START);
+}
+
+fn project_interrupted(tx: &Transaction<'_>, batch: &[StoredEvent]) -> Result<(), String> {
+    with_scope(|scope| {
+        project_interrupted_provider_turn(
+            tx,
+            &TextBinding {
+                thread: scope.thread,
+                run: scope.run,
+                node: scope.root_node,
+                instance: scope.instance,
+                driver: scope.driver,
+                provider_thread: Some(scope.provider_thread),
+                provider_turn: Some(scope.provider_turn),
+            },
+            scope.attempt,
+            batch,
+        )
+    })
+    .map_err(|err| err.0)
+}
+
+#[test]
+fn projects_interrupted_turn_without_settling_root_or_backfilling_optional_links() {
+    let db = Store::open_memory().unwrap();
+    let tx = db.connection().unchecked_transaction().unwrap();
+    let mut state = snapshot();
+    let mut fact = terminal(&state);
+    fact.event.payload["status"] = json!("interrupted");
+    let previous_usage = json!({"inputTokens":7,"outputTokens":11});
+    state.provider_turns[0]["tokenUsage"] = previous_usage.clone();
+    seed(&tx, &state);
+    for table in [
+        "orchestration_v2_projection_run_attempts",
+        "orchestration_v2_projection_nodes",
+    ] {
+        tx.execute(
+            &format!(
+                "UPDATE {table} SET provider_turn_id=NULL,
+                payload_json=json_set(payload_json,'$.providerTurnId',NULL)"
+            ),
+            [],
+        )
+        .unwrap();
+    }
+    assert!(project(&tx, std::slice::from_ref(&fact)).is_err());
+    project_interrupted(&tx, std::slice::from_ref(&fact)).unwrap();
+
+    let (status, at, raw): (String, String, String) = tx.query_row(
+        "SELECT status,completed_at,payload_json FROM orchestration_v2_projection_provider_turns",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).unwrap();
+    assert_eq!((status.as_str(), at.as_str()), ("interrupted", END));
+    let mut expected = fact.event.payload.clone();
+    expected["tokenUsage"] = previous_usage;
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), expected);
+    for table in [
+        "orchestration_v2_projection_run_attempts",
+        "orchestration_v2_projection_nodes",
+    ] {
+        let row: (String, Option<String>, String) = tx.query_row(
+            &format!("SELECT status,provider_turn_id,json_type(payload_json,'$.providerTurnId') FROM {table}"),
+            [],
+            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
+        ).unwrap();
+        assert_eq!(row, ("running".into(), None, "null".into()));
+    }
+    let root: (String, Option<String>) = tx
+        .query_row(
+            "SELECT status,completed_at FROM orchestration_v2_projection_runs",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(root, ("running".into(), None));
+    assert!(project_interrupted(&tx, &[fact]).is_err());
+}
+
+#[test]
+fn interrupted_projector_refuses_other_status_or_a_command_attributed_fact() {
+    let db = Store::open_memory().unwrap();
+    let tx = db.connection().unchecked_transaction().unwrap();
+    let state = snapshot();
+    seed(&tx, &state);
+    let before = tx.total_changes();
+    let mut fact = terminal(&state);
+    assert!(project_interrupted(&tx, std::slice::from_ref(&fact)).is_err());
+    fact.event.payload["status"] = json!("cancelled");
+    assert!(project_interrupted(&tx, std::slice::from_ref(&fact)).is_err());
+    fact.event.payload["status"] = json!("interrupted");
+    fact.command_id = Some(CommandId::new("fixture-stop"));
+    assert!(project_interrupted(&tx, std::slice::from_ref(&fact)).is_err());
+    fact.command_id = None;
+    fact.event.payload["nativeTurnRef"] =
+        json!({"driver":"acp","strength":"strong","nativeId":"mismatch"});
+    assert!(project_interrupted(&tx, &[fact]).is_err());
+    assert_eq!(tx.total_changes(), before);
 }

@@ -9,7 +9,8 @@ use t3_native_server::services::orch_engine::{
     ingest::{
         PendingNativeInputCounts, ProviderTurnEventStamp, ProviderTurnUpdateScope, TextBinding,
         normalize_assistant_text, normalize_completed_provider_turn,
-        normalize_completed_root_terminal, normalize_running_provider_turn,
+        normalize_completed_root_terminal, normalize_interrupted_provider_turn,
+        normalize_interrupted_root_terminal, normalize_running_provider_turn,
     },
     provider::AdapterEvent,
     store::CommitInput,
@@ -192,8 +193,22 @@ fn terminal_events(
     source: &str,
     pending: (usize, usize, usize),
 ) -> Result<Vec<DomainEvent>, String> {
+    terminal_events_with_status(wire, source, pending, false)
+}
+
+fn terminal_events_with_status(
+    wire: &Value,
+    source: &str,
+    pending: (usize, usize, usize),
+    interrupted: bool,
+) -> Result<Vec<DomainEvent>, String> {
     let event = AdapterEvent::decode(wire).map_err(|err| err.0)?;
-    normalize_completed_root_terminal(
+    let normalize = if interrupted {
+        normalize_interrupted_root_terminal
+    } else {
+        normalize_completed_root_terminal
+    };
+    normalize(
         TextBinding {
             thread: &ThreadId::new("thread-1"),
             run: &RunId::new("run-1"),
@@ -283,8 +298,24 @@ fn provider_turn_event(
     pending: (usize, usize, usize),
     observed_at: &str,
 ) -> Result<DomainEvent, String> {
+    provider_turn_event_with_status(wire, source, native, pending, observed_at, false)
+}
+
+fn provider_turn_event_with_status(
+    wire: &Value,
+    source: &str,
+    native: (Option<&str>, Option<&str>),
+    pending: (usize, usize, usize),
+    observed_at: &str,
+    interrupted: bool,
+) -> Result<DomainEvent, String> {
     let adapter = AdapterEvent::decode(wire).map_err(|err| err.0)?;
-    normalize_completed_provider_turn(
+    let normalize = if interrupted {
+        normalize_interrupted_provider_turn
+    } else {
+        normalize_completed_provider_turn
+    };
+    normalize(
         TextBinding {
             thread: &ThreadId::new("thread-1"),
             run: &RunId::new("run-1"),
@@ -465,4 +496,94 @@ fn running_provider_turn_requires_first_ordinal_and_null_completion() {
     rejected["providerTurn"]["completedAt"] = json!(T);
     assert!(normalize(&rejected, 1).is_err());
     assert!(normalize(&provider_turn_update(), 1).is_err());
+}
+
+#[test]
+fn interrupted_root_terminal_is_distinct_from_completion_or_cancel() {
+    let mut wire = terminal();
+    wire["status"] = json!("interrupted");
+    let interrupted =
+        |wire: &Value, source, pending| terminal_events_with_status(wire, source, pending, true);
+    assert!(
+        interrupted(&wire, "acp-fixture", (0, 0, 0))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(terminal_events(&wire, "acp-fixture", (0, 0, 0)).is_err());
+
+    wire["reason"] = json!("Stopped by user");
+    wire["threadDisposition"] = json!("broken");
+    assert!(
+        interrupted(&wire, "acp-fixture", (0, 0, 0))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(interrupted(&wire, "other-source", (0, 0, 0)).is_err());
+    assert!(interrupted(&wire, "acp-fixture", (0, 1, 0)).is_err());
+    for (key, replacement) in [
+        ("status", json!("cancelled")),
+        ("status", json!("completed")),
+        (
+            "failure",
+            json!({"message":"not a successful interruption"}),
+        ),
+        ("reason", Value::Null),
+        ("reason", json!("\u{0}")),
+        ("reason", json!("é".repeat(32 * 1024 + 1))),
+        ("threadDisposition", json!("idle")),
+        ("retainedRuntimeRequestIds", json!(["still-pending"])),
+        ("providerTurnId", json!("foreign")),
+        ("runOrdinal", json!(2)),
+    ] {
+        let mut invalid = wire.clone();
+        invalid[key] = replacement;
+        assert!(
+            interrupted(&invalid, "acp-fixture", (0, 0, 0)).is_err(),
+            "{key}"
+        );
+    }
+    wire.as_object_mut().unwrap().remove("failure");
+    assert!(interrupted(&wire, "acp-fixture", (0, 0, 0)).is_err());
+}
+
+#[test]
+fn interrupted_provider_turn_requires_explicit_scoped_timestamped_fact() {
+    let mut wire = provider_turn_update();
+    wire["providerTurn"]["status"] = json!("interrupted");
+    let interrupted = |wire: &Value, observed_at, pending| {
+        provider_turn_event_with_status(
+            wire,
+            "acp-fixture",
+            (None, None),
+            pending,
+            observed_at,
+            true,
+        )
+    };
+    let event = interrupted(&wire, COMPLETED, (0, 0, 0)).unwrap();
+    assert_eq!(event.kind.as_str(), "provider-turn.updated");
+    assert_eq!(event.payload, wire["providerTurn"]);
+    assert!(provider_turn_event(&wire, "acp-fixture", (None, None), (0, 0, 0), COMPLETED).is_err());
+    assert!(interrupted(&wire, COMPLETED, (1, 0, 0)).is_err());
+    assert!(interrupted(&wire, T, (0, 0, 0)).is_err());
+
+    for (key, replacement) in [
+        ("status", json!("cancelled")),
+        ("status", json!("running")),
+        ("runAttemptId", json!("foreign-attempt")),
+        ("completedAt", Value::Null),
+        ("completedAt", json!("2026-12-06T18:59:59.000Z")),
+    ] {
+        let mut invalid = wire.clone();
+        invalid["providerTurn"][key] = replacement;
+        assert!(
+            interrupted(&invalid, COMPLETED, (0, 0, 0)).is_err(),
+            "{key}"
+        );
+    }
+    wire["providerTurn"]
+        .as_object_mut()
+        .unwrap()
+        .remove("completedAt");
+    assert!(interrupted(&wire, COMPLETED, (0, 0, 0)).is_err());
 }
