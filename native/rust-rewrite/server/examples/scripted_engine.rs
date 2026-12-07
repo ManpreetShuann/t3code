@@ -9,21 +9,27 @@ use std::{
 };
 
 use t3_native_protocol::scripted_engine_fixture::{
-    SCRIPTED_ENGINE_REPORT_FORMAT, SCRIPTED_ENGINE_REQUEST_MAX_BYTES, ScriptedEngineReport,
-    ScriptedEngineRequest,
+    SCRIPTED_ENGINE_REPORT_FORMAT, SCRIPTED_ENGINE_REQUEST_MAX_BYTES,
+    SCRIPTED_STOP_FRAME_MAX_BYTES, ScriptedEngineReport, ScriptedEngineRequest, ScriptedStopAction,
+    ScriptedStopRequest, ScriptedStopResponse, ScriptedStopStage,
 };
 
 #[path = "../tests/support/scripted_engine.rs"]
 mod scripted_engine;
+#[path = "../tests/support/scripted_engine_active_stop.rs"]
+mod scripted_engine_active_stop;
 #[path = "../tests/support/scripted_engine_stop.rs"]
 mod scripted_engine_stop;
 
 const SCENARIO_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn read_request(input: impl BufRead) -> Result<Option<ScriptedEngineRequest>, ()> {
-    let mut frame = Vec::with_capacity(SCRIPTED_ENGINE_REQUEST_MAX_BYTES);
+fn read_frame<T: serde::de::DeserializeOwned>(
+    input: impl BufRead,
+    max_frame_bytes: usize,
+) -> Result<Option<T>, ()> {
+    let mut frame = Vec::with_capacity(max_frame_bytes);
     input
-        .take(SCRIPTED_ENGINE_REQUEST_MAX_BYTES as u64)
+        .take(max_frame_bytes as u64)
         .read_until(b'\n', &mut frame)
         .map_err(|_| ())?;
     match frame.pop() {
@@ -31,8 +37,95 @@ fn read_request(input: impl BufRead) -> Result<Option<ScriptedEngineRequest>, ()
         Some(b'\n') => {}
         _ => return Err(()),
     }
-    let request: ScriptedEngineRequest = serde_json::from_slice(&frame).map_err(|_| ())?;
-    request.validate().then_some(Some(request)).ok_or(())
+    serde_json::from_slice(&frame).map(Some).map_err(|_| ())
+}
+
+fn read_request(input: impl BufRead) -> Result<Option<ScriptedEngineRequest>, ()> {
+    let request: Option<ScriptedEngineRequest> =
+        read_frame(input, SCRIPTED_ENGINE_REQUEST_MAX_BYTES)?;
+    match request {
+        Some(request) if !request.validate() => Err(()),
+        _ => Ok(request),
+    }
+}
+
+fn expect_stop_action(input: impl BufRead, expected: ScriptedStopAction) -> Result<bool, ()> {
+    let request: Option<ScriptedStopRequest> = read_frame(input, SCRIPTED_STOP_FRAME_MAX_BYTES)?;
+    match request {
+        None => Ok(false),
+        Some(request) if request.validate() && request.action == expected => Ok(true),
+        Some(_) => Err(()),
+    }
+}
+
+fn invalid_stop_request() -> ExitCode {
+    eprintln!("Invalid scripted Stop session request.");
+    ExitCode::from(2)
+}
+
+fn emit_stop_stage(stage: ScriptedStopStage) -> Result<(), ()> {
+    let response = ScriptedStopResponse::new(stage);
+    if !response.validate() {
+        return Err(());
+    }
+    let line = serde_json::to_string(&response).map_err(|_| ())?;
+    if line.len() >= SCRIPTED_STOP_FRAME_MAX_BYTES {
+        return Err(());
+    }
+    let mut output = io::stdout().lock();
+    writeln!(output, "{line}").map_err(|_| ())?;
+    output.flush().map_err(|_| ())
+}
+
+fn stop_wire_session() -> ExitCode {
+    // Hold the same buffered reader and fixture across both requests. The
+    // client controls how long to wait between actions; fixture work is timed.
+    let mut input = io::stdin().lock();
+    match expect_stop_action(&mut input, ScriptedStopAction::Send) {
+        Ok(true) => {}
+        Ok(false) => return ExitCode::SUCCESS,
+        Err(()) => return invalid_stop_request(),
+    }
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+    else {
+        eprintln!("Could not start the scripted engine demo runtime.");
+        return ExitCode::FAILURE;
+    };
+    let Ok(fixture) = runtime.block_on(async {
+        tokio::time::timeout(SCENARIO_TIMEOUT, scripted_engine::start_fixture(vec![])).await
+    }) else {
+        eprintln!("Scripted Send timed out.");
+        return ExitCode::FAILURE;
+    };
+    if emit_stop_stage(ScriptedStopStage::Running).is_err() {
+        eprintln!("Could not emit the scripted Stop session response.");
+        return ExitCode::FAILURE;
+    }
+    match expect_stop_action(&mut input, ScriptedStopAction::Stop) {
+        Ok(true) => {}
+        Ok(false) => return ExitCode::SUCCESS,
+        Err(()) => return invalid_stop_request(),
+    }
+    if runtime
+        .block_on(async {
+            tokio::time::timeout(
+                SCENARIO_TIMEOUT,
+                scripted_engine_active_stop::settle_started_stop(fixture),
+            )
+            .await
+        })
+        .is_err()
+    {
+        eprintln!("Scripted Stop timed out.");
+        return ExitCode::FAILURE;
+    }
+    if emit_stop_stage(ScriptedStopStage::Interrupted).is_err() {
+        eprintln!("Could not emit the scripted Stop session response.");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {
@@ -40,6 +133,9 @@ fn main() -> ExitCode {
     let wire_report = match args.next().as_deref() {
         None => false,
         Some(flag) if flag == OsStr::new("--wire-report") && args.next().is_none() => true,
+        Some(flag) if flag == OsStr::new("--stop-session-wire") && args.next().is_none() => {
+            return stop_wire_session();
+        }
         Some(flag) if flag == OsStr::new("--request-wire") && args.next().is_none() => {
             match read_request(io::stdin().lock()) {
                 Ok(Some(_)) => true,
@@ -52,7 +148,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "The scripted engine demo accepts only --wire-report, --request-wire, or no arguments."
+                "The scripted engine demo accepts only --wire-report, --request-wire, --stop-session-wire, or no arguments."
             );
             return ExitCode::from(2);
         }
@@ -138,5 +234,60 @@ mod tests {
         let mut bytes = serde_json::to_vec(&bad_request).unwrap();
         bytes.push(b'\n');
         assert!(read_request(bytes.as_slice()).is_err());
+    }
+
+    fn stop_frame(action: ScriptedStopAction) -> Vec<u8> {
+        let mut frame = serde_json::to_vec(&ScriptedStopRequest::new(action)).unwrap();
+        frame.push(b'\n');
+        frame
+    }
+
+    #[test]
+    fn stop_reads_one_action_at_a_time_from_the_same_buffer() {
+        let mut frames = stop_frame(ScriptedStopAction::Send);
+        frames.extend(stop_frame(ScriptedStopAction::Stop));
+        let mut input = io::BufReader::new(frames.as_slice());
+        assert_eq!(
+            expect_stop_action(&mut input, ScriptedStopAction::Send),
+            Ok(true)
+        );
+        assert_eq!(
+            expect_stop_action(&mut input, ScriptedStopAction::Stop),
+            Ok(true)
+        );
+        assert_eq!(
+            expect_stop_action(&mut input, ScriptedStopAction::Stop),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn stop_rejects_wrong_actions_partial_frames_and_overlength_frames() {
+        let mut send = stop_frame(ScriptedStopAction::Send);
+        let stop = stop_frame(ScriptedStopAction::Stop);
+        assert_eq!(
+            expect_stop_action(stop.as_slice(), ScriptedStopAction::Send),
+            Err(())
+        );
+        assert_eq!(
+            expect_stop_action(send.as_slice(), ScriptedStopAction::Stop),
+            Err(())
+        );
+        send.pop();
+        assert_eq!(
+            expect_stop_action(send.as_slice(), ScriptedStopAction::Send),
+            Err(())
+        );
+        send.resize(SCRIPTED_STOP_FRAME_MAX_BYTES - 1, b' ');
+        send.push(b'\n');
+        assert_eq!(
+            expect_stop_action(send.as_slice(), ScriptedStopAction::Send),
+            Ok(true)
+        );
+        send.insert(0, b' ');
+        assert_eq!(
+            expect_stop_action(send.as_slice(), ScriptedStopAction::Send),
+            Err(())
+        );
     }
 }

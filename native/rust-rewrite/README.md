@@ -259,6 +259,18 @@ submits automatically. The app uses private local pipes, not a network
 listener. This is separate from the project composer; Stop is still a
 separate scripted check, not an interactive control.
 
+To try Stop in the native preview:
+
+```sh
+bash tools/run_native_engine_fixture.sh --interactive-stop --offline
+```
+
+Choose **Send sample**, then **Stop sample** once the turn shows Running.
+The preview shows Interrupted only after the server settles and verifies
+the same synthetic turn. Add `--headless` to exercise those steps
+automatically. The separate `--interactive` mode still demonstrates a
+completed reply; neither mode uses live providers or the normal composer.
+
 To verify Stop delivery to the same fake turn that was started by Send:
 
 ```sh

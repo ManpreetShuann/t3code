@@ -1223,3 +1223,13 @@ performance, or live provider validation was performed.
   settlement, which survives reopening without redelivery.
 - This is limited to the disposable scripted path; the native preview does
   not yet expose a Stop control, and no real provider or checkpoint runs.
+
+### Wire Stop into the native scripted preview
+
+- In the opt-in Stop preview, Send starts one fake turn through the new
+  Rust engine. Stop becomes available only after the server reports
+  Running. The view shows Interrupted only after same-turn settlement
+  and SQLite reopen are verified.
+- The separate completed-reply preview and normal native project chat
+  are unchanged. The new session uses two bounded frames on private
+  pipes; it does not start a network service or contact a live provider.

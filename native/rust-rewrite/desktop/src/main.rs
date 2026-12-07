@@ -15,6 +15,7 @@ mod provider_ui;
 mod quick_switch;
 mod rpc;
 mod scripted_engine_fixture;
+mod scripted_stop_fixture;
 mod sidebar;
 mod thread;
 mod thread_find;
@@ -4132,20 +4133,25 @@ fn appearance_name(mode: Appearance) -> &'static str {
 
 const SCRIPTED_ENGINE_FIXTURE_FLAG: &str = "--scripted-engine-fixture";
 const INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG: &str = "--interactive-scripted-engine-fixture";
+const INTERACTIVE_STOP_SCRIPTED_ENGINE_FIXTURE_FLAG: &str =
+    "--interactive-stop-scripted-engine-fixture";
 
 #[derive(Debug, PartialEq, Eq)]
 enum ScriptedEngineLaunch {
     ReadOnly { headless: bool },
     Interactive { headless: bool },
+    InteractiveStop { headless: bool },
 }
 
-/// Both fixture modes have fixed grammars. Never fall through to the normal
+/// Fixture modes have fixed grammars. Never fall through to the normal
 /// address, workspace, or provider options when one was requested.
 fn parse_scripted_engine_fixture(
     args: &[std::ffi::OsString],
 ) -> Result<Option<ScriptedEngineLaunch>, ()> {
     let Some(index) = args.iter().position(|arg| {
-        arg == SCRIPTED_ENGINE_FIXTURE_FLAG || arg == INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG
+        arg == SCRIPTED_ENGINE_FIXTURE_FLAG
+            || arg == INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG
+            || arg == INTERACTIVE_STOP_SCRIPTED_ENGINE_FIXTURE_FLAG
     }) else {
         return Ok(None);
     };
@@ -4155,7 +4161,9 @@ fn parse_scripted_engine_fixture(
         _ => return Err(()),
     };
     Ok(Some(
-        if args[0] == INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG {
+        if args[0] == INTERACTIVE_STOP_SCRIPTED_ENGINE_FIXTURE_FLAG {
+            ScriptedEngineLaunch::InteractiveStop { headless }
+        } else if args[0] == INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG {
             ScriptedEngineLaunch::Interactive { headless }
         } else {
             ScriptedEngineLaunch::ReadOnly { headless }
@@ -4173,6 +4181,9 @@ fn main() {
                 }
                 ScriptedEngineLaunch::Interactive { headless } => {
                     scripted_engine_fixture::run_interactive(headless)
+                }
+                ScriptedEngineLaunch::InteractiveStop { headless } => {
+                    scripted_stop_fixture::run(headless)
                 }
             };
             std::process::exit(if status == std::process::ExitCode::SUCCESS {
@@ -5064,5 +5075,33 @@ mod scripted_engine_mode_tests {
         assert!(parse(&[SCRIPTED_ENGINE_FIXTURE_FLAG, "--server", "127.0.0.1:1"]).is_err());
         assert!(parse(&["--native-projects", SCRIPTED_ENGINE_FIXTURE_FLAG]).is_err());
         assert!(parse(&[SCRIPTED_ENGINE_FIXTURE_FLAG, "--headless", "--headless"]).is_err());
+        assert_eq!(
+            parse(&[INTERACTIVE_STOP_SCRIPTED_ENGINE_FIXTURE_FLAG, "--headless"]),
+            Ok(Some(ScriptedEngineLaunch::InteractiveStop {
+                headless: true
+            }))
+        );
+        assert!(
+            parse(&[
+                INTERACTIVE_STOP_SCRIPTED_ENGINE_FIXTURE_FLAG,
+                INTERACTIVE_SCRIPTED_ENGINE_FIXTURE_FLAG
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--native-projects",
+                INTERACTIVE_STOP_SCRIPTED_ENGINE_FIXTURE_FLAG
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                INTERACTIVE_STOP_SCRIPTED_ENGINE_FIXTURE_FLAG,
+                "--server",
+                "127.0.0.1:1"
+            ])
+            .is_err()
+        );
     }
 }

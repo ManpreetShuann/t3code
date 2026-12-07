@@ -226,6 +226,78 @@ fi
         self.assertEqual(self.read_request.read_bytes(), REQUEST)
         self.assertFalse(self.received.exists())
 
+    def test_interactive_stop_rejects_duplicates_and_mixed_modes(self):
+        for modes in (
+            ("--interactive-stop", "--interactive-stop"),
+            ("--interactive-stop", "--interactive"),
+            ("--interactive", "--interactive-stop"),
+        ):
+            with self.subTest(modes=modes):
+                self.assertEqual(self.invoke(*modes).returncode, 2)
+                self.assertEqual(self.calls(), [])
+
+    def test_interactive_stop_exchanges_two_frames_or_closes_after_running(self):
+        send = '{"format":"t3-scripted-stop-request-v1","action":"send"}'
+        stop = '{"format":"t3-scripted-stop-request-v1","action":"stop"}'
+        running = '{"format":"t3-scripted-stop-response-v1","stage":"running"}'
+        interrupted = '{"format":"t3-scripted-stop-response-v1","stage":"interrupted"}'
+        self.stub(
+            self.server / "debug/examples/scripted_engine",
+            r"""printf 'example %s\n' "$*" >> "$LOG"
+[ "$#" -eq 1 ] && [ "$1" = --stop-session-wire ] || exit 90
+set -- "$TMPDIR"/t3-engine-pipes.*/request
+[ "$#" -eq 1 ] && [ -p "$1" ] && [ -p "${1%/*}/response" ] || exit 91
+[ "$(find "${1%/*}" -type d -perm 700 -print)" = "${1%/*}" ] || exit 92
+for fifo in "$1" "${1%/*}/response"; do
+    [ "$(find "$fifo" -type p -perm 600 -print)" = "$fifo" ] || exit 93
+done
+IFS= read -r request && [ "$request" = "$SEND_FRAME" ] || exit 94
+printf '%s\n' "$request" > "$READ_REQUEST"
+printf '%s\n' "$RUNNING_FRAME"
+if ! IFS= read -r request; then exit 0; fi
+[ "$request" = "$STOP_FRAME" ] || exit 95
+printf '%s\n' "$request" >> "$READ_REQUEST"
+printf '%s\n' "$INTERRUPTED_FRAME"
+""",
+        )
+        self.stub(
+            self.desktop / "debug/t3-native-desktop",
+            r"""printf 'desktop %s\n' "$*" >> "$LOG"
+[ "$1" = --interactive-stop-scripted-engine-fixture ] || exit 96
+printf '%s\n' "$SEND_FRAME"
+IFS= read -r response && [ "$response" = "$RUNNING_FRAME" ] || exit 97
+printf '%s\n' "$response" > "$RECEIVED"
+if [ "$CLOSE_AFTER_RUNNING" = 1 ]; then exit 0; fi
+printf '%s\n' "$STOP_FRAME"
+IFS= read -r response && [ "$response" = "$INTERRUPTED_FRAME" ] || exit 98
+printf '%s\n' "$response" >> "$RECEIVED"
+""",
+        )
+        for close in (False, True):
+            with self.subTest(close_after_running=close):
+                args = ("--no-build",) if close else ("--headless", "--offline")
+                result = self.invoke(
+                    "--interactive-stop", *args,
+                    SEND_FRAME=send, STOP_FRAME=stop,
+                    RUNNING_FRAME=running, INTERRUPTED_FRAME=interrupted,
+                    CLOSE_AFTER_RUNNING=str(int(close)),
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = self.calls()
+                if not close:
+                    self.assertEqual(calls[:2], self.build_calls(offline=True))
+                    calls = calls[2:]
+                desktop = "desktop --interactive-stop-scripted-engine-fixture"
+                self.assertCountEqual(
+                    calls, ["example --stop-session-wire", desktop + ("" if close else " --headless")]
+                )
+                expected_requests = [send] if close else [send, stop]
+                expected_responses = [running] if close else [running, interrupted]
+                self.assertEqual(self.read_request.read_bytes(), ("\n".join(expected_requests) + "\n").encode())
+                self.assertEqual(self.received.read_bytes(), ("\n".join(expected_responses) + "\n").encode())
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(result.stderr, b"")
+
     def test_relative_targets_are_not_accepted(self):
         for name in ("CARGO_TARGET_DIR", "T3_DESKTOP_TARGET_DIR"):
             with self.subTest(name=name):

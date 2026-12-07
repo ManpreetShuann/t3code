@@ -52,9 +52,112 @@ impl ScriptedEngineReport {
     }
 }
 
+pub const SCRIPTED_STOP_REQUEST_FORMAT: &str = "t3-scripted-stop-request-v1";
+pub const SCRIPTED_STOP_RESPONSE_FORMAT: &str = "t3-scripted-stop-response-v1";
+/// Maximum encoded size of each stop exchange frame, including the terminating newline.
+pub const SCRIPTED_STOP_FRAME_MAX_BYTES: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScriptedStopAction {
+    Send,
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScriptedStopStage {
+    Running,
+    Interrupted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptedStopRequest {
+    pub format: String,
+    pub action: ScriptedStopAction,
+}
+
+impl ScriptedStopRequest {
+    pub fn new(action: ScriptedStopAction) -> Self {
+        Self {
+            format: SCRIPTED_STOP_REQUEST_FORMAT.into(),
+            action,
+        }
+    }
+
+    /// Check the decoded version. Transport code must enforce the frame size and sequencing.
+    pub fn validate(&self) -> bool {
+        self.format == SCRIPTED_STOP_REQUEST_FORMAT
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptedStopResponse {
+    pub format: String,
+    pub stage: ScriptedStopStage,
+}
+
+impl ScriptedStopResponse {
+    pub fn new(stage: ScriptedStopStage) -> Self {
+        Self {
+            format: SCRIPTED_STOP_RESPONSE_FORMAT.into(),
+            stage,
+        }
+    }
+
+    /// Check the decoded version. Transport code must enforce the frame size and sequencing.
+    pub fn validate(&self) -> bool {
+        self.format == SCRIPTED_STOP_RESPONSE_FORMAT
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_request_constructor_sets_version_and_preserves_action() {
+        for action in [ScriptedStopAction::Send, ScriptedStopAction::Stop] {
+            let mut request = ScriptedStopRequest::new(action);
+            assert_eq!(request.format, "t3-scripted-stop-request-v1");
+            assert_eq!(request.action, action);
+            assert!(request.validate());
+
+            for format in [
+                "",
+                "T3-SCRIPTED-STOP-REQUEST-V1",
+                "t3-scripted-stop-request-v2",
+                "t3-scripted-stop-response-v1",
+                SCRIPTED_ENGINE_REQUEST_FORMAT,
+            ] {
+                request.format = format.into();
+                assert!(!request.validate());
+            }
+        }
+    }
+
+    #[test]
+    fn stop_response_constructor_sets_version_and_preserves_stage() {
+        for stage in [ScriptedStopStage::Running, ScriptedStopStage::Interrupted] {
+            let mut response = ScriptedStopResponse::new(stage);
+            assert_eq!(response.format, "t3-scripted-stop-response-v1");
+            assert_eq!(response.stage, stage);
+            assert!(response.validate());
+
+            for format in [
+                "",
+                "t3-scripted-stop-response-v1 ",
+                "t3-scripted-stop-response-v2",
+                "t3-scripted-stop-request-v1",
+                SCRIPTED_ENGINE_REPORT_FORMAT,
+            ] {
+                response.format = format.into();
+                assert!(!response.validate());
+            }
+        }
+    }
 
     #[test]
     fn accepts_only_the_exact_sample_request() {

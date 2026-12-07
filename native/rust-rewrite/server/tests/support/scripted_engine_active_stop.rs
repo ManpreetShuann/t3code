@@ -37,7 +37,7 @@ use t3_native_server::services::{
     },
 };
 
-use crate::scripted_engine::{FixtureIds, start_fixture};
+use crate::scripted_engine::{FixtureIds, StartedFixture, start_fixture};
 
 const STOP_TIME: &str = "2026-12-06T19:00:02.000Z";
 const OBSERVATION_TIME: &str = "2026-12-06T19:00:03.000Z";
@@ -75,8 +75,12 @@ pub(crate) struct ObservedStop {
     calls: t3_native_server::services::orch_engine::fake::CallLog,
 }
 
+#[allow(dead_code)] // Entry point for the settlement rollback test.
 pub(crate) async fn prepare_interrupted_stop() -> ObservedStop {
-    let mut fixture = start_fixture(vec![]).await;
+    prepare_interrupted_stop_from_started(start_fixture(vec![]).await).await
+}
+
+async fn prepare_interrupted_stop_from_started(mut fixture: StartedFixture) -> ObservedStop {
     let ids = &fixture.ids;
     let state = fixture.active_state();
     assert_eq!(fixture.calls.names(), ["open_session", "start_turn"]);
@@ -378,7 +382,7 @@ pub(crate) async fn prepare_interrupted_stop() -> ObservedStop {
     let dir_path = fixture.dir.path().to_path_buf();
     let calls = fixture.calls.clone();
     // Explicitly drop the original store/session to prove the disk state.
-    let crate::scripted_engine::StartedFixture {
+    let StartedFixture {
         db,
         session,
         dir,
@@ -521,7 +525,13 @@ pub(crate) async fn prepare_interrupted_stop() -> ObservedStop {
     }
 }
 
+#[allow(dead_code)] // Entry point for the standalone integration test.
 pub async fn run() {
+    settle_started_stop(start_fixture(vec![]).await).await;
+}
+
+/// Interrupt and settle the exact disposable provider turn already started by Send.
+pub(crate) async fn settle_started_stop(fixture: StartedFixture) {
     let ObservedStop {
         db,
         ids,
@@ -531,7 +541,7 @@ pub async fn run() {
         request_id,
         request_reason,
         calls,
-    } = prepare_interrupted_stop().await;
+    } = prepare_interrupted_stop_from_started(fixture).await;
     let completed_at = Timestamp::new(SETTLEMENT_TIME);
     let mut event_ids = IdAllocator::seeded([
         "fixture-stopped-run",

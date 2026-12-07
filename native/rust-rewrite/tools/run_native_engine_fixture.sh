@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_engine_fixture.sh [--interactive] [--headless] [--offline] [--no-build]
+Usage: bash tools/run_native_engine_fixture.sh [--interactive | --interactive-stop] [--headless] [--offline] [--no-build]
        bash tools/run_native_engine_fixture.sh --help
 
 Open a read-only native desktop view of the generated Rust engine report,
@@ -16,6 +16,11 @@ processes communicate over private local pipes, without a server listener.
 This does not enable live providers or interactive Stop. With --headless,
 the fixture sends the same sample automatically and prints the result on
 stderr (stdout is reserved for the request in interactive mode).
+
+With --interactive-stop, Send sample and Stop sample exercise a separate
+generated Stop session over the same private pipes. With --headless, the
+fixture exercises Stop automatically. This does not enable live providers
+or the normal composer.
 
 Cargo may fetch locked build dependencies unless --offline is supplied.
 Use --no-build to run the already built example and desktop binaries.
@@ -34,6 +39,7 @@ no_build=0
 for flag in "$@"; do
     case "$flag" in
         --interactive) if ((interactive)); then break; fi; interactive=1 ;;
+        --interactive-stop) if ((interactive)); then break; fi; interactive=2 ;;
         --headless) if ((headless)); then break; fi; headless=1 ;;
         --offline) if ((offline)); then break; fi; offline=1 ;;
         --no-build) if ((no_build)); then break; fi; no_build=1 ;;
@@ -98,10 +104,15 @@ if ((interactive)); then
     mkfifo -m 600 "$exchange/request" "$exchange/response"
 
     desktop_args=(--interactive-scripted-engine-fixture)
+    reporter_arg=--request-wire
+    if ((interactive == 2)); then
+        desktop_args=(--interactive-stop-scripted-engine-fixture)
+        reporter_arg=--stop-session-wire
+    fi
     if ((headless)); then desktop_args+=(--headless); fi
     # Open the request first on both sides, then the response. The shell
     # applies each process's redirections left-to-right, pairing FIFO opens.
-    "$reporter" --request-wire < "$exchange/request" > "$exchange/response" &
+    "$reporter" "$reporter_arg" < "$exchange/request" > "$exchange/response" &
     reporter_pid=$!
     "$desktop" "${desktop_args[@]}" > "$exchange/request" < "$exchange/response" &
     desktop_pid=$!
