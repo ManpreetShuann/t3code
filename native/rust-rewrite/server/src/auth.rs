@@ -30,6 +30,10 @@ use t3_native_protocol::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
+use crate::{
+    native_project_store::ProjectStore, services::orch_engine::project_preview::PreviewActor,
+};
+
 const BOOTSTRAP_TTL: Duration = Duration::from_secs(300);
 const SESSION_TTL: Duration = Duration::from_secs(3600);
 const COOKIE_METHOD: &str = "browser-session-cookie";
@@ -37,6 +41,9 @@ const SCOPES: &[&str] = &["orchestration:read"];
 const FIXTURE_OPERATE_SCOPES: &[&str] = &["orchestration:read", "orchestration:operate"];
 const PROJECT_METADATA_WRITE_SCOPE: &str = "native-projects:write";
 const PROJECT_METADATA_SCOPES: &[&str] = &["orchestration:read", PROJECT_METADATA_WRITE_SCOPE];
+const GENERATED_PROJECT_COMPOSER_SCOPE: &str = "native-projects:generated-composer";
+const GENERATED_PROJECT_COMPOSER_SCOPES: &[&str] =
+    &["orchestration:read", GENERATED_PROJECT_COMPOSER_SCOPE];
 const PROJECT_CHAT_SCOPE: &str = "native-projects:synthetic-chat";
 const PROJECT_CHAT_SCOPES: &[&str] = &[
     "orchestration:read",
@@ -71,7 +78,8 @@ pub struct BrowserAuth {
     test_dormant_projection: Option<Arc<rpc::dormant_projection::DormantLane>>,
     test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
     test_web_startup: bool,
-    project_metadata: Option<Arc<crate::native_project_store::ProjectStore>>,
+    project_metadata: Option<Arc<ProjectStore>>,
+    generated_project_composer: Option<Arc<GeneratedProjectComposer>>,
     project_rpc_metadata_lane: Option<Arc<rpc::native_metadata::Lane>>,
     project_rpc_title_compat: bool,
     project_rpc_archive_compat: bool,
@@ -83,6 +91,11 @@ pub struct BrowserAuth {
     synthetic_project_chat: bool,
     test_acp_chat: Option<Arc<acp_chat::Turns>>,
     workspace_services: Option<Arc<crate::services::Lane>>,
+}
+
+struct GeneratedProjectComposer {
+    catalog: Arc<ProjectStore>,
+    actor: PreviewActor,
 }
 
 struct Shared {
@@ -111,6 +124,7 @@ struct Session {
     fixture_operate: bool,
     fixture_acp_write: bool,
     project_metadata_write: bool,
+    generated_project_composer: bool,
     project_acp_drafts: bool,
     synthetic_project_chat: bool,
     workspace_services: bool,
@@ -127,7 +141,9 @@ impl Session {
                 expires_at: self.expires_at.clone(),
             };
         }
-        let scopes = if self.project_acp_drafts {
+        let scopes = if self.generated_project_composer {
+            GENERATED_PROJECT_COMPOSER_SCOPES
+        } else if self.project_acp_drafts {
             if self.synthetic_project_chat {
                 PROJECT_CHAT_AND_ACP_DRAFTS_SCOPES
             } else {
@@ -192,6 +208,7 @@ impl BrowserAuth {
             test_acp_drafts: None,
             test_web_startup: false,
             project_metadata: None,
+            generated_project_composer: None,
             project_rpc_metadata_lane: None,
             project_rpc_title_compat: false,
             project_rpc_archive_compat: false,
@@ -222,8 +239,8 @@ impl BrowserAuth {
         cwd: PathBuf,
         state_dir: PathBuf,
     ) -> Self {
-        // A dedicated dormant projection must never expose host config.
-        if self.test_dormant_projection.is_none() {
+        // Disposable lanes must never expose host config.
+        if self.test_dormant_projection.is_none() && self.generated_project_composer.is_none() {
             self.config = Some(Arc::new(rpc::ConfigSource {
                 environment,
                 cwd,
@@ -231,6 +248,44 @@ impl BrowserAuth {
             }));
         }
         self
+    }
+
+    /// Install the isolated, app-seeded catalog and its in-process generated actor.
+    /// Never set the legacy metadata field: generated sessions cannot edit the
+    /// catalog, use the legacy chat store, or acquire a compatibility lane.
+    pub fn with_generated_project_composer(
+        mut self,
+        catalog: ProjectStore,
+        actor: PreviewActor,
+    ) -> io::Result<Self> {
+        let ready = {
+            let state = self.shared.state.lock().map_err(|_| {
+                io::Error::other("Could not check generated composer authentication.")
+            })?;
+            state.session.is_none()
+                && state
+                    .bootstrap
+                    .as_ref()
+                    .is_some_and(|entry| entry.deadline > Instant::now())
+        };
+        if !ready
+            || self.config.is_some()
+            || self.test_thread.is_some()
+            || self.test_dormant_projection.is_some()
+            || self.project_metadata.is_some()
+            || self.generated_project_composer.is_some()
+            || self.workspace_services.is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Generated composer requires its own fresh loopback bootstrap.",
+            ));
+        }
+        self.generated_project_composer = Some(Arc::new(GeneratedProjectComposer {
+            catalog: Arc::new(catalog),
+            actor,
+        }));
+        Ok(self)
     }
 
     pub fn with_project_metadata(
@@ -248,6 +303,7 @@ impl BrowserAuth {
             || self.test_thread.is_some()
             || self.config.is_some()
             || self.test_dormant_projection.is_some()
+            || self.generated_project_composer.is_some()
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -430,6 +486,7 @@ impl BrowserAuth {
             || self.test_acp_chat.is_some()
             || self.test_web_startup
             || self.project_metadata.is_some()
+            || self.generated_project_composer.is_some()
             || self.test_dormant_projection.is_some()
         {
             return Err(io::Error::new(
@@ -453,7 +510,10 @@ impl BrowserAuth {
         state_dir: &Path,
         writable: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        if self.project_metadata.is_some() || self.test_dormant_projection.is_some() {
+        if self.project_metadata.is_some()
+            || self.generated_project_composer.is_some()
+            || self.test_dormant_projection.is_some()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Project metadata or dormant RPC cannot be combined with a test thread.",
@@ -490,6 +550,7 @@ impl BrowserAuth {
         if !can_bootstrap
             || self.test_thread.is_some()
             || self.project_metadata.is_some()
+            || self.generated_project_composer.is_some()
             || self.test_dormant_projection.is_some()
         {
             return Err(io::Error::new(
@@ -538,7 +599,9 @@ impl BrowserAuth {
         }
 
         match unique_header(headers, header::ORIGIN) {
-            Some(None) => self.test_dormant_projection.is_none(),
+            Some(None) => {
+                self.test_dormant_projection.is_none() && self.generated_project_composer.is_none()
+            }
             Some(Some(origin)) => origin == self.shared.origin,
             None => false,
         }
@@ -558,7 +621,9 @@ pub fn routes(state: BrowserAuth) -> Router {
     let router = Router::new()
         .route(AUTH_SESSION_PATH, get(get_session))
         .route(AUTH_BROWSER_SESSION_PATH, post(create_session));
-    let router = if state.test_dormant_projection.is_some() {
+    let router = if state.generated_project_composer.is_some() {
+        router.merge(project_metadata::generated_routes())
+    } else if state.test_dormant_projection.is_some() {
         router.merge(rpc::ticket_routes())
     } else {
         router
@@ -713,6 +778,7 @@ async fn create_session(
             .is_some_and(|store| store.writable),
         fixture_acp_write: auth.test_acp_drafts.is_some(),
         project_metadata_write: auth.project_metadata.is_some(),
+        generated_project_composer: auth.generated_project_composer.is_some(),
         project_acp_drafts: auth.project_acp_drafts.is_some(),
         synthetic_project_chat: auth.synthetic_project_chat,
         workspace_services: auth.workspace_services.is_some(),
@@ -837,6 +903,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generated_composer_requires_exact_origin_and_never_grants_legacy_permissions() {
+        let address: SocketAddr = "127.0.0.1:1234".parse().unwrap();
+        let nonce = "a".repeat(64);
+        let directory = tempfile::tempdir().unwrap();
+        let store = || ProjectStore::open(directory.path()).unwrap();
+        let actor = PreviewActor::new(Uuid::new_v4(), vec![Uuid::new_v4()])
+            .await
+            .unwrap();
+        let base = BrowserAuth::new(address, Uuid::new_v4(), Some(&nonce)).unwrap();
+        assert!(
+            base.clone()
+                .with_project_metadata(store())
+                .unwrap()
+                .with_generated_project_composer(store(), actor.clone())
+                .is_err()
+        );
+        let auth = base
+            .with_generated_project_composer(store(), actor.clone())
+            .unwrap();
+        assert!(auth.clone().with_project_metadata(store()).is_err());
+        assert!(auth.clone().with_synthetic_project_chat().is_err());
+        assert!(auth.clone().with_project_rpc_title_compat().is_err());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:1234"));
+        let bootstrap = |headers| {
+            create_session(
+                State(auth.clone()),
+                headers,
+                Json(BrowserSessionRequest {
+                    credential: nonce.clone(),
+                }),
+            )
+        };
+        assert_eq!(
+            bootstrap(headers.clone()).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:1234"),
+        );
+        let response = bootstrap(headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let signed_in: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let expected =
+            serde_json::json!(["orchestration:read", "native-projects:generated-composer"]);
+        assert_eq!(signed_in["scopes"], expected);
+        assert_eq!(signed_in["permissions"], expected);
+        assert!(
+            auth.with_generated_project_composer(store(), actor)
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn expired_bootstrap_nonce_cannot_create_a_session() {
         let address: SocketAddr = "127.0.0.1:1234".parse().unwrap();
         let nonce = "a".repeat(64);
@@ -873,6 +998,7 @@ mod tests {
             fixture_operate: false,
             fixture_acp_write: false,
             project_metadata_write: false,
+            generated_project_composer: false,
             project_acp_drafts: false,
             synthetic_project_chat: false,
             workspace_services: false,

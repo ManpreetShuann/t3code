@@ -262,3 +262,111 @@ fn wait_for(
         status = session.project_run_status(thread_id, command_id)?;
     }
 }
+
+/// Exercise the existing desktop Session transport against the isolated
+/// generated runtime, not the older synthetic catalog or a direct actor.
+pub fn check_generated(session: &Session) -> Result<(), &'static str> {
+    const PROJECT: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647100";
+    const STOP: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647101";
+    const COMPLETE: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647102";
+    if !session.is_generated_project_composer()
+        || !session.can_read_projects()
+        || !session.can_chat_projects()
+        || session.can_edit_projects()
+        || session.can_manage_project_drafts()
+    {
+        return Err("The generated composer did not advertise its isolated capability.");
+    }
+    let catalog = session.project_snapshot()?;
+    if catalog.projects.len() != 1
+        || catalog.projects[0].id != PROJECT
+        || catalog.threads.len() != 2
+        || ![STOP, COMPLETE].iter().all(|id| {
+            catalog.threads.iter().any(|thread| {
+                thread.id == *id
+                    && thread.project_id == PROJECT
+                    && thread.archived_sequence.is_none()
+            })
+        })
+    {
+        return Err("The generated composer did not return its isolated catalog.");
+    }
+    for id in [STOP, COMPLETE] {
+        if session.project_composer_preferences(id)? != Default::default()
+            || !session.project_chat_history(id, None)?.turns.is_empty()
+        {
+            return Err("Use a fresh generated composer with default choices for this check.");
+        }
+    }
+
+    let stop_request = ChatRequest {
+        command_id: Uuid::new_v4().to_string(),
+        text: "Stop this generated turn".into(),
+        profile: ProjectAcpProfile::CurrentNew,
+        model: ProjectAcpModel::Alternate,
+        mode: ProjectAcpMode::Selected,
+    };
+    let started = session.project_run_start(STOP, &stop_request)?;
+    if started.phase != RunPhase::Running || !started.text.is_empty() {
+        return Err("The generated composer did not begin running without exposing a reply.");
+    }
+    let stopped = session.project_run_stop(STOP, &stop_request.command_id)?;
+    if stopped.phase != RunPhase::Stopped
+        || !stopped.text.is_empty()
+        || session.project_run_status(STOP, &stop_request.command_id)? != stopped
+        || session.project_run_start(STOP, &stop_request)? != stopped
+        || !session.project_chat_history(STOP, None)?.turns.is_empty()
+    {
+        return Err("The stopped generated turn was not stable and excluded from history.");
+    }
+
+    let complete_request = ChatRequest {
+        text: "Complete this generated café turn".into(),
+        // The same command UUID is permitted in a differently scoped thread.
+        ..stop_request.clone()
+    };
+    let started = session.project_run_start(COMPLETE, &complete_request)?;
+    if started.phase != RunPhase::Running {
+        return Err("The second generated thread did not start independently.");
+    }
+    let completed = wait_for(
+        session,
+        COMPLETE,
+        &complete_request.command_id,
+        started,
+        |run| run.phase == RunPhase::Completed,
+    )?;
+    let turn = completed
+        .turn
+        .as_ref()
+        .ok_or("Completed generated turn is missing.")?;
+    if turn.ordinal != 1
+        || !turn.matches_submission(&complete_request)
+        || session.project_run_start(COMPLETE, &complete_request)? != completed
+        || session.project_run_stop(COMPLETE, &complete_request.command_id)? != completed
+        || session
+            .project_chat_history(COMPLETE, None)?
+            .turns
+            .as_slice()
+            != std::slice::from_ref(turn)
+        || !session
+            .project_chat_history(COMPLETE, Some(1))?
+            .turns
+            .is_empty()
+    {
+        return Err("The completed generated turn did not match its durable history.");
+    }
+    let next_request = ChatRequest {
+        command_id: Uuid::new_v4().to_string(),
+        ..stop_request
+    };
+    for id in [STOP, COMPLETE] {
+        if session.project_run_start(id, &next_request)
+            != Err(crate::thread::GENERATED_COMPOSER_THREAD_USED)
+        {
+            return Err("A used generated thread did not reject a new turn.");
+        }
+    }
+    println!("Native generated composer Send, Stop, and committed history verified.");
+    Ok(())
+}

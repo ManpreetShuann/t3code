@@ -224,3 +224,13 @@ async fn automatic_completion_does_not_need_polling_or_overwrite_stop() {
         completed
     );
 }
+
+#[tokio::test]
+async fn actor_exit_receipt_does_not_keep_the_disposable_worker_alive() {
+    let actor = PreviewActor::new(Uuid::new_v4(), vec![Uuid::new_v4()])
+        .await
+        .unwrap();
+    let exit = actor.exit_receipt();
+    drop(actor);
+    exit.await.unwrap();
+}

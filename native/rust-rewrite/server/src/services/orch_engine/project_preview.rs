@@ -87,7 +87,14 @@ pub struct PreviewStore {
 
 impl PreviewStore {
     pub fn new() -> Result<Self, PreviewError> {
-        let directory = tempfile::tempdir().map_err(|_| PreviewError::State)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("t3-generated-project-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let directory = builder.tempdir().map_err(|_| PreviewError::State)?;
         let (db, outbox) = Self::open(&directory)?;
         Ok(Self {
             db,
@@ -360,6 +367,21 @@ fn request<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn generated_database_directory_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let store = PreviewStore::new().unwrap();
+        let mode = store
+            .directory
+            .path()
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0);
+    }
 
     #[tokio::test]
     async fn prepares_only_the_exact_leased_preview_turn() {

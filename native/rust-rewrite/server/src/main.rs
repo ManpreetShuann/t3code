@@ -23,6 +23,7 @@ use t3_native_server::{
         STORE_FILE,
     },
     router,
+    services::orch_engine::project_preview::PreviewActor,
 };
 
 #[derive(Parser)]
@@ -43,6 +44,20 @@ struct Args {
     /// Enable the in-memory synthetic ACP peer for native project chat. No provider is launched.
     #[arg(long, requires = "native_project_metadata")]
     enable_synthetic_project_chat: bool,
+    /// Serve a read-only generated catalog with disposable first-turn Send and Stop.
+    #[arg(long, conflicts_with_all = [
+        "state_dir", "native_project_metadata", "enable_synthetic_project_chat",
+        "enable_project_acp_drafts", "enable_project_rpc_title_compat",
+        "enable_project_rpc_archive_compat", "enable_project_rpc_pin_compat",
+        "enable_project_rpc_shell_compat", "enable_project_git_index", "enable_project_git_head",
+        "readiness_secret", "test_thread_fixture", "test_dormant_projection", "test_turn_submit",
+        "test_acp_drafts", "test_web_startup", "probe_codex_app_server", "probe_mock_codex_turn",
+        "probe_mock_codex_interrupt", "probe_acp_agent", "probe_generated_git_status",
+        "probe_generated_git_diff", "link_native_project_workspace",
+        "unlink_native_project_workspace", "native_project_workspace_path", "workspace_root",
+        "workspace_services", "workspace_file", "workspace_git_compare",
+    ])]
+    enable_generated_project_composer: bool,
     /// Manage disabled custom ACP configuration drafts, without launching an executable.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_acp_drafts: bool,
@@ -186,6 +201,9 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
+    if args.enable_generated_project_composer {
+        return serve_generated_project_composer(args.listen).await;
+    }
     if args.test_dormant_projection {
         return serve_dormant_projection(
             args.listen,
@@ -526,6 +544,86 @@ async fn serve_dormant_projection(
     Ok(())
 }
 
+fn seed_generated_catalog(
+    store: &ProjectStore,
+) -> Result<(uuid::Uuid, Vec<uuid::Uuid>), Box<dyn Error>> {
+    use uuid::{Uuid, uuid};
+
+    let project = uuid!("b3ff42a1-86e2-42ae-9301-9a5dd9647100");
+    let threads = vec![
+        uuid!("b3ff42a1-86e2-42ae-9301-9a5dd9647101"),
+        uuid!("b3ff42a1-86e2-42ae-9301-9a5dd9647102"),
+    ];
+    store.dispatch(Command::ProjectCreate {
+        command_id: Uuid::new_v4().to_string(),
+        project_id: project.to_string(),
+        title: "Generated preview project".into(),
+    })?;
+    for (index, thread) in threads.iter().enumerate() {
+        store.dispatch(Command::ThreadCreate {
+            command_id: Uuid::new_v4().to_string(),
+            thread_id: thread.to_string(),
+            project_id: project.to_string(),
+            title: format!("Generated preview thread {}", index + 1),
+        })?;
+    }
+    Ok((project, threads))
+}
+
+async fn serve_generated_project_composer(listen: SocketAddr) -> Result<(), Box<dyn Error>> {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return Err("The generated project composer is supported on Linux and macOS.".into());
+    }
+
+    let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
+        .map_err(|_| "The generated project composer requires an explicit bootstrap credential.")?;
+    if nonce.bytes().all(|byte| byte == b'0') {
+        return Err(
+            "The generated project composer requires a random bootstrap credential.".into(),
+        );
+    }
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let id = uuid::Uuid::new_v4();
+    // Validate bootstrap before creating data. Never load identity, content or
+    // a workspace from a caller-supplied path; both stores are disposable.
+    let auth = BrowserAuth::new(listener.local_addr()?, id, Some(&nonce))?;
+    let mut temp = tempfile::Builder::new();
+    temp.prefix("t3-generated-catalog-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        temp.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let directory = temp.tempdir()?;
+    let store = ProjectStore::open(directory.path())?;
+    let (project, threads) = seed_generated_catalog(&store)?;
+    let actor = PreviewActor::with_auto_completion(project, threads).await?;
+    let exit_receipt = actor.exit_receipt();
+    let auth = auth.with_generated_project_composer(store, actor)?;
+    let state = AppState {
+        descriptor: EnvironmentDescriptor {
+            environment_id: id.to_string(),
+            label: "T3 generated project composer".into(),
+            platform: Platform::current(),
+            server_version: format!("{}-rust-preview", env!("CARGO_PKG_VERSION")),
+            capabilities: Capabilities::default(),
+            orchestration_protocol_version: None,
+        },
+        readiness_secret: None,
+    };
+    eprintln!(
+        "Listening on http://{} (generated project composer, loopback only)",
+        listener.local_addr()?
+    );
+    let result = axum::serve(listener, router(state).merge(auth_routes(auth)))
+        .with_graceful_shutdown(shutdown())
+        .await;
+    exit_receipt.await?;
+    result?;
+    directory.close()?;
+    Ok(())
+}
+
 /// Metadata mode has no project roots, real T3 data, or live provider settings.
 /// Two exact names reserve storage for disabled custom ACP drafts. Do not
 /// initialize an identity in a different app's directory.
@@ -750,6 +848,62 @@ mod project_mode_tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn generated_composer_is_explicit_loopback_only_and_excludes_all_other_modes() {
+        let flag = "--enable-generated-project-composer";
+        let args = Args::try_parse_from(["app", flag, "--listen", "127.0.0.1:0"]).unwrap();
+        assert!(args.enable_generated_project_composer);
+        assert!(args.state_dir.is_none());
+        assert!(!args.native_project_metadata);
+        assert!(!args.enable_synthetic_project_chat);
+        assert!(Args::try_parse_from(["app", flag, "--listen", "0.0.0.0:0"]).is_err());
+        let conflicts: &[&[&str]] = &[
+            &["--state-dir", "/unused"],
+            &["--native-project-metadata", "--state-dir", "/unused"],
+            &["--enable-synthetic-project-chat"],
+            &["--enable-project-rpc-shell-compat"],
+            &["--enable-project-rpc-archive-compat"],
+            &["--enable-project-acp-drafts"],
+            &["--enable-project-git-index"],
+            &["--test-thread-fixture"],
+            &["--test-dormant-projection", "--state-dir", "/unused"],
+            &[
+                "--workspace-root",
+                "/unused",
+                "--workspace-file",
+                "sample.txt",
+            ],
+            &["--workspace-services", "/unused", "--state-dir", "/unused"],
+            &["--probe-codex-app-server", "/unused"],
+            &["--probe-acp-agent", "/unused"],
+            &["--probe-mock-codex-turn"],
+            &["--probe-generated-git-status"],
+        ];
+        for other in conflicts {
+            let mut arguments = vec!["app", flag];
+            arguments.extend_from_slice(other);
+            assert!(Args::try_parse_from(arguments).is_err(), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn generated_catalog_seed_matches_the_actor_allowlist_exactly() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ProjectStore::open(directory.path()).unwrap();
+        let (project, threads) = seed_generated_catalog(&store).unwrap();
+        let snapshot = store.snapshot().unwrap();
+        assert_eq!(snapshot.sequence, 3);
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(snapshot.projects[0].id, project.to_string());
+        assert_eq!(threads.len(), 2);
+        assert_eq!(snapshot.threads.len(), threads.len());
+        for (thread, id) in snapshot.threads.iter().zip(threads) {
+            assert_eq!(thread.project_id, project.to_string());
+            assert_eq!(thread.id, id.to_string());
+            assert_eq!(thread.archived_sequence, None);
+        }
     }
 
     #[test]

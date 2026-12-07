@@ -167,6 +167,7 @@ mod tests {
             acp_drafts_writable: true,
             project_metadata_write: false,
             project_synthetic_chat: true,
+            project_generated_composer: false,
             project_acp_drafts: true,
         };
         assert_eq!(

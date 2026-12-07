@@ -57,7 +57,7 @@ impl Session {
         if !self.can_chat_projects() {
             return Err(DISABLED);
         }
-        self.project_origin()
+        self.project_read_origin()
     }
 
     /// Read a thread's choices, including the server's explicit unset default.
@@ -92,6 +92,9 @@ impl Session {
         thread_id: &str,
         preferences: ComposerPreferences,
     ) -> PreviewResult<()> {
+        if self.is_generated_project_composer() {
+            return Err("Generated composer preferences are read-only.");
+        }
         let origin = self.composer_preference_origin()?;
         let path = endpoint(thread_id)?;
         let body = serde_json::to_vec(&preferences)
@@ -127,6 +130,7 @@ mod tests {
             acp_drafts_writable: true,
             project_metadata_write: metadata,
             project_synthetic_chat: synthetic,
+            project_generated_composer: false,
             project_acp_drafts: true,
         }
     }

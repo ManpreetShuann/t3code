@@ -4249,6 +4249,18 @@ fn main() {
         let project_session = || {
             let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
                 .map_err(|_| "Native projects require a fresh bootstrap credential.")?;
+            let session = thread::Session::login(args.server, &nonce)
+                .map_err(|_| "Could not sign in to the native projects server.")?;
+            if !session.can_read_projects() {
+                return Err("The server did not enable native project metadata.");
+            }
+            if session.is_generated_project_composer()
+                && (args.approved_files_server.is_some()
+                    || args.project_git_index
+                    || args.project_git_head)
+            {
+                return Err("Generated composer cannot be combined with local Files or Git.");
+            }
             let approved_files = args
                 .approved_files_server
                 .map(|files_server| {
@@ -4263,11 +4275,6 @@ fn main() {
                     })
                 })
                 .transpose()?;
-            let session = thread::Session::login(args.server, &nonce)
-                .map_err(|_| "Could not sign in to the native projects server.")?;
-            if !session.can_edit_projects() {
-                return Err("The server did not enable native project metadata.");
-            }
             if let Some(project) = &args.approved_files_project
                 && !session
                     .project_snapshot()?
@@ -4290,7 +4297,11 @@ fn main() {
                 return Ok(());
             }
             if args.check_native_project_run {
-                project_run_check::check(&session)?;
+                if session.is_generated_project_composer() {
+                    project_run_check::check_generated(&session)?;
+                } else {
+                    project_run_check::check(&session)?;
+                }
             } else if args.check_native_projects {
                 if let Some(query) = args.check_native_project_transcript_search.as_deref() {
                     let results = session.search_project_transcript(query, false)?;
@@ -4318,7 +4329,11 @@ fn main() {
                     println!("Loaded saved thread pins.");
                 } else if args.check_native_project_appearance {
                     let mode = resolve_project_appearance(args.appearance, || {
-                        session.project_appearance()
+                        if session.is_generated_project_composer() {
+                            Ok(None)
+                        } else {
+                            session.project_appearance()
+                        }
                     })?;
                     println!("Native project appearance: {}", appearance_name(mode));
                 } else if args.check_native_project_acp_drafts {
@@ -4346,8 +4361,13 @@ fn main() {
                     println!("Loaded native project and thread metadata.");
                 }
             } else {
-                let mode =
-                    resolve_project_appearance(args.appearance, || session.project_appearance())?;
+                let mode = resolve_project_appearance(args.appearance, || {
+                    if session.is_generated_project_composer() {
+                        Ok(None)
+                    } else {
+                        session.project_appearance()
+                    }
+                })?;
                 project_app::run(
                     session,
                     mode,

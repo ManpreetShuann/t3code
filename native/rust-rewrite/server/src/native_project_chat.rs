@@ -118,11 +118,13 @@ fn valid_text(value: &str, limit: usize) -> bool {
         })
 }
 
-fn validate(thread_id: &str, request: &ChatRequest) -> Result<(), StoreError> {
-    if !valid_id(thread_id) || !valid_id(&request.command_id) || !valid_text(&request.text, 512) {
-        return Err(StoreError::Invalid);
+impl ChatRequest {
+    pub(crate) fn validate(&self, thread_id: &str) -> Result<(), StoreError> {
+        if !valid_id(thread_id) || !valid_id(&self.command_id) || !valid_text(&self.text, 512) {
+            return Err(StoreError::Invalid);
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn thread_state(conn: &Connection, thread_id: &str) -> Result<(bool, u64), StoreError> {
@@ -250,7 +252,7 @@ impl ProjectStore {
         thread_id: &str,
         request: &ChatRequest,
     ) -> Result<ChatPreparation, StoreError> {
-        validate(thread_id, request)?;
+        request.validate(thread_id)?;
         let mut conn = self.connect(true)?;
         let tx = conn.transaction()?;
         let result = prepared(&tx, thread_id, request)?;
@@ -268,7 +270,7 @@ impl ProjectStore {
         reply: &str,
         expected_generation: u64,
     ) -> Result<ChatTurn, StoreError> {
-        validate(thread_id, request)?;
+        request.validate(thread_id)?;
         let mut conn = self.connect(true)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match prepared(&tx, thread_id, request)? {

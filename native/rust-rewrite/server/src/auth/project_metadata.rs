@@ -45,11 +45,16 @@ use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
-use super::{BrowserAuth, authenticated_session, no_store, unique_header};
+use super::{
+    BrowserAuth, GeneratedProjectComposer, authenticated_session, no_store, unique_header,
+};
 use crate::{
     acp_transport::PromptStopReason,
     fixture_acp_peer::run_fixture_choice,
-    native_project_store::{ChatPreparation, ChatRequest, Command, ProjectStore, StoreError},
+    native_project_store::{
+        ChatPage, ChatPreparation, ChatRequest, ChatTurn, Command, ProjectStore, StoreError,
+    },
+    services::orch_engine::project_preview::{PreviewActorStatus, PreviewActorTurn, PreviewError},
 };
 
 const SNAPSHOT_PATH: &str = "/api/native-projects";
@@ -74,6 +79,21 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .merge(project_composer_draft::routes())
         .merge(project_transcript_search::routes())
         .merge(project_thread_pins::routes())
+        .layer(Extension(Arc::new(project_runs::Runs::new())))
+        .layer(Extension(Arc::new(ActiveThreads::default())))
+        .layer(Extension(Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS))))
+        .layer(middleware::from_fn(no_cache))
+}
+
+// The generated catalog and engine have their own opt-in, read-only project
+// domain. Omit legacy handlers entirely rather than joining stores or relying
+// on ordinary metadata-write checks.
+pub(super) fn generated_routes() -> Router<BrowserAuth> {
+    Router::new()
+        .route(SNAPSHOT_PATH, get(generated_snapshot))
+        .route(TURNS_PATH, get(generated_history))
+        .merge(project_runs::generated_routes())
+        .merge(project_composer_preferences::generated_routes())
         .layer(Extension(Arc::new(project_runs::Runs::new())))
         .layer(Extension(Arc::new(ActiveThreads::default())))
         .layer(Extension(Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS))))
@@ -110,6 +130,48 @@ fn authorized(
         return Err(Failure::Forbidden);
     }
     Ok(store.clone())
+}
+
+fn authorize_generated(
+    auth: &BrowserAuth,
+    headers: &HeaderMap,
+) -> Result<(Arc<GeneratedProjectComposer>, Uuid), Failure> {
+    let generated = auth
+        .generated_project_composer
+        .as_ref()
+        .ok_or(Failure::Disabled)?;
+    if !exact_origin(auth, headers) {
+        return Err(Failure::Forbidden);
+    }
+    let state = auth.shared.state.lock().map_err(|_| Failure::Busy)?;
+    let session = authenticated_session(&state, headers, &auth.shared.cookie_name, Instant::now())
+        .ok_or(Failure::Unauthorized)?;
+    if !session.generated_project_composer {
+        return Err(Failure::Forbidden);
+    }
+    Ok((generated.clone(), session.id))
+}
+
+fn generated_chat_turn(turn: PreviewActorTurn) -> Option<ChatTurn> {
+    let PreviewActorStatus::Completed { reply, .. } = turn.status else {
+        return None;
+    };
+    Some(ChatTurn {
+        ordinal: 1,
+        command_id: turn.command.to_string(),
+        text: turn.prompt,
+        reply,
+        profile: Default::default(),
+        model: Default::default(),
+        mode: Default::default(),
+    })
+}
+
+fn generated_read_failure(error: PreviewError) -> Failure {
+    match error {
+        PreviewError::Invalid => Failure::Store(StoreError::NotFound),
+        PreviewError::State => Failure::Busy,
+    }
 }
 
 #[derive(Debug)]
@@ -200,6 +262,29 @@ async fn snapshot(
         Ok(access) => store_request(access, ProjectStore::snapshot).await,
         Err(error) => error.response(),
     }
+}
+
+async fn generated_snapshot(
+    State(auth): State<BrowserAuth>,
+    Extension(slots): Extension<Arc<Semaphore>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let (generated, owner) = match authorize_generated(&auth, &headers) {
+        Ok(scope) => scope,
+        Err(error) => return error.response(),
+    };
+    if uri.query().is_some() {
+        return Failure::Invalid.response();
+    }
+    let Ok(permit) = slots.try_acquire_owned() else {
+        return Failure::Busy.response();
+    };
+    let response = store_request((generated.catalog.clone(), permit), ProjectStore::snapshot).await;
+    if !authorize_generated(&auth, &headers).is_ok_and(|(_, current)| current == owner) {
+        return Failure::Unauthorized.response();
+    }
+    response
 }
 
 async fn dispatch(
@@ -309,6 +394,43 @@ async fn history(
     store_request(access, move |store| store.chat_history(&thread_id, before)).await
 }
 
+async fn generated_history(
+    State(auth): State<BrowserAuth>,
+    Path(thread_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let (generated, owner) = match authorize_generated(&auth, &headers) {
+        Ok(scope) => scope,
+        Err(error) => return error.response(),
+    };
+    if !project_runs::canonical_uuid(&thread_id) {
+        return Failure::Invalid.response();
+    }
+    let Ok(thread) = Uuid::try_parse(&thread_id) else {
+        return Failure::Invalid.response();
+    };
+    let before = match before_cursor(uri.query()) {
+        Ok(cursor) if cursor.is_none_or(|value| value <= 64) => cursor,
+        _ => return Failure::Invalid.response(),
+    };
+    let result = generated.actor.first(thread).await;
+    if !authorize_generated(&auth, &headers).is_ok_and(|(_, current)| current == owner) {
+        return Failure::Unauthorized.response();
+    }
+    match result {
+        Ok(turn) => no_store(Json(ChatPage {
+            turns: turn
+                .filter(|_| before != Some(1))
+                .and_then(generated_chat_turn)
+                .into_iter()
+                .collect(),
+            before: None,
+        })),
+        Err(error) => generated_read_failure(error).response(),
+    }
+}
+
 async fn send_turn(
     State(auth): State<BrowserAuth>,
     Extension(slots): Extension<Arc<Semaphore>>,
@@ -399,6 +521,40 @@ mod tests {
     use super::*;
     use axum::http::{HeaderValue, header::HOST};
     use uuid::Uuid;
+
+    #[test]
+    fn generated_history_projection_exposes_only_the_exact_completed_turn() {
+        let command = Uuid::parse_str("875475af-9deb-499f-b3ae-bdad1f8d5071").unwrap();
+        let project = |status| {
+            generated_chat_turn(PreviewActorTurn {
+                command,
+                prompt: "generated prompt".to_owned(),
+                status,
+            })
+        };
+        for status in [
+            PreviewActorStatus::Missing,
+            PreviewActorStatus::Running,
+            PreviewActorStatus::Failed,
+            PreviewActorStatus::Interrupted,
+        ] {
+            assert!(project(status).is_none());
+        }
+        let turn = project(PreviewActorStatus::Completed {
+            reply: "durable reply".to_owned(),
+            completed_at: "2026-12-07T00:00:00Z".to_owned(),
+        })
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(turn).unwrap(),
+            serde_json::json!({
+                "ordinal": 1,
+                "commandId": command.to_string(),
+                "text": "generated prompt",
+                "reply": "durable reply"
+            })
+        );
+    }
 
     #[test]
     fn requires_single_exact_origin_and_host_for_metadata() {

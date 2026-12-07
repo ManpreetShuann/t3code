@@ -13,8 +13,8 @@ use tokio::sync::Semaphore;
 use uuid::{Uuid, Variant, Version};
 
 use super::{
-    ActiveThreads, BrowserAuth, Failure, MAX_BODY_TIME, authorize_chat, authorized, no_store,
-    store_request,
+    ActiveThreads, BrowserAuth, Failure, MAX_BODY_TIME, authorize_chat, authorize_generated,
+    authorized, generated_read_failure, no_store, store_request,
 };
 use crate::native_project_store::ComposerPreferences;
 
@@ -23,6 +23,42 @@ const BODY_LIMIT: usize = 128;
 
 pub(super) fn routes() -> Router<BrowserAuth> {
     Router::new().route(PATH, get(read).head(refuse_head).put(save))
+}
+
+pub(super) fn generated_routes() -> Router<BrowserAuth> {
+    Router::new().route(PATH, get(generated_read).head(refuse_generated_head))
+}
+
+async fn refuse_generated_head() -> Response {
+    no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]))
+}
+
+async fn generated_read(
+    State(auth): State<BrowserAuth>,
+    Path(thread): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let (generated, owner) = match authorize_generated(&auth, &headers) {
+        Ok(scope) => scope,
+        Err(error) => return error.response(),
+    };
+    if uri.query().is_some() || !valid_thread(&thread) {
+        return Failure::Invalid.response();
+    }
+    let Ok(thread) = Uuid::try_parse(&thread) else {
+        return Failure::Invalid.response();
+    };
+    // The actor owns the exact frozen allowlist. No legacy preference row is
+    // read or written; options in this mode are intentionally fixed.
+    let result = generated.actor.first(thread).await;
+    if !authorize_generated(&auth, &headers).is_ok_and(|(_, current)| current == owner) {
+        return Failure::Unauthorized.response();
+    }
+    match result {
+        Ok(_) => no_store(Json(ComposerPreferences::default())),
+        Err(error) => generated_read_failure(error).response(),
+    }
 }
 
 async fn refuse_head() -> Response {

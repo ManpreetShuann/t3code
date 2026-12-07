@@ -1067,6 +1067,7 @@ mod tests {
                 fixture_operate: false,
                 fixture_acp_write: false,
                 project_metadata_write: false,
+                generated_project_composer: false,
                 project_acp_drafts: false,
                 synthetic_project_chat: false,
                 workspace_services: false,

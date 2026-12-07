@@ -286,6 +286,7 @@ mod tests {
             acp_drafts_writable: true,
             project_metadata_write: true,
             project_synthetic_chat: false,
+            project_generated_composer: false,
             project_acp_drafts: true,
         };
         assert_eq!(
@@ -295,6 +296,7 @@ mod tests {
         let session = Session {
             project_metadata_write: false,
             project_synthetic_chat: true,
+            project_generated_composer: false,
             ..session
         };
         assert!(session.search_project_transcript("literal", false).is_err());

@@ -6,11 +6,13 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-pin-compat] [--rpc-shell-compat] [--git-index] [--git-head] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
+Usage: bash tools/run_native_projects.sh [--headless] [--synthetic-chat | --generated-composer] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-pin-compat] [--rpc-shell-compat] [--git-index] [--git-head] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 Metadata never opens project directories or providers. --synthetic-chat
 sends plain text to an in-memory test peer, with local transcript storage.
+--generated-composer starts a distinct read-only catalog and one generated
+turn per seeded thread; it never opens a real provider or caller state.
 --rpc-title-compat allows only the original ticketed thread-title edit;
 it does not advertise full original-client or orchestration support.
 --rpc-archive-compat adds the original archive and restore commands in a
@@ -33,7 +35,9 @@ files only; it compares literal bytes and never starts Git.
 With an explicit --state-dir, --approved-files-project limits this view
 to an existing catalog project UUID and its threads for this launch only.
 --headless --synthetic-chat exercises generated sends, permission choices
-and Stop in disposable state. With --state-dir, headless remains read-only.
+and Stop in disposable state. --headless --generated-composer uses the
+same desktop Send, Stop and history API against the generated runtime.
+With --state-dir, headless remains read-only.
 HELP
 }
 
@@ -46,6 +50,7 @@ appearance_args=()
 cargo_extra=()
 server_args=()
 synthetic_chat=0
+generated_composer=0
 acp_drafts=0
 rpc_title_compat=0
 rpc_archive_compat=0
@@ -67,6 +72,7 @@ while (($#)); do
     case "$1" in
         --headless) mode=--check-native-projects ;;
         --synthetic-chat) synthetic_chat=1 ;;
+        --generated-composer) generated_composer=1 ;;
         --acp-drafts) acp_drafts=1 ;;
         --rpc-title-compat) rpc_title_compat=1 ;;
         --rpc-archive-compat) rpc_archive_compat=1 ;;
@@ -108,6 +114,19 @@ while (($#)); do
     esac
     shift
 done
+
+if ((generated_composer)); then
+    if [[ -n $state || -n $project || -n $workspace_binding ]] ||
+        ((synthetic_chat || acp_drafts || rpc_title_compat || rpc_archive_compat ||
+          rpc_pin_compat || rpc_shell_compat || git_index || git_head || workspace_git_compare)); then
+        echo 'Generated composer cannot be combined with state, legacy chat, compatibility routes, Files, or Git.' >&2
+        exit 2
+    fi
+    server_args+=(--enable-generated-project-composer)
+    if [[ $mode == --check-native-projects ]]; then
+        mode=--check-native-project-run
+    fi
+fi
 
 if ((workspace_git_compare)); then
     if [[ -z $project ]]; then
@@ -225,12 +244,15 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-if [[ -z "$state" ]]; then
-    state="$scratch/state"
-    mkdir -- "$state"
-    if [[ $mode == --check-native-projects ]] && ((synthetic_chat)); then
-        mode=--check-native-project-run
+if ((! generated_composer)); then
+    if [[ -z "$state" ]]; then
+        state="$scratch/state"
+        mkdir -- "$state"
+        if [[ $mode == --check-native-projects ]] && ((synthetic_chat)); then
+            mode=--check-native-project-run
+        fi
     fi
+    server_args=(--native-project-metadata --state-dir "$state" "${server_args[@]}")
 fi
 # Scope any temporary files left by interrupted startup beneath this launcher.
 # Process logs are private and never used as user-facing error output.
@@ -251,14 +273,15 @@ if [[ -n $project ]]; then
     workspace_pid=$!
 fi
 TMPDIR="$scratch/server-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
-    "$server" --listen 127.0.0.1:0 --native-project-metadata --state-dir "$state" \
-    ${server_args[@]+"${server_args[@]}"} >"$scratch/server.log" 2>&1 &
+    "$server" --listen 127.0.0.1:0 "${server_args[@]}" >"$scratch/server.log" 2>&1 &
 server_pid=$!
 
 addr=
 workspace_addr=
+startup_label='Rust preview'
+if ((generated_composer)); then startup_label='generated project composer'; fi
 for ((i=0; i<100; i++)); do
-    addr="$(sed -nE 's/^Listening on http:\/\/(127\.0\.0\.1:[1-9][0-9]{0,4}) \(Rust preview, loopback only\)$/\1/p' "$scratch/server.log")"
+    addr="$(sed -nE "s/^Listening on http:\/\/(127\.0\.0\.1:[1-9][0-9]{0,4}) \($startup_label, loopback only\)$/\1/p" "$scratch/server.log")"
     if [[ -n $workspace_pid ]]; then
         workspace_addr="$(sed -nE 's/^Workspace listening on (127\.0\.0\.1:[1-9][0-9]{0,4})$/\1/p' "$scratch/workspace.log")"
         kill -0 "$workspace_pid" 2>/dev/null || break
@@ -275,7 +298,11 @@ if [[ -n $workspace_pid ]] && {
     exit 1
 fi
 if [[ ! "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]] || ! kill -0 "$server_pid" 2>/dev/null; then
-    echo 'The Rust project preview did not start. Use a dedicated private existing state directory.' >&2
+    if ((generated_composer)); then
+        echo 'The generated Rust project preview did not start.' >&2
+    else
+        echo 'The Rust project preview did not start. Use a dedicated private existing state directory.' >&2
+    fi
     exit 1
 fi
 if [[ -n $workspace_pid ]]; then

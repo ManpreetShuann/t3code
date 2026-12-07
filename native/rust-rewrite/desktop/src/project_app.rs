@@ -830,6 +830,7 @@ struct ProjectView {
     picker_close_focus: FocusHandle,
     chat: ProjectChat,
     chat_drafts: BTreeMap<String, String>,
+    generated_settled_threads: BTreeSet<String>,
     chat_preference_retry_focus: FocusHandle,
     chat_options_focus: FocusHandle,
     chat_saved_draft_focus: [FocusHandle; 6],
@@ -1531,12 +1532,25 @@ impl ProjectView {
         false
     }
 
+    /// A completed turn is visible from history even after reconnect. In this
+    /// view, also remember a settled Stop/failure across thread switches.
+    fn generated_thread_used(&self) -> bool {
+        self.session.is_generated_project_composer()
+            && (!self.chat.turns.is_empty()
+                || self
+                    .chat
+                    .thread_id
+                    .as_ref()
+                    .is_some_and(|id| self.generated_settled_threads.contains(id)))
+    }
+
     fn send_chat(&mut self, cx: &mut Context<Self>) {
         self.send_chat_with_preview(PreviewKind::Standard, cx);
     }
 
     fn send_chat_with_preview(&mut self, kind: PreviewKind, cx: &mut Context<Self>) {
-        if self.files_open
+        if (self.chat.pending.is_none() && self.generated_thread_used())
+            || self.files_open
             || self.providers_open
             || self.git_index.target().is_some()
             || self.transcript_search_open
@@ -1628,6 +1642,16 @@ impl ProjectView {
                         view.chat.writing = false;
                         view.chat.plan.close();
                         view.chat.send_error = Some(error);
+                        if view.session.is_generated_project_composer()
+                            && error == crate::thread::GENERATED_COMPOSER_THREAD_USED
+                        {
+                            view.generated_settled_threads.insert(key.thread_id);
+                            view.chat.pending = None;
+                            view.chat_input.update(cx, |input, cx| {
+                                input.set_pending(false, false, cx);
+                            });
+                            view.load_chat(false, cx);
+                        }
                         cx.notify();
                     }
                 }
@@ -1804,6 +1828,9 @@ impl ProjectView {
                     cx.notify();
                     return false;
                 }
+                if self.session.is_generated_project_composer() {
+                    self.generated_settled_threads.insert(key.thread_id.clone());
+                }
                 if self.chat.stop_pending || self.chat.phase == Some(RunPhase::Stopping) {
                     self.chat.run_notice = Some("The reply completed before Stop took effect.");
                 }
@@ -1818,15 +1845,20 @@ impl ProjectView {
                 self.load_chat(false, cx);
             }
             RunPhase::Stopped | RunPhase::Failed => {
+                let generated = self.session.is_generated_project_composer();
+                if generated {
+                    self.generated_settled_threads.insert(key.thread_id.clone());
+                }
                 self.chat.pending = None;
                 self.chat.writing = false;
                 self.chat.stop_pending = false;
                 self.chat.send_error = None;
                 self.chat.partial.clear();
-                self.chat.run_notice = Some(if snapshot.phase == RunPhase::Stopped {
-                    "Stopped. Your message remains in the composer."
-                } else {
-                    "Synthetic run failed. Your message remains in the composer."
+                self.chat.run_notice = Some(match (snapshot.phase, generated) {
+                    (RunPhase::Stopped, true) => "The generated turn was stopped.",
+                    (_, true) => "The generated turn failed.",
+                    (RunPhase::Stopped, false) => "Stopped. Your message remains in the composer.",
+                    (_, false) => "Synthetic run failed. Your message remains in the composer.",
                 });
                 self.chat_input
                     .update(cx, |input, cx| input.set_pending(false, false, cx));
@@ -2020,7 +2052,8 @@ impl ProjectView {
     }
 
     fn can_configure_chat(&self, cx: &App) -> bool {
-        !self.busy
+        !self.session.is_generated_project_composer()
+            && !self.busy
             && !self.stale
             && !self.picker.open
             && self.edit.is_none()
@@ -2036,7 +2069,8 @@ impl ProjectView {
     }
 
     fn can_use_saved_draft(&self, cx: &App) -> bool {
-        self.snapshot.is_some()
+        !self.session.is_generated_project_composer()
+            && self.snapshot.is_some()
             && self.preference_thread().is_some()
             && !self.files_open
             && !self.providers_open
@@ -2957,7 +2991,10 @@ impl ProjectView {
         let find = self.chat_find.open.then(|| self.render_find(window, cx));
         let choices = (!archived).then(|| self.render_chat_choices(window, cx));
         let pending = self.chat.pending.is_some();
+        let generated = self.session.is_generated_project_composer();
+        let generated_thread_used = self.generated_thread_used();
         let can_send = !archived
+            && (!generated_thread_used || pending)
             && !self.stale
             && self.chat.initialized
             && !self.chat.loading
@@ -2977,19 +3014,21 @@ impl ProjectView {
                 |view, _, cx| view.send_chat(cx),
             )
         });
-        let permission_demo = (can_send && !pending && self.chat.choice.allows_permission_demo())
-            .then(|| {
-                control(
-                    palette,
-                    "project-chat-permission-demo",
-                    "Send with permission demo".into(),
-                    &self.chat_demo_focus,
-                    window,
-                    cx,
-                    |view, _, cx| view.send_chat_with_preview(PreviewKind::Permission, cx),
-                )
-            });
-        let plan_demo = (can_send && !pending).then(|| {
+        let permission_demo =
+            (!generated && can_send && !pending && self.chat.choice.allows_permission_demo()).then(
+                || {
+                    control(
+                        palette,
+                        "project-chat-permission-demo",
+                        "Send with permission demo".into(),
+                        &self.chat_demo_focus,
+                        window,
+                        cx,
+                        |view, _, cx| view.send_chat_with_preview(PreviewKind::Permission, cx),
+                    )
+                },
+            );
+        let plan_demo = (!generated && can_send && !pending).then(|| {
             control(
                 palette,
                 "project-chat-plan-demo",
@@ -3025,7 +3064,7 @@ impl ProjectView {
                     move |view, _, cx| view.check_run_status(&key, cx),
                 )
             });
-        let recover = (pending && !self.chat.writing).then(|| {
+        let recover = (!generated && pending && !self.chat.writing).then(|| {
             control(
                 palette,
                 "project-chat-recover",
@@ -3167,8 +3206,15 @@ impl ProjectView {
                 .flex_col()
                 .gap_2()
                 .child(div().text_sm().text_color(rgb(palette.muted)).child(
-                    "Synthetic ACP preview. No real provider, account, or workspace access.",
+                    if generated {
+                        "Generated preview. One turn per thread. No real provider, account, or workspace access."
+                    } else {
+                        "Synthetic ACP preview. No real provider, account, or workspace access."
+                    },
                 ))
+                .children(generated_thread_used.then(|| {
+                    div().text_sm().child("This thread used its generated turn. Select the other thread to try again.")
+                }))
                 .children(
                     archived.then(|| div().text_sm().child("Archived threads are read-only.")),
                 )
@@ -3251,7 +3297,7 @@ impl ProjectView {
                         .then(|| self.render_saved_draft(window, cx))
                         .flatten(),
                 )
-                .children((!archived).then(|| {
+                .children((!archived && !generated_thread_used).then(|| {
                     div()
                         .flex()
                         .flex_col()
@@ -4410,7 +4456,10 @@ impl ProjectView {
                     .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child(self.render_appearance(window, cx))
+                    .children(
+                        (!self.session.is_generated_project_composer())
+                            .then(|| self.render_appearance(window, cx)),
+                    )
                     .child(
                         control(
                             palette,
@@ -4582,7 +4631,9 @@ impl ProjectView {
             .flex_col()
             .gap_3()
             .child(div().text_sm().text_color(rgb(palette.muted))
-                .child(if self.session.can_chat_projects() {
+                .child(if self.session.is_generated_project_composer() {
+                    "Read-only generated catalog and one synthetic turn per thread."
+                } else if self.session.can_chat_projects() {
                     "Native projects and synthetic chat preview."
                 } else if self.approved_files.is_some() {
                     "Native metadata preview. Catalog records do not grant workspace access."
@@ -4938,7 +4989,9 @@ pub fn run(
                         }
                     })
                     .detach();
-                    let transcript_search = session.can_chat_projects().then(|| {
+                    let transcript_search = (session.can_chat_projects()
+                        && !session.is_generated_project_composer())
+                    .then(|| {
                         let search = cx
                             .new(|cx| project_transcript_search_ui::View::new(session.clone(), cx));
                         cx.subscribe_in(
@@ -5003,6 +5056,7 @@ pub fn run(
                         picker_close_focus: cx.focus_handle(),
                         chat: ProjectChat::default(),
                         chat_drafts: BTreeMap::new(),
+                        generated_settled_threads: BTreeSet::new(),
                         chat_preference_retry_focus: cx.focus_handle(),
                         chat_options_focus: cx.focus_handle(),
                         chat_saved_draft_focus: std::array::from_fn(|_| cx.focus_handle()),

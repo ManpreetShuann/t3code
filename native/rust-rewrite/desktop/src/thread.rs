@@ -50,6 +50,8 @@ use tungstenite::{
 const TIMEOUT: Duration = Duration::from_secs(3);
 // Includes the fixture deadline and two bounded SQLite operations.
 const PROJECT_CHAT_TIMEOUT: Duration = Duration::from_secs(8);
+pub(crate) const GENERATED_COMPOSER_THREAD_USED: &str =
+    "This thread already used its generated turn.";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PreviewRunKind {
     Standard,
@@ -169,6 +171,7 @@ pub struct Session {
     acp_drafts_writable: bool,
     project_metadata_write: bool,
     project_synthetic_chat: bool,
+    project_generated_composer: bool,
     project_acp_drafts: bool,
 }
 
@@ -972,6 +975,16 @@ impl Session {
         if !permissions.authenticated || !has("orchestration:read") {
             return Err("The test session cannot read transcripts.");
         }
+        let generated = has("native-projects:generated-composer");
+        if generated
+            && (has("orchestration:operate")
+                || has(ACP_DRAFT_SCOPE)
+                || has(project_data::SCOPE)
+                || has(project_chat_data::SCOPE)
+                || has(project_provider_data::SCOPE))
+        {
+            return Err("The generated composer cannot share legacy write permissions.");
+        }
         Ok(Self {
             server,
             cookie,
@@ -979,6 +992,7 @@ impl Session {
             acp_drafts_writable: has(ACP_DRAFT_SCOPE),
             project_metadata_write: has(project_data::SCOPE),
             project_synthetic_chat: has(project_chat_data::SCOPE),
+            project_generated_composer: generated,
             project_acp_drafts: has(project_provider_data::SCOPE),
         })
     }
@@ -995,8 +1009,16 @@ impl Session {
         self.project_metadata_write
     }
 
+    pub fn can_read_projects(&self) -> bool {
+        self.can_edit_projects() || self.is_generated_project_composer()
+    }
+
+    pub fn is_generated_project_composer(&self) -> bool {
+        self.project_generated_composer
+    }
+
     pub fn can_chat_projects(&self) -> bool {
-        self.project_synthetic_chat
+        self.project_synthetic_chat || self.is_generated_project_composer()
     }
 
     fn project_chat_origin(&self) -> PreviewResult<String> {
@@ -1081,6 +1103,9 @@ impl Session {
         kind: PreviewRunKind,
     ) -> PreviewResult<RunSnapshot> {
         let origin = self.project_chat_origin()?;
+        if self.is_generated_project_composer() && kind != PreviewRunKind::Standard {
+            return Err("Generated composer supports only the normal Send action.");
+        }
         let path = project_chat_data::thread_runs_path(thread_id)?;
         let url = format!("{origin}{path}{}", kind.suffix());
         let body = request.encoded()?;
@@ -1090,7 +1115,12 @@ impl Session {
             .header("Cookie", &self.cookie)
             .header("Content-Type", "application/json")
             .send(&body[..])
-            .map_err(project_chat_http_error)?;
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(409) if self.is_generated_project_composer() => {
+                    GENERATED_COMPOSER_THREAD_USED
+                }
+                _ => project_chat_http_error(error),
+            })?;
         let snapshot = decode_project_run(response, &request.command_id, Some(request))?;
         if (snapshot.permission.is_some() && kind != PreviewRunKind::Permission)
             || (snapshot.plan.is_some() && kind != PreviewRunKind::Plan)
@@ -1109,6 +1139,9 @@ impl Session {
     ) -> PreviewResult<RunSnapshot> {
         let origin = self.project_chat_origin()?;
         let path = project_chat_data::run_path(thread_id, command_id, false)?;
+        if self.is_generated_project_composer() {
+            return Err("Generated composer has no permission prompt.");
+        }
         let body = decision.encoded(challenge)?;
         let response = http_agent()
             .post(format!("{origin}{path}/permission"))
@@ -1162,17 +1195,24 @@ impl Session {
     }
 
     fn project_origin(&self) -> PreviewResult<String> {
+        if !self.can_edit_projects() {
+            return Err("Native project metadata is not enabled in this session.");
+        }
+        self.project_read_origin()
+    }
+
+    fn project_read_origin(&self) -> PreviewResult<String> {
         if !self.server.ip().is_loopback() || self.server.port() == 0 {
             return Err("Use a loopback native metadata server.");
         }
-        if !self.can_edit_projects() {
+        if !self.can_read_projects() {
             return Err("Native project metadata is not enabled in this session.");
         }
         Ok(format!("http://{}", self.server))
     }
 
     pub fn project_snapshot(&self) -> PreviewResult<Snapshot> {
-        let origin = self.project_origin()?;
+        let origin = self.project_read_origin()?;
         let mut response = http_agent()
             .get(format!("{origin}{}", project_data::API_PATH))
             .header("Origin", &origin)
@@ -2680,6 +2720,7 @@ mod tests {
             acp_drafts_writable: true,
             project_metadata_write: false,
             project_synthetic_chat: false,
+            project_generated_composer: false,
             project_acp_drafts: false,
         };
         let draft = Draft::new("sample".into()).unwrap();
@@ -2699,6 +2740,7 @@ mod tests {
             acp_drafts_writable: false,
             project_metadata_write: false,
             project_synthetic_chat: false,
+            project_generated_composer: false,
             project_acp_drafts: false,
         };
         assert!(session.can_send());
@@ -2787,6 +2829,7 @@ mod tests {
             acp_drafts_writable: true,
             project_metadata_write: false,
             project_synthetic_chat: false,
+            project_generated_composer: false,
             project_acp_drafts: false,
         };
         for name in ["", " name", "x\n", "a\t b", too_long.as_str()] {
@@ -3106,6 +3149,7 @@ mod tests {
             acp_drafts_writable: false,
             project_metadata_write: false,
             project_synthetic_chat: false,
+            project_generated_composer: false,
             project_acp_drafts: false,
         };
         for path in [

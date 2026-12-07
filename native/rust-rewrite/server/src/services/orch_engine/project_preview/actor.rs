@@ -3,7 +3,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     time::{Instant, sleep_until},
 };
 use uuid::Uuid;
@@ -43,6 +43,7 @@ pub struct PreviewActorTurn {
 #[derive(Clone)]
 pub struct PreviewActor {
     queue: mpsc::Sender<Command>,
+    exited: watch::Receiver<bool>,
 }
 
 type Response<T> = oneshot::Sender<Result<T, PreviewError>>;
@@ -102,6 +103,7 @@ impl PreviewActor {
         }
         let (queue, receiver) = mpsc::channel(QUEUE_CAPACITY);
         let (ready, result) = oneshot::channel();
+        let (exited, exit_receipt) = watch::channel(false);
         std::thread::Builder::new()
             .name("t3-generated-composer".to_owned())
             .spawn(move || {
@@ -122,10 +124,28 @@ impl PreviewActor {
                         let _ = ready.send(Err(error));
                     }
                 }
+                // The worker/store and its temporary directory have dropped.
+                let _ = exited.send(true);
             })
             .map_err(|_| PreviewError::State)?;
         receive(result).await?;
-        Ok(Self { queue })
+        Ok(Self {
+            queue,
+            exited: exit_receipt,
+        })
+    }
+
+    /// Wait for the worker to release its database after all addresses drop.
+    /// Keeping this receipt does not keep the actor address or worker alive.
+    pub fn exit_receipt(&self) -> impl Future<Output = Result<(), PreviewError>> + use<> {
+        let mut exited = self.exited.clone();
+        async move {
+            tokio::time::timeout(REPLY_TIMEOUT, exited.wait_for(|finished| *finished))
+                .await
+                .map_err(|_| PreviewError::State)?
+                .map_err(|_| PreviewError::State)?;
+            Ok(())
+        }
     }
 
     pub async fn send(

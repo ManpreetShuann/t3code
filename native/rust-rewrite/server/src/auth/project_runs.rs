@@ -20,15 +20,19 @@ use uuid::{Uuid, Variant, Version};
 
 use super::{
     ActiveThreads, BrowserAuth, Failure, MAX_BODY_TIME, MAX_CHAT_BODY, MAX_TURN_REPLY,
-    MAX_TURN_TIME, PendingTurn, authorize_chat, no_store, project_run_owner,
+    MAX_TURN_TIME, PendingTurn, authorize_chat, authorize_generated, generated_chat_turn, no_store,
+    project_run_owner,
 };
 use crate::{
     acp_transport::{PlanContent, PlanIdentity, PlanStepStatus, PlanUpdate, PromptStopReason},
     fixture_acp_peer::{
-        FixtureMode, FixtureProfile, run_project_fixture_permission_turn,
+        FixtureMode, FixtureModel, FixtureProfile, run_project_fixture_permission_turn,
         run_project_fixture_plan_turn, run_project_fixture_turn,
     },
     native_project_store::{ChatPreparation, ChatRequest, ChatTurn, ProjectStore, StoreError},
+    services::orch_engine::project_preview::{
+        PreviewActor, PreviewActorStatus, PreviewError, PreviewFinish,
+    },
 };
 
 #[path = "project_runs/permission.rs"]
@@ -274,7 +278,203 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         )
 }
 
-fn canonical_uuid(value: &str) -> bool {
+pub(super) fn generated_routes() -> Router<BrowserAuth> {
+    Router::new()
+        .route(
+            "/api/native-projects/threads/{thread_id}/runs",
+            post(generated_start),
+        )
+        .route(
+            "/api/native-projects/threads/{thread_id}/runs/{command_id}",
+            get(generated_status),
+        )
+        .route(
+            "/api/native-projects/threads/{thread_id}/runs/{command_id}/stop",
+            post(generated_stop),
+        )
+}
+
+fn generated_id(value: &str) -> Result<Uuid, Failure> {
+    if !canonical_uuid(value) {
+        return Err(Failure::Invalid);
+    }
+    Uuid::try_parse(value).map_err(|_| Failure::Invalid)
+}
+
+fn generated_lookup_error(error: PreviewError) -> Failure {
+    match error {
+        // All identifiers handed to actor reads are already canonical v4.
+        PreviewError::Invalid => Failure::Store(StoreError::NotFound),
+        PreviewError::State => Failure::Busy,
+    }
+}
+
+async fn generated_response(
+    actor: &PreviewActor,
+    thread: Uuid,
+    command: Uuid,
+    status: PreviewActorStatus,
+) -> Result<Response, Failure> {
+    #[derive(Serialize)]
+    struct Snapshot<'a> {
+        phase: Phase,
+        text: &'a str,
+        turn: Option<&'a ChatTurn>,
+    }
+
+    let (phase, turn) = match status {
+        PreviewActorStatus::Missing => return Err(Failure::Store(StoreError::NotFound)),
+        PreviewActorStatus::Running => (Phase::Running, None),
+        PreviewActorStatus::Interrupted => (Phase::Stopped, None),
+        PreviewActorStatus::Failed => (Phase::Failed, None),
+        completed @ PreviewActorStatus::Completed { .. } => {
+            // Read the exact immutable completed receipt and prompt. Never
+            // synthesize text from the request or query legacy chat history.
+            let turn = actor
+                .first(thread)
+                .await
+                .map_err(generated_lookup_error)?
+                .filter(|turn| turn.command == command && turn.status == completed)
+                .and_then(generated_chat_turn)
+                .ok_or(Failure::Busy)?;
+            (Phase::Completed, Some(turn))
+        }
+    };
+    Ok(no_store(Json(Snapshot {
+        phase,
+        text: turn.as_ref().map_or("", |turn| turn.reply.as_str()),
+        turn: turn.as_ref(),
+    })))
+}
+
+async fn generated_start(
+    State(auth): State<BrowserAuth>,
+    Extension(runs): Extension<Arc<Runs>>,
+    Path(thread): Path<String>,
+    request: Request,
+) -> Response {
+    respond(generated_start_inner(auth, runs, thread, request).await)
+}
+
+async fn generated_start_inner(
+    auth: BrowserAuth,
+    runs: Arc<Runs>,
+    thread: String,
+    request: Request,
+) -> Result<Response, Failure> {
+    let (generated, owner) = authorize_generated(&auth, request.headers())?;
+    let _permit = runs
+        .starts
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Failure::Busy)?;
+    if request.uri().query().is_some() {
+        return Err(Failure::Invalid);
+    }
+    let thread_id = generated_id(&thread)?;
+    let headers = request.headers().clone();
+    let input = chat_body(request).await?;
+    // Keep the established desktop-safe literal domain before allocating
+    // the engine's one allowed turn, without consulting legacy storage.
+    input.validate(&thread).map_err(Failure::Store)?;
+    let thread = thread_id;
+    let command = generated_id(&input.command_id)?;
+    if input.profile != FixtureProfile::CurrentNew
+        || input.model != FixtureModel::Alternate
+        || input.mode != FixtureMode::Selected
+    {
+        return Err(Failure::Invalid);
+    }
+
+    let actor = &generated.actor;
+    if authorize_generated(&auth, &headers)?.1 != owner {
+        return Err(Failure::Unauthorized);
+    }
+    let status = match actor.send(thread, command, &input.text).await {
+        Ok(status) => status,
+        Err(PreviewError::Invalid) => {
+            // A read distinguishes a well-formed unknown thread from an
+            // invalid prompt, without doing a second call on ordinary Send.
+            actor.first(thread).await.map_err(generated_lookup_error)?;
+            return Err(Failure::Invalid);
+        }
+        Err(PreviewError::State) => {
+            // The actor remains authoritative even when two starts race. A
+            // differing durable receipt is a conflict; storage/queue failures
+            // must not masquerade as a conflict or cause a fallback write.
+            let first = actor.first(thread).await.map_err(generated_lookup_error)?;
+            if first.is_some_and(|turn| turn.command != command || turn.prompt != input.text) {
+                return Err(Failure::Store(StoreError::Conflict));
+            }
+            return Err(Failure::Busy);
+        }
+    };
+    let response = generated_response(actor, thread, command, status).await;
+    if authorize_generated(&auth, &headers)?.1 != owner {
+        return Err(Failure::Unauthorized);
+    }
+    response
+}
+
+async fn generated_status(
+    State(auth): State<BrowserAuth>,
+    Extension(runs): Extension<Arc<Runs>>,
+    Path((thread, command)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    respond(generated_control(auth, runs, thread, command, request, false).await)
+}
+
+async fn generated_stop(
+    State(auth): State<BrowserAuth>,
+    Extension(runs): Extension<Arc<Runs>>,
+    Path((thread, command)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    respond(generated_control(auth, runs, thread, command, request, true).await)
+}
+
+async fn generated_control(
+    auth: BrowserAuth,
+    runs: Arc<Runs>,
+    thread: String,
+    command: String,
+    request: Request,
+    stop: bool,
+) -> Result<Response, Failure> {
+    let (generated, owner) = authorize_generated(&auth, request.headers())?;
+    let _permit = runs
+        .controls
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Failure::Busy)?;
+    if request.uri().query().is_some() {
+        return Err(Failure::Invalid);
+    }
+    let thread = generated_id(&thread)?;
+    let command = generated_id(&command)?;
+    let actor = &generated.actor;
+    let headers = request.headers().clone();
+    let status = if stop {
+        empty_stop_body(request).await?;
+        if authorize_generated(&auth, &headers)?.1 != owner {
+            return Err(Failure::Unauthorized);
+        }
+        actor.settle(thread, command, PreviewFinish::Stop).await
+    } else {
+        actor.status(thread, command).await
+    };
+    let response = match status {
+        Ok(status) => generated_response(actor, thread, command, status).await,
+        Err(error) => Err(generated_lookup_error(error)),
+    };
+    if authorize_generated(&auth, &headers)?.1 != owner {
+        return Err(Failure::Unauthorized);
+    }
+    response
+}
+
+pub(super) fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && Uuid::try_parse(value).is_ok_and(|id| {
             id.get_variant() == Variant::RFC4122
@@ -308,12 +508,37 @@ async fn start(
     respond(start_inner(auth, runs, threads, thread, request).await)
 }
 
+async fn chat_body(mut request: Request) -> Result<ChatRequest, Failure> {
+    DefaultBodyLimit::max(MAX_CHAT_BODY).apply(&mut request);
+    match tokio::time::timeout(
+        MAX_BODY_TIME,
+        Json::<ChatRequest>::from_request(request, &()),
+    )
+    .await
+    {
+        Ok(Ok(Json(input))) => Ok(input),
+        Ok(Err(error)) if error.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(Failure::Oversize)
+        }
+        Ok(Err(_)) => Err(Failure::Invalid),
+        Err(_) => Err(Failure::Timeout),
+    }
+}
+
+async fn empty_stop_body(request: Request) -> Result<(), Failure> {
+    match tokio::time::timeout(MAX_BODY_TIME, to_bytes(request.into_body(), 0)).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(_)) => Err(Failure::Invalid),
+        Err(_) => Err(Failure::Timeout),
+    }
+}
+
 async fn start_inner(
     auth: BrowserAuth,
     runs: Arc<Runs>,
     threads: Arc<ActiveThreads>,
     thread: String,
-    mut request: Request,
+    request: Request,
 ) -> Result<Response, Failure> {
     let (store, permit) = authorize_chat(&auth, request.headers(), true, runs.starts.clone())?;
     let owner = project_run_owner(&auth, request.headers())?;
@@ -326,20 +551,7 @@ async fn start_inner(
     if !canonical_uuid(&thread) {
         return Err(Failure::Invalid);
     }
-    DefaultBodyLimit::max(MAX_CHAT_BODY).apply(&mut request);
-    let input = match tokio::time::timeout(
-        MAX_BODY_TIME,
-        Json::<ChatRequest>::from_request(request, &()),
-    )
-    .await
-    {
-        Ok(Ok(Json(input))) => input,
-        Ok(Err(error)) if error.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE => {
-            return Err(Failure::Oversize);
-        }
-        Ok(Err(_)) => return Err(Failure::Invalid),
-        Err(_) => return Err(Failure::Timeout),
-    };
+    let input = chat_body(request).await?;
     if permission_mode
         && (input.profile != FixtureProfile::CurrentNew || input.mode != FixtureMode::Selected)
     {
@@ -569,11 +781,7 @@ async fn control(
     }
     let key = make_key(owner, thread, command)?;
     if stop {
-        match tokio::time::timeout(MAX_BODY_TIME, to_bytes(request.into_body(), 0)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) => return Err(Failure::Invalid),
-            Err(_) => return Err(Failure::Timeout),
-        }
+        empty_stop_body(request).await?;
     }
     {
         let mut entries = runs.entries()?;

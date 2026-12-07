@@ -229,6 +229,7 @@ mod tests {
             acp_drafts_writable: true,
             project_metadata_write: metadata,
             project_synthetic_chat: synthetic,
+            project_generated_composer: false,
             project_acp_drafts: true,
         }
     }
