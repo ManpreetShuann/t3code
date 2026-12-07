@@ -149,6 +149,15 @@ pub fn bind(cx: &mut App) {
 
 pub struct SendRequested;
 
+/// A plain arrow on the current opt-in chat editor's visual boundary.
+/// The consumer rechecks this exact target before changing local input.
+pub struct HistoryRequested {
+    pub epoch: u64,
+    pub older: bool,
+    draft: String,
+    caret: usize,
+}
+
 pub struct Composer {
     focus: FocusHandle,
     placeholder: SharedString,
@@ -166,9 +175,11 @@ pub struct Composer {
     vertical_column: Option<VerticalColumn>,
     pointer_selecting: bool,
     locked: bool,
+    prompt_history_epoch: Option<u64>,
 }
 
 impl EventEmitter<SendRequested> for Composer {}
+impl EventEmitter<HistoryRequested> for Composer {}
 
 impl Composer {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -204,6 +215,7 @@ impl Composer {
             vertical_column: None,
             pointer_selecting: false,
             locked: false,
+            prompt_history_epoch: None,
         }
     }
 
@@ -243,6 +255,55 @@ impl Composer {
     pub fn select_for_find(&mut self, cx: &mut Context<Self>) {
         if selection_shortcut(self.locked, self.marked.is_some()) == SelectionShortcut::Edit {
             self.select_entire_draft(cx);
+        }
+    }
+
+    /// Bind recall to the currently selected chat; all other editors remain opt-out.
+    pub fn set_prompt_history_epoch(&mut self, epoch: Option<u64>) {
+        self.prompt_history_epoch = epoch;
+    }
+
+    pub fn matches_prompt_history(&self, request: &HistoryRequested, window: &Window) -> bool {
+        self.prompt_history_epoch == Some(request.epoch)
+            && self.text == request.draft
+            && self.caret == request.caret
+            && self.is_focused(window)
+            && self.prompt_history_edge(request.older)
+    }
+
+    fn prompt_history_edge(&self, older: bool) -> bool {
+        if !self.multiline
+            || self.locked
+            || self.marked.is_some()
+            || self.anchor != self.caret
+            || self.pointer_selecting
+            || self.text.len() > MAX_DRAFT_BYTES
+        {
+            return false;
+        }
+        let visual_row = self.layout.as_ref().map(|layout| {
+            (
+                layout.row_for_offset(self.caret, self.upstream_caret),
+                layout.lines.len(),
+            )
+        });
+        history_edge(visual_row, self.caret, self.text.len(), older)
+    }
+
+    fn vertical_history_or_move(&mut self, older: bool, window: &Window, cx: &mut Context<Self>) {
+        let epoch = self
+            .prompt_history_epoch
+            .filter(|_| self.is_focused(window) && self.prompt_history_edge(older));
+        // The subscriber may decline (no loaded history, a nonempty draft,
+        // or a stale request). In that case preserve normal arrow movement.
+        self.move_vertical(!older, false, cx);
+        if let Some(epoch) = epoch {
+            cx.emit(HistoryRequested {
+                epoch,
+                older,
+                draft: self.text.clone(),
+                caret: self.caret,
+            });
         }
     }
 
@@ -903,6 +964,20 @@ fn first_visible_line(previous: usize, line: usize, total: usize, visible: usize
     }
 }
 
+fn history_edge(visual_row: Option<(usize, usize)>, caret: usize, end: usize, older: bool) -> bool {
+    match visual_row {
+        Some((row, total)) if row < total => {
+            if older {
+                row == 0
+            } else {
+                row + 1 == total
+            }
+        }
+        Some(_) => false,
+        None => caret == if older { 0 } else { end },
+    }
+}
+
 fn adjacent_line(current: usize, total: usize, down: bool) -> Option<usize> {
     if down {
         (current + 1 < total).then_some(current + 1)
@@ -1175,8 +1250,12 @@ impl Render for Composer {
                     input.replace(input.selection(), "\n", cx);
                 }
             }))
-            .on_action(cx.listener(|input, _: &Up, _, cx| input.move_vertical(false, false, cx)))
-            .on_action(cx.listener(|input, _: &Down, _, cx| input.move_vertical(true, false, cx)))
+            .on_action(cx.listener(|input, _: &Up, window, cx| {
+                input.vertical_history_or_move(true, window, cx);
+            }))
+            .on_action(cx.listener(|input, _: &Down, window, cx| {
+                input.vertical_history_or_move(false, window, cx);
+            }))
             .on_action(
                 cx.listener(|input, _: &SelectUp, _, cx| input.move_vertical(false, true, cx)),
             )
@@ -1451,10 +1530,26 @@ mod tests {
     use super::{
         DRAFT_HISTORY_LIMIT, DraftHistory, DraftSnapshot, PointerClick, SelectionShortcut,
         adjacent_line, can_select_pending_draft, clipboard_text, draft_target, entire_draft,
-        first_visible_line, from_utf16, grapheme_position, hard_lines, input_text, line_index,
-        line_selection, line_target, moved_selection, pointer_click, row_for_offset,
+        first_visible_line, from_utf16, grapheme_position, hard_lines, history_edge, input_text,
+        line_index, line_selection, line_target, moved_selection, pointer_click, row_for_offset,
         selection_shortcut, shaped_chat_line, token_range, word_target, wrapped_ranges,
     };
+
+    #[test]
+    fn history_edges_follow_wrapped_visual_rows_and_safe_pre_layout_bounds() {
+        assert!(history_edge(Some((0, 3)), 3, 12, true));
+        assert!(!history_edge(Some((0, 3)), 3, 12, false));
+        assert!(!history_edge(Some((1, 3)), 7, 12, true));
+        assert!(!history_edge(Some((1, 3)), 7, 12, false));
+        assert!(history_edge(Some((2, 3)), 10, 12, false));
+        assert!(history_edge(Some((0, 1)), 4, 12, true));
+        assert!(history_edge(Some((0, 1)), 4, 12, false));
+        assert!(!history_edge(Some((0, 0)), 0, 0, true));
+        assert!(history_edge(None, 0, 12, true));
+        assert!(!history_edge(None, 3, 12, true));
+        assert!(history_edge(None, 12, 12, false));
+        assert!(!history_edge(None, 11, 12, false));
+    }
 
     fn snapshot(text: &str, anchor: usize, caret: usize) -> DraftSnapshot {
         assert!(text.is_char_boundary(anchor));

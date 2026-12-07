@@ -60,6 +60,23 @@ it is not evidence of live provider behavior.
 The buffered terminal and forced SQLite failure cases were tested separately,
 and all four wire HTTP checks passed six additional parallel rounds.
 
+## Verified on December 7, 2026: native composer prompt recall
+
+This parity slice follows the pinned original's
+`apps/web/src/components/chat/composerCommandKey.ts:136–212` and
+`apps/web/src/components/chat/ChatComposer.tsx:2683–2693`: unmodified Up
+at the first visual line and Down at the last visual line browse already
+loaded, committed plain-text user prompts. Recall starts from an empty
+composer, collapses consecutive identical prompts, and restores the empty
+draft when moving past the newest entry. Navigation remains scoped to
+the exact thread and unchanged recalled text; editing the draft ends
+recall rather than replacing the edit. It does not send a prompt,
+modify or roll back history, fetch older messages, restore context
+attachments, or cross threads. This is a bounded keyboard interaction,
+not full original composer or rollback parity. The Linux GPUI executable
+built, and all 345 selected desktop tests passed, including the visual-edge
+and bounded recall model tests. No graphical event replay was performed.
+
 When updating this ledger, name the revision, exact workflow and environment,
 and separate source inventory, bounded fixture checks, unchanged-client checks,
 authorized real-provider runs, and paired visual/interaction reviews. A test

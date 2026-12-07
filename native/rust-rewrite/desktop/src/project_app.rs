@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::{
     appearance::{self, Appearance, Palette},
-    composer::{self, Composer, SendRequested},
+    composer::{self, Composer, HistoryRequested, SendRequested},
     project_chat_data::{
         self, ChatPage, ChatRequest, ChatTurn, PermissionDecision, PermissionPrompt,
         ProjectAcpMode, ProjectAcpModel, ProjectAcpProfile, RunPhase, RunSnapshot,
@@ -82,6 +82,8 @@ mod project_git_view;
 mod project_plan_ui;
 #[path = "project_providers.rs"]
 mod project_providers;
+#[path = "project_reuse_prompt.rs"]
+mod project_reuse_prompt;
 #[path = "project_transcript_search_ui.rs"]
 mod project_transcript_search_ui;
 
@@ -574,6 +576,7 @@ struct ProjectChat {
     preference: ChoicePersistence,
     options_open: bool,
     saved_draft: project_draft_ui::State,
+    prompt_history: project_reuse_prompt::PromptHistory,
     epoch: u64,
     turns: Vec<ChatTurn>,
     before: Option<u64>,
@@ -1623,6 +1626,7 @@ impl ProjectView {
                     .is_some_and(|thread| thread.archived_sequence.is_some())
                 {
                     self.chat.preference.invalidate();
+                    self.chat.prompt_history = project_reuse_prompt::PromptHistory::default();
                     self.chat.options_open = false;
                     self.chat.saved_draft.close();
                 } else if self.chat.preference.read == ChoiceRead::Idle {
@@ -1644,9 +1648,12 @@ impl ProjectView {
             .and_then(|id| self.chat_drafts.get(id))
             .cloned()
             .unwrap_or_default();
+        let epoch = self.chat.epoch.wrapping_add(1);
+        let history_epoch = next.as_ref().map(|_| epoch);
         self.chat_input.update(cx, |input, cx| {
             input.set_pending(false, false, cx);
             input.set_draft(&draft, cx);
+            input.set_prompt_history_epoch(history_epoch);
         });
         self.chat_poll = None;
         self.chat_copy_task = None;
@@ -1658,7 +1665,7 @@ impl ProjectView {
             .update(cx, |input, cx| input.set_draft("", cx));
         self.chat = ProjectChat {
             thread_id: next,
-            epoch: self.chat.epoch.wrapping_add(1),
+            epoch,
             ..ProjectChat::default()
         };
         self.load_chat(false, cx);
@@ -1927,6 +1934,61 @@ impl ProjectView {
         }
     }
 
+    fn recall_chat_prompt(
+        &mut self,
+        request: &HistoryRequested,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if request.epoch != self.chat.epoch
+            || self.files_open
+            || self.providers_open
+            || self.git_index.target().is_some()
+            || self.transcript_search_open
+            || self.picker.open
+            || self.busy
+            || self.stale
+            || self.edit.is_some()
+            || self.pending.is_some()
+            || self.chat_find.open
+            || self.chat.options_open
+            || self.chat.saved_draft.open
+            || !self.chat.initialized
+            || self.chat.loading
+            || self.chat.writing
+            || self.chat.pending.is_some()
+            || self.generated_thread_exhausted()
+        {
+            return;
+        }
+        let Some(key) = self.preference_thread() else {
+            return;
+        };
+        let input = self.chat_input.read(cx);
+        if !input.matches_prompt_history(request, window) {
+            return;
+        }
+        let direction = if request.older {
+            project_reuse_prompt::Direction::Older
+        } else {
+            project_reuse_prompt::Direction::Newer
+        };
+        if let Some(text) = self.chat.prompt_history.step(
+            &key.id,
+            key.epoch,
+            &self.chat.turns,
+            input.draft(),
+            direction,
+        ) {
+            // Recall is only a local text edit. The regular Send action is
+            // still required; the committed source turn is never changed.
+            self.chat_input
+                .update(cx, |input, cx| input.set_draft(&text, cx));
+            self.chat.send_error = None;
+            cx.notify();
+        }
+    }
+
     fn send_chat(&mut self, cx: &mut Context<Self>) {
         self.send_chat_with_preview(PreviewKind::Standard, cx);
     }
@@ -1971,6 +2033,7 @@ impl ProjectView {
                 cx.notify();
                 return;
             }
+            self.chat.prompt_history = project_reuse_prompt::PromptHistory::default();
             self.chat.pending = Some(self.chat.choice.request(new_id(), text.to_owned()));
             self.chat.preview_kind = kind;
             self.chat.permission = PendingPermission::default();
@@ -2596,6 +2659,7 @@ impl ProjectView {
             return;
         }
         let replacement = saved.text.clone();
+        self.chat.prompt_history = project_reuse_prompt::PromptHistory::default();
         self.chat.saved_draft.confirm = None;
         self.chat.saved_draft.error = None;
         self.chat.saved_draft.notice =
@@ -3678,7 +3742,11 @@ impl ProjectView {
                             div()
                                 .text_xs()
                                 .text_color(rgb(palette.muted))
-                                .child("Enter to send · Shift+Enter for a new line"),
+                                .child(if !self.chat.turns.is_empty() {
+                                    "Enter to send · Shift+Enter for a new line · ↑ from empty recalls loaded prompts"
+                                } else {
+                                    "Enter to send · Shift+Enter for a new line"
+                                }),
                         )
                 }))
                 .children(
@@ -5459,6 +5527,14 @@ pub fn run(
                         window,
                         |view: &mut ProjectView, _, _: &SendRequested, _, cx| {
                             view.send_chat(cx);
+                        },
+                    )
+                    .detach();
+                    cx.subscribe_in(
+                        &chat_input,
+                        window,
+                        |view: &mut ProjectView, _, request: &HistoryRequested, window, cx| {
+                            view.recall_chat_prompt(request, window, cx);
                         },
                     )
                     .detach();
