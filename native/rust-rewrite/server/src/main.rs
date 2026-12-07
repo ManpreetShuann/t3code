@@ -67,6 +67,16 @@ struct Args {
         "workspace_services", "workspace_file", "workspace_git_compare",
     ])]
     enable_generated_project_composer: bool,
+    /// Allow the original bounded-history reader on the same disposable
+    /// generated composer. Does not enable legacy writes, paging, or RPC.
+    #[arg(long, requires = "enable_generated_project_composer", conflicts_with_all = [
+        "enable_wire_project_composer", "enable_wire_two_project_composer",
+        "enable_wire_stream_project_composer", "enable_wire_plan_project_composer",
+        "enable_search_stream_fixture", "state_dir", "native_project_metadata",
+        "test_thread_fixture", "test_dormant_projection", "test_web_startup",
+        "workspace_root", "workspace_services",
+    ])]
+    enable_shared_project_history: bool,
     /// Serve one first text turn per seeded thread through an in-memory ACP wire peer.
     #[arg(long, conflicts_with_all = [
         "enable_generated_project_composer",
@@ -297,6 +307,9 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
+    if args.enable_shared_project_history && !args.enable_generated_project_composer {
+        return Err("Shared history requires the disposable generated composer.".into());
+    }
     if args.enable_search_stream_fixture {
         return serve_search_stream_fixture(args.listen).await;
     }
@@ -314,7 +327,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None
     };
     if let Some(composer) = isolated_composer {
-        return serve_isolated_project_composer(args.listen, composer).await;
+        return serve_isolated_project_composer(
+            args.listen,
+            composer,
+            args.enable_shared_project_history,
+        )
+        .await;
     }
     if args.test_dormant_projection {
         return serve_dormant_projection(
@@ -743,6 +761,7 @@ impl IsolatedComposer {
 async fn serve_isolated_project_composer(
     listen: SocketAddr,
     composer: IsolatedComposer,
+    shared_history: bool,
 ) -> Result<(), Box<dyn Error>> {
     let mode = composer.label();
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -784,6 +803,11 @@ async fn serve_isolated_project_composer(
     };
     let exit_receipt = actor.exit_receipt();
     let auth = auth.with_generated_project_composer(store, actor)?;
+    let auth = if shared_history {
+        auth.with_shared_project_history()?
+    } else {
+        auth
+    };
     let state = AppState {
         descriptor: EnvironmentDescriptor {
             environment_id: id.to_string(),
@@ -791,7 +815,7 @@ async fn serve_isolated_project_composer(
             platform: Platform::current(),
             server_version: format!("{}-rust-preview", env!("CARGO_PKG_VERSION")),
             capabilities: Capabilities::default(),
-            orchestration_protocol_version: None,
+            orchestration_protocol_version: shared_history.then_some(2),
         },
         readiness_secret: None,
     };
@@ -1082,6 +1106,23 @@ mod project_mode_tests {
                 "{flag}"
             );
         }
+    }
+
+    #[test]
+    fn shared_history_requires_the_disposable_generated_composer() {
+        const SHARED: &str = "--enable-shared-project-history";
+        const GENERATED: &str = "--enable-generated-project-composer";
+        assert!(Args::try_parse_from(["app", SHARED]).is_err());
+        assert!(
+            Args::try_parse_from(["app", SHARED, "--enable-wire-stream-project-composer"]).is_err()
+        );
+        let args =
+            Args::try_parse_from(["app", GENERATED, SHARED, "--listen", "127.0.0.1:0"]).unwrap();
+        assert!(args.enable_shared_project_history && args.state_dir.is_none());
+        assert!(
+            Args::try_parse_from(["app", GENERATED, SHARED, "--state-dir", "/unused"]).is_err()
+        );
+        assert!(Args::try_parse_from(["app", GENERATED, SHARED, "--listen", "0.0.0.0:0"]).is_err());
     }
 
     #[test]

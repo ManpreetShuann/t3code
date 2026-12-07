@@ -96,6 +96,10 @@ enum Command {
         before: Option<u64>,
         reply: Response<ChatPage>,
     },
+    OriginalBoundedHistory {
+        thread: Uuid,
+        reply: Response<Option<Value>>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -330,6 +334,16 @@ impl PreviewActor {
         .await
     }
 
+    /// This read uses the generated composer's own durable projection.
+    /// The caller must separately authenticate and gate the compatibility lane.
+    pub(crate) async fn original_bounded_history(
+        &self,
+        thread: Uuid,
+    ) -> Result<Option<Value>, PreviewError> {
+        self.call(|reply| Command::OriginalBoundedHistory { thread, reply })
+            .await
+    }
+
     async fn call<T>(
         &self,
         command: impl FnOnce(Response<T>) -> Command,
@@ -489,6 +503,9 @@ impl Worker {
                     reply,
                 } if !reply.is_closed() => {
                     let _ = reply.send(self.history(thread, before));
+                }
+                Command::OriginalBoundedHistory { thread, reply } if !reply.is_closed() => {
+                    let _ = reply.send(self.original_bounded_history(thread));
                 }
                 _ => {}
             }
@@ -851,6 +868,16 @@ impl Worker {
             .map(|(command, send, outcome)| actor_turn(slot, command, &send, outcome)))
     }
 
+    fn original_bounded_history(&self, thread: Uuid) -> Result<Option<Value>, PreviewError> {
+        if !matches!(self.mode, Mode::AutomaticTwoTurns) {
+            return Err(PreviewError::Invalid);
+        }
+        if !self.threads.contains_key(&thread) {
+            return Ok(None);
+        }
+        super::shared_projection::bounded(&self.store, self.project, thread)
+    }
+
     fn history(&self, thread: Uuid, before: Option<u64>) -> Result<ChatPage, PreviewError> {
         if before.is_some_and(|value| !(1..=64).contains(&value)) {
             return Err(PreviewError::Invalid);
@@ -1136,5 +1163,7 @@ fn outcome_status(outcome: FirstSendOutcome, live: bool) -> PreviewActorStatus {
     }
 }
 
+#[cfg(test)]
+mod shared_history_tests;
 #[cfg(test)]
 mod wire_tests;

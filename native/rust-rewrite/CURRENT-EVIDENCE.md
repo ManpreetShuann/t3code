@@ -115,6 +115,26 @@ the exact attempt and owner; it does not write a reply or replay a prompt.
 An absent receipt still leaves delivery unknown. This does not reconstruct
 a provider session or enable recovery on production startup.
 
+## Shared original-format history in the isolated generated composer
+
+The optional `--enable-shared-project-history` modifier on the disposable
+generated composer serves only the original bounded-history GET. It reads
+the actor's Rust-written SQLite history, not the separate launch-check
+fixtures. The original response is uncompressed. Native history exposes
+completed replies, while the original projection can also contain the
+already-committed user prompt of a running or stopped turn. Neither exposes a
+generated reply before it commits.
+
+The fixture writer stores user timeline items and assistant messages
+separately. The original view derives a local assistant timeline row from
+the matching completed run and stored assistant message. Its display item
+ID and ordinal are not new durable timeline events or replay cursors.
+
+This subset does not share catalog titles, open an existing user database,
+serve original-client writes, start a WebSocket, or implement history
+paging. It does not demonstrate normal browser bootstrap or full
+original-client compatibility.
+
 When updating this ledger, name the revision, exact workflow and environment,
 and separate source inventory, bounded fixture checks, unchanged-client checks,
 authorized real-provider runs, and paired visual/interaction reviews. A test

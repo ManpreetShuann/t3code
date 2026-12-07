@@ -3,6 +3,7 @@ mod acp_fixture;
 mod project_acp_drafts;
 mod project_metadata;
 mod rpc;
+mod shared_history;
 mod thread_fixture;
 mod workspace_fixture;
 
@@ -83,6 +84,7 @@ pub struct BrowserAuth {
     search_fixture: bool,
     project_metadata: Option<Arc<ProjectStore>>,
     generated_project_composer: Option<Arc<GeneratedProjectComposer>>,
+    shared_project_history: bool,
     project_rpc_metadata_lane: Option<Arc<rpc::native_metadata::Lane>>,
     project_rpc_title_compat: bool,
     project_rpc_archive_compat: bool,
@@ -220,6 +222,7 @@ impl BrowserAuth {
             search_fixture: false,
             project_metadata: None,
             generated_project_composer: None,
+            shared_project_history: false,
             project_rpc_metadata_lane: None,
             project_rpc_title_compat: false,
             project_rpc_archive_compat: false,
@@ -413,6 +416,30 @@ impl BrowserAuth {
             catalog: Arc::new(catalog),
             actor,
         }));
+        Ok(self)
+    }
+
+    /// Add only the original bounded history read to a fresh isolated
+    /// generated composer. It does not change session scopes or enable RPC.
+    pub fn with_shared_project_history(mut self) -> io::Result<Self> {
+        let ready = {
+            let state =
+                self.shared.state.lock().map_err(|_| {
+                    io::Error::other("Could not check shared history authentication.")
+                })?;
+            state.session.is_none()
+                && state
+                    .bootstrap
+                    .as_ref()
+                    .is_some_and(|entry| entry.deadline > Instant::now())
+        };
+        if !ready || self.generated_project_composer.is_none() || self.shared_project_history {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Shared history requires a fresh isolated generated composer.",
+            ));
+        }
+        self.shared_project_history = true;
         Ok(self)
     }
 
@@ -758,7 +785,12 @@ pub fn routes(state: BrowserAuth) -> Router {
     let router = if state.search_fixture {
         router.merge(rpc::search_lane_routes())
     } else if state.generated_project_composer.is_some() {
-        router.merge(project_metadata::generated_routes())
+        let router = router.merge(project_metadata::generated_routes());
+        if state.shared_project_history {
+            router.merge(shared_history::routes())
+        } else {
+            router
+        }
     } else if state.test_dormant_projection.is_some() {
         router.merge(rpc::ticket_routes())
     } else {

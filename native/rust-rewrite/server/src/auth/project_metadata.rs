@@ -139,7 +139,7 @@ fn authorized(
     Ok(store.clone())
 }
 
-fn authorize_generated(
+pub(super) fn authorize_generated(
     auth: &BrowserAuth,
     headers: &HeaderMap,
 ) -> Result<(Arc<GeneratedProjectComposer>, Uuid), Failure> {
@@ -168,7 +168,7 @@ fn generated_read_failure(error: PreviewError) -> Failure {
 }
 
 #[derive(Debug)]
-enum Failure {
+pub(super) enum Failure {
     Disabled,
     Forbidden,
     Unauthorized,
@@ -186,7 +186,7 @@ struct ErrorBody {
 }
 
 impl Failure {
-    fn response(self) -> Response {
+    pub(super) fn response(self) -> Response {
         let (status, code) = match self {
             Self::Disabled => (StatusCode::NOT_FOUND, "metadata_unavailable"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),

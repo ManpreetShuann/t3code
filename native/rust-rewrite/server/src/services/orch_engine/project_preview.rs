@@ -40,6 +40,7 @@ mod identity;
 mod prepare;
 mod recovery;
 mod seed;
+mod shared_projection;
 mod start;
 #[cfg(test)]
 mod start_scope_tests;
