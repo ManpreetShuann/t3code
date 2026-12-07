@@ -19,30 +19,30 @@ async fn main() -> std::process::ExitCode {
     use std::{path::PathBuf, process::ExitCode};
 
     let mut args = std::env::args_os().skip(1);
-    match (args.next(), args.next()) {
-        (Some(flag), None) if flag == "--help" => {
+    let (path, reopen) = match (args.next(), args.next(), args.next()) {
+        (Some(flag), None, None) if flag == "--help" => {
             print_usage();
             return ExitCode::SUCCESS;
         }
-        (Some(path), None) => {
-            let Ok(binary) = demo::trusted_binary(&PathBuf::from(path)) else {
-                print_usage();
-                return ExitCode::FAILURE;
-            };
-            if let Err(stage) = tokio::task::LocalSet::new()
-                .run_until(demo::run(binary))
-                .await
-            {
-                eprintln!("Selected-thread synthetic desktop demo stopped: {stage}.");
-                return ExitCode::FAILURE;
-            }
-            ExitCode::SUCCESS
-        }
+        (Some(path), None, None) => (path, false),
+        (Some(flag), Some(path), None) if flag == "--reopen" => (path, true),
         _ => {
             print_usage();
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
+    };
+    let Ok(binary) = demo::trusted_binary(&PathBuf::from(path)) else {
+        print_usage();
+        return ExitCode::FAILURE;
+    };
+    if let Err(stage) = tokio::task::LocalSet::new()
+        .run_until(demo::run(binary, reopen))
+        .await
+    {
+        eprintln!("Selected-thread synthetic desktop demo stopped: {stage}.");
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }
 
 #[cfg(all(
@@ -51,10 +51,13 @@ async fn main() -> std::process::ExitCode {
 ))]
 fn print_usage() {
     eprintln!(
-        "Usage: selected_bound_acp_desktop <absolute canonical trusted t3-native-desktop executable>"
+        "Usage: selected_bound_acp_desktop [--reopen] <absolute canonical trusted t3-native-desktop executable>"
     );
     eprintln!(
         "Opens one disposable thread with a synthetic reply and optional Stop. No real provider or workspace."
+    );
+    eprintln!(
+        "With --reopen, let a reply finish before closing the first window to view it read-only."
     );
 }
 
@@ -64,9 +67,11 @@ fn print_usage() {
 ))]
 mod demo {
     use std::{
+        future::Future,
         net::Ipv4Addr,
         os::unix::fs::PermissionsExt,
         path::{Path, PathBuf},
+        pin::Pin,
         process::Stdio,
         time::Duration,
     };
@@ -77,8 +82,13 @@ mod demo {
         acp_transport::{AcpTransport, Frame, RequestId},
         native_project_store::{Command as CatalogCommand, SupervisorDisposableCatalog},
         services::orch_engine::{
-            bound_acp_app_handoff::{BoundAcpAppHost, provision_selected_bound_acp_app},
-            ids::ProviderInstanceId,
+            bound_acp_app_handoff::{
+                BoundAcpAppHost, provision_selected_bound_acp_app,
+                provision_selected_retained_bound_acp_app,
+            },
+            bound_acp_owned_store::SelectedRetiredArtifact,
+            bound_acp_retained_http::provision_selected_retained_readonly,
+            ids::{CommandId, ProviderInstanceId},
         },
     };
     use tokio::{
@@ -94,6 +104,7 @@ mod demo {
     };
 
     type Result<T> = std::result::Result<T, &'static str>;
+    type DemoOwner = Pin<Box<dyn Future<Output = Result<Option<SelectedRetiredArtifact>>>>>;
     type PeerIn = AcpTransport<BufReader<ReadHalf<DuplexStream>>, Sink>;
     type PeerOut = AcpTransport<BufReader<Empty>, WriteHalf<DuplexStream>>;
     const MODEL: &str = "selected-demo-model";
@@ -126,7 +137,7 @@ mod demo {
         Ok(canonical)
     }
 
-    pub(super) async fn run(binary: PathBuf) -> Result<()> {
+    pub(super) async fn run(binary: PathBuf, reopen: bool) -> Result<()> {
         let catalog = SupervisorDisposableCatalog::new().map_err(|_| "disposable catalog")?;
         let id = || uuid::Uuid::new_v4().to_string();
         let project_id = id();
@@ -158,21 +169,38 @@ mod demo {
         let (transport, fake) = duplex(4096);
         let peer = tokio::spawn(fake_peer(fake));
         let mut access = None;
-        let provisioned = provision_selected_bound_acp_app(
-            BoundAcpAppHost {
-                bind: address,
-                instance: ProviderInstanceId::new("selected-desktop-demo"),
-                model: MODEL.into(),
-            },
-            catalog,
-            selected,
-            transport,
-            |granted| {
-                access = Some(granted);
-                Ok(())
-            },
-        )
-        .await;
+        let host = BoundAcpAppHost {
+            bind: address,
+            instance: ProviderInstanceId::new("selected-desktop-demo"),
+            model: MODEL.into(),
+        };
+        let deliver = |granted| {
+            access = Some(granted);
+            Ok(())
+        };
+        let provisioned = if reopen {
+            provision_selected_retained_bound_acp_app(host, catalog, selected, transport, deliver)
+                .await
+                .map(|(router, owner)| {
+                    let owner: DemoOwner = Box::pin(async move {
+                        owner
+                            .await
+                            .map(Some)
+                            .map_err(|_| "no completed saved reply was available to reopen")
+                    });
+                    (router, owner)
+                })
+        } else {
+            provision_selected_bound_acp_app(host, catalog, selected, transport, deliver)
+                .await
+                .map(|(router, owner)| {
+                    let owner: DemoOwner = Box::pin(async move {
+                        owner.await;
+                        Ok(None)
+                    });
+                    (router, owner)
+                })
+        };
         let Ok((router, owner)) = provisioned else {
             peer.abort();
             let _ = peer.await;
@@ -220,10 +248,11 @@ mod demo {
                 command_id: access.command.as_str(),
             })
             .map_err(|_| "desktop handoff encoding")?;
+            let expected = access.command.clone();
             drop(access);
-            let result = run_desktop(&binary, cwd.path(), &bytes).await;
+            let result = run_desktop(&binary, cwd.path(), ComposerWindow::Live, &bytes).await;
             bytes.fill(0);
-            result
+            result.map(|()| expected)
         }
         .await;
         let _ = shutdown.send(());
@@ -232,8 +261,8 @@ mod demo {
             server.abort();
             let _ = server.await;
         }
-        let clean_owner = matches!(timeout(CLEANUP, &mut owner).await, Ok(Ok(())));
-        if !clean_owner && !owner.is_finished() {
+        let retired = timeout(CLEANUP, &mut owner).await;
+        if retired.is_err() && !owner.is_finished() {
             owner.abort();
             let _ = owner.await;
         }
@@ -243,19 +272,116 @@ mod demo {
             peer.abort();
             let _ = peer.await;
         }
-        launch?;
-        if !clean_server || !clean_owner || !clean_peer {
+        let expected = launch?;
+        if !clean_server || !clean_peer {
             return Err("isolated demo teardown");
+        }
+        let artifact = retired
+            .map_err(|_| "isolated owner shutdown deadline")?
+            .map_err(|_| "isolated owner shutdown")??;
+        if reopen {
+            let artifact = artifact.ok_or("no completed saved reply was available to reopen")?;
+            run_reopened(&binary, artifact, expected, &project_id, &thread_id).await?;
         }
         Ok(())
     }
 
-    async fn run_desktop(binary: &Path, cwd: &Path, bytes: &[u8]) -> Result<()> {
+    enum ComposerWindow {
+        Live,
+        Saved,
+    }
+
+    async fn run_reopened(
+        binary: &Path,
+        artifact: SelectedRetiredArtifact,
+        expected: CommandId,
+        project_id: &str,
+        thread_id: &str,
+    ) -> Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| "saved transcript listener")?;
+        let bind = listener
+            .local_addr()
+            .map_err(|_| "saved transcript address")?;
+        let cwd = tempfile::tempdir().map_err(|_| "disposable viewer directory")?;
+        let mut access = None;
+        let router =
+            provision_selected_retained_readonly(bind, artifact, expected.clone(), |granted| {
+                access = Some(granted);
+                Ok(())
+            })
+            .map_err(|_| "no completed saved reply was available to reopen")?;
+        let access = access.ok_or("saved transcript capability missing")?;
+        let token = access
+            .authorization()
+            .to_str()
+            .ok()
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .filter(|token| token.len() == 64 && access.authorization().is_sensitive())
+            .ok_or("saved transcript capability invalid")?;
+        if access.origin != format!("http://{bind}")
+            || access.project.as_str() != project_id
+            || access.thread.as_str() != thread_id
+            || access.command != expected
+        {
+            return Err("saved transcript capability scope");
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Handoff<'a> {
+            origin: &'a str,
+            token: &'a str,
+            project_id: &'a str,
+            thread_id: &'a str,
+            command_id: &'a str,
+        }
+        let mut bytes = serde_json::to_vec(&Handoff {
+            origin: &access.origin,
+            token,
+            project_id,
+            thread_id,
+            command_id: expected.as_str(),
+        })
+        .map_err(|_| "saved transcript handoff encoding")?;
+        drop(access);
+        let (shutdown, stop) = oneshot::channel();
+        let mut server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = stop.await;
+                })
+                .await
+        });
+        let result = run_desktop(binary, cwd.path(), ComposerWindow::Saved, &bytes).await;
+        bytes.fill(0);
+        let _ = shutdown.send(());
+        match timeout(CLEANUP, &mut server).await {
+            Ok(Ok(Ok(()))) => result,
+            Ok(_) => Err("saved transcript listener failed"),
+            Err(_) => {
+                server.abort();
+                let _ = server.await;
+                Err("saved transcript listener shutdown")
+            }
+        }
+    }
+
+    async fn run_desktop(
+        binary: &Path,
+        cwd: &Path,
+        window: ComposerWindow,
+        bytes: &[u8],
+    ) -> Result<()> {
         let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "desktop signal guard")?;
         let mut terminate = signal(SignalKind::terminate()).map_err(|_| "desktop signal guard")?;
         let mut command = Command::new(trusted_binary(binary)?);
+        let arguments: &[&str] = match window {
+            ComposerWindow::Live => &["--native-projects", "--private-bound-acp-handoff-stdin"],
+            ComposerWindow::Saved => &["--retained-bound-acp-stdin"],
+        };
         command
-            .args(["--native-projects", "--private-bound-acp-handoff-stdin"])
+            .args(arguments)
             .current_dir(cwd)
             .env_clear()
             .stdin(Stdio::piped())

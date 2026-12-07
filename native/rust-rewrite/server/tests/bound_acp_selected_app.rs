@@ -20,12 +20,13 @@ use t3_native_server::{
             BoundAcpAppAccess, BoundAcpAppHost, provision_selected_bound_acp_app,
             provision_selected_retained_bound_acp_app,
         },
+        bound_acp_retained_http::{BoundAcpRetainedAccess, provision_selected_retained_readonly},
         ids::{CommandId, ProviderInstanceId},
     },
 };
 use tokio::{
-    io::{BufReader, DuplexStream, duplex, split},
-    net::TcpListener,
+    io::{AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex, split},
+    net::{TcpListener, TcpStream},
     sync::oneshot,
     task::LocalSet,
     time::timeout,
@@ -334,6 +335,142 @@ async fn exercise_selected_retained() {
         // Canonical creation, intake, local startup/attachment, Running,
         // and one completed ACP reply/settlement share the same stream.
         assert_eq!(transcript.snapshot_sequence, 1 + 7 + 6 + 1 + 7);
+    }
+
+    let viewer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bind = viewer.local_addr().unwrap();
+    let mut readonly_access = None;
+    let router = provision_selected_retained_readonly(bind, artifact, command.clone(), |access| {
+        assert!(readonly_access.replace(access).is_none());
+        Ok(())
+    })
+    .expect("separate selected readonly handoff");
+    let access = readonly_access.expect("selected viewer capability");
+    assert!(access.authorization().is_sensitive());
+    assert_eq!(access.origin, format!("http://{bind}"));
+    assert_eq!(access.project.as_str(), project);
+    assert_eq!(access.thread.as_str(), thread);
+    assert_eq!(access.command, command);
+    let (shutdown, stop) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(viewer, router)
+            .with_graceful_shutdown(async {
+                let _ = stop.await;
+            })
+            .await
+    });
+
+    let exact = format!("/api/private-retained-acp/{thread}");
+    let sibling = format!("/api/private-retained-acp/{}", identifier());
+    for (method, path, auth, wrong_token, status) in [
+        ("GET", exact.as_str(), Access::Anonymous, false, 403),
+        ("GET", exact.as_str(), Access::Exact, true, 403),
+        ("GET", exact.as_str(), Access::ForeignOrigin, false, 403),
+        ("GET", sibling.as_str(), Access::Exact, false, 404),
+        ("POST", "/bound-acp/send", Access::Exact, false, 404),
+        (
+            "POST",
+            "/api/auth/websocket-ticket/rpc",
+            Access::Exact,
+            false,
+            404,
+        ),
+        ("GET", "/ws", Access::Exact, false, 404),
+    ] {
+        let reply = viewer_request(bind, &access, method, path, auth, wrong_token).await;
+        assert_eq!(reply.code, status, "read-only retained viewer boundary");
+        assert!(
+            reply.payload.is_empty(),
+            "denied route returned transcript data"
+        );
+    }
+    let expected = json!({
+        "projectId":project,"threadId":thread,"commandId":command.as_str(),
+        "snapshotSequence":22,"turns":[
+            {"role":"user","messageId":expected_user,"text":PROMPT},
+            {"role":"assistant","messageId":expected_assistant,"text":REPLY}
+        ]
+    });
+    for _ in 0..2 {
+        let reply = viewer_request(bind, &access, "GET", &exact, Access::Exact, false).await;
+        assert_eq!(reply.code, 200);
+        assert!(reply.no_store);
+        let view: Value =
+            serde_json::from_slice(&reply.payload).expect("selected retained view JSON");
+        assert_eq!(view, expected);
+    }
+    shutdown.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+struct ViewerReply {
+    code: u16,
+    no_store: bool,
+    payload: Vec<u8>,
+}
+
+async fn viewer_request(
+    bind: SocketAddr,
+    access: &BoundAcpRetainedAccess,
+    method: &str,
+    path: &str,
+    auth: Access,
+    wrong_token: bool,
+) -> ViewerReply {
+    let mut socket = TcpStream::connect(bind).await.unwrap();
+    let origin = if matches!(auth, Access::ForeignOrigin) {
+        "http://foreign.invalid"
+    } else {
+        access.origin.as_str()
+    };
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {bind}\r\nOrigin: {origin}\r\nConnection: close\r\n"
+    )
+    .into_bytes();
+    if !matches!(auth, Access::Anonymous) {
+        request.extend_from_slice(b"Authorization: ");
+        let token_start = request.len() + "Bearer ".len();
+        request.extend_from_slice(access.authorization().as_bytes());
+        if wrong_token {
+            request[token_start] = if request[token_start] == b'0' {
+                b'1'
+            } else {
+                b'0'
+            };
+        }
+        request.extend_from_slice(b"\r\n");
+    }
+    request.extend_from_slice(b"\r\n");
+    socket.write_all(&request).await.unwrap();
+    let mut reply = Vec::new();
+    let limit = 32 * 1024;
+    socket
+        .take(limit + 1)
+        .read_to_end(&mut reply)
+        .await
+        .unwrap();
+    assert!((reply.len() as u64) <= limit);
+    let split = reply
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap();
+    let headers = std::str::from_utf8(&reply[..split]).unwrap();
+    ViewerReply {
+        code: headers
+            .split_ascii_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap(),
+        no_store: headers.lines().any(|line| {
+            line.split_once(':').is_some_and(|(name, value)| {
+                name.eq_ignore_ascii_case("cache-control")
+                    && value
+                        .split(',')
+                        .any(|part| part.trim().eq_ignore_ascii_case("no-store"))
+            })
+        }),
+        payload: reply.split_off(split + 4),
     }
 }
 

@@ -22,8 +22,9 @@ use tokio::{sync::Semaphore, time::timeout};
 use uuid::{Uuid, Variant, Version};
 
 use super::{
-    bound_acp_owned_store::BoundAcpRetainedArtifact,
+    bound_acp_owned_store::{BoundAcpRetainedArtifact, SelectedRetiredArtifact},
     bound_acp_retained_snapshot::read_retained_bound_acp_completed_snapshot,
+    bound_acp_selected_retained_snapshot::SelectedCompletedTranscript,
     ids::{CommandId, ProjectId, ThreadId},
 };
 use crate::services::orchestration::db::{StoreError, Stored};
@@ -49,12 +50,20 @@ impl BoundAcpRetainedAccess {
     }
 }
 
+// Each listener has exactly one fixed artifact and no alternate backend.
+enum RetiredScope {
+    Original(Box<BoundAcpRetainedArtifact>),
+    Selected(Box<SelectedRetiredArtifact>),
+}
+
 struct RetainedReadState {
     authority: String,
     origin: String,
     path: String,
     token: String,
-    artifact: BoundAcpRetainedArtifact,
+    artifact: RetiredScope,
+    project: ProjectId,
+    thread: ThreadId,
     command: CommandId,
     reads: Arc<Semaphore>,
 }
@@ -68,21 +77,76 @@ pub fn provision_retained_bound_acp_readonly(
     expected: CommandId,
     deliver: impl FnOnce(BoundAcpRetainedAccess) -> Stored<()>,
 ) -> Stored<Router> {
-    if !matches!(bind, SocketAddr::V4(addr) if *addr.ip() == Ipv4Addr::LOCALHOST && addr.port() != 0)
-        || ![
-            artifact.project().as_str(),
-            artifact.thread().as_str(),
-            expected.as_str(),
-        ]
-        .into_iter()
-        .all(canonical_uuid)
-    {
-        return Err(refused());
-    }
+    require_bind(bind, &expected)?;
+    require_ids(artifact.project(), artifact.thread())?;
     let initial =
         read_retained_bound_acp_completed_snapshot(&artifact, &expected).map_err(|_| refused())?;
     minimized_body(&initial, artifact.project(), artifact.thread(), &expected)?;
+    let project = artifact.project().clone();
+    let thread = artifact.thread().clone();
+    provision_readonly(
+        bind,
+        RetiredScope::Original(Box::new(artifact)),
+        project,
+        thread,
+        expected,
+        deliver,
+    )
+}
 
+/// Explicit dedicated viewer for a cleanly retired selected native thread.
+/// Access derives only from the exact completed saved transcript.
+pub fn provision_selected_retained_readonly(
+    bind: SocketAddr,
+    artifact: SelectedRetiredArtifact,
+    expected: CommandId,
+    deliver: impl FnOnce(BoundAcpRetainedAccess) -> Stored<()>,
+) -> Stored<Router> {
+    require_bind(bind, &expected)?;
+    let initial = artifact.read_completed(&expected).map_err(|_| refused())?;
+    let project = initial.project_id.clone();
+    let thread = initial.thread_id.clone();
+    require_ids(&project, &thread)?;
+    selected_body(initial, &project, &thread, &expected)?;
+    provision_readonly(
+        bind,
+        RetiredScope::Selected(Box::new(artifact)),
+        project,
+        thread,
+        expected,
+        deliver,
+    )
+}
+
+fn require_bind(bind: SocketAddr, command: &CommandId) -> Stored<()> {
+    if matches!(bind, SocketAddr::V4(addr) if *addr.ip() == Ipv4Addr::LOCALHOST && addr.port() != 0)
+        && canonical_uuid(command.as_str())
+    {
+        Ok(())
+    } else {
+        Err(refused())
+    }
+}
+
+fn require_ids(project: &ProjectId, thread: &ThreadId) -> Stored<()> {
+    if [project.as_str(), thread.as_str()]
+        .into_iter()
+        .all(canonical_uuid)
+    {
+        Ok(())
+    } else {
+        Err(refused())
+    }
+}
+
+fn provision_readonly(
+    bind: SocketAddr,
+    artifact: RetiredScope,
+    project: ProjectId,
+    thread: ThreadId,
+    expected: CommandId,
+    deliver: impl FnOnce(BoundAcpRetainedAccess) -> Stored<()>,
+) -> Stored<Router> {
     let mut entropy = [0u8; 32];
     getrandom::fill(&mut entropy).map_err(|_| refused())?;
     let token = hex::encode(entropy);
@@ -91,13 +155,13 @@ pub fn provision_retained_bound_acp_readonly(
     authorization.set_sensitive(true);
     let authority = bind.to_string();
     let origin = format!("http://{authority}");
-    let path = format!("/api/private-retained-acp/{}", artifact.thread().as_str());
+    let path = format!("/api/private-retained-acp/{}", thread.as_str());
 
     // The caller cannot publish this router until the handoff succeeds.
     deliver(BoundAcpRetainedAccess {
         origin: origin.clone(),
-        project: artifact.project().clone(),
-        thread: artifact.thread().clone(),
+        project: project.clone(),
+        thread: thread.clone(),
         command: expected.clone(),
         authorization,
     })
@@ -114,6 +178,8 @@ pub fn provision_retained_bound_acp_readonly(
             path,
             token,
             artifact,
+            project,
+            thread,
             command: expected,
             reads: Arc::new(Semaphore::new(2)),
         })))
@@ -150,14 +216,19 @@ async fn read(State(state): State<Arc<RetainedReadState>>, request: Request) -> 
         DEADLINE,
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let value =
-                read_retained_bound_acp_completed_snapshot(&state.artifact, &state.command)?;
-            minimized_body(
-                &value,
-                state.artifact.project(),
-                state.artifact.thread(),
-                &state.command,
-            )
+            match &state.artifact {
+                RetiredScope::Original(artifact) => {
+                    let value =
+                        read_retained_bound_acp_completed_snapshot(artifact, &state.command)?;
+                    minimized_body(&value, &state.project, &state.thread, &state.command)
+                }
+                RetiredScope::Selected(artifact) => selected_body(
+                    artifact.read_completed(&state.command)?,
+                    &state.project,
+                    &state.thread,
+                    &state.command,
+                ),
+            }
         }),
     )
     .await;
@@ -222,8 +293,52 @@ fn minimized_body(
     thread: &ThreadId,
     command: &CommandId,
 ) -> Stored<Vec<u8>> {
-    let projection = minimize(value, project, thread, command)?;
-    let body = serde_json::to_vec(&projection).map_err(|_| refused())?;
+    encode_view(&minimize(value, project, thread, command)?)
+}
+
+fn selected_body(
+    selected: SelectedCompletedTranscript,
+    project: &ProjectId,
+    thread: &ThreadId,
+    command: &CommandId,
+) -> Stored<Vec<u8>> {
+    let user = selected.user_message_id.as_str();
+    let assistant = selected.assistant_message_id.as_str();
+    if &selected.project_id != project
+        || &selected.thread_id != thread
+        || &selected.command_id != command
+        || !(1..=MAX_SAFE_SEQUENCE).contains(&selected.snapshot_sequence)
+        || user == assistant
+        || ![user, assistant]
+            .into_iter()
+            .all(|id| id.len() <= 512 && entity(id))
+        || !displayable(&selected.prompt, 512)
+        || !displayable(&selected.reply, MAX_TEXT_BYTES)
+    {
+        return Err(refused());
+    }
+    encode_view(&RetainedView {
+        project_id: selected.project_id,
+        thread_id: selected.thread_id,
+        command_id: selected.command_id,
+        snapshot_sequence: selected.snapshot_sequence,
+        turns: [
+            AuthoredTurn {
+                role: "user",
+                message_id: user.to_owned(),
+                text: selected.prompt,
+            },
+            AuthoredTurn {
+                role: "assistant",
+                message_id: assistant.to_owned(),
+                text: selected.reply,
+            },
+        ],
+    })
+}
+
+fn encode_view(projection: &RetainedView) -> Stored<Vec<u8>> {
+    let body = serde_json::to_vec(projection).map_err(|_| refused())?;
     (body.len() <= MAX_BODY_BYTES)
         .then_some(body)
         .ok_or_else(refused)

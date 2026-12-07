@@ -42,6 +42,13 @@ The peer starts a canned reply and completes it after about four seconds.
 You can press Stop before then. Closing the window tears down the disposable
 project, session and localhost server. No real provider or workspace is used.
 
+To reopen that same selected conversation, run this demo with `--reopen`
+before the desktop path. Let the canned reply finish, then close the first
+window. The supervisor retires the live session and opens a second, read-only
+window for the same saved prompt and reply. An unsent, stopped, or incomplete
+turn will not open a second window. Both windows are part of the same
+disposable supervisor run.
+
 ## Reopen a saved synthetic ACP transcript
 
 With the same desktop build, run:
