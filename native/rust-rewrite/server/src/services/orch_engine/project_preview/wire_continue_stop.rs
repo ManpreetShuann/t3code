@@ -1,4 +1,4 @@
-//! Confirm and settle a test-only Stop on the exact retained second ACP turn.
+//! Confirm and settle a bounded preview Stop on the exact retained second ACP turn.
 //! Stop never launches or resumes a provider and never targets the prior run.
 
 use rusqlite::{Transaction, params};

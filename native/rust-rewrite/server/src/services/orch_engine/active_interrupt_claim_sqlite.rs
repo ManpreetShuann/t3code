@@ -75,7 +75,6 @@ pub(super) fn require_claimed_generated_second_interrupt(
     )
 }
 
-#[cfg(test)]
 pub(super) fn require_claimed_wire_second_interrupt(
     tx: &Transaction<'_>,
     claim: &InterruptDeliveryClaim<'_>,
@@ -100,7 +99,6 @@ pub(super) fn require_claimed_wire_second_interrupt(
     )
 }
 
-#[cfg(test)]
 pub(super) fn exact_wire_second_interrupt_binding(
     binding: &TextBinding<'_>,
     attempt: &RunAttemptId,
@@ -167,7 +165,6 @@ fn exact_fixture_root(binding: &TextBinding<'_>, attempt: &RunAttemptId, command
 enum InterruptScope {
     Ordinary,
     GeneratedSecond,
-    #[cfg(test)]
     WireSecond,
 }
 
@@ -176,14 +173,12 @@ impl InterruptScope {
         match self {
             Self::Ordinary => 1,
             Self::GeneratedSecond => 2,
-            #[cfg(test)]
             Self::WireSecond => 2,
         }
     }
 
     fn wire_native_thread(self, _binding: &TextBinding<'_>) -> Option<String> {
         match self {
-            #[cfg(test)]
             Self::WireSecond => Some(format!("wire-preview-native:{}", _binding.thread)),
             _ => None,
         }
@@ -192,7 +187,6 @@ impl InterruptScope {
 
 /// The durable second Start must have succeeded before the Stop intent can
 /// be written. This does not prove a live handle or an interrupt claim.
-#[cfg(test)]
 pub(super) fn require_succeeded_wire_second_start(
     tx: &Transaction<'_>,
     binding: &TextBinding<'_>,
@@ -318,7 +312,6 @@ fn require_claimed_interrupt(
             ),
             "fixture-project:stop:",
         )),
-        #[cfg(test)]
         InterruptScope::WireSecond => {
             let command = fixture_run_command(binding).ok_or_else(conflict)?;
             Some((

@@ -38,7 +38,6 @@ pub(super) fn project_generated_second_interrupt_result(
 
 /// Requires the already settled wire-second core rows and their original
 /// exact interrupt request. The caller still owns terminal proof and commit.
-#[cfg(test)]
 pub(super) fn project_wire_second_interrupt_result(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,

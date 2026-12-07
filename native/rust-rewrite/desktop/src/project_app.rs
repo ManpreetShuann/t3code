@@ -831,7 +831,7 @@ struct ProjectView {
     chat: ProjectChat,
     chat_drafts: BTreeMap<String, String>,
     generated_settled_commands: BTreeMap<String, BTreeSet<String>>,
-    wire_preview: bool,
+    wire_preview: WirePreview,
     chat_preference_retry_focus: FocusHandle,
     chat_options_focus: FocusHandle,
     chat_saved_draft_focus: [FocusHandle; 6],
@@ -1551,7 +1551,7 @@ impl ProjectView {
             .chain(settled.into_iter().flatten().map(String::as_str))
             .collect::<BTreeSet<_>>()
             .len()
-            >= if self.wire_preview { 1 } else { 2 }
+            >= self.wire_preview.command_capacity()
     }
 
     fn remember_generated_settlement(&mut self, key: &RunKey) {
@@ -3223,20 +3223,14 @@ impl ProjectView {
                 .flex_col()
                 .gap_2()
                 .child(div().text_sm().text_color(rgb(palette.muted)).child(
-                    if self.wire_preview {
-                        "ACP wire preview. One simulated turn per thread. No live provider, account, or workspace access."
-                    } else if generated {
+                    self.wire_preview.chat_notice().unwrap_or(if generated {
                         "Generated preview. Up to two turns per thread, including stopped turns. No real provider, account, or workspace access."
                     } else {
                         "Synthetic ACP preview. No real provider, account, or workspace access."
-                    },
+                    }),
                 ))
                 .children(generated_thread_exhausted.then(|| {
-                    let message = if self.wire_preview {
-                        "This thread used its one preview turn. Select the other thread to try again."
-                    } else {
-                        "This thread used both generated turns. Select the other thread to try again."
-                    };
+                    let message = self.wire_preview.exhausted_notice();
                     div().text_sm().child(message)
                 }))
                 .children(
@@ -4663,9 +4657,7 @@ impl ProjectView {
             .flex_col()
             .gap_3()
             .child(div().text_sm().text_color(rgb(palette.muted))
-                .child(if self.wire_preview {
-                    "Read-only ACP wire preview with one simulated turn per thread."
-                } else if self.session.is_generated_project_composer() {
+                .child(self.wire_preview.catalog_notice().unwrap_or(if self.session.is_generated_project_composer() {
                     "Read-only generated catalog and up to two synthetic turns per thread."
                 } else if self.session.can_chat_projects() {
                     "Native projects and synthetic chat preview."
@@ -4673,7 +4665,7 @@ impl ProjectView {
                     "Native metadata preview. Catalog records do not grant workspace access."
                 } else {
                     "Native metadata preview. No messages, workspace access, or providers."
-                }))
+                })))
             .children(self.error.map(|error| {
                 div().text_sm().text_color(rgb(palette.error)).child(error)
             }))
@@ -4893,6 +4885,60 @@ fn transcript_catalog_matches(
         })
 }
 
+/// Isolated wire composer mode selected by the exact launcher descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WirePreview {
+    None,
+    OneTurn,
+    TwoTurn,
+}
+
+impl WirePreview {
+    fn command_capacity(self) -> usize {
+        match self {
+            Self::OneTurn => 1,
+            Self::None => 2,
+            Self::TwoTurn => 2,
+        }
+    }
+
+    fn chat_notice(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::OneTurn => Some(
+                "ACP wire preview. One simulated turn per thread. No live provider, account, or workspace access.",
+            ),
+            Self::TwoTurn => Some(
+                "ACP wire preview. Up to two simulated turns per thread, including stopped turns. No live provider, account, or workspace access.",
+            ),
+        }
+    }
+
+    fn catalog_notice(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::OneTurn => Some("Read-only ACP wire preview with one simulated turn per thread."),
+            Self::TwoTurn => {
+                Some("Read-only ACP wire preview with up to two simulated turns per thread.")
+            }
+        }
+    }
+
+    fn exhausted_notice(self) -> &'static str {
+        match self {
+            Self::None => {
+                "This thread used both generated turns. Select the other thread to try again."
+            }
+            Self::OneTurn => {
+                "This thread used its one preview turn. Select the other thread to try again."
+            }
+            Self::TwoTurn => {
+                "This thread used both wire preview turns. Select the other thread to try again."
+            }
+        }
+    }
+}
+
 fn files_scope_matches(bound: Option<&str>, selection: Option<&str>) -> bool {
     bound.is_none_or(|id| selection == Some(id))
 }
@@ -4904,7 +4950,7 @@ pub fn run(
     approved_files_project: Option<String>,
     git_index_enabled: bool,
     git_head_enabled: bool,
-    wire_preview: bool,
+    wire_preview: WirePreview,
 ) {
     Application::new().run(move |cx: &mut App| {
         appearance::install(cx, appearance);
@@ -5162,6 +5208,37 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wire_modes_have_distinct_caps_and_descriptions() {
+        assert_eq!(WirePreview::None.command_capacity(), 2); // Generated fixture.
+        assert_eq!(WirePreview::OneTurn.command_capacity(), 1);
+        assert_eq!(WirePreview::TwoTurn.command_capacity(), 2);
+        assert!(
+            WirePreview::OneTurn
+                .chat_notice()
+                .unwrap()
+                .contains("One simulated turn")
+        );
+        assert!(
+            WirePreview::TwoTurn
+                .chat_notice()
+                .unwrap()
+                .contains("two simulated turns")
+        );
+        assert!(
+            WirePreview::TwoTurn
+                .catalog_notice()
+                .unwrap()
+                .contains("Read-only")
+        );
+        assert!(
+            WirePreview::TwoTurn
+                .exhausted_notice()
+                .contains("both wire preview turns")
+        );
+        assert!(WirePreview::None.chat_notice().is_none());
+    }
+
     #[test]
     fn status_reconciliation_requires_exact_unconfirmed_attempt() {
         let mut chat = ProjectChat {

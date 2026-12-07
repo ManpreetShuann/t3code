@@ -12,14 +12,12 @@ use super::{
     ingest::TextBinding,
 };
 
-#[cfg(test)]
 use super::active_interrupt_claim_sqlite::require_claimed_wire_second_interrupt;
 
 #[derive(Clone, Copy)]
 enum InterruptAckScope {
     Ordinary,
     GeneratedSecond,
-    #[cfg(test)]
     WireSecond,
 }
 
@@ -66,7 +64,6 @@ pub(super) fn acknowledge_claimed_generated_second_interrupt(
 
 /// The caller must already have validated the confirmed wire cancellation
 /// and terminal frames for this exact session and turn.
-#[cfg(test)]
 pub(super) fn acknowledge_claimed_wire_second_interrupt_in(
     tx: &Transaction<'_>,
     claim: &InterruptDeliveryClaim<'_>,
@@ -126,7 +123,6 @@ fn acknowledge_interrupt_in(
         InterruptAckScope::GeneratedSecond => {
             require_claimed_generated_second_interrupt(tx, claim, binding, attempt, session)?;
         }
-        #[cfg(test)]
         InterruptAckScope::WireSecond => {
             require_claimed_wire_second_interrupt(tx, claim, binding, attempt, session)?;
         }

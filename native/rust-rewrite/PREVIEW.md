@@ -176,6 +176,20 @@ same Rust client without opening a window. No real model, provider
 executable, credentials, or existing T3 state is used. This mode cannot be
 combined with the separate two-turn `--generated-composer` preview.
 
+To try the separate, bounded two-turn ACP preview instead:
+
+```sh
+bash tools/run_native_projects.sh --wire-two-composer
+```
+
+Both prompts use the same in-memory ACP session. Each seeded thread has two
+slots; a confirmed Stop also consumes a slot. Only completed replies show in
+history. This uses the same disposable catalog and loopback authentication,
+without external providers or access to existing project files. The older
+`--wire-composer` mode remains one turn. Add `--headless` to check both
+completion/Stop orders, preserved history, exact retries, and third-turn
+rejection through the native client.
+
 ### Send a synthetic ACP message in a project thread
 
 ```sh

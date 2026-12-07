@@ -7,7 +7,6 @@ use super::super::orchestration::{
     db::{Store, StoreError, Stored},
     events::EventStore,
 };
-#[cfg(test)]
 use super::continuation_start_snapshot_sqlite::load_wire_continuation_start_snapshot;
 use super::continuation_start_snapshot_sqlite::{
     ContinuationStartPhase, ContinuationStartScope, load_continuation_start_snapshot,
@@ -19,7 +18,6 @@ use super::outbox::EffectRow;
 use super::project_provider_turn_sqlite::{
     project_completed_provider_turn, project_interrupted_provider_turn,
 };
-#[cfg(test)]
 use super::project_running_provider_turn_sqlite::project_running_wire_continuation;
 use super::project_running_provider_turn_sqlite::{
     project_running_generated_continuation, project_running_provider_turn,
@@ -188,7 +186,6 @@ pub(super) fn persist_claimed_running_generated_continuation(
 
 /// The disposable wire continuation persists a Running observation only
 /// after an exact prepared snapshot and lease are rechecked atomically.
-#[cfg(test)]
 pub(super) fn persist_claimed_running_wire_continuation(
     store: &Store,
     scope: &ContinuationStartScope<'_>,

@@ -28,7 +28,6 @@ pub struct ContinuationProof {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum PreviewIdentity {
     Generated,
-    #[cfg(test)]
     Wire,
 }
 
@@ -36,7 +35,6 @@ impl PreviewIdentity {
     fn provider_thread(self, thread: &str) -> String {
         match self {
             Self::Generated => format!("fixture-project:provider-thread:{thread}"),
-            #[cfg(test)]
             Self::Wire => format!("wire-acp:fixture-project:provider-session:{thread}"),
         }
     }
@@ -44,7 +42,6 @@ impl PreviewIdentity {
     pub(super) fn native_thread(self, thread: &str) -> String {
         match self {
             Self::Generated => thread.to_owned(),
-            #[cfg(test)]
             Self::Wire => format!("wire-preview-native:{thread}"),
         }
     }
@@ -52,7 +49,6 @@ impl PreviewIdentity {
     fn requires_exact_wire_turn(self, _turn: &Value, _turn_id: &str, _attempt: &str) -> bool {
         match self {
             Self::Generated => true,
-            #[cfg(test)]
             Self::Wire => require_wire_turn_ref(_turn, _turn_id, _attempt, 1),
         }
     }
@@ -60,7 +56,6 @@ impl PreviewIdentity {
     pub(super) fn matches_recorded_binding(self, _thread: &ThreadId, _record: &Value) -> bool {
         match self {
             Self::Generated => true,
-            #[cfg(test)]
             Self::Wire => {
                 let thread = _thread.as_str();
                 _record["providerSessionId"] == format!("fixture-project:provider-session:{thread}")
@@ -93,7 +88,6 @@ impl PreviewIdentity {
     }
 }
 
-#[cfg(test)]
 pub(super) fn require_wire_turn_ref(
     turn: &Value,
     turn_id: &str,

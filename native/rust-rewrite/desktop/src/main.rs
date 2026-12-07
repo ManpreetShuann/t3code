@@ -58,6 +58,9 @@ struct Args {
     /// Exercise first-turn Send, Stop and history against the isolated ACP wire peer.
     #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_native_project_run", "app", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_project_wire_run: bool,
+    /// Exercise two-turn Send, Stop and history against the separately enabled ACP wire peer.
+    #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_native_project_run", "check_native_project_wire_run", "app", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
+    check_native_project_wire_two_run: bool,
     /// Check persisted synthetic history for an existing native thread without printing text.
     #[arg(long, value_name = "THREAD_ID", requires = "check_native_projects")]
     check_native_project_chat: Option<String>,
@@ -3249,7 +3252,25 @@ fn activation_key(event: &KeyDownEvent) -> bool {
     !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
 
+const GENERATED_PROJECT_COMPOSER_LABEL: &str = "T3 generated project composer";
 const WIRE_PROJECT_COMPOSER_LABEL: &str = "T3 ACP wire project composer";
+const WIRE_TWO_PROJECT_COMPOSER_LABEL: &str = "T3 ACP wire two-turn project composer";
+
+fn project_wire_mode(
+    isolated: bool,
+    label: Option<&str>,
+) -> Result<project_app::WirePreview, &'static str> {
+    use project_app::WirePreview;
+    if !isolated {
+        return Ok(WirePreview::None);
+    }
+    match label {
+        Some(GENERATED_PROJECT_COMPOSER_LABEL) => Ok(WirePreview::None),
+        Some(WIRE_PROJECT_COMPOSER_LABEL) => Ok(WirePreview::OneTurn),
+        Some(WIRE_TWO_PROJECT_COMPOSER_LABEL) => Ok(WirePreview::TwoTurn),
+        _ => Err("The isolated project composer did not identify a recognized launch mode."),
+    }
+}
 
 fn read_environment(server: SocketAddr) -> Result<EnvironmentDescriptor, ureq::Error> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -4254,6 +4275,7 @@ fn main() {
         || args.check_native_projects
         || args.check_native_project_run
         || args.check_native_project_wire_run
+        || args.check_native_project_wire_two_run
     {
         let project_session = || {
             let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
@@ -4305,15 +4327,32 @@ fn main() {
                 println!("Compared one approved file with its Git index entry.");
                 return Ok(());
             }
+            let isolated_mode = || {
+                let isolated = session.is_generated_project_composer();
+                let descriptor = isolated
+                    .then(|| read_environment(args.server).ok())
+                    .flatten();
+                project_wire_mode(isolated, descriptor.as_ref().map(|d| d.label.as_str()))
+            };
             if args.check_native_project_wire_run {
-                if !read_environment(args.server)
-                    .is_ok_and(|descriptor| descriptor.label == WIRE_PROJECT_COMPOSER_LABEL)
-                {
-                    return Err("This check requires the isolated ACP wire project composer.");
+                if isolated_mode()? != project_app::WirePreview::OneTurn {
+                    return Err(
+                        "This check requires the isolated one-turn ACP wire project composer.",
+                    );
                 }
                 project_run_check::check_wire(&session)?;
+            } else if args.check_native_project_wire_two_run {
+                if isolated_mode()? != project_app::WirePreview::TwoTurn {
+                    return Err(
+                        "This check requires the isolated two-turn ACP wire project composer.",
+                    );
+                }
+                project_run_check::check_wire_two(&session)?;
             } else if args.check_native_project_run {
                 if session.is_generated_project_composer() {
+                    if isolated_mode()? != project_app::WirePreview::None {
+                        return Err("Use the explicit ACP wire check for an ACP wire composer.");
+                    }
                     project_run_check::check_generated(&session)?;
                 } else {
                     project_run_check::check(&session)?;
@@ -4384,9 +4423,7 @@ fn main() {
                         session.project_appearance()
                     }
                 })?;
-                let wire_preview = session.is_generated_project_composer()
-                    && read_environment(args.server)
-                        .is_ok_and(|descriptor| descriptor.label == WIRE_PROJECT_COMPOSER_LABEL);
+                let wire_preview = isolated_mode()?;
                 project_app::run(
                     session,
                     mode,
@@ -4969,6 +5006,54 @@ mod approved_files_tests {
             ])
             .is_ok()
         );
+    }
+}
+
+#[cfg(test)]
+mod project_wire_mode_tests {
+    use super::*;
+    use project_app::WirePreview;
+
+    #[test]
+    fn isolated_wire_modes_require_exact_distinct_labels_and_capability() {
+        for (label, mode) in [
+            (GENERATED_PROJECT_COMPOSER_LABEL, WirePreview::None),
+            (WIRE_PROJECT_COMPOSER_LABEL, WirePreview::OneTurn),
+            (WIRE_TWO_PROJECT_COMPOSER_LABEL, WirePreview::TwoTurn),
+        ] {
+            assert_eq!(project_wire_mode(true, Some(label)), Ok(mode));
+            assert_eq!(project_wire_mode(false, Some(label)), Ok(WirePreview::None));
+        }
+        for label in [
+            None,
+            Some("T3 ACP wire two-turn project composer "),
+            Some("T3 ACP wire two-turn project composer preview"),
+            Some("T3 acp wire two-turn project composer"),
+            Some("wire-two-turn"),
+        ] {
+            assert!(project_wire_mode(true, label).is_err());
+        }
+    }
+
+    #[test]
+    fn wire_diagnostics_are_explicit_and_mutually_exclusive() {
+        let one = "--check-native-project-wire-run";
+        let two = "--check-native-project-wire-two-run";
+        let old = Args::try_parse_from(["app", one]).unwrap();
+        let new = Args::try_parse_from(["app", two]).unwrap();
+        assert!(old.check_native_project_wire_run && !old.check_native_project_wire_two_run);
+        assert!(new.check_native_project_wire_two_run && !new.check_native_project_wire_run);
+        for conflict in [
+            one,
+            "--check-native-project-run",
+            "--native-projects",
+            "--check-native-projects",
+            "--local-workspace",
+            "--test-thread",
+        ] {
+            assert!(Args::try_parse_from(["app", two, conflict]).is_err());
+            assert!(Args::try_parse_from(["app", conflict, two]).is_err());
+        }
     }
 }
 

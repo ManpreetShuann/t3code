@@ -74,7 +74,6 @@ pub(super) async fn start_with_limit(
             ProtocolGeneration::V2,
             &native_session,
         ),
-        #[cfg(test)]
         PreviewPromptLimit::Two => crate::preview_wire_peer::open_preview_peer_with_limit(
             send.target().instance.clone(),
             PREVIEW_MODEL,

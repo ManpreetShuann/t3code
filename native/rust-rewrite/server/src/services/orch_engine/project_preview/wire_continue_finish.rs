@@ -1,4 +1,4 @@
-//! Test-only natural settlement on the exact retained second ACP session.
+//! Bounded preview natural settlement on the exact retained second ACP session.
 //! No handler enables a second prompt, and no live provider is reachable.
 
 use super::super::{

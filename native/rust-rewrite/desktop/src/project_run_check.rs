@@ -19,6 +19,7 @@ use crate::{
 };
 
 const PREFIX: &str = "ACP fixture: ";
+const WIRE_REPLY: &str = "Generated ACP preview reply. No live provider was contacted.";
 const LEGACY_BASELINE_PREFIX: &str = "ACP legacy load fixture: [Baseline] ";
 const DEADLINE: Duration = Duration::from_secs(6);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -266,15 +267,27 @@ fn wait_for(
 /// Exercise the existing desktop Session transport against the isolated
 /// generated runtime, not the older synthetic catalog or a direct actor.
 pub fn check_generated(session: &Session) -> Result<(), &'static str> {
-    check_isolated(session, false)
+    check_isolated(session, IsolatedMode::Generated)
 }
 
 /// Verify the opt-in in-memory ACP transport through the native Session.
 pub fn check_wire(session: &Session) -> Result<(), &'static str> {
-    check_isolated(session, true)
+    check_isolated(session, IsolatedMode::WireOne)
 }
 
-fn check_isolated(session: &Session, wire: bool) -> Result<(), &'static str> {
+/// Verify the separately negotiated two-turn ACP fixture through the desktop API.
+pub fn check_wire_two(session: &Session) -> Result<(), &'static str> {
+    check_isolated(session, IsolatedMode::WireTwo)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum IsolatedMode {
+    Generated,
+    WireOne,
+    WireTwo,
+}
+
+fn check_isolated(session: &Session, mode: IsolatedMode) -> Result<(), &'static str> {
     const PROJECT: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647100";
     const STOP: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647101";
     const COMPLETE: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647102";
@@ -365,10 +378,10 @@ fn check_isolated(session: &Session, wire: bool) -> Result<(), &'static str> {
     {
         return Err("The completed generated turn did not match its durable history.");
     }
-    if wire {
-        if turn.reply != "Generated ACP preview reply. No live provider was contacted." {
-            return Err("The reply did not match the isolated ACP wire peer.");
-        }
+    if mode != IsolatedMode::Generated && turn.reply != WIRE_REPLY {
+        return Err("The reply did not match the isolated ACP wire peer.");
+    }
+    if mode == IsolatedMode::WireOne {
         let changed = ChatRequest {
             text: "An edited retry must not replace the admitted wire prompt".into(),
             ..complete_request.clone()
@@ -433,6 +446,7 @@ fn check_isolated(session: &Session, wire: bool) -> Result<(), &'static str> {
         .ok_or("Completed second generated turn is missing.")?;
     if dense.ordinal != 1
         || !dense.matches_submission(&next_request)
+        || (mode == IsolatedMode::WireTwo && dense.reply != WIRE_REPLY)
         || session.project_run_start(STOP, &next_request)? != completed_second
         || session.project_run_stop(STOP, &next_request.command_id)? != completed_second
         || session
@@ -446,6 +460,28 @@ fn check_isolated(session: &Session, wire: bool) -> Result<(), &'static str> {
             .is_empty()
     {
         return Err("A stopped predecessor left a gap in the second generated reply's history.");
+    }
+
+    if mode == IsolatedMode::WireTwo {
+        for (id, first_request, original, history_turn) in [
+            (STOP, &stop_request, &stopped, dense),
+            (COMPLETE, &complete_request, &completed, turn),
+        ] {
+            let modified_first = ChatRequest {
+                text: "An edited first retry must still be refused".into(),
+                ..first_request.clone()
+            };
+            let history = session.project_chat_history(id, None)?;
+            if history.before.is_some()
+                || history.turns.as_slice() != std::slice::from_ref(history_turn)
+                || session.project_run_start(id, first_request)? != *original
+                || session.project_run_status(id, &first_request.command_id)? != *original
+                || session.project_run_start(id, &modified_first)
+                    != Err(crate::thread::GENERATED_COMPOSER_CONFLICT)
+            {
+                return Err("The second wire terminal changed its predecessor or durable history.");
+            }
+        }
     }
 
     let changed = ChatRequest {
@@ -465,8 +501,14 @@ fn check_isolated(session: &Session, wire: bool) -> Result<(), &'static str> {
             }
         }
     }
-    println!(
-        "Native generated composer verified two turns per thread, Stop, replay, and dense history."
-    );
+    match mode {
+        IsolatedMode::Generated => println!(
+            "Native generated composer verified two turns per thread, Stop, replay, and dense history."
+        ),
+        IsolatedMode::WireTwo => println!(
+            "Native ACP wire composer verified two turns per thread, both Stop orders, exact replay, and dense history."
+        ),
+        IsolatedMode::WireOne => unreachable!("the separate one-turn check already returned"),
+    }
     Ok(())
 }

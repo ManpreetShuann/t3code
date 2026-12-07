@@ -42,11 +42,8 @@ mod start;
 mod stop;
 #[cfg(test)]
 mod wire_continuation_tests;
-#[cfg(test)]
 mod wire_continue_finish;
-#[cfg(test)]
 mod wire_continue_start;
-#[cfg(test)]
 mod wire_continue_stop;
 #[cfg(test)]
 mod wire_continue_stop_tests;

@@ -73,6 +73,21 @@ struct Args {
         "workspace_services", "workspace_file", "workspace_git_compare",
     ])]
     enable_wire_project_composer: bool,
+    /// Serve up to two text turns on one disposable ACP wire session per seeded thread.
+    #[arg(long, conflicts_with_all = [
+        "enable_generated_project_composer", "enable_wire_project_composer",
+        "state_dir", "native_project_metadata", "enable_synthetic_project_chat",
+        "enable_project_acp_drafts", "enable_project_rpc_title_compat",
+        "enable_project_rpc_archive_compat", "enable_project_rpc_pin_compat",
+        "enable_project_rpc_shell_compat", "enable_project_git_index", "enable_project_git_head",
+        "readiness_secret", "test_thread_fixture", "test_dormant_projection", "test_turn_submit",
+        "test_acp_drafts", "test_web_startup", "probe_codex_app_server", "probe_mock_codex_turn",
+        "probe_mock_codex_interrupt", "probe_acp_agent", "probe_generated_git_status",
+        "probe_generated_git_diff", "link_native_project_workspace",
+        "unlink_native_project_workspace", "native_project_workspace_path", "workspace_root",
+        "workspace_services", "workspace_file", "workspace_git_compare",
+    ])]
+    enable_wire_two_project_composer: bool,
     /// Manage disabled custom ACP configuration drafts, without launching an executable.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_acp_drafts: bool,
@@ -216,9 +231,17 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
-    if args.enable_generated_project_composer || args.enable_wire_project_composer {
-        return serve_isolated_project_composer(args.listen, args.enable_wire_project_composer)
-            .await;
+    let isolated_composer = if args.enable_wire_two_project_composer {
+        Some(IsolatedComposer::WireTwo)
+    } else if args.enable_wire_project_composer {
+        Some(IsolatedComposer::WireOne)
+    } else if args.enable_generated_project_composer {
+        Some(IsolatedComposer::Generated)
+    } else {
+        None
+    };
+    if let Some(composer) = isolated_composer {
+        return serve_isolated_project_composer(args.listen, composer).await;
     }
     if args.test_dormant_projection {
         return serve_dormant_projection(
@@ -586,15 +609,28 @@ fn seed_generated_catalog(
     Ok((project, threads))
 }
 
+#[derive(Clone, Copy)]
+enum IsolatedComposer {
+    Generated,
+    WireOne,
+    WireTwo,
+}
+
+impl IsolatedComposer {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Generated => "generated project composer",
+            Self::WireOne => "ACP wire project composer",
+            Self::WireTwo => "ACP wire two-turn project composer",
+        }
+    }
+}
+
 async fn serve_isolated_project_composer(
     listen: SocketAddr,
-    wire: bool,
+    composer: IsolatedComposer,
 ) -> Result<(), Box<dyn Error>> {
-    let mode = if wire {
-        "ACP wire project composer"
-    } else {
-        "generated project composer"
-    };
+    let mode = composer.label();
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err(format!("The {mode} is supported on Linux and macOS.").into());
     }
@@ -619,10 +655,12 @@ async fn serve_isolated_project_composer(
     let directory = temp.tempdir()?;
     let store = ProjectStore::open(directory.path())?;
     let (project, threads) = seed_generated_catalog(&store)?;
-    let actor = if wire {
-        PreviewActor::with_wire_preview(project, threads).await?
-    } else {
-        PreviewActor::with_two_generated_turns(project, threads).await?
+    let actor = match composer {
+        IsolatedComposer::Generated => {
+            PreviewActor::with_two_generated_turns(project, threads).await?
+        }
+        IsolatedComposer::WireOne => PreviewActor::with_wire_preview(project, threads).await?,
+        IsolatedComposer::WireTwo => PreviewActor::with_wire_two_preview(project, threads).await?,
     };
     let exit_receipt = actor.exit_receipt();
     let auth = auth.with_generated_project_composer(store, actor)?;
@@ -880,17 +918,32 @@ mod project_mode_tests {
     fn isolated_composers_are_explicit_loopback_only_and_exclude_all_other_modes() {
         const GENERATED: &str = "--enable-generated-project-composer";
         const WIRE: &str = "--enable-wire-project-composer";
-        assert!(Args::try_parse_from(["app", GENERATED, WIRE]).is_err());
-        assert!(Args::try_parse_from(["app", WIRE, GENERATED]).is_err());
+        const WIRE_TWO: &str = "--enable-wire-two-project-composer";
+        let modes = [GENERATED, WIRE, WIRE_TWO];
+        for mode in modes {
+            for other in modes {
+                if mode != other {
+                    let err = Args::try_parse_from(["app", mode, other]).err().unwrap();
+                    assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+                }
+            }
+        }
         let conflicts: &[&[&str]] = &[
             &["--state-dir", "/unused"],
             &["--native-project-metadata", "--state-dir", "/unused"],
             &["--enable-synthetic-project-chat"],
             &["--enable-project-rpc-shell-compat"],
+            &["--enable-project-rpc-title-compat"],
             &["--enable-project-rpc-archive-compat"],
+            &["--enable-project-rpc-pin-compat"],
             &["--enable-project-acp-drafts"],
             &["--enable-project-git-index"],
+            &["--enable-project-git-head"],
+            &["--readiness-secret", "unused"],
             &["--test-thread-fixture"],
+            &["--test-thread-fixture", "--test-turn-submit"],
+            &["--test-thread-fixture", "--test-acp-drafts"],
+            &["--test-thread-fixture", "--test-web-startup"],
             &["--test-dormant-projection", "--state-dir", "/unused"],
             &[
                 "--workspace-root",
@@ -898,20 +951,49 @@ mod project_mode_tests {
                 "--workspace-file",
                 "sample.txt",
             ],
+            &[
+                "--workspace-root",
+                "/unused",
+                "--workspace-file",
+                "sample.txt",
+                "--workspace-git-compare",
+            ],
             &["--workspace-services", "/unused", "--state-dir", "/unused"],
+            &[
+                "--state-dir",
+                "/unused",
+                "--native-project-workspace-path",
+                "/unused",
+                "--link-native-project-workspace",
+                "12345678-1234-4234-8234-123456789abc",
+            ],
+            &[
+                "--state-dir",
+                "/unused",
+                "--native-project-workspace-path",
+                "/unused",
+                "--unlink-native-project-workspace",
+                "12345678-1234-4234-8234-123456789abc",
+            ],
             &["--probe-codex-app-server", "/unused"],
             &["--probe-acp-agent", "/unused"],
             &["--probe-mock-codex-turn"],
+            &["--probe-mock-codex-interrupt"],
             &["--probe-generated-git-status"],
+            &["--probe-generated-git-diff"],
         ];
-        for flag in [GENERATED, WIRE] {
+        for flag in modes {
             let args = Args::try_parse_from(["app", flag, "--listen", "127.0.0.1:0"]).unwrap();
             assert_eq!(args.enable_generated_project_composer, flag == GENERATED);
             assert_eq!(args.enable_wire_project_composer, flag == WIRE);
+            assert_eq!(args.enable_wire_two_project_composer, flag == WIRE_TWO);
             assert!(args.state_dir.is_none());
             assert!(!args.native_project_metadata);
             assert!(!args.enable_synthetic_project_chat);
-            assert!(Args::try_parse_from(["app", flag, "--listen", "0.0.0.0:0"]).is_err());
+            assert!(Args::try_parse_from(["app", flag, "--listen", "[::1]:0"]).is_ok());
+            for nonlocal in ["0.0.0.0:0", "192.0.2.1:0", "[::]:0", "[2001:db8::1]:0"] {
+                assert!(Args::try_parse_from(["app", flag, "--listen", nonlocal]).is_err());
+            }
             for other in conflicts {
                 let mut arguments = vec!["app", flag];
                 arguments.extend_from_slice(other);

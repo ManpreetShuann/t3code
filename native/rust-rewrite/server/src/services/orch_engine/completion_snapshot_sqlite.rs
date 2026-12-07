@@ -7,7 +7,6 @@
 use rusqlite::{ToSql, Transaction, params, params_from_iter};
 use serde_json::Value;
 
-#[cfg(test)]
 use super::continuation_terminal_scope_sqlite::prove_wire_second_terminal;
 use super::{
     continuation_start_snapshot_sqlite::ContinuationStartScope,
@@ -82,7 +81,6 @@ pub(super) fn load_generated_second_interrupted_snapshot(
 
 /// The wire branch accepts only a completed ordinal-two turn, never a
 /// generated native turn ID or an interrupted/cross-session observation.
-#[cfg(test)]
 pub(super) fn load_wire_second_completion_snapshot(
     store: &Store,
     tx: &Transaction<'_>,
@@ -101,7 +99,6 @@ pub(super) fn load_wire_second_completion_snapshot(
 /// Only admitted ordinal-two ACP wire interruption may read this snapshot.
 /// The caller separately proves confirmed Stop delivery before writing the
 /// observed terminal provider row in the same settlement transaction.
-#[cfg(test)]
 pub(super) fn load_wire_second_interrupted_snapshot(
     store: &Store,
     tx: &Transaction<'_>,
@@ -121,7 +118,6 @@ pub(super) fn load_wire_second_interrupted_snapshot(
 enum TerminalHistory<'a> {
     Ordinary,
     Generated(&'a ProvedHistory),
-    #[cfg(test)]
     Wire(&'a ProvedHistory),
 }
 
@@ -130,7 +126,6 @@ impl<'a> TerminalHistory<'a> {
         match self {
             Self::Ordinary => None,
             Self::Generated(history) => Some(history),
-            #[cfg(test)]
             Self::Wire(history) => Some(history),
         }
     }
@@ -402,7 +397,6 @@ fn load_ordinary_terminal_snapshot(
     } else {
         interrupted_predicate
     };
-    #[cfg(test)]
     let completed_wire_predicate =
         "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
          AND run_attempt_id=?3 AND ordinal=2 AND status='completed'
@@ -417,7 +411,6 @@ fn load_ordinary_terminal_snapshot(
                  GROUP BY key HAVING COUNT(*)>1
              )
          ELSE 0 END";
-    #[cfg(test)]
     let interrupted_wire_predicate =
         "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
          AND run_attempt_id=?3 AND ordinal=2 AND status='interrupted'
@@ -436,12 +429,10 @@ fn load_ordinary_terminal_snapshot(
         "orchestration_v2_projection_provider_turns", "provider_turn_id",
         "thread_id=?1 OR node_id=?4 OR run_attempt_id=?3 OR provider_thread_id=?5 OR provider_turn_id=?6",
         match phase {
-            #[cfg(test)]
             TerminalPhase::Completed if matches!(fixture, TerminalHistory::Wire(_)) => completed_wire_predicate,
             TerminalPhase::Completed =>
                 "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
                  AND run_attempt_id=?3 AND status='completed' AND completed_at IS NOT NULL",
-            #[cfg(test)]
             TerminalPhase::Interrupted if matches!(fixture, TerminalHistory::Wire(_)) => interrupted_wire_predicate,
             TerminalPhase::Interrupted => interrupted_predicate,
         },
@@ -471,7 +462,6 @@ fn load_ordinary_terminal_snapshot(
                 terminal["nativeTurnRef"]
                     == serde_json::json!({"driver":"acp","nativeId":turn,"strength":"strong"}),
             ),
-            #[cfg(test)]
             TerminalHistory::Wire(_) => (
                 format!("wire-preview-native:{thread}"),
                 terminal.get("nativeTurnRef") == Some(&Value::Null)

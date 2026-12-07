@@ -41,7 +41,6 @@ struct Peer {
 #[derive(Clone, Copy)]
 pub(crate) enum PreviewPromptLimit {
     One,
-    #[cfg(test)]
     Two,
 }
 
@@ -49,7 +48,6 @@ impl PreviewPromptLimit {
     fn count(self) -> usize {
         match self {
             Self::One => 1,
-            #[cfg(test)]
             Self::Two => 2,
         }
     }

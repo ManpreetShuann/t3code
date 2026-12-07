@@ -60,7 +60,6 @@ pub(super) fn project_running_generated_continuation(
 
 /// The second wire Running fact is only accepted on its prepared fixture
 /// projection and never aliases the generated adapter's native turn ID.
-#[cfg(test)]
 pub(super) fn project_running_wire_continuation(
     tx: &Transaction<'_>,
     target: &RunStartTarget<'_>,
@@ -91,7 +90,6 @@ pub(super) fn project_running_wire_continuation(
 enum RunningTurnKind {
     First,
     GeneratedContinuation,
-    #[cfg(test)]
     WireContinuation,
 }
 
@@ -106,7 +104,6 @@ fn project_running_turn(
     let ordinal = match kind {
         RunningTurnKind::First => 1,
         RunningTurnKind::GeneratedContinuation => 2,
-        #[cfg(test)]
         RunningTurnKind::WireContinuation => 2,
     };
     let [stored] = events else {
@@ -181,7 +178,6 @@ fn project_running_turn(
     {
         return Err(unsupported());
     }
-    #[cfg(test)]
     if kind == RunningTurnKind::WireContinuation
         && (payload.get("nativeTurnRef") != Some(&Value::Null)
             || payload

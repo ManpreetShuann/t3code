@@ -84,7 +84,6 @@ pub(in crate::services::orch_engine) fn prepare_bound_generated_continuation_tur
 /// Prepare only the isolated second wire envelope. The caller retains and
 /// fences the exact adapter and session handles from the settled first turn.
 /// No session operation, native turn ID, or restart hint is introduced.
-#[cfg(test)]
 pub(in crate::services::orch_engine) fn prepare_bound_wire_continuation_turn(
     binding: BoundTextTurn<'_>,
     adapter: &crate::acp_provider_adapter::AcpProviderAdapter,

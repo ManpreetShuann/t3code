@@ -64,7 +64,6 @@ pub fn read_second_send_outcome(
 
 /// Read the isolated wire Send without reopening a provider session. The
 /// wire receipt and both native bindings must agree in the same snapshot.
-#[cfg(test)]
 pub(crate) fn read_wire_second_send_outcome(
     store: &Store,
     command: &ServerCommand,
@@ -177,7 +176,6 @@ pub(crate) fn read_wire_second_send_outcome(
     Ok(outcome)
 }
 
-#[cfg(test)]
 fn require_wire_turn(
     conn: &rusqlite::Connection,
     request: &ContinuationRequest<'_>,
@@ -259,7 +257,6 @@ fn require_wire_turn(
     Ok(())
 }
 
-#[cfg(test)]
 fn wire_refused() -> StoreError {
     StoreError("ordinary second send outcome is outside the wire fixture scope".into())
 }

@@ -233,7 +233,6 @@ pub(super) fn normalize_running_generated_continuation(
 /// Exact second ordinary wire running observation in the isolated preview.
 /// The live owner and scoped claim must already have been proven by the
 /// caller. An application turn ID never supplies a native turn reference.
-#[cfg(test)]
 pub(super) fn normalize_running_wire_continuation(
     binding: TextBinding<'_>,
     source: &ProviderInstanceId,
@@ -255,7 +254,6 @@ pub(super) fn normalize_running_wire_continuation(
 /// Exact second ordinary wire completion in the isolated preview. The caller
 /// binds this observation to the persisted running turn and validates the
 /// separate reusable root terminal before committing settlement.
-#[cfg(test)]
 pub(super) fn normalize_completed_wire_continuation(
     binding: TextBinding<'_>,
     source: &ProviderInstanceId,
@@ -274,7 +272,6 @@ pub(super) fn normalize_completed_wire_continuation(
     )
 }
 
-#[cfg(test)]
 fn require_wire_continuation(
     binding: &TextBinding<'_>,
     event: &AdapterEvent,

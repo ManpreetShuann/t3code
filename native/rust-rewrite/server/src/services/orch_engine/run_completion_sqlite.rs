@@ -32,7 +32,6 @@ use super::run_completion::{
 };
 use super::run_fence_sqlite::require_current_running_attempt;
 use super::store_sqlite::agent_event;
-#[cfg(test)]
 use super::{
     active_interrupt_ack_sqlite::acknowledge_claimed_wire_second_interrupt_in,
     active_interrupt_claim_sqlite::InterruptDeliveryClaim,
@@ -95,7 +94,6 @@ pub(super) fn settle_generated_second_root_completion(
     )
 }
 
-#[cfg(test)]
 pub(super) struct WireCompletionFacts<'a> {
     pub(super) reply: &'a DomainEvent,
     pub(super) provider: &'a DomainEvent,
@@ -106,7 +104,6 @@ pub(super) struct WireCompletionFacts<'a> {
 /// Atomically persist the exact final ACP wire reply and provider fact and
 /// settle the receipt-bound second root. A rejected snapshot or terminal
 /// rolls back the entire suffix, leaving the prior Running turn unchanged.
-#[cfg(test)]
 pub(super) fn settle_wire_second_root_completion(
     store: &Store,
     continuation: &ContinuationStartScope<'_>,
@@ -391,7 +388,6 @@ pub(super) fn settle_generated_second_root_interruption(
     )
 }
 
-#[cfg(test)]
 pub(super) struct WireInterruptionFacts<'a> {
     pub(super) provider: &'a DomainEvent,
     pub(super) terminal: &'a AdapterEvent,
@@ -403,7 +399,6 @@ pub(super) struct WireInterruptionFacts<'a> {
 /// Atomically acknowledge only the exact process-bound, confirmed Stop and
 /// settle the matching independently observed provider and root interruption.
 /// A rejected suffix rolls back the ACK too; the effect is not requeued.
-#[cfg(test)]
 pub(super) fn settle_wire_second_root_interruption(
     store: &Store,
     continuation: &ContinuationStartScope<'_>,
@@ -573,7 +568,6 @@ fn write_root_interruption_in(
         InterruptResultBinding::GeneratedSecond => {
             project_generated_second_interrupt_result(tx, scope, &stored[1])?;
         }
-        #[cfg(test)]
         InterruptResultBinding::WireSecond => {
             project_wire_second_interrupt_result(tx, scope, &stored[1])?;
         }

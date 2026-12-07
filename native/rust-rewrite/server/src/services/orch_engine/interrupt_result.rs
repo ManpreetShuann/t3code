@@ -42,7 +42,6 @@ pub(super) fn plan_generated_second_interrupt_result(
 /// The owning settlement path must prove the confirmed ordinal-two Stop and
 /// its receipt independently. This test-only planner only checks bindings and
 /// constructs the resulting item from an already interrupted provider record.
-#[cfg(test)]
 pub(super) fn plan_wire_second_interrupt_result(
     input: InterruptResultInput<'_>,
 ) -> Decoded<DomainEvent> {
@@ -53,7 +52,6 @@ pub(super) fn plan_wire_second_interrupt_result(
 pub(super) enum InterruptResultBinding {
     Ordinary,
     GeneratedSecond,
-    #[cfg(test)]
     WireSecond,
 }
 
@@ -62,7 +60,6 @@ impl InterruptResultBinding {
         match self {
             Self::Ordinary => 1,
             Self::GeneratedSecond => 2,
-            #[cfg(test)]
             Self::WireSecond => 2,
         }
     }
@@ -84,7 +81,6 @@ impl InterruptResultBinding {
                     scope.attempt,
                 )
             }
-            #[cfg(test)]
             Self::WireSecond => exact_wire_result_scope(scope),
         }
     }
@@ -97,7 +93,6 @@ impl InterruptResultBinding {
     ) -> bool {
         match self {
             Self::Ordinary | Self::GeneratedSecond => true,
-            #[cfg(test)]
             Self::WireSecond => {
                 let thread = _scope.thread.as_str();
                 let native = json!({
@@ -116,7 +111,6 @@ impl InterruptResultBinding {
     }
 }
 
-#[cfg(test)]
 fn exact_wire_result_scope(scope: &RootCompletionScope<'_>) -> bool {
     use uuid::{Uuid, Variant, Version};
 

@@ -19,7 +19,6 @@ use super::{
 };
 use crate::services::orchestration::db::{Store, StoreError, Stored};
 
-#[cfg(test)]
 use super::{
     continuation_outcome_sqlite::read_wire_second_send_outcome,
     continuation_proof_sqlite::require_wire_turn_ref,
@@ -64,7 +63,6 @@ pub(super) fn prove_second_terminal(
     prove_preview_second_terminal(store, tx, current, terminal, PreviewIdentity::Generated)
 }
 
-#[cfg(test)]
 pub(super) fn prove_wire_second_terminal(
     store: &Store,
     tx: &Transaction<'_>,
@@ -87,7 +85,6 @@ fn prove_preview_second_terminal(
             "fixture-project:provider-turn:{}",
             current.command.command_id()
         ),
-        #[cfg(test)]
         PreviewIdentity::Wire => format!("acp-text-turn:{}:2", target.attempt),
     };
     if !std::ptr::eq(store.connection(), &**tx)
@@ -130,7 +127,6 @@ fn prove_preview_second_terminal(
     }
     let old = match identity {
         PreviewIdentity::Generated => load_terminal_predecessor(tx, current, prior)?,
-        #[cfg(test)]
         PreviewIdentity::Wire => load_preview_terminal_predecessor(tx, current, prior, identity)?,
     };
     let prior_attempt = generated("attempt", prior);
@@ -138,7 +134,6 @@ fn prove_preview_second_terminal(
         PreviewIdentity::Generated => {
             format!("fixture-project:provider-turn:{}", generated("send", prior))
         }
-        #[cfg(test)]
         PreviewIdentity::Wire => format!("acp-text-turn:{prior_attempt}:1"),
     };
     let mut history = ProvedHistory {
@@ -191,7 +186,6 @@ fn prove_preview_second_terminal(
         PreviewIdentity::Generated => {
             read_second_send_outcome(store, current.command, &second_request)?
         }
-        #[cfg(test)]
         PreviewIdentity::Wire => {
             read_wire_second_send_outcome(store, current.command, &second_request)?
         }
@@ -225,7 +219,6 @@ fn prove_preview_second_terminal(
     {
         return Err(refused());
     }
-    #[cfg(test)]
     if identity == PreviewIdentity::Wire {
         require_wire_terminal_binding(tx, current, terminal)?;
     }
@@ -312,11 +305,9 @@ fn prove_preview_second_terminal(
     else {
         return Err(refused());
     };
-    #[cfg(test)]
     let first_provider = &_first_provider_event.event.payload;
     let first_intake_matches = match identity {
         PreviewIdentity::Generated => true,
-        #[cfg(test)]
         PreviewIdentity::Wire => {
             first_provider["id"] == provider
                 && first_provider["appThreadId"] == thread
@@ -393,11 +384,9 @@ fn prove_preview_second_terminal(
         FirstSendOutcome::Completed { reply, .. } => {
             let assistant = match identity {
                 PreviewIdentity::Generated => format!("fixture-project:reply:{first_command}"),
-                #[cfg(test)]
                 PreviewIdentity::Wire => format!("acp-text-reply:{}", history.turn),
             };
             let fact = read_historical_fact(tx, &historical, &assistant, "message.updated")?;
-            #[cfg(test)]
             let fact = match identity {
                 PreviewIdentity::Generated => fact,
                 PreviewIdentity::Wire => canonical_wire_reply(fact)?,
@@ -447,7 +436,6 @@ fn prove_preview_second_terminal(
 
 /// The projection stores equivalent UTC millisecond spellings. Do not
 /// conflate observations with different submillisecond values.
-#[cfg(test)]
 fn canonical_wire_reply(mut fact: Value) -> Stored<Value> {
     for key in ["createdAt", "updatedAt"] {
         let raw = fact[key].as_str().ok_or_else(refused)?;
@@ -461,7 +449,6 @@ fn canonical_wire_reply(mut fact: Value) -> Stored<Value> {
     Ok(fact)
 }
 
-#[cfg(test)]
 fn require_wire_terminal_binding(
     tx: &Transaction<'_>,
     current: &ContinuationStartScope<'_>,
@@ -675,12 +662,6 @@ fn utc(raw: &str) -> Stored<jiff::Timestamp> {
     raw.parse().map_err(|_| refused())
 }
 
-#[track_caller]
 fn refused() -> StoreError {
-    #[cfg(test)]
-    eprintln!(
-        "terminal proof refusal at {}",
-        std::panic::Location::caller()
-    );
     StoreError("incomplete generated second terminal proof".into())
 }

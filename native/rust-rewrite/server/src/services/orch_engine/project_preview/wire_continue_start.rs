@@ -1,4 +1,4 @@
-//! Test-only second Start on the exact owned ACP session that settled the
+//! Bounded preview second Start on the exact owned ACP session that settled the
 //! first turn. This proves delivery, not second-turn settlement or resume.
 
 use super::super::{
@@ -57,27 +57,25 @@ pub(super) fn require_reusable(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) async fn start_next(
     store: &PreviewStore,
     prior: &PreviewSend,
     next: &PreviewSend,
     active: WireActive,
 ) -> Result<WireActive, PreviewError> {
-    tokio::time::timeout(
-        GENERATED_TURN_TIMEOUT,
-        start_inner(store, prior, next, active),
-    )
-    .await
-    .map_err(|_| PreviewError::State)?
+    admit_next(store, prior, next, &active).await?;
+    deliver_admitted_next(store, prior, next, active).await
 }
 
-async fn start_inner(
+/// Admit without consuming the held session on a rejected command.
+pub(super) async fn admit_next(
     store: &PreviewStore,
     prior: &PreviewSend,
     next: &PreviewSend,
-    mut active: WireActive,
-) -> Result<WireActive, PreviewError> {
-    require_reusable(store, prior, next, &active)?;
+    active: &WireActive,
+) -> Result<(), PreviewError> {
+    require_reusable(store, prior, next, active)?;
     let completed: String = store
         .db
         .connection()
@@ -89,7 +87,10 @@ async fn start_inner(
             |row| row.get(0),
         )
         .map_err(|_| PreviewError::State)?;
-    let accepted_at = canonical_at_or_after(&completed).await?;
+    let accepted_at =
+        tokio::time::timeout(GENERATED_TURN_TIMEOUT, canonical_at_or_after(&completed))
+            .await
+            .map_err(|_| PreviewError::State)??;
     let project = ProjectId::new(next.project.to_string());
     let model = model();
     let accepted = persist_wire_preview_continuation(
@@ -113,6 +114,34 @@ async fn start_inner(
         return Err(PreviewError::Conflict);
     }
     store.outbox.notify_committed();
+    Ok(())
+}
+
+/// Deliver the exact once-claimed Start using the retained first handle.
+pub(super) async fn deliver_admitted_next(
+    store: &PreviewStore,
+    prior: &PreviewSend,
+    next: &PreviewSend,
+    active: WireActive,
+) -> Result<WireActive, PreviewError> {
+    tokio::time::timeout(GENERATED_TURN_TIMEOUT, deliver(store, prior, next, active))
+        .await
+        .map_err(|_| PreviewError::State)?
+}
+
+async fn deliver(
+    store: &PreviewStore,
+    prior: &PreviewSend,
+    next: &PreviewSend,
+    mut active: WireActive,
+) -> Result<WireActive, PreviewError> {
+    require_reusable(store, prior, next, &active)?;
+    if super::wire_continue_finish::outcome(store, prior, next)? != Some(FirstSendOutcome::Pending)
+    {
+        return Err(PreviewError::Conflict);
+    }
+    let project = ProjectId::new(next.project.to_string());
+    let model = model();
     let lease = store
         .outbox
         .claim_scoped_start(

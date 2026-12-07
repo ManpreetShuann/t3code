@@ -16,7 +16,6 @@ use crate::services::orch_engine::ingest::{
     PendingNativeInputCounts, TextBinding, normalize_completed_root_terminal,
     normalize_interrupted_root_terminal,
 };
-#[cfg(test)]
 use crate::services::orch_engine::interrupt_result::plan_wire_second_interrupt_result;
 use crate::services::orch_engine::interrupt_result::{
     InterruptResultBinding, InterruptResultInput, plan_generated_second_interrupt_result,
@@ -129,7 +128,6 @@ pub(super) fn plan_generated_second_interrupted_root_run(
 }
 
 /// Plan the second interruption only for a proved, exact wire fixture.
-#[cfg(test)]
 pub(super) fn plan_wire_second_interrupted_root_run(
     snapshot: &ThreadState,
     scope: RootCompletionScope<'_>,
@@ -258,7 +256,6 @@ fn plan_root_run(
             InterruptResultBinding::GeneratedSecond => {
                 instance == crate::services::orch_engine::project_preview::PREVIEW_INSTANCE
             }
-            #[cfg(test)]
             InterruptResultBinding::WireSecond => kind.matches_scope(&scope),
         };
         if u64::try_from(ordinal).ok() != Some(kind.ordinal()) || !allowed {
@@ -269,7 +266,6 @@ fn plan_root_run(
                 InterruptResultBinding::GeneratedSecond => {
                     "interrupted root is outside the generated second fixture"
                 }
-                #[cfg(test)]
                 InterruptResultBinding::WireSecond => {
                     "interrupted root is outside the wire second fixture"
                 }
@@ -432,7 +428,6 @@ fn plan_root_run(
         }));
     }
 
-    #[cfg(test)]
     if let Outcome::Interrupted(kind @ InterruptResultBinding::WireSecond) = outcome {
         let native_id = format!("wire-preview-native:{thread_id}");
         if !kind.matches_provider_refs(&scope, provider_thread, provider_turn)
@@ -536,7 +531,6 @@ fn plan_root_run(
                 InterruptResultBinding::GeneratedSecond => {
                     plan_generated_second_interrupt_result(input)?
                 }
-                #[cfg(test)]
                 InterruptResultBinding::WireSecond => plan_wire_second_interrupt_result(input)?,
             })
         }

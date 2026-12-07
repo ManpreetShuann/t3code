@@ -52,6 +52,67 @@ impl PreviewStore {
     }
 }
 
+/// The actor may suppress a broken projection only for an exact command it
+/// independently knows failed. A missing or corrupt admitted row is not a
+/// generic reason to return a partial history.
+pub(super) enum WireHistorySecond<'a> {
+    Admitted(&'a PreviewSend),
+    Failed(&'a PreviewSend),
+}
+
+impl PreviewStore {
+    pub(super) fn wire_history(
+        &self,
+        prior: &PreviewSend,
+        next: Option<WireHistorySecond<'_>>,
+        before: Option<u64>,
+    ) -> Result<ChatPage, PreviewError> {
+        if !prior.wire()
+            || before.is_some_and(|ordinal| !(1..=MAX_BEFORE_ORDINAL).contains(&ordinal))
+        {
+            return Err(PreviewError::Invalid);
+        }
+        let next = next.map(|known| match known {
+            WireHistorySecond::Admitted(send) => (send, false),
+            WireHistorySecond::Failed(send) => (send, true),
+        });
+        if next.is_some_and(|(send, _)| {
+            !send.wire()
+                || prior.project != send.project
+                || prior.thread_id() != send.thread_id()
+                || prior.command_id() == send.command_id()
+                || prior.provider_session != send.provider_session
+                || prior.target().provider_thread != send.target().provider_thread
+        }) {
+            return Err(PreviewError::Invalid);
+        }
+        let tx = self
+            .db
+            .connection()
+            .unchecked_transaction()
+            .map_err(|_| PreviewError::State)?;
+        let first = self.outcome(prior)?;
+        if next.is_some() && matches!(first, None | Some(FirstSendOutcome::Pending)) {
+            return Err(PreviewError::State);
+        }
+        let mut turns = Vec::with_capacity(2);
+        append(&mut turns, prior, first)?;
+        if let Some((next, known_failed)) = next {
+            let second = match super::wire_continue_finish::outcome(self, prior, next) {
+                // An exact durable terminal still wins over a local failure
+                // marker (e.g. if a reply was lost just after commitment).
+                Ok(Some(outcome)) => Some(outcome),
+                Ok(None) | Err(PreviewError::State) if known_failed => None,
+                Ok(None) => return Err(PreviewError::State),
+                Err(error) => return Err(error),
+            };
+            append(&mut turns, next, second)?;
+        }
+        tx.commit().map_err(|_| PreviewError::State)?;
+        Ok(page(turns, before))
+    }
+}
+
 fn append(
     turns: &mut Vec<ChatTurn>,
     send: &PreviewSend,
@@ -134,6 +195,114 @@ mod tests {
         assert_eq!(older.turns.len(), 1);
         assert_eq!(older.turns[0].reply, "first reply");
         assert_eq!(older.before, None);
+    }
+
+    #[tokio::test]
+    async fn wire_history_retains_first_through_pending_and_exact_failed_second() {
+        use super::super::{wire_continue_finish, wire_continue_start, wire_finish, wire_start};
+        use crate::preview_wire_peer::PreviewPromptLimit;
+
+        let store = PreviewStore::new().unwrap();
+        let project = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let first_id = Uuid::new_v4();
+        let second_id = Uuid::new_v4();
+        let prior = PreviewSend::new_wire(project, thread, first_id, "First fixture").unwrap();
+        let next = PreviewSend::new_wire(project, thread, second_id, "Second fixture").unwrap();
+        let mut active = wire_start::start_with_limit(&store, &prior, PreviewPromptLimit::Two)
+            .await
+            .unwrap();
+        assert!(matches!(
+            wire_finish::complete(&store, &prior, &mut active)
+                .await
+                .unwrap(),
+            FirstSendOutcome::Completed { .. }
+        ));
+        let expected = store.wire_history(&prior, None, None).unwrap();
+        assert_eq!(expected.turns.len(), 1);
+        assert_eq!(expected.turns[0].command_id, first_id.to_string());
+        assert_eq!(
+            store.wire_history(&prior, Some(WireHistorySecond::Admitted(&next)), None),
+            Err(PreviewError::State)
+        );
+        assert_eq!(
+            store
+                .wire_history(&prior, Some(WireHistorySecond::Failed(&next)), None)
+                .unwrap(),
+            expected
+        );
+
+        let mut active = wire_continue_start::start_next(&store, &prior, &next, active)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .wire_history(&prior, Some(WireHistorySecond::Admitted(&next)), None)
+                .unwrap(),
+            expected
+        );
+        let other =
+            PreviewSend::new_wire(project, Uuid::new_v4(), second_id, "Other thread").unwrap();
+        assert_eq!(
+            store.wire_history(&prior, Some(WireHistorySecond::Failed(&other)), None),
+            Err(PreviewError::Invalid)
+        );
+        let conn = store.db.connection();
+        let turn = active.provider_turn.as_str();
+        let sql = "UPDATE orchestration_v2_projection_provider_turns
+                   SET payload_json=?1 WHERE provider_turn_id=?2";
+        let raw: String = conn
+            .query_row(
+                "SELECT payload_json FROM orchestration_v2_projection_provider_turns
+                 WHERE provider_turn_id=?1",
+                [turn],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut malformed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        malformed.as_object_mut().unwrap().remove("nativeTurnRef");
+        assert_eq!(
+            conn.execute(sql, [malformed.to_string().as_str(), turn])
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store.wire_history(&prior, Some(WireHistorySecond::Admitted(&next)), None),
+            Err(PreviewError::State)
+        );
+        assert_eq!(
+            store
+                .wire_history(&prior, Some(WireHistorySecond::Failed(&next)), None)
+                .unwrap(),
+            expected
+        );
+        assert_eq!(conn.execute(sql, [raw.as_str(), turn]).unwrap(), 1);
+
+        assert!(matches!(
+            wire_continue_finish::complete_next(&store, &prior, &next, &mut active)
+                .await
+                .unwrap(),
+            FirstSendOutcome::Completed { .. }
+        ));
+        let completed = store
+            .wire_history(&prior, Some(WireHistorySecond::Admitted(&next)), None)
+            .unwrap();
+        assert_eq!(completed.turns.len(), 2);
+        assert_eq!(completed.turns[0], expected.turns[0]);
+        assert_eq!(completed.turns[1].ordinal, 2);
+        assert_eq!(completed.turns[1].command_id, second_id.to_string());
+        assert_eq!(
+            store
+                .wire_history(&prior, Some(WireHistorySecond::Admitted(&next)), Some(2))
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            store
+                .wire_history(&prior, Some(WireHistorySecond::Failed(&next)), None)
+                .unwrap(),
+            completed
+        );
     }
 
     #[test]

@@ -19,6 +19,7 @@ const CATALOG: &str = "/api/native-projects";
 const LEFT: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647101";
 const RIGHT: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647102";
 const MODE: &str = "--enable-wire-project-composer";
+const TWO_MODE: &str = "--enable-wire-two-project-composer";
 const LIMIT: u64 = 64 * 1024;
 
 struct Server(Child);
@@ -30,9 +31,9 @@ impl Drop for Server {
     }
 }
 
-fn binary() -> Command {
+fn binary(mode: &str) -> Command {
     let mut process = Command::new(env!("CARGO_BIN_EXE_t3-native-server"));
-    process.env_clear().args(["--listen", "127.0.0.1:0", MODE]);
+    process.env_clear().args(["--listen", "127.0.0.1:0", mode]);
     process
 }
 
@@ -134,9 +135,9 @@ impl Http {
     }
 }
 
-fn new_server(scratch: &tempfile::TempDir, nonce: &str) -> (Server, Http) {
+fn new_server(scratch: &tempfile::TempDir, nonce: &str, mode: &str) -> (Server, Http) {
     let mut server = Server(
-        binary()
+        binary(mode)
             .env("T3_NATIVE_DESKTOP_BOOTSTRAP", nonce)
             .env("TMPDIR", scratch.path())
             .current_dir(scratch.path())
@@ -193,8 +194,8 @@ fn stopped() -> Value {
     json!({"phase": "stopped", "text": "", "turn": null})
 }
 
-fn completed_row(command: &str, text: &str) -> Value {
-    json!({"ordinal": 1, "commandId": command, "text": text, "reply": REPLY})
+fn completed_row(command: &str, text: &str, ordinal: u64) -> Value {
+    json!({"ordinal": ordinal, "commandId": command, "text": text, "reply": REPLY})
 }
 
 fn completed(row: &Value) -> Value {
@@ -221,7 +222,7 @@ fn wait_for_completion(http: &Http, path: &str) -> Value {
 fn wire_composer_replays_one_completed_or_stopped_turn_per_thread() {
     let scratch = tempfile::tempdir().unwrap();
     let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let (_server, mut http) = new_server(&scratch, &nonce);
+    let (_server, mut http) = new_server(&scratch, &nonce, MODE);
     let credential = json!({"credential": nonce});
     http.request("GET", CATALOG, None).json(401);
     assert_eq!(
@@ -284,7 +285,7 @@ fn wire_composer_replays_one_completed_or_stopped_turn_per_thread() {
         running()
     );
     http.request("GET", &right_status, None).json(404);
-    let left_row = completed_row(&command, left_text);
+    let left_row = completed_row(&command, left_text, 1);
     let left_done = completed(&left_row);
     assert_eq!(wait_for_completion(&http, &left_status), left_done);
 
@@ -316,4 +317,227 @@ fn wire_composer_replays_one_completed_or_stopped_turn_per_thread() {
     );
     assert_eq!(http.get(&turns(RIGHT)), empty);
     assert_eq!(http.get(CATALOG), catalog);
+}
+
+fn login_wire_two(http: &mut Http, nonce: &str) {
+    let probe = send(&Uuid::new_v4().to_string(), "Do not admit unauthenticated");
+    http.request("POST", &run(LEFT), Some(probe.clone()))
+        .json(401);
+    let credentials = json!({"credential": nonce});
+    assert_eq!(
+        http.call(
+            "POST",
+            AUTH_BROWSER_SESSION_PATH,
+            Some("http://foreign.invalid"),
+            None,
+            Some(credentials.clone()),
+        )
+        .status,
+        403
+    );
+    let login = http.request("POST", AUTH_BROWSER_SESSION_PATH, Some(credentials.clone()));
+    let info = login.json(200);
+    assert_eq!(info["authenticated"], true);
+    assert_eq!(
+        info["scopes"],
+        json!(["orchestration:read", "native-projects:generated-composer"])
+    );
+    let cookie = login.header("set-cookie").expect("isolated session cookie");
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+    http.cookie = Some(cookie.split(';').next().unwrap().to_owned());
+    assert_eq!(
+        http.request("POST", AUTH_BROWSER_SESSION_PATH, Some(credentials))
+            .status,
+        401
+    );
+    for origin in [None, Some("http://foreign.invalid")] {
+        http.call(
+            "POST",
+            &run(LEFT),
+            origin,
+            http.cookie.as_deref(),
+            Some(probe.clone()),
+        )
+        .json(403);
+    }
+    let wrong_host = Http {
+        address: http.address,
+        origin: http.origin.clone(),
+        host: "foreign.invalid".to_owned(),
+        cookie: http.cookie.clone(),
+    };
+    wrong_host
+        .request("POST", &run(LEFT), Some(probe))
+        .json(403);
+    assert_eq!(http.get(AUTH_SESSION_PATH)["authenticated"], true);
+}
+
+#[derive(Clone, Copy)]
+enum Finish {
+    Natural,
+    Stop,
+}
+
+fn settle_wire(http: &Http, path: &str, mode: Finish, row: &Value) -> Value {
+    match mode {
+        Finish::Natural => {
+            let state = completed(row);
+            assert_eq!(wait_for_completion(http, path), state);
+            state
+        }
+        Finish::Stop => {
+            let state = stopped();
+            assert_eq!(
+                http.request("POST", &format!("{path}/stop"), None)
+                    .json(200),
+                state
+            );
+            assert_eq!(http.get(path), state);
+            state
+        }
+    }
+}
+
+fn exercise_two_wire_turns(
+    http: &Http,
+    thread: &str,
+    [first, second, third]: [&str; 3],
+    [first_prompt, second_prompt]: [&str; 2],
+    [first_end, second_end]: [Finish; 2],
+) {
+    let path = run(thread);
+    let history = turns(thread);
+    let first_status = format!("{path}/{first}");
+    let second_status = format!("{path}/{second}");
+    let third_status = format!("{path}/{third}");
+    let first_send = send(first, first_prompt);
+    let second_send = send(second, second_prompt);
+    let empty = json!({"turns": [], "before": null});
+    assert_eq!(http.get(&history), empty);
+    assert_eq!(
+        http.request("POST", &path, Some(first_send.clone()))
+            .json(200),
+        running()
+    );
+    http.request("GET", &second_status, None).json(404);
+
+    let first_row = completed_row(first, first_prompt, 1);
+    let first_state = settle_wire(http, &first_status, first_end, &first_row);
+    let mut rows = Vec::new();
+    if matches!(first_end, Finish::Natural) {
+        rows.push(first_row);
+    }
+    assert_eq!(http.get(&history), json!({"turns": rows, "before": null}));
+
+    assert_eq!(
+        http.request("POST", &path, Some(second_send.clone()))
+            .json(200),
+        running()
+    );
+    // Retrying or stopping a terminal first command must not address the
+    // current prompt on the same native wire session.
+    assert_eq!(
+        http.request("POST", &path, Some(first_send.clone()))
+            .json(200),
+        first_state
+    );
+    assert_eq!(
+        http.request("POST", &format!("{first_status}/stop"), None)
+            .json(200),
+        first_state
+    );
+    assert_eq!(http.get(&second_status), running());
+    assert_eq!(http.get(&history), json!({"turns": rows, "before": null}));
+
+    let second_ordinal = u64::try_from(rows.len()).unwrap() + 1;
+    let second_row = completed_row(second, second_prompt, second_ordinal);
+    let second_state = settle_wire(http, &second_status, second_end, &second_row);
+    if matches!(second_end, Finish::Natural) {
+        rows.push(second_row);
+    }
+
+    for (id, exact, status, state) in [
+        (first, first_send, first_status, first_state),
+        (second, second_send, second_status, second_state),
+    ] {
+        assert_eq!(http.get(&status), state);
+        assert_eq!(http.request("POST", &path, Some(exact)).json(200), state);
+        assert_eq!(
+            http.request("POST", &format!("{status}/stop"), None)
+                .json(200),
+            state
+        );
+        http.request("POST", &path, Some(send(id, "Changed retry must conflict")))
+            .json(409);
+    }
+    http.request(
+        "POST",
+        &path,
+        Some(send(third, "Third distinct turn must not be admitted")),
+    )
+    .json(409);
+    http.request("GET", &third_status, None).json(404);
+    assert_eq!(http.get(&history), json!({"turns": rows, "before": null}));
+    assert_eq!(http.get(&format!("{history}?before=1")), empty);
+    let cursor_rows = rows.iter().take(1).cloned().collect::<Vec<_>>();
+    assert_eq!(
+        http.get(&format!("{history}?before=2")),
+        json!({"turns": cursor_rows, "before": null})
+    );
+    assert_eq!(
+        http.get(&format!("{history}?before=3")),
+        json!({"turns": rows, "before": null})
+    );
+}
+
+#[test]
+fn two_wire_turns_preserve_both_natural_replies() {
+    let scratch = tempfile::tempdir().unwrap();
+    let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let (_server, mut http) = new_server(&scratch, &nonce, TWO_MODE);
+    login_wire_two(&mut http, &nonce);
+    let baseline = http.get(CATALOG);
+    let ids = std::array::from_fn::<_, 3, _>(|_| Uuid::new_v4().to_string());
+    exercise_two_wire_turns(
+        &http,
+        LEFT,
+        ids.each_ref().map(String::as_str),
+        ["First wire reply café", "Second wire reply"],
+        [Finish::Natural, Finish::Natural],
+    );
+    assert_eq!(
+        http.get(&turns(RIGHT)),
+        json!({"turns": [], "before": null})
+    );
+    assert_eq!(http.get(CATALOG), baseline);
+}
+
+#[test]
+fn two_wire_turns_keep_only_completed_history_around_stop() {
+    let scratch = tempfile::tempdir().unwrap();
+    let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let (_server, mut http) = new_server(&scratch, &nonce, TWO_MODE);
+    login_wire_two(&mut http, &nonce);
+    let baseline = http.get(CATALOG);
+    // Deliberately use the same external keys for the separate threads.
+    let ids = std::array::from_fn::<_, 3, _>(|_| Uuid::new_v4().to_string());
+    exercise_two_wire_turns(
+        &http,
+        LEFT,
+        ids.each_ref().map(String::as_str),
+        ["Wire first Stop", "Wire reply after Stop"],
+        [Finish::Stop, Finish::Natural],
+    );
+    for id in &ids {
+        http.request("GET", &format!("{}/{}", run(RIGHT), id), None)
+            .json(404);
+    }
+    exercise_two_wire_turns(
+        &http,
+        RIGHT,
+        ids.each_ref().map(String::as_str),
+        ["Wire reply before Stop", "Wire second Stop"],
+        [Finish::Natural, Finish::Stop],
+    );
+    assert_eq!(http.get(CATALOG), baseline);
 }

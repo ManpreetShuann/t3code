@@ -22,7 +22,6 @@ use super::{
     start_claim_delivery_sqlite::{StartDeliveryClaim, require_current_start_claim},
 };
 
-#[cfg(test)]
 use super::continuation_proof_sqlite::require_wire_turn_ref;
 
 const MAX: i64 = 16 * 1024;
@@ -83,7 +82,6 @@ pub(super) fn load_continuation_start_snapshot(
     )
 }
 
-#[cfg(test)]
 pub(super) fn load_wire_continuation_start_snapshot(
     store: &Store,
     tx: &Transaction<'_>,
@@ -144,7 +142,6 @@ pub(super) fn load_preview_continuation_start_snapshot(
     if dispatch.text().len() > 512 || dispatch.source().as_str() != "web" {
         return Err(conflict());
     }
-    #[cfg(test)]
     if identity == PreviewIdentity::Wire && lease.attempt_count != 1 {
         return Err(conflict());
     }
@@ -193,7 +190,6 @@ pub(super) fn load_preview_continuation_start_snapshot(
         .get("completedAt")
         .cloned()
         .ok_or_else(conflict)?;
-    #[cfg(test)]
     if identity == PreviewIdentity::Wire
         && (accepted_time != utc(&predecessor_raw[4])?
             || accepted_time
@@ -557,7 +553,6 @@ pub(super) fn load_preview_terminal_predecessor(
             "fixture-project:provider-turn:{}",
             generated("send", thread, prior)
         ),
-        #[cfg(test)]
         PreviewIdentity::Wire => format!("acp-text-turn:{attempt}:1"),
     };
     let (run_raw, status, settled): (String, String, String) = tx.query_row(
@@ -598,7 +593,6 @@ pub(super) fn load_preview_terminal_predecessor(
     let prior_turn = object(&turn_raw)?;
     let native_turn_matches = match identity {
         PreviewIdentity::Generated => prior_turn["nativeTurnRef"] == native_ref(&turn),
-        #[cfg(test)]
         PreviewIdentity::Wire => {
             require_wire_turn_ref(&prior_turn, &turn, &attempt, 1)
                 && prior_attempt["nativeThreadId"] == native_thread
@@ -698,7 +692,6 @@ pub(super) fn load_preview_terminal_predecessor(
     // provider observation and terminal projection retain nanoseconds.
     let checkpoint_created_at = match identity {
         PreviewIdentity::Generated => settled,
-        #[cfg(test)]
         PreviewIdentity::Wire => utc(&settled.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())?,
     };
     if object(&skipped_payload)?

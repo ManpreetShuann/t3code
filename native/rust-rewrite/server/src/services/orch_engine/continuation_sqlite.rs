@@ -69,9 +69,8 @@ pub fn persist_generated_continuation(
     )
 }
 
-/// Test-only until exact live session ownership and ordinal-two delivery
-/// are wired to the composer. Durable admission never opens a provider.
-#[cfg(test)]
+/// Only the explicit bounded wire composer admits this lane. Durable
+/// admission never opens or resumes a provider.
 pub(super) fn persist_wire_preview_continuation(
     store: &Store,
     command: &ServerCommand,

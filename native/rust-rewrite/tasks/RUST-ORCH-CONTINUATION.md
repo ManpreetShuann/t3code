@@ -89,6 +89,11 @@ Stop. A late SQLite failure rolls back the Stop acknowledgement and all
 terminal facts without redelivering the process-bound effect. Verified
 interruption remains readable after reopening, not resumable.
 
-The authenticated routes and native UI still enforce the one-turn wire
-preview. Enabling a bounded two-turn mode requires separate receipt,
-history, failure isolation, descriptor and native end-to-end checks.
+An explicit `--wire-two-composer` mode wires the bounded two-turn backend
+to the native client without altering the existing one-turn mode. It
+retains a settled first turn's exact session only until the second command
+is admitted. The first result stays readable if second delivery fails.
+Completed-only history is dense, and an exact replay never sends a new
+prompt. The opt-in requires a fresh, disposable catalog and the same
+loopback authentication; it never restores a provider session or runs a
+live model.

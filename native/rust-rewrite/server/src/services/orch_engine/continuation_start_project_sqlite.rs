@@ -40,7 +40,6 @@ pub fn prepare_and_persist_claimed_continuation_start(
     )
 }
 
-#[cfg(test)]
 pub(super) fn prepare_and_persist_claimed_wire_continuation_start(
     store: &Store,
     scope: &ContinuationStartScope<'_>,
