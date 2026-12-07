@@ -226,6 +226,9 @@ async fn wire_plan_restarts_its_revision_on_the_same_session_after_stop() {
                 let status = worker.status_with_provisional(thread, command).unwrap();
                 assert_eq!(status.0, PreviewActorStatus::Running);
                 if let Some(plan) = &status.2 {
+                    // The scripted peer emits its matching acknowledgement
+                    // before publishing the plan or staged prefix.
+                    assert!(status.3);
                     assert!(plan["revision"].as_u64().unwrap() <= revision);
                     if plan["revision"] == revision {
                         return status;
@@ -277,7 +280,7 @@ async fn wire_plan_restarts_its_revision_on_the_same_session_after_stop() {
     );
     assert_eq!(
         worker.status_with_provisional(thread, first).unwrap(),
-        (PreviewActorStatus::Interrupted, None, None)
+        (PreviewActorStatus::Interrupted, None, None, false)
     );
     assert!(worker.history(thread, None).unwrap().turns.is_empty());
 
@@ -303,7 +306,7 @@ async fn wire_plan_restarts_its_revision_on_the_same_session_after_stop() {
             worker
                 .status_with_provisional(probe_thread, probe_command)
                 .unwrap(),
-            (expected, None, None)
+            (expected, None, None, false)
         );
     }
     assert!(worker.history(thread, None).unwrap().turns.is_empty());
@@ -318,7 +321,7 @@ async fn wire_plan_restarts_its_revision_on_the_same_session_after_stop() {
     worker.store.reopen().unwrap();
     assert_eq!(
         worker.status_with_provisional(thread, second).unwrap(),
-        (finished, None, None)
+        (finished, None, None, false)
     );
     let history = worker.history(thread, None).unwrap();
     assert_eq!(history.turns.len(), 1);
@@ -616,6 +619,7 @@ async fn buffered_natural_wire_terminal_keeps_running_prefix_until_durable_settl
             PreviewActorStatus::Running,
             Some(WIRE_PREVIEW_STAGED_PREFIX.to_owned()),
             None,
+            true,
         )
     );
     assert!(
@@ -624,7 +628,7 @@ async fn buffered_natural_wire_terminal_keeps_running_prefix_until_durable_settl
     );
     assert_eq!(
         worker.status_with_provisional(sibling, command).unwrap(),
-        (PreviewActorStatus::Missing, None, None)
+        (PreviewActorStatus::Missing, None, None, false)
     );
 
     worker
@@ -636,18 +640,19 @@ async fn buffered_natural_wire_terminal_keeps_running_prefix_until_durable_settl
         .unwrap()
         .deadline = Some(Instant::now());
     worker.complete_due(thread, command).await;
-    let (status, prefix, plan) = worker.status_with_provisional(thread, command).unwrap();
+    let (status, prefix, plan, acknowledged) =
+        worker.status_with_provisional(thread, command).unwrap();
     assert!(
         matches!(&status, PreviewActorStatus::Completed { reply, .. } if reply == WIRE_PREVIEW_REPLY)
     );
-    assert_eq!((prefix, plan), (None, None));
+    assert_eq!((prefix, plan, acknowledged), (None, None, false));
     let page = worker.history(thread, None).unwrap();
     assert_eq!(page.turns.len(), 1);
     assert_eq!(page.turns[0].reply, WIRE_PREVIEW_REPLY);
     worker.store.reopen().unwrap();
     assert_eq!(
         worker.status_with_provisional(thread, command).unwrap(),
-        (status, None, None)
+        (status, None, None, false)
     );
     assert_eq!(worker.history(thread, None).unwrap(), page);
 }
@@ -671,6 +676,7 @@ async fn refused_durable_wire_settlement_hides_the_retained_prefix() {
             PreviewActorStatus::Running,
             Some(WIRE_PREVIEW_STAGED_PREFIX.to_owned()),
             None,
+            true,
         )
     );
 
@@ -696,13 +702,13 @@ async fn refused_durable_wire_settlement_hides_the_retained_prefix() {
     assert!(worker.threads[&thread].wire_reusable.is_none());
     assert_eq!(
         worker.status_with_provisional(thread, command).unwrap(),
-        (PreviewActorStatus::Failed, None, None)
+        (PreviewActorStatus::Failed, None, None, false)
     );
     assert!(worker.history(thread, None).unwrap().turns.is_empty());
     worker.store.reopen().unwrap();
     assert_eq!(
         worker.status_with_provisional(thread, command).unwrap(),
-        (PreviewActorStatus::Failed, None, None)
+        (PreviewActorStatus::Failed, None, None, false)
     );
     assert!(worker.history(thread, None).unwrap().turns.is_empty());
 }

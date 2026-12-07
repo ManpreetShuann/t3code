@@ -19,9 +19,9 @@ use tokio::io::{AsyncBufRead, AsyncWrite};
 
 use crate::acp_option_update::OptionUpdateError;
 use crate::acp_transport::{
-    AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, PlanObserver, PlanUpdate, PromptStopReason,
-    ProtocolGeneration, ReplayAuthor, RequestId, RestoreMode, RestoredSession, SessionSetup,
-    TransportError,
+    AcpTransport, ClientInfo, FIRST_TYPED_REQUEST_ID, PlanObserver, PlanUpdate, PromptObservers,
+    PromptStopReason, ProtocolGeneration, ReplayAuthor, RequestId, RestoreMode, RestoredSession,
+    SessionSetup, TransportError,
 };
 
 mod option_exchange;
@@ -353,32 +353,43 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
                 TextObservation::Invalidated => {}
             },
             None,
+            None,
         )
         .await
     }
 
+    /// Observe provisional text separately from the correlated v2 prompt
+    /// acknowledgement. A later failure does not erase that wire fact.
     pub(crate) async fn run_text_with_observations(
         &mut self,
         text: &str,
         cancel: impl Future<Output = ()>,
         on_observation: impl FnMut(TextObservation<'_>),
+        mut on_ack: impl FnMut() + Send,
     ) -> Result<TextTurnOutcome, TextSessionError> {
-        self.run_text_observing(text, cancel, on_observation, None)
+        self.run_text_observing(text, cancel, on_observation, None, Some(&mut on_ack))
             .await
     }
 
     /// Observe correlated text and typed plans together for an opted-in preview.
-    /// Both callbacks receive provisional data in wire order; the first
-    /// correlation invalidation retires both observations.
+    /// Text and plans are provisional; the first text correlation
+    /// invalidation retires both. Prompt acknowledgement is independent.
     pub(crate) async fn run_text_with_plan_observations(
         &mut self,
         text: &str,
         cancel: impl Future<Output = ()>,
         on_observation: impl FnMut(TextObservation<'_>),
         mut on_plan: impl FnMut(PlanUpdate) + Send,
+        mut on_ack: impl FnMut() + Send,
     ) -> Result<TextTurnOutcome, TextSessionError> {
-        self.run_text_observing(text, cancel, on_observation, Some(&mut on_plan))
-            .await
+        self.run_text_observing(
+            text,
+            cancel,
+            on_observation,
+            Some(&mut on_plan),
+            Some(&mut on_ack),
+        )
+        .await
     }
 
     /// Observe bounded snapshots from the active prompt in wire order,
@@ -401,6 +412,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
                 TextObservation::Invalidated => {}
             },
             Some(&mut on_plan),
+            None,
         )
         .await
     }
@@ -411,6 +423,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
         cancel: impl Future<Output = ()>,
         mut on_observation: impl FnMut(TextObservation<'_>),
         mut on_plan: Option<PlanObserver<'_>>,
+        mut on_ack: Option<&mut (dyn FnMut() + Send)>,
     ) -> Result<TextTurnOutcome, TextSessionError> {
         if self.transport.is_none() {
             return Err(TextSessionError::Closed);
@@ -451,6 +464,13 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
             }
         };
         let plan_observer = observe_plans.then_some(&mut plan_sink as PlanObserver<'_>);
+        let observe_ack = on_ack.is_some();
+        let mut ack_sink = || {
+            if let Some(on_ack) = on_ack.as_mut() {
+                on_ack();
+            }
+        };
+        let ack_observer = observe_ack.then_some(&mut ack_sink as &mut (dyn FnMut() + Send));
         let reason = transport
             .prompt_text_observing(
                 id,
@@ -479,7 +499,10 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
                     }
                     on_observation(TextObservation::Chunk(chunk, id));
                 },
-                plan_observer,
+                PromptObservers {
+                    on_plan: plan_observer,
+                    on_ack: ack_observer,
+                },
             )
             .await?;
         if invalid_message.into_inner() {

@@ -435,6 +435,7 @@ pub fn check_wire_stream(session: &Session) -> Result<(), &'static str> {
         let run = session.project_run_start(thread, request)?;
         if run.phase != RunPhase::Running
             || run.turn.is_some()
+            || run.provider_acknowledged
             || (!run.text.is_empty() && run.text != STAGED_PREFIX)
         {
             return Err("The staged wire run did not begin in a scoped running state.");
@@ -445,6 +446,7 @@ pub fn check_wire_stream(session: &Session) -> Result<(), &'static str> {
         wait_for(session, thread, &request.command_id, run, |current| {
             current.phase == RunPhase::Running
                 && current.text == STAGED_PREFIX
+                && current.provider_acknowledged
                 && current.turn.is_none()
         })
     };
@@ -455,6 +457,7 @@ pub fn check_wire_stream(session: &Session) -> Result<(), &'static str> {
     let stopped = session.project_run_stop(LEFT, &interrupted_request.command_id)?;
     if stopped.phase != RunPhase::Stopped
         || !stopped.text.is_empty()
+        || stopped.provider_acknowledged
         || stopped.turn.is_some()
         || session.project_run_status(LEFT, &interrupted_request.command_id)? != stopped
         || session.project_run_start(LEFT, &interrupted_request)? != stopped
@@ -498,6 +501,7 @@ pub fn check_wire_stream(session: &Session) -> Result<(), &'static str> {
             .ok_or("The completed staged wire run had no committed turn.")?;
         let history = session.project_chat_history(thread, None)?;
         if finished.text != WIRE_REPLY
+            || finished.provider_acknowledged
             || turn.reply != WIRE_REPLY
             || turn.ordinal != 1
             || !turn.matches_submission(request)
@@ -517,7 +521,9 @@ pub fn check_wire_stream(session: &Session) -> Result<(), &'static str> {
         );
     }
 
-    println!("Native staged ACP wire streaming, Stop-after-prefix, and isolated history verified.");
+    println!(
+        "Native staged ACP acknowledgement, streaming, Stop-after-prefix, and isolated history verified."
+    );
     Ok(())
 }
 
@@ -566,6 +572,7 @@ pub fn check_wire_stream_plan(session: &Session) -> Result<(), &'static str> {
         let live = wait_for(session, thread, command, run, |status| {
             status.phase == RunPhase::Running
                 && status.text == STAGED_PREFIX
+                && status.provider_acknowledged
                 && status
                     .plan
                     .as_ref()
@@ -606,6 +613,7 @@ pub fn check_wire_stream_plan(session: &Session) -> Result<(), &'static str> {
     let stopped = session.project_run_stop(LEFT, &request.command_id)?;
     if stopped.phase != RunPhase::Stopped
         || stopped.plan.is_some()
+        || stopped.provider_acknowledged
         || stopped.turn.is_some()
         || !stopped.text.is_empty()
         || session.project_run_start(LEFT, &request)? != stopped
@@ -647,6 +655,7 @@ pub fn check_wire_stream_plan(session: &Session) -> Result<(), &'static str> {
         .ok_or("The completed staged wire plan had no committed reply.")?;
     let history = session.project_chat_history(RIGHT, None)?;
     if finished.plan.is_some()
+        || finished.provider_acknowledged
         || finished.text != WIRE_REPLY
         || turn.reply != WIRE_REPLY
         || turn.ordinal != 1

@@ -274,6 +274,7 @@ async fn own<R, W>(
             &mut commands,
             &events,
             &frames,
+            input.provider_turn_ordinal,
             prompt,
             progress.as_ref(),
         )
@@ -289,6 +290,7 @@ async fn drive<R, W>(
     commands: &mut mpsc::Receiver<Command>,
     events: &broadcast::Sender<AdapterEvent>,
     frames: &TurnFrames,
+    ordinal: i64,
     prompt: &str,
     progress: Option<&Progress>,
 ) -> bool
@@ -329,16 +331,25 @@ where
                 }
             }
         };
+        let on_ack = || {
+            if let Some(progress) = progress {
+                progress.acknowledge(frames.id(), ordinal);
+            }
+        };
         let wire = async {
             if let Some(progress) = progress.filter(|progress| progress.observes_plan()) {
                 session
-                    .run_text_with_plan_observations(prompt, stop_signal, &mut observe, |plan| {
-                        progress.observe_plan(frames.id(), plan)
-                    })
+                    .run_text_with_plan_observations(
+                        prompt,
+                        stop_signal,
+                        &mut observe,
+                        |plan| progress.observe_plan(frames.id(), plan),
+                        on_ack,
+                    )
                     .await
             } else {
                 session
-                    .run_text_with_observations(prompt, stop_signal, &mut observe)
+                    .run_text_with_observations(prompt, stop_signal, &mut observe, on_ack)
                     .await
             }
         };

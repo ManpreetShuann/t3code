@@ -40,6 +40,7 @@ pub(in crate::acp_provider_adapter) struct Progress {
     source: watch::Sender<Option<ProvisionalText>>,
     state: Mutex<ProgressState>,
     plan: Option<watch::Sender<Option<ProvisionalPlan>>>,
+    ack: Option<watch::Sender<Option<PromptAcknowledgement>>>,
 }
 
 #[derive(Default)]
@@ -55,6 +56,11 @@ struct ProvisionalPlan {
     turn: ProviderTurnId,
     ordinal: i64,
     value: Value,
+}
+
+struct PromptAcknowledgement {
+    turn: ProviderTurnId,
+    ordinal: i64,
 }
 
 struct Current {
@@ -74,27 +80,25 @@ pub(super) fn channel() -> (Progress, ProgressReader) {
 }
 
 pub(in crate::acp_provider_adapter) fn fixture_channel() -> (Progress, FixtureProgressReader) {
-    let (progress, reader) = new_channel(true);
+    let (mut progress, reader) = new_channel(true);
+    let (ack, ack_reader) = watch::channel(None);
+    progress.ack = Some(ack);
     (
         progress,
         FixtureProgressReader {
             text: reader,
             plan: None,
+            ack: ack_reader,
         },
     )
 }
 
 pub(in crate::acp_provider_adapter) fn fixture_plan_channel() -> (Progress, FixtureProgressReader) {
-    let (mut progress, text) = new_channel(true);
+    let (mut progress, mut progress_reader) = fixture_channel();
     let (plan, reader) = watch::channel(None);
     progress.plan = Some(plan);
-    (
-        progress,
-        FixtureProgressReader {
-            text,
-            plan: Some(reader),
-        },
-    )
+    progress_reader.plan = Some(reader);
+    (progress, progress_reader)
 }
 
 fn new_channel(exact_message: bool) -> (Progress, watch::Receiver<Option<ProvisionalText>>) {
@@ -105,6 +109,7 @@ fn new_channel(exact_message: bool) -> (Progress, watch::Receiver<Option<Provisi
             state: Mutex::new(ProgressState::default()),
             exact_message,
             plan: None,
+            ack: None,
         },
         reader,
     )
@@ -113,9 +118,19 @@ fn new_channel(exact_message: bool) -> (Progress, watch::Receiver<Option<Provisi
 pub(crate) struct FixtureProgressReader {
     text: watch::Receiver<Option<ProvisionalText>>,
     plan: Option<watch::Receiver<Option<ProvisionalPlan>>>,
+    ack: watch::Receiver<Option<PromptAcknowledgement>>,
 }
 
 impl FixtureProgressReader {
+    /// Live fixture-only wire acknowledgment, not proof of completion or
+    /// a receipt that can be used after restart.
+    pub(crate) fn acknowledged(&self, turn: &ProviderTurnId, ordinal: i64) -> bool {
+        self.ack
+            .borrow()
+            .as_ref()
+            .is_some_and(|value| &value.turn == turn && value.ordinal == ordinal)
+    }
+
     pub(crate) fn snapshot(
         &self,
         turn: &ProviderTurnId,
@@ -249,6 +264,33 @@ impl Progress {
         }));
     }
 
+    pub(super) fn acknowledge(&self, turn: &ProviderTurnId, ordinal: i64) {
+        let Some(writer) = &self.ack else {
+            return;
+        };
+        let Ok(state) = self.state.lock() else {
+            return;
+        };
+        if ordinal != state.ordinal
+            || state
+                .current
+                .as_ref()
+                .is_none_or(|current| &current.turn != turn)
+        {
+            return;
+        }
+        writer.send_if_modified(|value| {
+            if value.is_some() {
+                return false;
+            }
+            *value = Some(PromptAcknowledgement {
+                turn: turn.clone(),
+                ordinal,
+            });
+            true
+        });
+    }
+
     pub(super) fn observes_plan(&self) -> bool {
         self.plan.is_some()
     }
@@ -325,6 +367,9 @@ impl Progress {
 
     fn clear_snapshot(&self) {
         self.source.send_if_modified(|value| value.take().is_some());
+        if let Some(writer) = &self.ack {
+            writer.send_if_modified(|value| value.take().is_some());
+        }
         if let Some(writer) = &self.plan {
             writer.send_if_modified(|value| value.take().is_some());
         }
@@ -353,6 +398,63 @@ fn displayable(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixture_acknowledgement_is_scoped_and_never_revives_retired_progress() {
+        let (progress, reader) = fixture_plan_channel();
+        let turn = ProviderTurnId::new("scoped");
+        let sibling = ProviderTurnId::new("sibling");
+        progress.start(&turn, 1);
+        assert!(!reader.acknowledged(&turn, 1));
+        progress.acknowledge(&sibling, 1);
+        progress.acknowledge(&turn, 2);
+        assert!(!reader.acknowledged(&turn, 1));
+
+        progress.acknowledge(&turn, 1);
+        progress.acknowledge(&turn, 1);
+        assert!(reader.acknowledged(&turn, 1));
+        assert!(!reader.acknowledged(&sibling, 1));
+        assert!(!reader.acknowledged(&turn, 2));
+        progress.finish(&turn, true);
+        assert!(reader.acknowledged(&turn, 1));
+
+        // A newer ordinal cannot inherit an acknowledgement, even when the
+        // fixture deliberately reuses the identity to probe this fence.
+        progress.start(&turn, 2);
+        progress.acknowledge(&turn, 1);
+        assert!(!reader.acknowledged(&turn, 1));
+        assert!(!reader.acknowledged(&turn, 2));
+        progress.acknowledge(&turn, 2);
+        assert!(reader.acknowledged(&turn, 2));
+        progress.retire(&turn);
+        progress.acknowledge(&turn, 2);
+        assert!(!reader.acknowledged(&turn, 2));
+    }
+
+    #[test]
+    fn fixture_acknowledgement_clears_on_invalidated_text_failure_and_drop() {
+        let (progress, reader) = fixture_channel();
+        let turn = ProviderTurnId::new("scoped");
+        progress.start(&turn, 1);
+        progress.acknowledge(&turn, 1);
+        assert!(reader.acknowledged(&turn, 1));
+        progress.append_observed(&turn, "first", Some("id"));
+        progress.append_observed(&turn, "wrong message", Some("unrelated"));
+        progress.acknowledge(&turn, 1);
+        assert!(!reader.acknowledged(&turn, 1));
+
+        progress.start(&turn, 2);
+        progress.acknowledge(&turn, 2);
+        progress.finish(&turn, false);
+        assert!(!reader.acknowledged(&turn, 2));
+
+        progress.start(&turn, 3);
+        progress.acknowledge(&turn, 3);
+        progress.finish(&turn, true);
+        assert!(reader.acknowledged(&turn, 3));
+        drop(progress);
+        assert!(!reader.acknowledged(&turn, 3));
+    }
 
     #[test]
     fn fixture_reader_requires_exact_turn_ordinal_and_one_bounded_wire_id() {

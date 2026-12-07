@@ -543,14 +543,19 @@ fn two_wire_turns_keep_only_completed_history_around_stop() {
 }
 
 const STREAM_MODE: &str = "--enable-wire-stream-project-composer";
+const PLAN_MODE: &str = "--enable-wire-plan-project-composer";
 
 fn assert_staged_running(state: &Value) -> &str {
     let text = state["text"]
         .as_str()
         .expect("running text must be a string");
+    let mut expected = json!({"phase": "running", "text": text, "turn": null});
+    if let Some(acknowledged) = state.get("providerAcknowledged") {
+        assert_eq!(acknowledged, true, "an unobserved ACK must be omitted");
+        expected["providerAcknowledged"] = json!(true);
+    }
     assert_eq!(
-        state,
-        &json!({"phase": "running", "text": text, "turn": null}),
+        state, &expected,
         "the prefix must be nonterminal, not a completed turn"
     );
     assert!(
@@ -562,14 +567,14 @@ fn assert_staged_running(state: &Value) -> &str {
 
 fn wait_for_prefix(http: &Http, status: &str, initial: &Value) -> String {
     let deadline = Instant::now() + Duration::from_secs(8);
-    let first = assert_staged_running(initial);
-    if !first.is_empty() {
-        return first.to_owned();
-    }
+    assert_eq!(initial, &running(), "Send is only a local admission");
     loop {
         let snapshot = http.get(status);
         let prefix = assert_staged_running(&snapshot);
         if !prefix.is_empty() {
+            // The in-memory ACP V2 fixture sends the matched result before
+            // the first chunk; its bounded stream preserves that wire order.
+            assert_eq!(snapshot["providerAcknowledged"], true);
             return prefix.to_owned();
         }
         assert!(Instant::now() < deadline, "wire prefix did not arrive");
@@ -594,6 +599,23 @@ fn staged_wire_exposes_prefix_then_stop_discards_it_and_natural_completion_recor
         .request("POST", &left, Some(stop_payload.clone()))
         .json(200);
     wait_for_prefix(&http, &left_status, &accepted);
+    let sibling_status = format!("{}/{command}", run(RIGHT));
+    http.request("GET", &sibling_status, None).json(404);
+    let other_status = format!("{left}/{}", Uuid::new_v4());
+    http.request("GET", &other_status, None).json(404);
+    for (cookie, expected_status) in [(None, 401), (http.cookie.as_deref(), 403)] {
+        let origin = if cookie.is_none() {
+            http.origin.as_str()
+        } else {
+            "http://foreign.invalid"
+        };
+        assert!(
+            http.call("GET", &left_status, Some(origin), cookie, None)
+                .json(expected_status)
+                .get("providerAcknowledged")
+                .is_none()
+        );
+    }
     assert_eq!(http.get(&turns(LEFT)), empty);
     assert_eq!(
         http.request("POST", &format!("{left_status}/stop"), None)
@@ -625,6 +647,10 @@ fn staged_wire_exposes_prefix_then_stop_discards_it_and_natural_completion_recor
             break;
         }
         let latest = assert_staged_running(&snapshot);
+        assert_eq!(
+            snapshot["providerAcknowledged"], true,
+            "a correlated ACK stays visible until this running turn settles"
+        );
         assert!(
             latest.starts_with(&observed),
             "Running must not lose an already visible staged prefix before durable completion"
@@ -647,4 +673,41 @@ fn staged_wire_exposes_prefix_then_stop_discards_it_and_natural_completion_recor
     assert_eq!(http.get(&left_status), stopped());
     assert_eq!(http.get(&turns(LEFT)), empty);
     assert_eq!(http.get(CATALOG), catalog);
+}
+
+#[test]
+fn staged_plan_acknowledges_only_the_active_command_not_history_or_terminal() {
+    let scratch = tempfile::tempdir().unwrap();
+    let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let (_server, mut http) = new_server(&scratch, &nonce, PLAN_MODE);
+    login_wire_two(&mut http, &nonce);
+    let command = Uuid::new_v4().to_string();
+    let left = run(LEFT);
+    let status_path = format!("{left}/{command}");
+    let accepted = http
+        .request("POST", &left, Some(send(&command, "Disposable ACP plan")))
+        .json(200);
+    assert_eq!(accepted, running());
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let snapshot = http.get(&status_path);
+        assert_eq!(snapshot["phase"], "running");
+        assert!(snapshot["turn"].is_null());
+        if snapshot["plan"].is_object() {
+            assert_eq!(snapshot["providerAcknowledged"], true);
+            break;
+        }
+        assert!(Instant::now() < deadline, "wire plan did not arrive");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let empty = json!({"turns": [], "before": null});
+    assert_eq!(http.get(&turns(LEFT)), empty);
+    assert_eq!(
+        http.request("POST", &format!("{status_path}/stop"), None)
+            .json(200),
+        stopped()
+    );
+    assert_eq!(http.get(&status_path), stopped());
+    assert_eq!(http.get(&turns(LEFT)), empty);
 }

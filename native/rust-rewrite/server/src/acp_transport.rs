@@ -19,17 +19,25 @@ use crate::fixture_acp_permission::{self, FixturePermissionDecision, PendingFixt
 struct PromptControl<'a> {
     cancel_grace: Duration,
     fixture_permission: Option<PendingFixturePermission<'a>>,
-    on_plan: Option<PlanObserver<'a>>,
+    observers: PromptObservers<'a>,
 }
 
 impl PromptControl<'_> {
-    const fn without_permission(cancel_grace: Duration) -> Self {
+    fn without_permission(cancel_grace: Duration) -> Self {
         Self {
             cancel_grace,
             fixture_permission: None,
-            on_plan: None,
+            observers: PromptObservers::default(),
         }
     }
+}
+
+#[derive(Default)]
+pub(crate) struct PromptObservers<'a> {
+    pub(crate) on_plan: Option<PlanObserver<'a>>,
+    /// A quick, nonblocking observation of a correlated ACP v2 prompt
+    /// acknowledgement. It is not terminal evidence or a durable receipt.
+    pub(crate) on_ack: Option<&'a mut (dyn FnMut() + Send)>,
 }
 
 pub const MAX_FRAME_BYTES: usize = 256 * 1024;
@@ -855,8 +863,15 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         cancel: impl Future<Output = ()>,
         on_chunk: impl FnMut(&str, Option<&str>),
     ) -> TransportResult<PromptStopReason> {
-        self.prompt_text_observing(id, session_id, text, cancel, on_chunk, None)
-            .await
+        self.prompt_text_observing(
+            id,
+            session_id,
+            text,
+            cancel,
+            on_chunk,
+            PromptObservers::default(),
+        )
+        .await
     }
 
     pub(crate) async fn prompt_text_observing(
@@ -866,11 +881,11 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         text: &str,
         cancel: impl Future<Output = ()>,
         mut on_chunk: impl FnMut(&str, Option<&str>),
-        on_plan: Option<PlanObserver<'_>>,
+        observers: PromptObservers<'_>,
     ) -> TransportResult<PromptStopReason> {
         let cancel = std::pin::pin!(cancel);
         let mut control = PromptControl::without_permission(CANCEL_GRACE);
-        control.on_plan = on_plan;
+        control.observers = observers;
         self.exchange_prompt(id, session_id, text, cancel, &mut on_chunk, control)
             .await
     }
@@ -894,7 +909,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
             PromptControl {
                 cancel_grace: CANCEL_GRACE,
                 fixture_permission: Some(decision),
-                on_plan: None,
+                observers: PromptObservers::default(),
             },
         )
         .await
@@ -993,6 +1008,9 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
                             return Err(TransportError::InvalidPromptResult);
                         }
                         ack = true;
+                        if let Some(on_ack) = control.observers.on_ack.take() {
+                            on_ack();
+                        }
                     }
                     Some(Frame::Failure {
                         id: Some(response_id),
@@ -1034,7 +1052,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
                                 on_chunk(text, message_id);
                             }
                             Some(kind @ ("plan" | "plan_update" | "plan_removed")) => {
-                                if let Some(on_plan) = control.on_plan.as_mut()
+                                if let Some(on_plan) = control.observers.on_plan.as_mut()
                                     && plan_limit > 0
                                     && let Some((plan, size)) = parse_plan(generation, kind, update)
                                 {
@@ -2723,6 +2741,86 @@ mod prompt_tests {
                     ("second".into(), Some("m2".into()))
                 ]
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn acknowledgement_observer_requires_one_valid_correlated_v2_success() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let session = "registry-replay-session-1";
+        let success = |id, result| Frame::Success { id, result };
+        let v2_success = || success(id(3), json!({}));
+        let idle = || {
+            notification(
+                session,
+                json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+            )
+        };
+        for (version, frames, expected, observed) in [
+            (
+                2,
+                vec![v2_success(), idle()],
+                Ok(PromptStopReason::EndTurn),
+                1,
+            ),
+            (
+                2,
+                vec![idle(), v2_success()],
+                Ok(PromptStopReason::EndTurn),
+                1,
+            ),
+            (
+                2,
+                vec![v2_success(), v2_success()],
+                Err(TransportError::UnexpectedPromptFrame),
+                1,
+            ),
+            (
+                2,
+                vec![success(id(4), json!({}))],
+                Err(TransportError::UnexpectedPromptFrame),
+                0,
+            ),
+            (
+                2,
+                vec![success(id(3), json!({"_meta":"malformed"}))],
+                Err(TransportError::InvalidPromptResult),
+                0,
+            ),
+            (
+                1,
+                vec![success(id(3), json!({"stopReason":"end_turn"}))],
+                Ok(PromptStopReason::EndTurn),
+                0,
+            ),
+        ] {
+            let mut input = setup_input(version);
+            for frame in frames {
+                input.extend(encode_frame(&frame).unwrap());
+            }
+            let mut transport =
+                AcpTransport::new(BufReader::new(input.as_slice()), tokio::io::sink());
+            setup(&mut transport).await;
+            let count = AtomicUsize::new(0);
+            let mut increment = || {
+                count.fetch_add(1, Ordering::Relaxed);
+            };
+            let result = transport
+                .prompt_text_observing(
+                    id(3),
+                    session,
+                    "plain",
+                    pending(),
+                    |_, _| {},
+                    PromptObservers {
+                        on_plan: None,
+                        on_ack: Some(&mut increment),
+                    },
+                )
+                .await;
+            assert_eq!(result, expected);
+            assert_eq!(count.load(Ordering::Relaxed), observed);
         }
     }
 

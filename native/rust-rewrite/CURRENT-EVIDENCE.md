@@ -103,6 +103,14 @@ acceptance. An exact durable terminal outcome can be read after reopening
 without sending again; without one, the outcome may be unknown. Do not
 treat a locally acknowledged Start as a reason to replay the prompt.
 
+The isolated staged ACP wire composer distinguishes the local Start from
+the peer's acknowledgement of the exact ACP v2 prompt request. The
+authenticated Running status can expose that observation separately from
+text, plan, and terminal settlement. The native composer displays it only
+for the active preview and clears it when that run is no longer active.
+It is in memory only, absent from committed history, and does not establish
+that a reply finished or that a real provider can recover after a restart.
+
 When updating this ledger, name the revision, exact workflow and environment,
 and separate source inventory, bounded fixture checks, unchanged-client checks,
 authorized real-provider runs, and paired visual/interaction reviews. A test

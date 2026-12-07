@@ -361,6 +361,7 @@ async fn generated_response(
     status: PreviewActorStatus,
     provisional: Option<String>,
     plan: Option<serde_json::Value>,
+    provider_acknowledged: bool,
 ) -> Result<Response, Failure> {
     #[derive(Serialize)]
     struct Snapshot<'a> {
@@ -369,6 +370,11 @@ async fn generated_response(
         turn: Option<&'a ChatTurn>,
         #[serde(skip_serializing_if = "Option::is_none")]
         plan: Option<serde_json::Value>,
+        #[serde(
+            rename = "providerAcknowledged",
+            skip_serializing_if = "Option::is_none"
+        )]
+        provider_acknowledged: Option<bool>,
     }
 
     let (phase, turn) = match status {
@@ -409,6 +415,10 @@ async fn generated_response(
         } else {
             None
         },
+        // This is an ephemeral fact from the explicitly staged wire
+        // preview's exact active prompt, not a terminal or restart receipt.
+        provider_acknowledged: (matches!(phase, Phase::Running) && provider_acknowledged)
+            .then_some(true),
     })))
 }
 
@@ -456,7 +466,7 @@ async fn generated_start_inner(
         return Err(Failure::Unauthorized);
     }
     let response = match actor.send(thread, command, &input.text).await {
-        Ok(status) => generated_response(actor, thread, command, status, None, None).await,
+        Ok(status) => generated_response(actor, thread, command, status, None, None, false).await,
         Err(PreviewError::Invalid) => {
             // A read distinguishes a well-formed unknown thread from an
             // invalid prompt, without doing a second call on ordinary Send.
@@ -520,13 +530,22 @@ async fn generated_control(
         actor
             .settle(thread, command, PreviewFinish::Stop)
             .await
-            .map(|status| (status, None, None))
+            .map(|status| (status, None, None, false))
     } else {
         actor.status_with_provisional(thread, command).await
     };
     let response = match status {
-        Ok((status, provisional, plan)) => {
-            generated_response(actor, thread, command, status, provisional, plan).await
+        Ok((status, provisional, plan, provider_acknowledged)) => {
+            generated_response(
+                actor,
+                thread,
+                command,
+                status,
+                provisional,
+                plan,
+                provider_acknowledged,
+            )
+            .await
         }
         Err(error) => Err(generated_lookup_error(error)),
     };

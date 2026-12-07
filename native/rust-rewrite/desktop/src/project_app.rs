@@ -590,6 +590,7 @@ struct ProjectChat {
     plan: project_plan_ui::State,
     run_attempt: u64,
     phase: Option<RunPhase>,
+    provider_acknowledged: bool,
     partial: String,
     stop_pending: bool,
     run_notice: Option<&'static str>,
@@ -625,7 +626,20 @@ impl ProjectChat {
         .then_some(self.partial.as_str())
     }
 
-    fn observe_provisional_snapshot(&mut self, phase: RunPhase, text: &str) {
+    fn visible_provider_acknowledgement(&self) -> bool {
+        self.writing
+            && self.pending.is_some()
+            && !self.stop_pending
+            && self.phase == Some(RunPhase::Running)
+            && self.provider_acknowledged
+    }
+
+    fn observe_provisional_snapshot(
+        &mut self,
+        phase: RunPhase,
+        text: &str,
+        provider_acknowledged: bool,
+    ) {
         if self.suppress_running_snapshot(phase)
             || self
                 .phase
@@ -634,6 +648,7 @@ impl ProjectChat {
             return;
         }
         self.phase = Some(phase);
+        self.provider_acknowledged = phase == RunPhase::Running && provider_acknowledged;
         if phase == RunPhase::Stopping {
             self.partial.clear();
         } else if !self.stop_pending
@@ -674,6 +689,7 @@ impl ProjectChat {
         self.permission.close();
         self.send_error = None;
         self.phase = Some(RunPhase::Completed);
+        self.provider_acknowledged = false;
         self.partial.clear();
         self.stop_pending = false;
         self.run_notice = Some("Found the saved reply. Nothing was resent.");
@@ -2051,6 +2067,7 @@ impl ProjectView {
         self.chat.send_error = None;
         self.chat.run_notice = None;
         self.chat.phase = None;
+        self.chat.provider_acknowledged = false;
         self.chat.partial.clear();
         self.chat.stop_pending = false;
         self.chat.run_attempt = self.chat.run_attempt.wrapping_add(1);
@@ -2131,6 +2148,7 @@ impl ProjectView {
         }
         self.chat_poll = None;
         self.chat.writing = true;
+        self.chat.provider_acknowledged = false;
         self.chat.plan.close();
         self.chat.permission.close();
         self.chat.send_error = None;
@@ -2254,6 +2272,7 @@ impl ProjectView {
         }
         match snapshot.phase {
             RunPhase::Completed => {
+                self.chat.provider_acknowledged = false;
                 // Do not promote ephemeral snapshots into transcript rows.
                 // Confirm the receipt is bound to our exact text and then read
                 // authoritative history, even after a too-late Stop.
@@ -2285,6 +2304,7 @@ impl ProjectView {
                 self.load_chat(false, cx);
             }
             RunPhase::Stopped | RunPhase::Failed => {
+                self.chat.provider_acknowledged = false;
                 let generated = self.session.is_generated_project_composer();
                 self.remember_generated_settlement(key);
                 self.chat.pending = None;
@@ -2302,8 +2322,12 @@ impl ProjectView {
                     .update(cx, |input, cx| input.set_pending(false, false, cx));
             }
             phase => {
-                self.chat
-                    .observe_provisional_snapshot(phase, &snapshot.text);
+                let wire_preview = self.wire_preview == WirePreview::TwoTurn;
+                self.chat.observe_provisional_snapshot(
+                    phase,
+                    &snapshot.text,
+                    wire_preview && snapshot.provider_acknowledged,
+                );
                 cx.notify();
                 return true;
             }
@@ -3764,6 +3788,9 @@ impl ProjectView {
                             Some(RunPhase::Stopping) => "Stopping…",
                             Some(RunPhase::Running) if self.chat.permission.active.is_some() => {
                                 "Waiting for your decision…"
+                            }
+                            Some(RunPhase::Running) if self.chat.visible_provider_acknowledgement() => {
+                                "Preview provider acknowledged the prompt."
                             }
                             Some(RunPhase::Running) => "Generating synthetic reply…",
                             _ => "Starting synthetic run…",
@@ -6135,26 +6162,55 @@ mod tests {
             pending: Some(AcpChoice::default().request("command".into(), "text".into())),
             ..ProjectChat::default()
         };
-        chat.observe_provisional_snapshot(RunPhase::Running, "old");
+        chat.observe_provisional_snapshot(RunPhase::Running, "old", false);
         assert_eq!(chat.visible_partial(), Some("old"));
         chat.stop_pending = true;
         assert!(chat.suppress_running_snapshot(RunPhase::Running));
-        chat.observe_provisional_snapshot(RunPhase::Running, "old delayed");
+        chat.observe_provisional_snapshot(RunPhase::Running, "old delayed", false);
         assert_eq!(chat.visible_partial(), None);
         assert!(chat.finish_failed_stop("Stop not confirmed"));
         assert_eq!(chat.visible_partial(), Some("old"));
-        chat.observe_provisional_snapshot(RunPhase::Running, "old resumed");
+        chat.observe_provisional_snapshot(RunPhase::Running, "old resumed", false);
         assert_eq!(chat.visible_partial(), Some("old resumed"));
 
         chat.stop_pending = true;
-        chat.observe_provisional_snapshot(RunPhase::Stopping, "old resumed");
+        chat.observe_provisional_snapshot(RunPhase::Stopping, "old resumed", false);
         assert!(chat.partial.is_empty());
         assert!(!chat.finish_failed_stop("late failure"));
-        chat.observe_provisional_snapshot(RunPhase::Running, "old resumed delayed");
+        chat.observe_provisional_snapshot(RunPhase::Running, "old resumed delayed", false);
         assert_eq!(chat.phase, Some(RunPhase::Stopping));
         assert_eq!(chat.visible_partial(), None);
         assert!(!chat.suppress_running_snapshot(RunPhase::Completed));
         assert!(!chat.suppress_running_snapshot(RunPhase::Stopped));
+    }
+
+    #[test]
+    fn preview_acknowledgement_is_visible_only_on_the_current_running_snapshot() {
+        let mut chat = ProjectChat {
+            writing: true,
+            pending: Some(AcpChoice::default().request("command".into(), "text".into())),
+            ..ProjectChat::default()
+        };
+        chat.observe_provisional_snapshot(RunPhase::Running, "", false);
+        assert!(!chat.visible_provider_acknowledgement());
+        chat.observe_provisional_snapshot(RunPhase::Running, "", true);
+        assert!(chat.visible_provider_acknowledgement());
+        assert_eq!(chat.visible_partial(), None);
+        assert!(chat.turns.is_empty());
+
+        chat.observe_provisional_snapshot(RunPhase::Running, "partial", false);
+        assert!(!chat.visible_provider_acknowledgement());
+        assert_eq!(chat.visible_partial(), Some("partial"));
+        chat.stop_pending = true;
+        chat.observe_provisional_snapshot(RunPhase::Running, "delayed", true);
+        assert!(!chat.visible_provider_acknowledgement());
+        assert!(!chat.provider_acknowledged);
+        chat.observe_provisional_snapshot(RunPhase::Stopping, "", false);
+        chat.stop_pending = false;
+        chat.observe_provisional_snapshot(RunPhase::Running, "delayed", true);
+        assert!(!chat.visible_provider_acknowledgement());
+        assert!(!chat.provider_acknowledged);
+        assert!(!ProjectChat::default().visible_provider_acknowledgement());
     }
 
     #[test]
@@ -6164,13 +6220,13 @@ mod tests {
             pending: Some(AcpChoice::default().request("command".into(), "text".into())),
             ..ProjectChat::default()
         };
-        chat.observe_provisional_snapshot(RunPhase::Running, "old");
+        chat.observe_provisional_snapshot(RunPhase::Running, "old", false);
         chat.stop_pending = true;
-        chat.observe_provisional_snapshot(RunPhase::Committing, "old completed");
+        chat.observe_provisional_snapshot(RunPhase::Committing, "old completed", false);
         assert_eq!(chat.phase, Some(RunPhase::Committing));
         assert_eq!(chat.visible_partial(), None);
         assert!(!chat.finish_failed_stop("late failure"));
-        chat.observe_provisional_snapshot(RunPhase::Stopping, "old completed");
+        chat.observe_provisional_snapshot(RunPhase::Stopping, "old completed", false);
         assert_eq!(chat.phase, Some(RunPhase::Committing));
         assert!(!chat.suppress_running_snapshot(RunPhase::Completed));
     }
@@ -6182,7 +6238,7 @@ mod tests {
             preview_kind: PreviewKind::Plan,
             ..ProjectChat::default()
         };
-        chat.observe_provisional_snapshot(RunPhase::Running, "partial");
+        chat.observe_provisional_snapshot(RunPhase::Running, "partial", false);
         // The same observation action handles a Running poll with no plan;
         // State::observe(None) leaves its current valid revision unchanged.
         assert_eq!(
@@ -6198,7 +6254,7 @@ mod tests {
             chat.plan_observation(RunPhase::Stopping),
             PlanObservation::Retire
         );
-        chat.observe_provisional_snapshot(RunPhase::Stopping, "partial");
+        chat.observe_provisional_snapshot(RunPhase::Stopping, "partial", false);
         chat.stop_pending = false;
         assert_eq!(
             chat.plan_observation(RunPhase::Running),

@@ -84,6 +84,15 @@ impl WireActive {
             .as_ref()?
             .plan(&self.provider_turn, self.progress_ordinal as i64)
     }
+
+    /// The staged peer acknowledged this exact turn. This bit is in-memory
+    /// only and is not evidence of a completed prompt or resumable session.
+    pub(super) fn prompt_acknowledged(&self) -> bool {
+        matches!(self.progress_ordinal, 1 | 2)
+            && self.progress.as_ref().is_some_and(|reader| {
+                reader.acknowledged(&self.provider_turn, self.progress_ordinal as i64)
+            })
+    }
 }
 
 /// The actor owns exact retries and at most one admitted turn per thread.

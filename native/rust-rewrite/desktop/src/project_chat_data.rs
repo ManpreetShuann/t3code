@@ -318,6 +318,16 @@ fn optional_plan<'de, D: Deserializer<'de>>(value: D) -> Result<Option<RunPlan>,
     RunPlan::deserialize(value).map(Some)
 }
 
+fn present_acknowledgement<'de, D: Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    if bool::deserialize(value)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom(
+            "expected a positive preview acknowledgement",
+        ))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RunSnapshot {
@@ -329,6 +339,13 @@ pub struct RunSnapshot {
     pub permission: Option<PermissionPrompt>,
     #[serde(default, deserialize_with = "optional_plan")]
     pub(crate) plan: Option<RunPlan>,
+    /// Volatile exact-turn observation, not proof of a saved or completed reply.
+    #[serde(
+        rename = "providerAcknowledged",
+        default,
+        deserialize_with = "present_acknowledgement"
+    )]
+    pub(crate) provider_acknowledged: bool,
 }
 
 fn required_nullable_turn<'de, D: Deserializer<'de>>(
@@ -360,6 +377,11 @@ impl RunSnapshot {
         if self.plan.as_ref().is_some_and(|plan| {
             self.phase != RunPhase::Running || self.permission.is_some() || !plan.valid()
         }) {
+            return Err(INVALID_RUN);
+        }
+        if self.provider_acknowledged
+            && (self.phase != RunPhase::Running || self.permission.is_some())
+        {
             return Err(INVALID_RUN);
         }
         match (&self.phase, &self.turn) {
@@ -601,6 +623,37 @@ mod tests {
                 .plan
                 .is_none()
         );
+    }
+
+    #[test]
+    fn wire_preview_acknowledgement_is_optional_and_running_only() {
+        let check = |wire: Value| {
+            serde_json::from_value::<RunSnapshot>(wire)
+                .map_err(|_| INVALID_RUN)
+                .and_then(|snapshot| snapshot.checked(COMMAND, None))
+        };
+        let mut wire = json!({"phase":"running","text":"partial","turn":null});
+        assert!(!check(wire.clone()).unwrap().provider_acknowledged);
+        for invalid in [Value::Null, json!(false), json!("true"), json!(1)] {
+            wire["providerAcknowledged"] = invalid;
+            assert_eq!(check(wire.clone()), Err(INVALID_RUN));
+        }
+        wire["providerAcknowledged"] = json!(true);
+        assert!(check(wire.clone()).unwrap().provider_acknowledged);
+        wire["permission"] = json!({"challenge": COMMAND, "label": PERMISSION_LABEL});
+        assert_eq!(check(wire), Err(INVALID_RUN));
+        for phase in ["stopping", "committing", "failed", "stopped"] {
+            assert_eq!(
+                check(json!({"phase":phase,"text":"","turn":null,"providerAcknowledged":true})),
+                Err(INVALID_RUN)
+            );
+        }
+        let mut saved = turn(1);
+        saved.command_id = COMMAND.into();
+        let mut terminal = json!({"phase":"completed","text":saved.reply.clone(),"turn":saved});
+        assert!(check(terminal.clone()).is_ok());
+        terminal["providerAcknowledged"] = json!(true);
+        assert_eq!(check(terminal), Err(INVALID_RUN));
     }
 
     const COMMAND: &str = "3a70db81-4494-43ba-bfd1-af1682976263";

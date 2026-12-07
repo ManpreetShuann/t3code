@@ -54,7 +54,9 @@ pub struct PreviewActor {
 }
 
 type Response<T> = oneshot::Sender<Result<T, PreviewError>>;
-pub(crate) type ProvisionalStatus = (PreviewActorStatus, Option<String>, Option<Value>);
+// The last value is a volatile peer acknowledgement of only the exact staged
+// in-flight turn, never a delivery guarantee or a durable restart receipt.
+pub(crate) type ProvisionalStatus = (PreviewActorStatus, Option<String>, Option<Value>, bool);
 
 enum Command {
     Send {
@@ -703,7 +705,7 @@ impl Worker {
         command: Uuid,
     ) -> Result<ProvisionalStatus, PreviewError> {
         let status = self.status(thread, command)?;
-        let (provisional, plan) = if status == PreviewActorStatus::Running
+        let (provisional, plan, acknowledged) = if status == PreviewActorStatus::Running
             && matches!(self.mode, Mode::WireStream | Mode::WirePlan)
         {
             self.threads
@@ -714,18 +716,22 @@ impl Worker {
                     RunningPreview::Wire(active) => Some(active),
                     RunningPreview::Generated(_) => None,
                 })
-                .map_or((None, None), |active| {
+                .map_or((None, None, false), |active| {
                     let plan = if matches!(self.mode, Mode::WirePlan) {
                         active.provisional_plan()
                     } else {
                         None
                     };
-                    (active.provisional_text(), plan)
+                    (
+                        active.provisional_text(),
+                        plan,
+                        active.prompt_acknowledged(),
+                    )
                 })
         } else {
-            (None, None)
+            (None, None, false)
         };
-        Ok((status, provisional, plan))
+        Ok((status, provisional, plan, acknowledged))
     }
 
     fn turn(&self, thread: Uuid, command: Uuid) -> Result<Option<PreviewActorTurn>, PreviewError> {

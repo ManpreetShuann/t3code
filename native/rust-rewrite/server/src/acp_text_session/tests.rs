@@ -297,6 +297,51 @@ async fn distinguishes_stop_confirmation_and_crossing_non_cancelled_terminal() {
 }
 
 #[tokio::test]
+async fn correlated_v2_prompt_ack_is_observed_before_an_incomplete_exchange_ends() {
+    let (client_stream, peer) = duplex(4096);
+    let (acknowledge, acknowledged) = oneshot::channel();
+    let client = async move {
+        let mut session = open(client_stream).await;
+        let mut acknowledge = Some(acknowledge);
+        let outcome = session
+            .run_text_with_observations(
+                "accept but never finish",
+                pending(),
+                |_| panic!("no text or invalidation was sent"),
+                || {
+                    acknowledge
+                        .take()
+                        .expect("one acknowledgement")
+                        .send(())
+                        .unwrap()
+                },
+            )
+            .await;
+        assert!(matches!(outcome, Err(TextSessionError::Transport(_))));
+    };
+    let peer = async move {
+        let (read, mut write) = split(peer);
+        let mut read = BufReader::new(read);
+        setup_peer(&mut read, &mut write, ProtocolGeneration::V2).await;
+        begin_prompt(&mut read, 2, "accept but never finish").await;
+        send(
+            &mut write,
+            Frame::Success {
+                id: request_id(2),
+                result: json!({}),
+            },
+        )
+        .await;
+        acknowledged.await.unwrap();
+        // No idle update: dropping the peer must fail the exchange even
+        // though the correlated acknowledgement was observed.
+    };
+    timeout(TIME, async { tokio::join!(client, peer) })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn rejects_callbacks_and_poisons_after_unsupported_requests_or_stale_ids() {
     for stale in [false, true] {
         let generation = ProtocolGeneration::V2;
@@ -309,10 +354,15 @@ async fn rejects_callbacks_and_poisons_after_unsupported_requests_or_stale_ids()
             );
             let mut invalidations = 0;
             let result = session
-                .run_text_with_observations("second", pending(), |observation| match observation {
-                    TextObservation::Invalidated => invalidations += 1,
-                    TextObservation::Chunk(..) => panic!("unexpected text was forwarded"),
-                })
+                .run_text_with_observations(
+                    "second",
+                    pending(),
+                    |observation| match observation {
+                        TextObservation::Invalidated => invalidations += 1,
+                        TextObservation::Chunk(..) => panic!("unexpected text was forwarded"),
+                    },
+                    || {},
+                )
                 .await;
             assert_eq!(invalidations, usize::from(stale));
             assert_eq!(
