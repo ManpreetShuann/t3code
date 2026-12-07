@@ -130,6 +130,42 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
         Self::adopt_setup(transport, generation, setup, 2)
     }
 
+    /// Negotiate the caller's pinned ACP generation before opening a native
+    /// session. A mismatched peer never receives the session/new request.
+    pub(crate) async fn open_expected(
+        reader: R,
+        writer: W,
+        client: &ClientInfo,
+        cwd: &str,
+        expected: ProtocolGeneration,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<Self, TextSessionError> {
+        if cwd.len() > 16 * 1024 || cwd.contains('\0') || !Path::new(cwd).is_absolute() {
+            return Err(TransportError::InvalidSessionRequest.into());
+        }
+        let mut transport = AcpTransport::new(reader, writer);
+        let mut cancel = std::pin::pin!(cancel);
+        let initialized = tokio::select! {
+            biased;
+            () = cancel.as_mut() => return Err(TextSessionError::StartupCancelled),
+            result = transport.initialize(request_id(0), client) => result?,
+        };
+        if initialized.generation != expected {
+            return Err(TransportError::UnsupportedProtocol.into());
+        }
+        let setup = tokio::select! {
+            biased;
+            () = cancel.as_mut() => return Err(TextSessionError::StartupCancelled),
+            result = transport.new_session(request_id(1), cwd) => result?,
+        };
+        Self::adopt_setup(transport, expected, setup, 2)
+    }
+
+    /// Correlated wire identity, separate from the orchestration session ID.
+    pub(crate) fn native_session_id(&self) -> &str {
+        &self.session_id
+    }
+
     /// Resume or load an already-known session without spawning a process.
     /// Only the typed, bounded pre-reply text replay is returned, never passed
     /// to a subsequent prompt callback. V1 has no guaranteed message IDs;
@@ -394,5 +430,7 @@ fn request_id(offset: u64) -> RequestId {
     RequestId::Number((FIRST_TYPED_REQUEST_ID + offset).into())
 }
 
+#[cfg(test)]
+mod expected_protocol_tests;
 #[cfg(test)]
 mod tests;

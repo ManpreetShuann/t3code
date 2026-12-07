@@ -7,11 +7,11 @@
 //! 774) and `orchestration-v2/ProviderAdapterRegistry.ts`, to the shape
 //! `RUST-ORCH-PLAN.md` section 2.1 specifies.
 //!
-//! The engine names no ACP type and Dot edits no engine file: Dot writes
-//! `server/src/acp_provider_adapter.rs` with an `impl ProviderAdapter for
-//! AcpAdapter`, and registers it from `main.rs`. Until that lands the registry
-//! is empty, every provider-bound command refuses with the original lookup
-//! error, and the engine's own tests use `fake.rs`.
+//! The engine names no ACP transport type. The text-only adapter in
+//! `server/src/acp_provider_adapter.rs` is tested over injected streams and
+//! is not registered by startup. Provider-bound commands still refuse with
+//! the original lookup error when no adapter has been registered. The
+//! generated engine path uses `fake.rs`.
 //!
 //! Section 2.1 is a subset of the original interface. These members of
 //! `ProviderAdapterV2SessionRuntime` are not in it and are not here, each
