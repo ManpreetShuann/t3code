@@ -501,7 +501,7 @@ fn settle_root_interruption(
     Ok(stored)
 }
 
-fn write_root_interruption_in(
+pub(super) fn write_root_interruption_in(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,
     completed_at: &Timestamp,

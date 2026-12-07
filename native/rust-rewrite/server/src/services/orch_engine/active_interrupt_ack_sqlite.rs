@@ -43,6 +43,26 @@ pub fn acknowledge_claimed_active_interrupt(
     )
 }
 
+/// Caller has proved the ordinary cancellation belongs to this live route.
+pub(super) fn acknowledge_claimed_active_interrupt_in(
+    tx: &Transaction<'_>,
+    claim: &InterruptDeliveryClaim<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    session: &ProviderSessionId,
+    acknowledged_at: &Timestamp,
+) -> Stored<()> {
+    acknowledge_interrupt_in(
+        tx,
+        claim,
+        binding,
+        attempt,
+        session,
+        acknowledged_at,
+        InterruptAckScope::Ordinary,
+    )
+}
+
 pub(super) fn acknowledge_claimed_generated_second_interrupt(
     store: &Store,
     claim: &InterruptDeliveryClaim<'_>,

@@ -23,6 +23,7 @@ use super::{
     run_completion::RootCompletionScope,
     run_completion_sqlite::settle_root_completion_in,
     run_fence_sqlite::require_current_running_attempt,
+    state::ThreadState,
 };
 
 /// Observations from the original route, not decoded client or peer input.
@@ -145,7 +146,58 @@ pub fn settle_bound_acp_completion(
     }
 
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
-    require_current_running_attempt(&tx, scope.thread, scope.run, scope.attempt)?;
+    require_bound_running(&tx, start, scope, &running.payload)?;
+    let mut events = persist_plain_assistant_text_in(
+        &tx,
+        &binding(),
+        scope.attempt,
+        std::slice::from_ref(&reply),
+    )?;
+    events.push(persist_completed_provider_turn_in(
+        &tx,
+        &binding(),
+        scope.attempt,
+        &provider,
+    )?);
+    // This bounded loader rejects unsupported sibling rows and pending native
+    // inputs; the empty counts used for normalization are not the SQL proof.
+    let snapshot = load_ordinary_completion_snapshot(&tx, scope)?;
+    require_bound_snapshot(&snapshot, start, &running.payload)?;
+    if snapshot.messages.len() != 2
+        || snapshot
+            .messages
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .count()
+            != 1
+        || !snapshot
+            .messages
+            .iter()
+            .any(|message| message == &reply.payload)
+    {
+        return Err(conflict());
+    }
+    events.extend(settle_root_completion_in(
+        &tx,
+        &snapshot,
+        scope,
+        scope.instance,
+        frames.terminal,
+        &at,
+        ids,
+    )?);
+    tx.commit()?;
+    Ok(events)
+}
+
+pub(super) fn require_bound_running(
+    tx: &Transaction<'_>,
+    start: &BoundAcpStart,
+    scope: &RootCompletionScope<'_>,
+    running: &Value,
+) -> Stored<()> {
+    require_current_running_attempt(tx, scope.thread, scope.run, scope.attempt)?;
+    let started = running["startedAt"].as_str().ok_or_else(conflict)?;
     let prior: String = tx.query_row(
         "SELECT t.payload_json
          FROM orchestration_v2_projection_provider_turns AS t
@@ -180,24 +232,17 @@ pub fn settle_bound_acp_completion(
         ],
         |row| row.get(0),
     ).map_err(|_| conflict())?;
-    if serde_json::from_str::<Value>(&prior).map_err(|_| conflict())? != running.payload {
+    if serde_json::from_str::<Value>(&prior).map_err(|_| conflict())? != *running {
         return Err(conflict());
     }
-    let mut events = persist_plain_assistant_text_in(
-        &tx,
-        &binding(),
-        scope.attempt,
-        std::slice::from_ref(&reply),
-    )?;
-    events.push(persist_completed_provider_turn_in(
-        &tx,
-        &binding(),
-        scope.attempt,
-        &provider,
-    )?);
-    // This bounded loader rejects unsupported sibling rows and pending native
-    // inputs; the empty counts used for normalization are not the SQL proof.
-    let snapshot = load_ordinary_completion_snapshot(&tx, scope)?;
+    Ok(())
+}
+
+pub(super) fn require_bound_snapshot(
+    snapshot: &ThreadState,
+    start: &BoundAcpStart,
+    running: &Value,
+) -> Stored<()> {
     let [native] = snapshot.provider_threads.as_slice() else {
         return Err(conflict());
     };
@@ -214,24 +259,13 @@ pub fn settle_bound_acp_completion(
         return Err(conflict());
     };
     if native["providerSessionId"].as_str() != Some(start.session().as_str())
-        || native.get("nativeThreadRef") != running.payload.get("nativeThreadRef")
+        || native.get("nativeThreadRef") != running.get("nativeThreadRef")
         || native["firstRunOrdinal"] != 1
         || native["lastRunOrdinal"] != 1
         || attempt["nativeThreadId"].as_str() != Some(start.native_session())
         || ready != start.ready()
         || run["ordinal"] != 1
         || checkpoint["cwd"].as_str() != Some(start.cwd())
-        || snapshot.messages.len() != 2
-        || snapshot
-            .messages
-            .iter()
-            .filter(|message| message["role"] == "user")
-            .count()
-            != 1
-        || !snapshot
-            .messages
-            .iter()
-            .any(|message| message == &reply.payload)
         || snapshot
             .thread
             .as_ref()
@@ -240,17 +274,7 @@ pub fn settle_bound_acp_completion(
     {
         return Err(conflict());
     }
-    events.extend(settle_root_completion_in(
-        &tx,
-        &snapshot,
-        scope,
-        scope.instance,
-        frames.terminal,
-        &at,
-        ids,
-    )?);
-    tx.commit()?;
-    Ok(events)
+    Ok(())
 }
 
 fn conflict() -> StoreError {
