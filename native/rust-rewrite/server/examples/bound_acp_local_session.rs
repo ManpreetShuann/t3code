@@ -21,7 +21,7 @@ async fn main() -> std::process::ExitCode {
     match result {
         Ok(Ok(())) => {
             println!(
-                "Synthetic native ACP session passed: private native and original catalogs, Send, completed history, no replay."
+                "Synthetic native ACP session passed: private catalogs, Send, original and native completed history, no replay."
             );
             ExitCode::SUCCESS
         }
@@ -40,7 +40,9 @@ async fn main() -> std::process::ExitCode {
 mod demo {
     use std::{net::SocketAddr, time::Duration};
 
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
     use t3_native_server::{
         acp_transport::{AcpTransport, Frame, RequestId},
         services::orch_engine::{
@@ -66,6 +68,9 @@ mod demo {
     const PROMPT: &str = "Show one disposable ACP turn.";
     const REPLY: &str = "One verified reply from the in-memory demo peer.";
     const MAX_RESPONSE_BYTES: u64 = 32 * 1024;
+    // This disposable DB has one stream: intake, root start including
+    // attachment, Running provider turn, and final message/item/settlement.
+    const COMPLETED_EVENT_WATERMARK: u64 = 7 + 6 + 1 + 7;
 
     pub async fn run() -> Result<()> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -177,6 +182,50 @@ mod demo {
         {
             return Err("original project snapshot differs from the private scope");
         }
+        let original_history = format!("/api/orchestration/threads/{}/history", access.thread);
+        let sibling_history = format!(
+            "/api/orchestration/threads/{}/history",
+            uuid::Uuid::new_v4()
+        );
+        let user_item = item_id_for_message(&intake_id(access, "message"));
+        let assistant_item = item_id_for_message(&format!(
+            "acp-text-reply:acp-text-turn:{}:1",
+            intake_id(access, "attempt")
+        ));
+        let full_cursor = original_history_page_path(
+            &original_history,
+            access,
+            COMPLETED_EVENT_WATERMARK,
+            &assistant_item,
+            1,
+            2,
+            true,
+        );
+        require_code(
+            http(bind, access, false, "GET", &full_cursor, None).await?,
+            403,
+        )?;
+        let sibling_cursor = original_history_page_path(
+            &sibling_history,
+            access,
+            COMPLETED_EVENT_WATERMARK,
+            &assistant_item,
+            1,
+            2,
+            true,
+        );
+        require_code(
+            http(bind, access, true, "GET", &sibling_cursor, None).await?,
+            404,
+        )?;
+        require_code(
+            http(bind, access, true, "GET", &original_history, None).await?,
+            400,
+        )?;
+        require_code(
+            http(bind, access, true, "GET", &full_cursor, None).await?,
+            404,
+        )?;
         let send_body = json!({"commandId":access.command.as_str(),"text":PROMPT});
         let path = "/bound-acp/send";
         let running = require_code(
@@ -186,6 +235,12 @@ mod demo {
         if running["phase"] != "running" || !running["turn"].is_null() {
             return Err("initial Send did not enter Running");
         }
+        // Whether or not the peer has acknowledged yet, it cannot supply a
+        // terminal result before this gate opens. No partial page is served.
+        require_code(
+            http(bind, access, true, "GET", &full_cursor, None).await?,
+            409,
+        )?;
         allow_reply.send(()).map_err(|_| "reply gate")?;
 
         let status = format!("/bound-acp/{}/status", access.command.as_str());
@@ -214,6 +269,71 @@ mod demo {
         if require_code(http(bind, access, true, "GET", &history, None).await?, 200)? != expected {
             return Err("private history differs from terminal turn");
         }
+        let original = require_code(
+            http(bind, access, true, "GET", &full_cursor, None).await?,
+            200,
+        )?;
+        require_original_history(&original, access, turn)?;
+        for (source, position, ordinal, items) in [
+            (assistant_item.as_str(), 1, 2, json!([original["items"][0]])),
+            (user_item.as_str(), 0, 1, json!([])),
+        ] {
+            let earlier_path = original_history_page_path(
+                &original_history,
+                access,
+                COMPLETED_EVENT_WATERMARK,
+                source,
+                position,
+                ordinal,
+                false,
+            );
+            let earlier = require_code(
+                http(bind, access, true, "GET", &earlier_path, None).await?,
+                200,
+            )?;
+            if earlier
+                != json!({
+                    "snapshotSequence":COMPLETED_EVENT_WATERMARK,
+                    "items":items, "nextCursor":null, "hasMoreHistory":false,
+                })
+            {
+                return Err("original history exclusive cursor selected the wrong prefix");
+            }
+        }
+        for (watermark, source) in [
+            (COMPLETED_EVENT_WATERMARK - 1, assistant_item.as_str()),
+            (COMPLETED_EVENT_WATERMARK, user_item.as_str()),
+        ] {
+            let wrong_anchor = original_history_page_path(
+                &original_history,
+                access,
+                watermark,
+                source,
+                1,
+                2,
+                true,
+            );
+            require_code(
+                http(bind, access, true, "GET", &wrong_anchor, None).await?,
+                400,
+            )?;
+        }
+        require_code(
+            http(bind, access, true, "GET", &sibling_cursor, None).await?,
+            404,
+        )?;
+        require_code(
+            http(
+                bind,
+                access,
+                true,
+                "GET",
+                &format!("{original_history}?cursor=unrecognized"),
+                None,
+            )
+            .await?,
+            400,
+        )?;
         require_code(
             http(bind, access, true, "POST", path, Some(&send_body)).await?,
             409,
@@ -221,7 +341,125 @@ mod demo {
         if require_code(http(bind, access, true, "GET", &history, None).await?, 200)? != expected {
             return Err("duplicate Send altered private history");
         }
+        if require_code(
+            http(bind, access, true, "GET", &full_cursor, None).await?,
+            200,
+        )? != original
+        {
+            return Err("duplicate Send changed the original event watermark or items");
+        }
         Ok(())
+    }
+
+    fn original_history_page_path(
+        path: &str,
+        access: &BoundAcpAppAccess,
+        sequence: u64,
+        item: &str,
+        position: u64,
+        ordinal: u64,
+        inclusive: bool,
+    ) -> String {
+        // Pinned v1 cursor layout. The simulated caller already has its
+        // exact item IDs and sequence; no code solicits a server-issued cursor.
+        let cursor = json!({
+            "v":1, "seq":sequence, "st":access.thread.as_str(), "si":item, "p":position,
+            "o":ordinal, "inclusive":inclusive,
+        });
+        format!(
+            "{path}?cursor={}",
+            URL_SAFE_NO_PAD.encode(cursor.to_string())
+        )
+    }
+
+    fn require_original_history(
+        page: &Value,
+        access: &BoundAcpAppAccess,
+        native_turn: &Value,
+    ) -> Result<()> {
+        let [user, assistant] = page["items"]
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or("original history items")?
+        else {
+            return Err("original history must contain the two durable items");
+        };
+        if page["snapshotSequence"].as_u64() != Some(COMPLETED_EVENT_WATERMARK)
+            || page.get("nextCursor") != Some(&Value::Null)
+            || page["hasMoreHistory"] != false
+        {
+            return Err("original history watermark or cursor");
+        }
+        let user_message = intake_id(access, "message");
+        let provider_turn = format!("acp-text-turn:{}:1", intake_id(access, "attempt"));
+        let assistant_message = format!("acp-text-reply:{provider_turn}");
+        let run = intake_id(access, "run");
+        let root = intake_id(access, "root");
+        for (position, row, message, kind, expected_text) in [
+            (0_u64, user, &user_message, "user_message", PROMPT),
+            (
+                1_u64,
+                assistant,
+                &assistant_message,
+                "assistant_message",
+                REPLY,
+            ),
+        ] {
+            let item = &row["item"];
+            let item_id = item_id_for_message(message);
+            if row["position"] != position
+                || row["visibility"] != "local"
+                || row["sourceThreadId"] != access.thread.as_str()
+                || row["sourceItemId"] != item_id
+                || item["id"] != item_id
+                || item["threadId"] != access.thread.as_str()
+                || item["runId"] != run
+                || item["nodeId"] != root
+                || item["messageId"] != message.as_str()
+                || item["ordinal"] != position + 1
+                || item["type"] != kind
+                || item["text"] != expected_text
+                || item["status"] != "completed"
+                || item["attachments"] != json!([])
+                || item.get("nativeItemRef") != Some(&Value::Null)
+                || item.get("parentItemId") != Some(&Value::Null)
+            {
+                return Err("original history row differs from its authoritative item");
+            }
+        }
+        let user = &user["item"];
+        let assistant = &assistant["item"];
+        if user.get("providerTurnId") != Some(&Value::Null)
+            || user["providerThreadId"].as_str().is_none_or(str::is_empty)
+            || user["providerThreadId"] != assistant["providerThreadId"]
+            || user["inputIntent"] != "turn_start"
+            || user["createdBy"] != "user"
+            || user["creationSource"] != "web"
+            || assistant["phase"] != "final_answer"
+            || assistant["streaming"] != false
+            || assistant["providerTurnId"] != provider_turn
+            || assistant["completedAt"] != native_turn["completedAt"]
+            || assistant["updatedAt"] != native_turn["completedAt"]
+        {
+            return Err("original history author or terminal scope");
+        }
+        Ok(())
+    }
+
+    fn item_id_for_message(message: &str) -> String {
+        format!("turn-item:message:{}", message.replace(':', "%3A"))
+    }
+
+    // HTTP deterministic owned-intake identities for this proof. Keep the
+    // command capability and the derived values local; nothing is logged.
+    fn intake_id(access: &BoundAcpAppAccess, kind: &str) -> String {
+        let mut hash = Sha256::new();
+        hash.update(b"t3-bound-acp-http-v1");
+        for part in [kind, access.thread.as_str(), access.command.as_str()] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part.as_bytes());
+        }
+        format!("bound-acp-{kind}-{:x}", hash.finalize())
     }
 
     // Only this tiny demo client speaks raw HTTP. Every connection targets

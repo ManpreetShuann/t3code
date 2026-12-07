@@ -12,6 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use serde_json::json;
 use subtle::ConstantTimeEq;
 
 use crate::services::orchestration::db::{StoreError, Stored};
@@ -19,6 +20,8 @@ use crate::services::orchestration::db::{StoreError, Stored};
 use super::{
     bound_acp_actor::BoundAcpOwner,
     bound_acp_http_intake::BoundAcpHttpIntake,
+    bound_acp_original_cursor::BoundAcpOriginalCursor,
+    bound_acp_original_history::{BoundAcpOriginalHistory, BoundAcpOriginalHistoryPage},
     bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
     bound_acp_owned_store::BoundAcpCatalog,
     bound_acp_project_wire::{
@@ -125,7 +128,12 @@ fn build_router(
         router
     };
     let router = if has_original_projects {
-        router.route("/api/projects", get(original_project_snapshot))
+        router
+            .route("/api/projects", get(original_project_snapshot))
+            .route(
+                "/api/orchestration/threads/{threadId}/history",
+                get(original_history),
+            )
     } else {
         router
     };
@@ -152,6 +160,91 @@ async fn original_project_snapshot(
         Some(projects) => private(Json(projects).into_response()),
         None => rejected(StatusCode::NOT_FOUND),
     }
+}
+
+/// A bounded first-turn page in the original response schema, strictly
+/// anchored to the completed local timeline. No cursor is minted here.
+async fn original_history(State(state): State<Arc<HttpState>>, request: Request) -> Response {
+    if !authorized_authority(&state, &request) {
+        return rejected(StatusCode::FORBIDDEN);
+    }
+    if request.method() != Method::GET {
+        return private((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]).into_response());
+    }
+    // Compare the raw path before reading the body or addressing the actor.
+    // Do not accept an encoded alias or route another thread into this owner.
+    if state.original_projects.is_none()
+        || request.uri().path()
+            != format!(
+                "/api/orchestration/threads/{}/history",
+                state.owner.thread().as_str()
+            )
+    {
+        return rejected(StatusCode::NOT_FOUND);
+    }
+    // Base64url needs neither percent encoding nor a form decoder. Extra
+    // keys/values, an empty cursor, or any encoded alias are refused.
+    let Some(cursor) = request
+        .uri()
+        .query()
+        .and_then(|query| query.strip_prefix("cursor="))
+        .and_then(|raw| BoundAcpOriginalCursor::decode(raw).ok())
+    else {
+        return rejected(StatusCode::BAD_REQUEST);
+    };
+    if let Err(response) = require_empty(request).await {
+        return response;
+    }
+    match state.owner.original_history().await {
+        Ok(BoundAcpOriginalHistory::Completed(page)) => original_history_slice(&page, &cursor),
+        Ok(BoundAcpOriginalHistory::Absent) => rejected(StatusCode::NOT_FOUND),
+        Ok(BoundAcpOriginalHistory::Pending | BoundAcpOriginalHistory::Interrupted) | Err(_) => {
+            rejected(StatusCode::CONFLICT)
+        }
+    }
+}
+
+fn original_history_slice(
+    page: &BoundAcpOriginalHistoryPage,
+    cursor: &BoundAcpOriginalCursor,
+) -> Response {
+    if page.has_more_history || page.next_cursor.is_some() {
+        return rejected(StatusCode::CONFLICT);
+    }
+    let Some(index) = usize::try_from(cursor.position)
+        .ok()
+        .filter(|index| *index < page.items.len())
+    else {
+        return rejected(StatusCode::BAD_REQUEST);
+    };
+    let item = &page.items[index];
+    if item.visibility != "local" {
+        return rejected(StatusCode::CONFLICT);
+    }
+    let Some(ordinal) = item.item["ordinal"].as_u64() else {
+        return rejected(StatusCode::CONFLICT);
+    };
+    let expected = BoundAcpOriginalCursor {
+        snapshot_sequence: page.snapshot_sequence,
+        source_thread: item.source_thread_id.clone(),
+        source_item: item.source_item_id.clone(),
+        position: item.position,
+        ordinal: Some(ordinal),
+        inclusive: cursor.inclusive,
+    };
+    if cursor.require_exact_local(&expected).is_err() {
+        return rejected(StatusCode::BAD_REQUEST);
+    }
+    let end = index + usize::from(cursor.inclusive);
+    private(
+        Json(json!({
+            "snapshotSequence": page.snapshot_sequence,
+            "items": &page.items[..end],
+            "nextCursor": null,
+            "hasMoreHistory": false,
+        }))
+        .into_response(),
+    )
 }
 
 async fn catalog_snapshot(State(state): State<Arc<HttpState>>, request: Request) -> Response {
@@ -288,9 +381,12 @@ async fn require_empty(request: Request) -> Result<(), Response> {
 }
 
 fn authorized(state: &HttpState, request: &Request) -> bool {
+    request.uri().query().is_none() && authorized_authority(state, request)
+}
+
+fn authorized_authority(state: &HttpState, request: &Request) -> bool {
     let headers = request.headers();
-    if request.uri().query().is_some()
-        || request.uri().scheme().is_some()
+    if request.uri().scheme().is_some()
         || request.uri().authority().is_some()
         || unique_header(headers, header::HOST) != Some(state.authority.as_str())
         || unique_header(headers, header::ORIGIN) != Some(state.config.origin.as_str())

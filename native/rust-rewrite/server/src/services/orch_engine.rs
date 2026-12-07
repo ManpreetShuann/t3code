@@ -41,6 +41,7 @@ pub mod bound_acp_http;
 pub mod bound_acp_http_intake;
 pub mod bound_acp_model_policy;
 pub mod bound_acp_native_history;
+mod bound_acp_original_cursor;
 pub mod bound_acp_original_history;
 pub mod bound_acp_original_projects;
 pub mod bound_acp_owned_store;

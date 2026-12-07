@@ -41,8 +41,11 @@ account, user checkout, or external connection.
 A separate private opt-in exposes the original project snapshot for that
 owned scratch project only. Bound ACP completion also records its final
 assistant turn item atomically with the message, and the original-format
-history reader can recover one verified completed local pair. That reader
-has no default HTTP route and does not claim Stop history or older paging.
+history reader can recover one verified completed local pair. Its original
+HTTP path is visible only with the same explicit opt-in. It requires a valid
+cursor tied to the exact completed local timeline, never advertises a cursor
+or fills in an unsupported history, and does not claim default, Stop, or
+older-page compatibility.
 
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,

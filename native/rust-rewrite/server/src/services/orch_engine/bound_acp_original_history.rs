@@ -277,7 +277,8 @@ impl LocalItems {
             let payload: Value = serde_json::from_str(&encoded).map_err(|_| conflict())?;
             // Both writers serialize these bounded JSON records from Value.
             // A noncanonical stored blob is not their exact event fact.
-            if payload.to_string() != encoded {
+            let canonical = payload.to_string();
+            if canonical != encoded {
                 return Err(conflict());
             }
             Ok(LocalItem {

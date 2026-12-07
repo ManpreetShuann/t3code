@@ -16,6 +16,7 @@ use super::{
     bound_acp_native_history::{
         BoundAcpNativeHistory, BoundAcpNativeHistoryScope, read_bound_acp_native_history,
     },
+    bound_acp_original_history::{BoundAcpOriginalHistory, read_bound_acp_original_history},
     bound_acp_owned_store::BoundAcpOwnedStore,
     bound_acp_route_status::{
         BoundAcpRouteStatus, OwnedBoundAcpRouteStatus, read_bound_acp_route_status,
@@ -98,6 +99,7 @@ enum Request {
     Stop(ServerCommand, Reply),
     Status(CommandId, Reply),
     History(CommandId, oneshot::Sender<Stored<BoundAcpNativeHistory>>),
+    OriginalHistory(oneshot::Sender<Stored<BoundAcpOriginalHistory>>),
 }
 
 /// Clone the mailbox capability for local callers only. Neither the handle
@@ -154,6 +156,16 @@ impl BoundAcpOwner {
         let (respond, response) = oneshot::channel();
         self.tx
             .try_send(Request::History(command.clone(), respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    /// Read original-contract history for this owner's one retained send.
+    /// No caller-supplied scope, cursor, or alternate command is accepted.
+    pub async fn original_history(&self) -> Stored<BoundAcpOriginalHistory> {
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalHistory(respond))
             .map_err(|_| refused())?;
         response.await.map_err(|_| unresolved())?
     }
@@ -358,6 +370,23 @@ async fn run(
                         )
                     }
                     _ => Ok(BoundAcpNativeHistory::Absent),
+                };
+                let _ = respond.send(answer);
+            }
+            Some(Request::OriginalHistory(respond)) => {
+                let answer = match &saved {
+                    Some(send) => read_bound_acp_original_history(
+                        owned.store(),
+                        BoundAcpNativeHistoryScope {
+                            project: binding.project(),
+                            thread: binding.thread(),
+                            command: send.command.command_id(),
+                        },
+                        &binding,
+                        &send.command,
+                        send.status_request(&binding, &canonical_now()),
+                    ),
+                    None => Ok(BoundAcpOriginalHistory::Absent),
                 };
                 let _ = respond.send(answer);
             }
