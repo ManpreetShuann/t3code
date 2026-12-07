@@ -36,19 +36,32 @@ pub fn read_bound_acp_original_bounded(
         .connection()
         .unchecked_transaction()
         .map_err(|_| conflict())?;
+    let result = read_bound_acp_original_bounded_in(store, &tx, scope, binding, command, request)?;
+    tx.commit().map_err(|_| conflict())?;
+    Ok(result)
+}
+
+pub(super) fn read_bound_acp_original_bounded_in(
+    store: &Store,
+    tx: &Transaction<'_>,
+    scope: BoundAcpNativeHistoryScope<'_>,
+    binding: &BoundAcpStart,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+) -> Stored<BoundAcpOriginalBounded> {
     let thread = scope.thread.as_str();
     let project = scope.project.as_str();
     let model = Value::Object(request.model.clone());
     let ids = request.target;
     let user_message_id = request.message.as_str();
     let result = match read_bound_acp_original_history_in(
-        store, &tx, scope, binding, command, request,
+        store, tx, scope, binding, command, request,
     )? {
         BoundAcpOriginalHistory::Absent => BoundAcpOriginalBounded::Absent,
         BoundAcpOriginalHistory::Pending => BoundAcpOriginalBounded::Pending,
         BoundAcpOriginalHistory::Interrupted => BoundAcpOriginalBounded::Interrupted,
         BoundAcpOriginalHistory::Completed(page) => {
-            let reader = ScopedReader { tx: &tx, thread };
+            let reader = ScopedReader { tx, thread };
             let [user, assistant] = &page.items;
             let completed = id(&assistant.item, "completedAt")?;
             let started = id(&assistant.item, "startedAt")?;
@@ -282,7 +295,6 @@ pub fn read_bound_acp_original_bounded(
             BoundAcpOriginalBounded::Completed(Box::new(snapshot))
         }
     };
-    tx.commit().map_err(|_| conflict())?;
     Ok(result)
 }
 

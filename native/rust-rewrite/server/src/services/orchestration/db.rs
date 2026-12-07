@@ -105,6 +105,18 @@ impl Store {
         Ok(store)
     }
 
+    /// Wrap the already-validated, read-only connection to an opted-in
+    /// retained scratch store. Do not run ordinary creation or preparation.
+    #[cfg(unix)]
+    pub(crate) fn from_retained_readonly(connection: Connection, path: PathBuf) -> Stored<Self> {
+        if !connection.is_readonly(rusqlite::MAIN_DB).unwrap_or(false) {
+            return Err(StoreError(
+                "retained ACP scratch database unavailable".into(),
+            ));
+        }
+        Ok(Self { connection, path })
+    }
+
     /// Opens an in-memory database with the same schema, for tests.
     pub fn open_memory() -> Stored<Self> {
         let store = Self {

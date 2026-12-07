@@ -12,12 +12,12 @@ use serde_json::{Map, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{
-    bound_acp_actor::new_bound_acp_owner,
+    bound_acp_actor::{new_bound_acp_owner, new_retained_bound_acp_owner},
     bound_acp_http::{BoundAcpHttpConfig, bound_acp_http_router_with_catalog},
     bound_acp_http_intake::BoundAcpHttpIntake,
     bound_acp_model_policy::{BoundAcpModelPreference, authorize_first_model},
     bound_acp_original_projects::read_bound_acp_original_projects,
-    bound_acp_owned_store::BoundAcpOwnedStore,
+    bound_acp_owned_store::{BoundAcpOwnedStore, BoundAcpRetainedArtifact},
     bound_acp_start::BoundAcpStart,
     ids::{CommandId, ProjectId, ProviderInstanceId, ProviderSessionId, ThreadId, Timestamp},
     provider::{AdapterError, EnsureThreadInput, OpenSessionInput, ProviderAdapter},
@@ -30,6 +30,12 @@ use crate::{
 
 const STARTUP_LIMIT: Duration = Duration::from_secs(25);
 type OwnerTask = Pin<Box<dyn Future<Output = ()>>>;
+type RetainedOwnerTask = Pin<Box<dyn Future<Output = Stored<BoundAcpRetainedArtifact>>>>;
+
+enum ProvisionedOwner {
+    Temporary(OwnerTask),
+    Retained(RetainedOwnerTask),
+}
 
 /// Trusted host data; never populate it from HTTP headers or a request body.
 /// Bind is the exact nonzero loopback endpoint the caller plans to serve.
@@ -69,7 +75,11 @@ pub async fn provision_bound_acp_app<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    provision(host, peer, deliver, false).await
+    let (router, owner) = provision(host, peer, deliver, false, false).await?;
+    let ProvisionedOwner::Temporary(owner) = owner else {
+        return Err(refused());
+    };
+    Ok((router, owner))
 }
 
 /// Separate opt-in for a host that wants the pinned original read-only
@@ -83,7 +93,28 @@ pub async fn provision_bound_acp_app_with_original_projects<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    provision(host, peer, deliver, true).await
+    let (router, owner) = provision(host, peer, deliver, true, false).await?;
+    let ProvisionedOwner::Temporary(owner) = owner else {
+        return Err(refused());
+    };
+    Ok((router, owner))
+}
+
+/// Separately chosen generated scratch retention. The returned opaque
+/// artifact requires a clean terminal owner exit and carries no transport.
+pub async fn provision_retained_bound_acp_app<T>(
+    host: BoundAcpAppHost,
+    peer: T,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, RetainedOwnerTask)>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (router, owner) = provision(host, peer, deliver, true, true).await?;
+    let ProvisionedOwner::Retained(owner) = owner else {
+        return Err(refused());
+    };
+    Ok((router, owner))
 }
 
 async fn provision<T>(
@@ -91,7 +122,8 @@ async fn provision<T>(
     peer: T,
     deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
     original_projects: bool,
-) -> Stored<(Router, OwnerTask)>
+    retain: bool,
+) -> Stored<(Router, ProvisionedOwner)>
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -112,7 +144,10 @@ where
     let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
     let origin = format!("http://{}", host.bind);
 
-    let owned = BoundAcpOwnedStore::new(host.instance.clone(), Timestamp::now())?;
+    let mut owned = BoundAcpOwnedStore::new(host.instance.clone(), Timestamp::now())?;
+    if retain {
+        owned.begin_retention()?;
+    }
     let catalog = owned.catalog()?;
     // No HTTP request can select or populate this immutable snapshot. Capture
     // it from the exact owned store, before moving the DB into the actor.
@@ -183,7 +218,13 @@ where
         live.provider_session(),
         &idle,
     )?;
-    let (owner, actor) = new_bound_acp_owner(owned, binding, adapter, live)?;
+    let (owner, actor) = if retain {
+        let (owner, task) = new_retained_bound_acp_owner(owned, binding, adapter, live)?;
+        (owner, ProvisionedOwner::Retained(Box::pin(task)))
+    } else {
+        let (owner, task) = new_bound_acp_owner(owned, binding, adapter, live)?;
+        (owner, ProvisionedOwner::Temporary(Box::pin(task)))
+    };
     let router = bound_acp_http_router_with_catalog(
         owner,
         BoundAcpHttpConfig {
@@ -205,7 +246,7 @@ where
         authorization,
     })
     .map_err(|_| refused())?;
-    Ok((router, Box::pin(actor)))
+    Ok((router, actor))
 }
 
 fn refused() -> StoreError {

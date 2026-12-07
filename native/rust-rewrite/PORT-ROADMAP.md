@@ -51,6 +51,12 @@ and the peer-confirmed model. A synthetic loopback run verified all three
 reads with the pinned original schemas; this is not a verified unchanged
 client launch, a general catalog, or a live provider session.
 
+The local example also offers an explicit retained read-only check. The
+owned supervisor can hold this scratch artifact after a clean terminal
+shutdown, then reopen the completed snapshot without a provider. Ordinary
+scratch launches still remove their state, and this check is not a
+cross-process, crash-recovery, or existing workspace test.
+
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,
 provision a disposable provider account/service and an isolated execution

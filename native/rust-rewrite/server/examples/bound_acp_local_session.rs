@@ -13,16 +13,31 @@ fn main() -> std::process::ExitCode {
 async fn main() -> std::process::ExitCode {
     use std::{process::ExitCode, time::Duration};
 
+    let mut args = std::env::args_os().skip(1);
+    let retained_readonly = match (args.next(), args.next()) {
+        (None, None) => false,
+        (Some(arg), None) if arg == "--retained-readonly" => true,
+        _ => {
+            eprintln!("Usage: bound_acp_local_session [--retained-readonly]");
+            return ExitCode::FAILURE;
+        }
+    };
     let result = tokio::time::timeout(
         Duration::from_secs(15),
-        tokio::task::LocalSet::new().run_until(demo::run()),
+        tokio::task::LocalSet::new().run_until(demo::run(retained_readonly)),
     )
     .await;
     match result {
         Ok(Ok(())) => {
-            println!(
-                "Synthetic native ACP session passed: private catalogs, Send, original bounded snapshot and history, no replay."
-            );
+            if retained_readonly {
+                println!(
+                    "Synthetic ACP session passed: after clean shutdown, a read-only reopen matched the completed snapshot and refused a wrong command."
+                );
+            } else {
+                println!(
+                    "Synthetic native ACP session passed: private catalogs, Send, original bounded snapshot and history, no replay."
+                );
+            }
             ExitCode::SUCCESS
         }
         Ok(Err(stage)) => {
@@ -38,7 +53,7 @@ async fn main() -> std::process::ExitCode {
 
 #[cfg(unix)]
 mod demo {
-    use std::{net::SocketAddr, time::Duration};
+    use std::{future::Future, net::SocketAddr, time::Duration};
 
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use serde_json::{Value, json};
@@ -48,8 +63,10 @@ mod demo {
         services::orch_engine::{
             bound_acp_app_handoff::{
                 BoundAcpAppAccess, BoundAcpAppHost, provision_bound_acp_app_with_original_projects,
+                provision_retained_bound_acp_app,
             },
-            ids::ProviderInstanceId,
+            bound_acp_retained_snapshot::read_retained_bound_acp_completed_snapshot,
+            ids::{CommandId, ProviderInstanceId},
         },
     };
     use tokio::{
@@ -72,7 +89,7 @@ mod demo {
     // attachment, Running provider turn, and final message/item/settlement.
     const COMPLETED_EVENT_WATERMARK: u64 = 7 + 6 + 1 + 7;
 
-    pub async fn run() -> Result<()> {
+    pub async fn run(retained_readonly: bool) -> Result<()> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|_| "loopback listen")?;
@@ -80,22 +97,61 @@ mod demo {
         let (wire, peer) = duplex(4096);
         let (allow_reply, reply_gate) = oneshot::channel();
         let peer_job = tokio::spawn(fake_peer(peer, reply_gate));
+        let host = BoundAcpAppHost {
+            bind,
+            instance: ProviderInstanceId::new("scratch-demo-acp"),
+            model: MODEL.into(),
+        };
         let mut access = None;
-        let (router, actor) = provision_bound_acp_app_with_original_projects(
-            BoundAcpAppHost {
-                bind,
-                instance: ProviderInstanceId::new("scratch-demo-acp"),
-                model: MODEL.into(),
-            },
-            wire,
-            |scoped| {
+        if retained_readonly {
+            let (router, actor) = provision_retained_bound_acp_app(host, wire, |scoped| {
                 access = Some(scoped);
                 Ok(())
-            },
-        )
-        .await
-        .map_err(|_| "bound app provisioning")?;
-        let access = access.ok_or("app capability missing")?;
+            })
+            .await
+            .map_err(|_| "retained bound app provisioning")?;
+            let access = access.ok_or("app capability missing")?;
+            let (completed, artifact) =
+                exercise_server(listener, router, actor, &access, allow_reply).await?;
+            let artifact = artifact.map_err(|_| "retained artifact unavailable after shutdown")?;
+            peer_job.await.map_err(|_| "synthetic peer task")??;
+            // No listener, actor, or peer remains. This is a new read-only
+            // SQLite connection after clean owner shutdown, not a crash or
+            // process-restart test.
+            let reopened = read_retained_bound_acp_completed_snapshot(&artifact, &access.command)
+                .map_err(|_| "retained read-only snapshot")?;
+            if reopened != completed {
+                return Err("retained snapshot differs after clean read-only reopen");
+            }
+            let wrong = CommandId::new(uuid::Uuid::new_v4().to_string());
+            if wrong == access.command
+                || read_retained_bound_acp_completed_snapshot(&artifact, &wrong).is_ok()
+            {
+                return Err("retained read accepted another command");
+            }
+        } else {
+            let (router, actor) =
+                provision_bound_acp_app_with_original_projects(host, wire, |scoped| {
+                    access = Some(scoped);
+                    Ok(())
+                })
+                .await
+                .map_err(|_| "bound app provisioning")?;
+            let access = access.ok_or("app capability missing")?;
+            exercise_server(listener, router, actor, &access, allow_reply).await?;
+            peer_job.await.map_err(|_| "synthetic peer task")??;
+        }
+        Ok(())
+    }
+
+    async fn exercise_server<T: 'static>(
+        listener: TcpListener,
+        router: axum::Router,
+        actor: impl Future<Output = T> + 'static,
+        access: &BoundAcpAppAccess,
+        allow_reply: oneshot::Sender<()>,
+    ) -> Result<(Value, T)> {
+        let bind = listener.local_addr().map_err(|_| "loopback address")?;
         let actor_job = tokio::task::spawn_local(actor);
         let (shutdown, stop_server) = oneshot::channel::<()>();
         let server_job = tokio::spawn(async move {
@@ -106,7 +162,7 @@ mod demo {
                 .await
         });
 
-        let result = exercise_client(bind, &access, allow_reply).await;
+        let result = exercise_client(bind, access, allow_reply).await;
         let _ = shutdown.send(());
         server_job
             .await
@@ -114,17 +170,16 @@ mod demo {
             .map_err(|_| "listener shutdown")?;
         // If the client failed, exit now instead of waiting for a synthetic
         // turn's normal deadline. The dedicated current-thread runtime ends.
-        result?;
-        actor_job.await.map_err(|_| "owner shutdown")?;
-        peer_job.await.map_err(|_| "synthetic peer task")??;
-        Ok(())
+        let snapshot = result?;
+        let outcome = actor_job.await.map_err(|_| "owner shutdown")?;
+        Ok((snapshot, outcome))
     }
 
     async fn exercise_client(
         bind: SocketAddr,
         access: &BoundAcpAppAccess,
         allow_reply: oneshot::Sender<()>,
-    ) -> Result<()> {
+    ) -> Result<Value> {
         if access.origin != format!("http://{bind}") || !access.authorization().is_sensitive() {
             return Err("unexpected app capability");
         }
@@ -380,7 +435,7 @@ mod demo {
         {
             return Err("duplicate Send changed the original event watermark or items");
         }
-        Ok(())
+        Ok(bounded)
     }
 
     fn original_history_page_path(

@@ -6,7 +6,7 @@ use std::{future::Future, sync::Arc, time::Duration};
 use serde_json::Value;
 use tokio::{
     sync::{mpsc, oneshot},
-    time::{Instant, MissedTickBehavior, interval, timeout},
+    time::{Instant, MissedTickBehavior, interval, sleep, timeout},
 };
 
 use super::{
@@ -18,7 +18,7 @@ use super::{
     },
     bound_acp_original_bounded::{BoundAcpOriginalBounded, read_bound_acp_original_bounded},
     bound_acp_original_history::{BoundAcpOriginalHistory, read_bound_acp_original_history},
-    bound_acp_owned_store::BoundAcpOwnedStore,
+    bound_acp_owned_store::{BoundAcpOwnedStore, BoundAcpRetainedArtifact},
     bound_acp_route_status::{
         BoundAcpRouteStatus, OwnedBoundAcpRouteStatus, read_bound_acp_route_status,
     },
@@ -44,6 +44,7 @@ const STOP_WORKER: &str = "bound-local-stop";
 const POLL_PERIOD: Duration = Duration::from_millis(25);
 const RUN_LIMIT: Duration = Duration::from_secs(120);
 const STOP_LIMIT: Duration = Duration::from_secs(12);
+const RETIRE_LIMIT: Duration = Duration::from_secs(2);
 const MAX_STRING_BYTES: usize = 128 * 1024;
 
 pub struct BoundAcpOwnerSend {
@@ -199,6 +200,65 @@ pub fn new_bound_acp_owner(
     adapter: AcpProviderAdapter,
     live: Arc<dyn ProviderSession>,
 ) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
+    let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
+    Ok((owner, async move {
+        let (owned, _) = run(owned, &binding, &adapter, live.as_ref(), rx).await;
+        drop(live);
+        drop(adapter);
+        drop(owned);
+    }))
+}
+
+/// Explicitly retire the privately enrolled artifact only after all mailbox
+/// handles are gone, the exact Send is terminal (or never submitted), and the
+/// local injected adapter/peer has gone away. This is not external process
+/// supervision or permission to resume or replay the provider session.
+pub(super) fn new_retained_bound_acp_owner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+) -> Stored<(
+    BoundAcpOwner,
+    impl Future<Output = Stored<BoundAcpRetainedArtifact>>,
+)> {
+    if !owned.retention_enrolled() || Arc::strong_count(&live) != 1 || Arc::weak_count(&live) != 0 {
+        return Err(refused());
+    }
+    let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
+    Ok((owner, async move {
+        let (owned, saved) = run(owned, &binding, &adapter, live.as_ref(), rx).await;
+        let terminal = match saved {
+            None => Ok(()),
+            Some(send) => status(&owned, &binding, &send, None).and_then(|result| match result {
+                BoundAcpRouteStatus::Completed { .. } | BoundAcpRouteStatus::Interrupted => Ok(()),
+                _ => Err(unresolved()),
+            }),
+        };
+        let ended = live.subscribe();
+        drop(live);
+        drop(adapter);
+        // The receiver never owns a sender. The handle and local worker own
+        // the senders, so neither can publish after Closed. This does not
+        // attest to the lifecycle of an external peer supplied by the host.
+        timeout(RETIRE_LIMIT, async {
+            while !ended.is_closed() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .map_err(|_| unresolved())?;
+        terminal?;
+        owned.retire_clean()
+    }))
+}
+
+fn owner_channel(
+    owned: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    adapter: &AcpProviderAdapter,
+    live: &dyn ProviderSession,
+) -> Stored<(BoundAcpOwner, mpsc::Receiver<Request>)> {
     if owned.project() != binding.project()
         || owned.thread() != binding.thread()
         || owned.instance() != binding.instance()
@@ -211,10 +271,7 @@ pub fn new_bound_acp_owner(
     }
     let (tx, rx) = mpsc::channel(MAILBOX_LIMIT);
     let thread = binding.thread().clone();
-    Ok((
-        BoundAcpOwner { tx, thread },
-        run(owned, binding, adapter, live, rx),
-    ))
+    Ok((BoundAcpOwner { tx, thread }, rx))
 }
 
 struct Active<'a> {
@@ -225,12 +282,11 @@ struct Active<'a> {
 
 async fn run(
     owned: BoundAcpOwnedStore,
-    binding: BoundAcpStart,
-    adapter: AcpProviderAdapter,
-    peer: Arc<dyn ProviderSession>,
+    binding: &BoundAcpStart,
+    adapter: &AcpProviderAdapter,
+    live: &dyn ProviderSession,
     mut rx: mpsc::Receiver<Request>,
-) {
-    let live = peer.as_ref();
+) -> (BoundAcpOwnedStore, Option<Box<BoundAcpOwnerSend>>) {
     let mut saved: Option<Box<BoundAcpOwnerSend>> = None;
     let mut active: Option<Active<'_>> = None;
     let mut ids = IdAllocator::random();
@@ -265,8 +321,8 @@ async fn run(
                 match dispatch_bound_acp_turn(
                     owned.store(),
                     owned.outbox(),
-                    &binding,
-                    &adapter,
+                    binding,
+                    adapter,
                     live,
                     send.begin(),
                     &mut ids,
@@ -280,7 +336,7 @@ async fn run(
                             stopping: false,
                             deadline: Instant::now() + RUN_LIMIT,
                         });
-                        let _ = respond.send(status(&owned, &binding, send, active.as_mut()));
+                        let _ = respond.send(status(&owned, binding, send, active.as_mut()));
                     }
                     Err(error) => {
                         let _ = respond.send(Err(error));
@@ -315,7 +371,7 @@ async fn run(
                     Ok(BoundAcpFinalizePoll::Pending) => {}
                     _ => {
                         active = None;
-                        let _ = respond.send(status(&owned, &binding, send, None));
+                        let _ = respond.send(status(&owned, binding, send, None));
                         continue;
                     }
                 }
@@ -330,9 +386,9 @@ async fn run(
                     begin_bound_acp_stop(
                         owned.store(),
                         owned.outbox(),
-                        &binding,
+                        binding,
                         current.pump.running().stop_route(),
-                        &adapter,
+                        adapter,
                         live,
                         &command,
                         STOP_WORKER,
@@ -350,7 +406,7 @@ async fn run(
                 };
                 if result.is_ok() {
                     current.deadline = Instant::now() + STOP_LIMIT;
-                    let _ = respond.send(status(&owned, &binding, send, Some(current)));
+                    let _ = respond.send(status(&owned, binding, send, Some(current)));
                 } else {
                     current.pump.abandon();
                     active = None;
@@ -360,7 +416,7 @@ async fn run(
             Some(Request::Status(id, respond)) => {
                 let answer = match &saved {
                     Some(send) if send.command.command_id() == &id => {
-                        status(&owned, &binding, send, active.as_mut())
+                        status(&owned, binding, send, active.as_mut())
                     }
                     _ => Ok(BoundAcpRouteStatus::Unknown),
                 };
@@ -376,9 +432,9 @@ async fn run(
                                 thread: binding.thread(),
                                 command: &id,
                             },
-                            &binding,
+                            binding,
                             &send.command,
-                            send.status_request(&binding, &canonical_now()),
+                            send.status_request(binding, &canonical_now()),
                         )
                     }
                     _ => Ok(BoundAcpNativeHistory::Absent),
@@ -394,9 +450,9 @@ async fn run(
                             thread: binding.thread(),
                             command: send.command.command_id(),
                         },
-                        &binding,
+                        binding,
                         &send.command,
-                        send.status_request(&binding, &canonical_now()),
+                        send.status_request(binding, &canonical_now()),
                     ),
                     None => Ok(BoundAcpOriginalHistory::Absent),
                 };
@@ -411,9 +467,9 @@ async fn run(
                             thread: binding.thread(),
                             command: send.command.command_id(),
                         },
-                        &binding,
+                        binding,
                         &send.command,
-                        send.status_request(&binding, &canonical_now()),
+                        send.status_request(binding, &canonical_now()),
                     ),
                     None => Ok(BoundAcpOriginalBounded::Absent),
                 };
@@ -429,6 +485,7 @@ async fn run(
             }
         }
     }
+    (owned, saved)
 }
 
 fn status(

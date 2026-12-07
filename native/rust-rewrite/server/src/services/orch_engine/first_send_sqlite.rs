@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use super::super::orchestration::db::{Store, StoreError, Stored};
 use super::{
+    bound_acp_retained_provenance::persist_retained_bound_acp_send_in,
     bound_acp_start::BoundAcpStart,
     command::ServerCommand,
     command_replay_sqlite::read_early_thread_replay,
@@ -185,7 +186,11 @@ fn persist_intake(
                 bound
                     .map(BoundAcpStart::cwd)
                     .unwrap_or(super::first_send::FIXTURE_CWD),
-            )
+            )?;
+            if let Some(bound) = bound {
+                persist_retained_bound_acp_send_in(tx, bound, command, &request)?;
+            }
+            Ok(())
         },
     )?;
 

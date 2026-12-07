@@ -7,14 +7,128 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 use super::{
     bound_acp_model_policy::BoundAcpModelEligibility,
+    bound_acp_retained_open::RetainedScratchIdentity,
+    bound_acp_retained_provenance::RETAINED_SEND_SCHEMA,
     ids::{ProjectId, ProviderInstanceId, ThreadId, Timestamp},
     outbox_sqlite::SqliteOutbox,
 };
+
+const RETENTION_SCHEMA: &str = "
+    CREATE TABLE bound_acp_retention (
+        singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+        generation TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        instance_id TEXT NOT NULL,
+        lifecycle TEXT NOT NULL CHECK (lifecycle IN ('owned','retired-clean'))
+    ) STRICT;";
+
+struct Retention {
+    identity: RetainedScratchIdentity,
+    generation: String,
+}
+
+/// Explicit, process-local supervisor custody of a retired generated scratch
+/// artifact. It cannot reopen a provider or outbox and is removed on drop.
+pub struct BoundAcpRetainedArtifact {
+    retention: Retention,
+    project: ProjectId,
+    thread: ThreadId,
+    instance: ProviderInstanceId,
+    _root: tempfile::TempDir,
+}
+
+impl BoundAcpRetainedArtifact {
+    pub(super) fn open_readonly(&self) -> Stored<Store> {
+        let store = self.retention.identity.open_readonly()?;
+        let valid: bool = store
+            .connection()
+            .query_row(
+                "SELECT EXISTS(
+               SELECT 1 FROM bound_acp_retention WHERE singleton=1
+                 AND generation=?1 AND project_id=?2 AND thread_id=?3 AND instance_id=?4
+                 AND lifecycle='retired-clean'
+             )",
+                params![
+                    self.generation(),
+                    self.project.as_str(),
+                    self.thread.as_str(),
+                    self.instance.as_str()
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|_| retention_error())?;
+        valid.then_some(store).ok_or_else(retention_error)
+    }
+
+    pub(super) fn generation(&self) -> &str {
+        &self.retention.generation
+    }
+
+    pub(super) fn project(&self) -> &ProjectId {
+        &self.project
+    }
+
+    pub(super) fn thread(&self) -> &ThreadId {
+        &self.thread
+    }
+
+    pub(super) fn instance(&self) -> &ProviderInstanceId {
+        &self.instance
+    }
+
+    pub(super) fn cwd(&self) -> &Path {
+        self.retention.identity.cwd()
+    }
+}
+
+fn retention_error() -> StoreError {
+    StoreError("ACP scratch retention unavailable".into())
+}
+
+/// Used by first-Send persistence while its exact writer transaction is
+/// held. No table is the normal no-retention case; a present mismatched
+/// marker, including a retired marker, is never treated as normal.
+pub(super) fn is_retained_bound_acp_thread(
+    tx: &Transaction<'_>,
+    project: &ProjectId,
+    thread: &ThreadId,
+    instance: &ProviderInstanceId,
+) -> Stored<bool> {
+    let marker: Option<String> = tx
+        .query_row(
+            "SELECT type FROM sqlite_schema WHERE name='bound_acp_retention'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match marker.as_deref() {
+        None => return Ok(false),
+        Some("table") => {}
+        Some(_) => return Err(retention_error()),
+    }
+    let generation: String = tx
+        .query_row(
+            "SELECT generation FROM bound_acp_retention WHERE singleton=1
+             AND project_id=?1 AND thread_id=?2 AND instance_id=?3 AND lifecycle='owned'
+             AND typeof(generation)='text' AND octet_length(generation)=36",
+            params![project.as_str(), thread.as_str(), instance.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(|_| retention_error())?;
+    if uuid::Uuid::parse_str(&generation).is_ok_and(|id| {
+        id.get_version() == Some(uuid::Version::Random) && id.hyphenated().to_string() == generation
+    }) {
+        Ok(true)
+    } else {
+        Err(retention_error())
+    }
+}
 
 const THREAD_TITLE: &str = "ACP scratch thread";
 const RUNTIME: &str = "approval-required";
@@ -124,6 +238,7 @@ pub struct BoundAcpOwnedStore {
     instance: ProviderInstanceId,
     created_at: Timestamp,
     cwd: PathBuf,
+    retention: Option<Retention>,
     // Keep the lifetime of the private root beyond both DB connections.
     _root: tempfile::TempDir,
 }
@@ -223,6 +338,7 @@ impl BoundAcpOwnedStore {
                 instance,
                 created_at: Timestamp::new(created_at),
                 cwd,
+                retention: None,
                 _root: root,
             })
         }
@@ -249,6 +365,176 @@ impl BoundAcpOwnedStore {
 
     pub fn cwd(&self) -> &Path {
         &self.cwd
+    }
+
+    /// This opt-in must run on the newly owned scratch store before opening
+    /// any injected peer, sealing a model, or accepting Send.
+    pub(super) fn begin_retention(&mut self) -> Stored<()> {
+        #[cfg(unix)]
+        {
+            use crate::services::orchestration::db::DATABASE_FILE;
+            use rustix::fs::{Mode, OFlags, open};
+            use std::{
+                fs::{File, Permissions},
+                os::unix::fs::{MetadataExt, PermissionsExt},
+            };
+
+            if self.retention.is_some() {
+                return Err(retention_error());
+            }
+            let root = self
+                ._root
+                .path()
+                .canonicalize()
+                .map_err(|_| retention_error())?;
+            let db = File::from(
+                open(
+                    root.join(DATABASE_FILE),
+                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(|_| retention_error())?,
+            );
+            let metadata = db.metadata().map_err(|_| retention_error())?;
+            if !metadata.is_file() || metadata.nlink() != 1 {
+                return Err(retention_error());
+            }
+            db.set_permissions(Permissions::from_mode(0o600))
+                .map_err(|_| retention_error())?;
+            let identity = RetainedScratchIdentity::capture_created(&root)?;
+            let generation = uuid::Uuid::new_v4().to_string();
+            let at = self.created_at.as_str();
+            let seed = initial_thread_json(&self.project, &self.thread, &self.instance, at, None)?;
+            let tx = Transaction::new_unchecked(
+                self.store.connection(),
+                TransactionBehavior::Immediate,
+            )?;
+            let fresh: bool = tx
+                .query_row(
+                    "SELECT EXISTS(
+                   SELECT 1 FROM orchestration_v2_projection_threads t
+                   JOIN projection_projects p ON p.project_id=t.project_id
+                   WHERE t.thread_id=?1 AND t.project_id=?2 AND t.provider_instance_id=?3
+                     AND p.workspace_root=?4 AND p.archived_at IS NULL AND p.deleted_at IS NULL
+                     AND t.archived_at IS NULL AND t.deleted_at IS NULL
+                     AND t.created_at=?5 AND t.updated_at=?5 AND t.active_provider_thread_id IS NULL
+                     AND t.payload_json=?6
+                 ) AND NOT EXISTS(
+                   SELECT 1 FROM orchestration_events
+                   UNION ALL SELECT 1 FROM orchestration_command_receipts
+                   UNION ALL SELECT 1 FROM orchestration_v2_command_receipts
+                   UNION ALL SELECT 1 FROM orchestration_v2_projection_provider_sessions
+                   UNION ALL SELECT 1 FROM orchestration_v2_projection_provider_threads
+                   UNION ALL SELECT 1 FROM orchestration_v2_projection_runs
+                   UNION ALL SELECT 1 FROM orchestration_v2_effect_outbox
+                 )",
+                    params![
+                        self.thread.as_str(),
+                        self.project.as_str(),
+                        self.instance.as_str(),
+                        self.cwd.to_str().ok_or_else(retention_error)?,
+                        at,
+                        seed
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(|_| retention_error())?;
+            if !fresh {
+                return Err(retention_error());
+            }
+            tx.execute_batch(RETENTION_SCHEMA)?;
+            tx.execute_batch(RETAINED_SEND_SCHEMA)?;
+            tx.execute(
+                "INSERT INTO bound_acp_retention
+                    (singleton,generation,project_id,thread_id,instance_id,lifecycle)
+                 VALUES(1,?1,?2,?3,?4,'owned')",
+                params![
+                    generation,
+                    self.project.as_str(),
+                    self.thread.as_str(),
+                    self.instance.as_str()
+                ],
+            )?;
+            tx.commit()?;
+            self.retention = Some(Retention {
+                identity,
+                generation,
+            });
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            Err(retention_error())
+        }
+    }
+
+    pub(super) fn retention_enrolled(&self) -> bool {
+        self.retention.is_some()
+    }
+
+    /// Consumes the exclusive store after the actor has ended, verified
+    /// a terminal or untouched result, and dropped its live peer/adapter.
+    /// If any retirement check fails, normal TempDir cleanup still applies.
+    pub(super) fn retire_clean(self) -> Stored<BoundAcpRetainedArtifact> {
+        let Self {
+            store,
+            outbox,
+            project,
+            thread,
+            instance,
+            retention,
+            _root,
+            ..
+        } = self;
+        let retention = retention.ok_or_else(retention_error)?;
+        drop(outbox);
+        let sql = store.connection();
+        let tx = Transaction::new_unchecked(sql, TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE bound_acp_retention SET lifecycle='retired-clean'
+             WHERE singleton=1 AND generation=?1 AND project_id=?2 AND thread_id=?3 AND instance_id=?4
+               AND lifecycle='owned'
+               AND NOT EXISTS(
+                 SELECT 1 FROM orchestration_v2_projection_runs
+                   WHERE thread_id=?3 AND (status NOT IN ('completed','interrupted') OR completed_at IS NULL)
+                 UNION ALL SELECT 1 FROM orchestration_v2_effect_outbox
+                   WHERE thread_id=?3 AND (status='running' OR
+                     (status='pending' AND effect_type IN ('provider-turn.start','provider-turn.interrupt')))
+               )
+               AND EXISTS(SELECT 1 FROM bound_acp_retained_send WHERE project_id=?2 AND thread_id=?3)
+                   = EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?3)",
+            params![retention.generation, project.as_str(), thread.as_str(), instance.as_str()],
+        ).map_err(|_| retention_error())?;
+        if changed != 1 {
+            return Err(retention_error());
+        }
+        tx.commit()?;
+        let checkpoint: (i64, i64, i64) = sql
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(|_| retention_error())?;
+        if checkpoint != (0, 0, 0) {
+            return Err(retention_error());
+        }
+        let mode: String = sql
+            .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
+            .map_err(|_| retention_error())?;
+        if mode != "delete" {
+            return Err(retention_error());
+        }
+        drop(store);
+        let artifact = BoundAcpRetainedArtifact {
+            retention,
+            project,
+            thread,
+            instance,
+            _root,
+        };
+        // Validate final identity and reversible read-side checks before the
+        // caller can receive even an empty retained artifact.
+        drop(artifact.open_readonly()?);
+        Ok(artifact)
     }
 
     /// Seal only a peer-confirmed model onto this exact private, unactivated
@@ -369,6 +655,48 @@ mod tests {
         BoundAcpModelPreference, authorize_first_model,
     };
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn scratch_retention_is_opt_in_and_supervisor_drop_removes_artifact() {
+        let at = Timestamp::new("2026-12-06T19:00:00.000Z");
+        let instance = ProviderInstanceId::new("acp-test");
+        let mut owned = BoundAcpOwnedStore::new(instance.clone(), at).unwrap();
+        let project = owned.project().clone();
+        let thread = owned.thread().clone();
+        let cwd = owned.cwd().to_owned();
+        let tx = owned.store().connection().unchecked_transaction().unwrap();
+        assert!(!is_retained_bound_acp_thread(&tx, &project, &thread, &instance).unwrap());
+        tx.commit().unwrap();
+
+        owned.begin_retention().unwrap();
+        assert!(owned.begin_retention().is_err());
+        let tx = owned.store().connection().unchecked_transaction().unwrap();
+        assert!(is_retained_bound_acp_thread(&tx, &project, &thread, &instance).unwrap());
+        assert!(
+            is_retained_bound_acp_thread(
+                &tx,
+                &project,
+                &thread,
+                &ProviderInstanceId::new("wrong-instance")
+            )
+            .is_err()
+        );
+        tx.commit().unwrap();
+
+        let artifact = owned.retire_clean().unwrap();
+        assert_eq!(artifact.project(), &project);
+        assert_eq!(artifact.thread(), &thread);
+        assert_eq!(artifact.instance(), &instance);
+        assert_eq!(artifact.cwd(), cwd);
+        let reopened = artifact.open_readonly().unwrap();
+        let tx = reopened.connection().unchecked_transaction().unwrap();
+        assert!(is_retained_bound_acp_thread(&tx, &project, &thread, &instance).is_err());
+        tx.commit().unwrap();
+        drop(reopened);
+        assert!(cwd.exists());
+        drop(artifact);
+        assert!(!cwd.exists());
+    }
 
     #[test]
     fn scratch_scopes_are_fresh_private_and_removed_on_drop() {
