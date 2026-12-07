@@ -86,6 +86,34 @@ pub(super) fn project_running_wire_continuation(
     )
 }
 
+/// The owner has re-proved the prepared second Start in this same writer
+/// transaction. Use its actual bound native session, not the fixture alias.
+pub(super) fn project_running_bound_acp_continuation(
+    tx: &Transaction<'_>,
+    bound: &super::bound_acp_start::BoundAcpStart,
+    target: &RunStartTarget<'_>,
+    turn: &ProviderTurnId,
+    events: &[StoredEvent],
+) -> Stored<()> {
+    if target.thread != bound.thread()
+        || target.provider_thread != bound.provider_thread()
+        || target.provider_session != bound.session()
+        || target.instance != bound.instance()
+        || target.driver != "acp"
+        || turn.as_str() != format!("acp-text-turn:{}:2", target.attempt)
+    {
+        return Err(unsupported());
+    }
+    project_running_turn(
+        tx,
+        target,
+        turn,
+        bound.native_session(),
+        events,
+        RunningTurnKind::WireContinuation,
+    )
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum RunningTurnKind {
     First,

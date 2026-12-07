@@ -9,8 +9,12 @@ use serde_json::Value;
 
 use super::continuation_terminal_scope_sqlite::prove_wire_second_terminal;
 use super::{
+    bound_acp_continuation_proof::BoundAcpContinuationInput,
+    bound_acp_start::BoundAcpStart,
     continuation_start_snapshot_sqlite::ContinuationStartScope,
-    continuation_terminal_scope_sqlite::{ProvedHistory, prove_second_terminal},
+    continuation_terminal_scope_sqlite::{
+        ProvedHistory, prove_bound_second_terminal, prove_second_terminal,
+    },
 };
 use crate::services::orch_engine::{
     ids::Timestamp, run_completion::RootCompletionScope,
@@ -114,11 +118,48 @@ pub(super) fn load_wire_second_interrupted_snapshot(
     )
 }
 
+/// Natural completion only for the same privately bound ACP second Send.
+/// Prove the exact first rows before omitting them from the ordinary reader.
+pub(super) fn load_bound_second_completion_snapshot(
+    store: &Store,
+    tx: &Transaction<'_>,
+    input: &BoundAcpContinuationInput<'_>,
+    scope: &RootCompletionScope<'_>,
+) -> Stored<ThreadState> {
+    let history = prove_bound_second_terminal(store, tx, input, scope)?;
+    let state = load_ordinary_terminal_snapshot(
+        tx,
+        scope,
+        TerminalPhase::Completed,
+        TerminalHistory::Bound(&history, input.binding),
+    )?;
+    let reply = format!("acp-text-reply:{}", scope.provider_turn);
+    if state.messages.len() != 2
+        || !state.messages.iter().any(|row| {
+            row["role"] == "user" && row["id"].as_str() == Some(input.second.message.as_str())
+        })
+        || !state
+            .messages
+            .iter()
+            .any(|row| row["role"] == "assistant" && row["id"] == reply)
+        || !matches!(state.turn_items.as_slice(), [user, assistant]
+            if user["type"] == "user_message"
+                && user["messageId"].as_str() == Some(input.second.message.as_str())
+                && assistant["type"] == "assistant_message"
+                && assistant["phase"] == "final_answer"
+                && assistant["messageId"] == reply)
+    {
+        return Err(refused());
+    }
+    Ok(state)
+}
+
 #[derive(Clone, Copy)]
 enum TerminalHistory<'a> {
     Ordinary,
     Generated(&'a ProvedHistory),
     Wire(&'a ProvedHistory),
+    Bound(&'a ProvedHistory, &'a BoundAcpStart),
 }
 
 impl<'a> TerminalHistory<'a> {
@@ -126,7 +167,7 @@ impl<'a> TerminalHistory<'a> {
         match self {
             Self::Ordinary => None,
             Self::Generated(history) => Some(history),
-            Self::Wire(history) => Some(history),
+            Self::Wire(history) | Self::Bound(history, _) => Some(history),
         }
     }
 }
@@ -429,7 +470,7 @@ fn load_ordinary_terminal_snapshot(
         "orchestration_v2_projection_provider_turns", "provider_turn_id",
         "thread_id=?1 OR node_id=?4 OR run_attempt_id=?3 OR provider_thread_id=?5 OR provider_turn_id=?6",
         match phase {
-            TerminalPhase::Completed if matches!(fixture, TerminalHistory::Wire(_)) => completed_wire_predicate,
+            TerminalPhase::Completed if matches!(fixture, TerminalHistory::Wire(_) | TerminalHistory::Bound(..)) => completed_wire_predicate,
             TerminalPhase::Completed =>
                 "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
                  AND run_attempt_id=?3 AND status='completed' AND completed_at IS NOT NULL",
@@ -467,6 +508,14 @@ fn load_ordinary_terminal_snapshot(
                 terminal.get("nativeTurnRef") == Some(&Value::Null)
                     && turn == format!("acp-text-turn:{attempt}:2"),
             ),
+            TerminalHistory::Bound(_, binding) => (
+                binding.native_session().to_owned(),
+                terminal.get("nativeTurnRef") == Some(&Value::Null)
+                    && turn == format!("acp-text-turn:{attempt}:2")
+                    && root_attempt["nativeThreadId"] == binding.native_session()
+                    && bound_ready_session_matches(&provider_sessions, session_id, binding)
+                    && null(&native, "ownerNodeId"),
+            ),
         };
         let native_reference =
             serde_json::json!({"driver":"acp","nativeId":native_thread_id,"strength":"strong"});
@@ -478,10 +527,11 @@ fn load_ordinary_terminal_snapshot(
             || native["firstRunOrdinal"] != 1
             || native["lastRunOrdinal"] != 2
             || native["nativeThreadRef"] != native_reference
-            || session_id != format!("fixture-project:provider-session:{thread}")
             || provider_sessions.len() != 1
             || provider_sessions[0]["status"] != "ready"
-            || provider_sessions[0]["cwd"] != "/fixture-not-executed"
+            || (!matches!(fixture, TerminalHistory::Bound(..))
+                && (session_id != format!("fixture-project:provider-session:{thread}")
+                    || provider_sessions[0]["cwd"] != "/fixture-not-executed"))
         {
             return Err(refused());
         }
@@ -508,7 +558,11 @@ fn load_ordinary_terminal_snapshot(
     if !null(&capture_scope, "parentScopeId")
         || capture_scope["advancesAppRunCount"].as_bool() != Some(true)
         || (history.is_some()
-            && (capture_scope["cwd"] != "/fixture-not-executed"
+            && (capture_scope["cwd"]
+                != match fixture {
+                    TerminalHistory::Bound(_, binding) => binding.cwd(),
+                    _ => "/fixture-not-executed",
+                }
                 || capture_scope["ordinalWithinParent"] != 0))
     {
         return Err(refused());
@@ -612,6 +666,11 @@ fn load_ordinary_terminal_snapshot(
         updated_at,
         ..ThreadState::default()
     })
+}
+
+fn bound_ready_session_matches(sessions: &[Value], id: &str, binding: &BoundAcpStart) -> bool {
+    id == binding.session().as_str()
+        && matches!(sessions, [ready] if ready == binding.ready() && ready["cwd"] == binding.cwd())
 }
 
 fn validate_interrupt_request(

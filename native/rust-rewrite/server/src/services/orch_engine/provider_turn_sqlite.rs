@@ -222,7 +222,10 @@ pub(super) fn persist_claimed_running_wire_continuation(
     Ok(stored)
 }
 
-fn append_running_provider_turn(tx: &Transaction<'_>, event: &DomainEvent) -> Stored<StoredEvent> {
+pub(super) fn append_running_provider_turn(
+    tx: &Transaction<'_>,
+    event: &DomainEvent,
+) -> Stored<StoredEvent> {
     let row = EventStore::append_in_transaction(tx, None, &[agent_event(event)])?
         .pop()
         .ok_or_else(|| StoreError("running provider-turn append returned no event".into()))?;

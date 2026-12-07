@@ -57,6 +57,21 @@ pub fn prepare_bound_acp_continuation<'a>(
     adapter: &AcpProviderAdapter,
     preparation: BoundAcpContinuationPreparation<'a>,
 ) -> Stored<PreparedBoundAcpContinuation<'a>> {
+    let tx = store
+        .connection()
+        .unchecked_transaction()
+        .map_err(|_| refused())?;
+    let turn = prepare_bound_acp_continuation_in(store, &tx, adapter, &preparation)?;
+    tx.commit().map_err(|_| refused())?;
+    Ok(turn)
+}
+
+pub(super) fn prepare_bound_acp_continuation_in<'a>(
+    store: &Store,
+    tx: &Transaction<'_>,
+    adapter: &AcpProviderAdapter,
+    preparation: &BoundAcpContinuationPreparation<'a>,
+) -> Stored<PreparedBoundAcpContinuation<'a>> {
     let BoundAcpContinuationPreparation {
         predecessor,
         first_command,
@@ -109,12 +124,8 @@ pub fn prepare_bound_acp_continuation<'a>(
     }
     let dispatch = bind_ordinary_text_dispatch(command, request.thread, request.message)
         .map_err(|_| refused())?;
-    let tx = store
-        .connection()
-        .unchecked_transaction()
-        .map_err(|_| refused())?;
     let previous_completed =
-        require_bound_predecessor_terminal(store, &tx, binding, first_command, &first, live)?;
+        require_bound_predecessor_terminal(store, tx, binding, first_command, first, live)?;
     let target = RunStartTarget {
         thread: binding.thread(),
         run: ids.run,
@@ -125,9 +136,9 @@ pub fn prepare_bound_acp_continuation<'a>(
         instance: binding.instance(),
         driver: "acp",
     };
-    require_current_running_attempt(&tx, target.thread, target.run, target.attempt)?;
+    require_current_running_attempt(tx, target.thread, target.run, target.attempt)?;
     require_current_start_claim(
-        &tx,
+        tx,
         &StartDeliveryClaim {
             effect: &lease.id,
             worker_id: lease.lease_owner.as_deref().ok_or_else(refused)?,
@@ -215,7 +226,7 @@ pub fn prepare_bound_acp_continuation<'a>(
         live_run,
         live_attempt,
         live_node,
-    ] = prepared_records(&tx, request, &target)?;
+    ] = prepared_records(tx, request, &target)?;
     let accepted = request.accepted_at.as_str();
     let started = live_run["startedAt"].as_str().ok_or_else(refused)?;
     if !ordered(&[
@@ -311,7 +322,6 @@ pub fn prepare_bound_acp_continuation<'a>(
     if turn.provider_thread != active {
         return Err(refused());
     }
-    tx.commit().map_err(|_| refused())?;
     Ok(PreparedBoundAcpContinuation {
         live,
         turn,

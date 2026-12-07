@@ -70,6 +70,12 @@ delivery check yields the second prompt on the same borrowed transport.
 The test checks preparation and replay refusal; it does not send a second
 provider frame or claim a second completed reply.
 
+The next engine-level proof sends both prompts on one injected ACP
+transport with one initialization and one session creation. Both replies
+and all four authored items commit, and repeating settlement is refused.
+That proof does not turn on a two-Send HTTP/GPUI mode, Stop for the second
+turn, or multi-turn retained recovery.
+
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,
 provision a disposable provider account/service and an isolated execution

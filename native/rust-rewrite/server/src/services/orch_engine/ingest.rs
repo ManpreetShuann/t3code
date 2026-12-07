@@ -8,6 +8,7 @@
 
 use serde_json::{Map, Value};
 
+use super::bound_acp_start::BoundAcpStart;
 use super::errors::{Decoded, Invalid};
 use super::event::{DomainEvent, EventBase, EventKind};
 use super::ids::{
@@ -312,6 +313,79 @@ fn require_wire_continuation(
     {
         return Err(invalid(
             "provider turn is outside the wire continuation fixture",
+        ));
+    }
+    Ok(())
+}
+
+/// Preserve the live bound second turn's Running observation. This is local
+/// admission, not remote acceptance, durable lease settlement or activation.
+pub(super) fn normalize_running_bound_acp_continuation(
+    bound: &BoundAcpStart,
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    scope: ProviderTurnUpdateScope<'_>,
+    stamp: ProviderTurnEventStamp,
+) -> Decoded<DomainEvent> {
+    require_bound_acp_continuation(bound, &binding, source, event, &scope, &stamp)?;
+    normalize_ordinary_provider_turn(
+        binding,
+        source,
+        event,
+        scope,
+        stamp,
+        ProviderTurnPhase::RunningContinuation,
+    )
+}
+
+/// Preserve the naturally completed provider observation for the same live
+/// second turn. Its separate root terminal and the Running row still must be
+/// validated by the caller before settlement; this performs no writes.
+pub(super) fn normalize_completed_bound_acp_continuation(
+    bound: &BoundAcpStart,
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    scope: ProviderTurnUpdateScope<'_>,
+    stamp: ProviderTurnEventStamp,
+) -> Decoded<DomainEvent> {
+    require_bound_acp_continuation(bound, &binding, source, event, &scope, &stamp)?;
+    normalize_ordinary_provider_turn(
+        binding,
+        source,
+        event,
+        scope,
+        stamp,
+        ProviderTurnPhase::Completed,
+    )
+}
+
+fn require_bound_acp_continuation(
+    bound: &BoundAcpStart,
+    binding: &TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    scope: &ProviderTurnUpdateScope<'_>,
+    stamp: &ProviderTurnEventStamp,
+) -> Decoded<()> {
+    // Match the application ID emitted by the ACP worker; it must never
+    // be reinterpreted as a provider-native turn identifier.
+    let turn = format!("acp-text-turn:{}:2", scope.attempt.as_str());
+    if scope.ordinal != 2
+        || binding.driver != "acp"
+        || binding.thread != bound.thread()
+        || binding.instance != bound.instance()
+        || source != bound.instance()
+        || binding.provider_thread != Some(bound.provider_thread())
+        || binding.provider_turn.map(ProviderTurnId::as_str) != Some(turn.as_str())
+        || event.str_field("threadId") != Some(bound.thread().as_str())
+        || scope.native_thread_id != Some(bound.native_session())
+        || scope.native_turn_id.is_some()
+        || stamp.raw_event_id.is_some()
+    {
+        return Err(invalid(
+            "provider turn is outside the bound ACP continuation",
         ));
     }
     Ok(())
@@ -906,5 +980,139 @@ mod wire_continuation_tests {
     #[test]
     fn wire_completion_requires_the_exact_second_app_turn_without_native_turn_id() {
         verify_exact_wire_scope(true);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod bound_acp_continuation_tests {
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::services::orch_engine::ids::{ProjectId, ProviderSessionId};
+
+    #[test]
+    fn bound_second_observations_require_exact_peer_and_no_native_turn_id() {
+        const NOW: &str = "2026-12-07T20:00:00.123456789Z";
+        let thread = ThreadId::new("bound-thread");
+        let run = RunId::new("bound-second-run");
+        let node = NodeId::new("bound-second-root");
+        let attempt = RunAttemptId::new("bound-second-attempt");
+        let source = ProviderInstanceId::new("local-acp");
+        let session = ProviderSessionId::new("bound-owner-session");
+        let turn = ProviderTurnId::new(format!("acp-text-turn:{attempt}:2"));
+        let bound = BoundAcpStart::capture(
+            &ProjectId::new("bound-project"),
+            &thread,
+            &session,
+            &source,
+            Path::new("/owned-scratch/workspace"),
+            &json!({
+                "id":session,"driver":"acp","providerInstanceId":source,"status":"ready",
+                "cwd":"/owned-scratch/workspace","model":null,"capabilities":{},
+                "createdAt":NOW,"updatedAt":NOW,"lastError":null
+            }),
+            &json!({
+                "id":"bound-provider-thread","driver":"acp","providerInstanceId":source,
+                "providerSessionId":session,"appThreadId":thread,"ownerNodeId":null,
+                "nativeThreadRef":{"driver":"acp","nativeId":"actual-peer-session","strength":"strong"},
+                "nativeConversationHeadRef":null,"status":"idle","firstRunOrdinal":null,
+                "lastRunOrdinal":null,"handoffIds":[],"forkedFrom":null,
+                "contextUsage":null,"createdAt":NOW,"updatedAt":NOW
+            }),
+        )
+        .unwrap();
+        for completed in [false, true] {
+            let normalize = if completed {
+                normalize_completed_bound_acp_continuation
+            } else {
+                normalize_running_bound_acp_continuation
+            };
+            let payload = json!({
+                "type":"provider_turn.updated","driver":"acp","threadId":thread,
+                "providerTurn":{
+                    "id":turn,"providerThreadId":bound.provider_thread(),"nodeId":node,
+                    "runAttemptId":attempt,"ordinal":2,
+                    "status":if completed { "completed" } else { "running" },
+                    "nativeTurnRef":null,
+                    "nativeThreadRef":{"driver":"acp","nativeId":"actual-peer-session","strength":"strong"},
+                    "startedAt":NOW,"completedAt":completed.then_some(NOW)
+                }
+            });
+            let try_fact =
+                |input: &Value, emitter: &ProviderInstanceId, native: &str, pending: usize| {
+                    normalize(
+                        &bound,
+                        TextBinding {
+                            thread: &thread,
+                            run: &run,
+                            node: &node,
+                            driver: "acp",
+                            instance: &source,
+                            provider_thread: Some(bound.provider_thread()),
+                            provider_turn: Some(&turn),
+                        },
+                        emitter,
+                        &AdapterEvent::decode(input).unwrap(),
+                        ProviderTurnUpdateScope {
+                            attempt: &attempt,
+                            ordinal: 2,
+                            native_turn_id: None,
+                            native_thread_id: Some(native),
+                            pending: PendingNativeInputCounts {
+                                requests: pending,
+                                nodes: 0,
+                                turn_items: 0,
+                            },
+                        },
+                        ProviderTurnEventStamp {
+                            event_id: EventId::new("scoped-bound-turn"),
+                            raw_event_id: None,
+                            occurred_at: Timestamp::new(NOW),
+                        },
+                    )
+                };
+            let fact = try_fact(&payload, &source, "actual-peer-session", 0).unwrap();
+            assert_eq!(fact.payload, payload["providerTurn"]);
+            assert_eq!(fact.base.run_id.as_ref(), Some(&run));
+            assert!(try_fact(&payload, &source, "wrong-peer", 0).is_err());
+            assert!(try_fact(&payload, &source, "actual-peer-session", 1).is_err());
+            assert!(
+                try_fact(
+                    &payload,
+                    &ProviderInstanceId::new("wrong-provider"),
+                    "actual-peer-session",
+                    0
+                )
+                .is_err()
+            );
+            for (path, bad) in [
+                ("/threadId", json!("other-thread")),
+                (
+                    "/providerTurn/id",
+                    json!("acp-text-turn:bound-second-attempt:1"),
+                ),
+                ("/providerTurn/ordinal", json!(1)),
+                ("/providerTurn/runAttemptId", json!("prior-attempt")),
+                ("/providerTurn/nodeId", json!("other-root")),
+                (
+                    "/providerTurn/nativeThreadRef/nativeId",
+                    json!("other-native"),
+                ),
+                (
+                    "/providerTurn/nativeTurnRef",
+                    json!({"driver":"acp","nativeId":"app-side", "strength":"strong"}),
+                ),
+                ("/providerTurn/status", json!("interrupted")),
+            ] {
+                let mut malformed = payload.clone();
+                *malformed.pointer_mut(path).unwrap() = bad;
+                assert!(
+                    try_fact(&malformed, &source, "actual-peer-session", 0).is_err(),
+                    "{path}"
+                );
+            }
+        }
     }
 }

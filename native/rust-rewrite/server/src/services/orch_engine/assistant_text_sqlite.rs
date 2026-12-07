@@ -59,11 +59,30 @@ pub(super) fn persist_bound_acp_assistant_text_in(
     attempt: &RunAttemptId,
     event: &DomainEvent,
 ) -> Stored<Vec<StoredEvent>> {
+    persist_bound_provider_message_in(tx, binding, attempt, 1, event)
+}
+
+pub(super) fn persist_bound_acp_second_assistant_text_in(
+    tx: &Transaction<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    event: &DomainEvent,
+) -> Stored<Vec<StoredEvent>> {
+    persist_bound_provider_message_in(tx, binding, attempt, 2, event)
+}
+
+fn persist_bound_provider_message_in(
+    tx: &Transaction<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    ordinal: u64,
+    event: &DomainEvent,
+) -> Stored<Vec<StoredEvent>> {
     let Some(turn) = binding.provider_turn else {
         return Err(unsupported());
     };
     if binding.driver != "acp"
-        || turn.as_str() != format!("acp-text-turn:{attempt}:1")
+        || turn.as_str() != format!("acp-text-turn:{attempt}:{ordinal}")
         || event.payload["id"] != format!("acp-text-reply:{turn}")
         || event.payload["streaming"] != false
     {
