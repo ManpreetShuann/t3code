@@ -6,8 +6,8 @@ use serde_json::{Map, Value};
 use super::super::{
     effect::EffectStatus,
     fake::FakeAdapter,
-    first_send_sqlite::FirstSendOutcome,
-    ids::{EventId, ProviderTurnId, RawEventId, Timestamp},
+    first_send_scoped_delivery::require_scoped_first_send_delivery_in,
+    ids::{EventId, ProjectId, ProviderTurnId, RawEventId, Timestamp},
     ingest::{
         PendingNativeInputCounts, ProviderTurnEventStamp, ProviderTurnUpdateScope, TextBinding,
         normalize_running_provider_turn,
@@ -17,12 +17,12 @@ use super::super::{
     provider_turn_sqlite::persist_claimed_running_provider_turn,
     run_start_sqlite::RunStartTarget,
     start_ack_sqlite::acknowledge_claimed_start,
-    start_claim_delivery_sqlite::{StartDeliveryClaim, require_claimed_ordinary_start_delivery},
+    start_claim_delivery_sqlite::StartDeliveryClaim,
     turn_start::{BoundTextTurn, TextTurnRequest, prepare_bound_text_turn},
 };
 use super::{
     ActivePreviewTurn, PREVIEW_INSTANCE, PreviewError, PreviewFinish, PreviewSend, PreviewStore,
-    frames, model, now, provider_template, provider_turn_id,
+    frames, model, now, provider_template, provider_turn_id, request, seed,
 };
 
 const MAX_PROJECTION_BYTES: usize = 16 * 1024;
@@ -207,10 +207,20 @@ pub(super) fn check_delivery(
         .connection()
         .unchecked_transaction()
         .map_err(|_| PreviewError::State)?;
-    if store.outcome(send)? != Some(FirstSendOutcome::Pending) {
-        return Err(PreviewError::State);
-    }
-    require_claimed_ordinary_start_delivery(&tx, claim, scope).map_err(|_| PreviewError::State)?;
+    seed::require_registered(&store.db, send)?;
+    let observed = now();
+    let template = provider_template(send, &observed);
+    let selected = model();
+    require_scoped_first_send_delivery_in(
+        &store.db,
+        &tx,
+        &ProjectId::new(send.project.to_string()),
+        &send.command,
+        request(send, &observed, &template, &selected),
+        claim,
+        scope,
+    )
+    .map_err(|_| PreviewError::State)?;
     let (app, active, prompt, caps, started_at): (String, String, String, String, String) = tx
         .query_row(
             "SELECT app.payload_json, native.payload_json, msg.payload_json,

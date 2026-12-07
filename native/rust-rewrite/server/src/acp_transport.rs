@@ -37,6 +37,9 @@ pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const FIRST_TYPED_REQUEST_ID: u64 = 1 << 30;
 const INITIALIZE_FRAME_LIMIT: usize = 16;
 const SESSION_NEW_TIMEOUT: Duration = Duration::from_secs(10);
+const SESSION_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+const SESSION_CLOSE_FRAME_LIMIT: usize = 16;
+const SESSION_CLOSE_ID_BYTES: usize = 128;
 const RESTORE_TIMEOUT: Duration = Duration::from_secs(10);
 const RESTORE_FRAME_LIMIT: usize = 1024;
 const RESTORE_REPLAY_BYTES: usize = 256 * 1024;
@@ -248,6 +251,13 @@ pub enum TransportError {
     RestoreRejected,
     RestoreTimedOut,
     RestoreLimitReached,
+    CloseCapabilityNotAdvertised,
+    InvalidCloseRequest,
+    InvalidCloseResult,
+    UnexpectedCloseFrame,
+    CloseRejected,
+    CloseTimedOut,
+    CloseLimitReached,
     InvalidPromptRequest,
     InvalidPromptResult,
     UnexpectedPromptFrame,
@@ -426,6 +436,8 @@ pub struct AcpTransport<R, W> {
     initialize_id: Option<RequestId>,
     capabilities: AgentCapabilities,
     latest_session: Option<(String, RequestId)>,
+    last_prompt_id: Option<RequestId>,
+    last_close_id: Option<RequestId>,
 }
 
 impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
@@ -438,6 +450,8 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
             initialize_id: None,
             capabilities: AgentCapabilities::default(),
             latest_session: None,
+            last_prompt_id: None,
+            last_close_id: None,
         }
     }
 
@@ -704,6 +718,94 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         result
     }
 
+    /// Close only this stream's current session, and only when the peer
+    /// advertised Close during initialization. This is neither process cleanup
+    /// nor prompt cancellation. The caller must serialize exchanges and choose
+    /// a stream-wide fresh ID; we also fence the known setup and most recent
+    /// prompt/close IDs (raw frames and earlier IDs belong to the caller).
+    ///
+    /// After a request has been sent, only a correlated, strict successful
+    /// reply clears the binding. Any uncertain exchange poisons the stream
+    /// rather than retrying against a possibly already closed session.
+    pub async fn close_session(&mut self, id: RequestId, session_id: &str) -> TransportResult<()> {
+        self.generation
+            .ok_or(TransportError::SessionNotInitialized)?;
+        if !self.usable {
+            return Err(TransportError::IncompleteFrame);
+        }
+        if !self.capabilities.session_close {
+            return Err(TransportError::CloseCapabilityNotAdvertised);
+        }
+        if !self
+            .latest_session
+            .as_ref()
+            .is_some_and(|(active, setup)| active == session_id && setup != &id)
+            || self.initialize_id.as_ref() == Some(&id)
+            || self.last_prompt_id.as_ref() == Some(&id)
+            || self.last_close_id.as_ref() == Some(&id)
+            || matches!(&id, RequestId::String(value) if value.trim().is_empty()
+                || value.len() > SESSION_CLOSE_ID_BYTES || value.chars().any(char::is_control))
+            || matches!(&id, RequestId::Number(value) if !value.is_i64() && !value.is_u64())
+        {
+            return Err(TransportError::InvalidCloseRequest);
+        }
+        self.last_close_id = Some(id.clone());
+        // Both frame operations mark the transport unusable while pending.
+        // There are no other suspension points in this exchange, so dropping
+        // this future while an acknowledgment is outstanding also fails closed.
+        let result = tokio::time::timeout(SESSION_CLOSE_TIMEOUT, async {
+            self.write_frame(&Frame::Request {
+                id: id.clone(),
+                method: "session/close".into(),
+                params: Some(json!({"sessionId": session_id})),
+            })
+            .await?;
+            for _ in 0..SESSION_CLOSE_FRAME_LIMIT {
+                match self.read_frame().await? {
+                    Some(Frame::Success {
+                        id: response_id,
+                        result,
+                    }) if response_id == id => {
+                        let result = result
+                            .as_object()
+                            .ok_or(TransportError::InvalidCloseResult)?;
+                        return if result.iter().all(|(key, value)| {
+                            key == "_meta" && (value.is_null() || value.is_object())
+                        }) {
+                            Ok(())
+                        } else {
+                            Err(TransportError::InvalidCloseResult)
+                        };
+                    }
+                    Some(Frame::Failure {
+                        id: Some(response_id),
+                        ..
+                    }) if response_id == id => return Err(TransportError::CloseRejected),
+                    // Ignore only bounded updates for this exact session.
+                    // Never invoke a callback or surface its untrusted body.
+                    Some(Frame::Notification { method, params })
+                        if method == "session/update"
+                            && params
+                                .as_ref()
+                                .and_then(|params| params["sessionId"].as_str())
+                                == Some(session_id)
+                            && params
+                                .as_ref()
+                                .is_some_and(|params| params["update"].is_object()) => {}
+                    _ => return Err(TransportError::UnexpectedCloseFrame),
+                }
+            }
+            Err(TransportError::CloseLimitReached)
+        })
+        .await
+        .unwrap_or(Err(TransportError::CloseTimedOut));
+        match &result {
+            Ok(()) => self.latest_session = None,
+            Err(_) => self.usable = false,
+        }
+        result
+    }
+
     /// Only used by the crate's text-only runner to adopt an already prepared
     /// transport. Calls using raw endpoints still own their request ID sequence.
     pub(crate) fn matches_text_session(
@@ -823,6 +925,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTransport<R, W> {
         {
             return Err(TransportError::InvalidPromptRequest);
         }
+        self.last_prompt_id = Some(id.clone());
         let result = tokio::time::timeout(PROMPT_TIMEOUT, async {
             self.write_frame(&Frame::Request {
                 id: id.clone(),
@@ -1882,6 +1985,281 @@ mod prompt_tests {
         tokio::time::timeout(Duration::from_secs(2), f)
             .await
             .expect("test peer stalled")
+    }
+
+    fn close_setup_input(version: u8) -> Vec<u8> {
+        let init = if version == 1 {
+            json!({"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"close":{}}}})
+        } else {
+            json!({"protocolVersion":2,"info":{"name":"fixture","version":"1"},
+                "capabilities":{"session":{}}})
+        };
+        format!(
+            "{}\n{}\n",
+            json!({"jsonrpc":"2.0","id":1,"result":init}),
+            json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"registry-replay-session-1"}}),
+        )
+        .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn close_is_exactly_one_correlated_request_in_both_protocol_generations() {
+        const SESSION: &str = "registry-replay-session-1";
+        for (version, result) in [(1, json!({})), (2, json!({"_meta":{"ignored":true}}))] {
+            let (client, peer) = duplex(4096);
+            let (reader, writer) = split(client);
+            let mut transport = AcpTransport::new(BufReader::with_capacity(5, reader), writer);
+            let (peer_read, mut peer_write) = split(peer);
+            let mut incoming = BufReader::new(peer_read);
+            let close_id = RequestId::String("fixture-close".into());
+            let stub = async {
+                peer_write
+                    .write_all(&close_setup_input(version))
+                    .await
+                    .unwrap();
+                for (name, expected) in [("initialize", 1), ("session/new", 2)] {
+                    assert!(matches!(read_peer(&mut incoming).await,
+                        Frame::Request {method, id: actual, ..} if method == name && actual == id(expected)));
+                }
+                assert!(matches!(
+                    read_peer(&mut incoming).await,
+                    Frame::Request { id, method, params }
+                        if id == close_id && method == "session/close"
+                            && params == Some(json!({"sessionId":SESSION}))
+                ));
+                // A same-session update is not completion.
+                for frame in [
+                    notification(SESSION, json!({"sessionUpdate":"fixture-ignored"})),
+                    Frame::Success {
+                        id: close_id.clone(),
+                        result,
+                    },
+                ] {
+                    peer_write
+                        .write_all(&encode_frame(&frame).unwrap())
+                        .await
+                        .unwrap();
+                }
+                let mut extra = Vec::new();
+                assert_eq!(
+                    timeout_test(incoming.read_until(b'\n', &mut extra))
+                        .await
+                        .unwrap(),
+                    0
+                );
+            };
+            let client = async {
+                assert_eq!(setup(&mut transport).await, SESSION);
+                for (stale_id, wrong_session) in
+                    [(id(1), SESSION), (id(2), SESSION), (id(3), "foreign")]
+                {
+                    assert_eq!(
+                        transport.close_session(stale_id, wrong_session).await,
+                        Err(TransportError::InvalidCloseRequest)
+                    );
+                }
+                transport
+                    .close_session(close_id.clone(), SESSION)
+                    .await
+                    .unwrap();
+                assert!(transport.latest_session.is_none());
+                assert!(transport.usable);
+                assert_eq!(
+                    transport.close_session(close_id.clone(), SESSION).await,
+                    Err(TransportError::InvalidCloseRequest)
+                );
+                assert_eq!(
+                    transport
+                        .prompt_text(id(4), SESSION, "not sent", |_, _| {})
+                        .await,
+                    Err(TransportError::InvalidPromptRequest),
+                );
+                drop(transport);
+            };
+            tokio::join!(stub, client);
+        }
+    }
+
+    #[tokio::test]
+    async fn close_refusal_is_local_when_capability_or_requested_binding_is_wrong() {
+        let input = setup_input(1);
+        let mut unsupported = AcpTransport::new(BufReader::new(input.as_slice()), Vec::new());
+        let session = setup(&mut unsupported).await;
+        let before = unsupported.writer.len();
+        assert_eq!(
+            unsupported.close_session(id(3), &session).await,
+            Err(TransportError::CloseCapabilityNotAdvertised)
+        );
+        assert_eq!(unsupported.writer.len(), before);
+        assert!(unsupported.usable);
+
+        let mut input = close_setup_input(1);
+        let previous = Frame::Success {
+            id: id(3),
+            result: json!({"stopReason":"end_turn"}),
+        };
+        input.extend(encode_frame(&previous).unwrap());
+        let mut supported = AcpTransport::new(BufReader::new(input.as_slice()), Vec::new());
+        let session = setup(&mut supported).await;
+        supported
+            .prompt_text(id(3), &session, "fixture", |_, _| {})
+            .await
+            .unwrap();
+        let before = supported.writer.len();
+        for invalid in [
+            id(3),
+            RequestId::String(" ".into()),
+            RequestId::String("x".repeat(129)),
+        ] {
+            assert_eq!(
+                supported.close_session(invalid, &session).await,
+                Err(TransportError::InvalidCloseRequest)
+            );
+        }
+        assert_eq!(supported.writer.len(), before);
+        assert!(supported.usable);
+    }
+
+    #[tokio::test]
+    async fn ambiguous_close_preserves_binding_but_cannot_retry_or_answer_callbacks() {
+        const SESSION: &str = "registry-replay-session-1";
+        let cases = [
+            (None, TransportError::UnexpectedCloseFrame),
+            (
+                Some(Frame::Success {
+                    id: RequestId::String("3".into()),
+                    result: json!({}),
+                }),
+                TransportError::UnexpectedCloseFrame,
+            ),
+            (
+                Some(Frame::Success {
+                    id: id(3),
+                    result: Value::Null,
+                }),
+                TransportError::InvalidCloseResult,
+            ),
+            (
+                Some(Frame::Success {
+                    id: id(3),
+                    result: json!({"_meta":false}),
+                }),
+                TransportError::InvalidCloseResult,
+            ),
+            (
+                Some(Frame::Success {
+                    id: id(3),
+                    result: json!({"sessionId":SESSION}),
+                }),
+                TransportError::InvalidCloseResult,
+            ),
+            (
+                Some(Frame::Failure {
+                    id: Some(id(3)),
+                    error: RpcFailure {
+                        code: -1,
+                        message: "PRIVATE_CLOSE_ERROR".into(),
+                        data: None,
+                    },
+                }),
+                TransportError::CloseRejected,
+            ),
+            (
+                Some(notification("foreign", json!({}))),
+                TransportError::UnexpectedCloseFrame,
+            ),
+            (
+                Some(Frame::Request {
+                    id: id(4),
+                    method: "session/request_permission".into(),
+                    params: Some(json!({})),
+                }),
+                TransportError::UnexpectedCloseFrame,
+            ),
+        ];
+        for (frame, expected) in cases {
+            let mut input = close_setup_input(2);
+            if let Some(frame) = frame {
+                input.extend(encode_frame(&frame).unwrap());
+            }
+            let mut transport = AcpTransport::new(BufReader::new(input.as_slice()), Vec::new());
+            setup(&mut transport).await;
+            let error = transport.close_session(id(3), SESSION).await.unwrap_err();
+            assert_eq!(error, expected);
+            assert!(!error.to_string().contains("PRIVATE_CLOSE_ERROR"));
+            assert_eq!(transport.latest_session, Some((SESSION.into(), id(2))));
+            assert_eq!(
+                transport.close_session(id(4), SESSION).await,
+                Err(TransportError::IncompleteFrame)
+            );
+            assert_eq!(
+                transport
+                    .writer
+                    .iter()
+                    .filter(|byte| **byte == b'\n')
+                    .count(),
+                3
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dropped_close_future_cannot_retry_prompt_or_open_a_new_session() {
+        const SESSION: &str = "registry-replay-session-1";
+        let (client, peer) = duplex(4096);
+        let (reader, writer) = split(client);
+        let mut transport = AcpTransport::new(BufReader::new(reader), writer);
+        let (peer_read, mut peer_write) = split(peer);
+        let mut incoming = BufReader::new(peer_read);
+        let (seen, close_received) = tokio::sync::oneshot::channel();
+        let stub = async {
+            peer_write.write_all(&close_setup_input(2)).await.unwrap();
+            for expected in ["initialize", "session/new", "session/close"] {
+                assert!(matches!(read_peer(&mut incoming).await,
+                    Frame::Request {method, ..} if method == expected));
+            }
+            seen.send(()).unwrap();
+            // Keep the transport open without acknowledging Close. Reject any
+            // retry, prompt, or setup sent after the caller drops its future.
+            let mut extra = Vec::new();
+            assert_eq!(
+                timeout_test(incoming.read_until(b'\n', &mut extra))
+                    .await
+                    .unwrap(),
+                0
+            );
+        };
+        let client = async {
+            assert_eq!(setup(&mut transport).await, SESSION);
+            tokio::select! {
+                result = transport.close_session(id(3), SESSION) => {
+                    panic!("never acknowledged the close: {result:?}");
+                }
+                seen = close_received => seen.unwrap(),
+            }
+            assert_eq!(transport.latest_session, Some((SESSION.into(), id(2))));
+            assert_eq!(
+                transport.close_session(id(4), SESSION).await,
+                Err(TransportError::IncompleteFrame)
+            );
+            assert_eq!(
+                transport
+                    .prompt_text(id(5), SESSION, "not sent", |_, _| {})
+                    .await,
+                Err(TransportError::IncompleteFrame),
+            );
+            let cwd = if cfg!(windows) {
+                r"C:\fixture"
+            } else {
+                "/fixture"
+            };
+            assert_eq!(
+                transport.new_session(id(6), cwd).await.unwrap_err(),
+                TransportError::IncompleteFrame,
+            );
+            drop(transport);
+        };
+        tokio::join!(stub, client);
     }
 
     #[test]

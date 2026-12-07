@@ -51,6 +51,7 @@ pub mod event;
 pub mod fake;
 pub mod first_send;
 pub mod first_send_pristine_sqlite;
+pub mod first_send_scoped_delivery;
 pub mod first_send_sqlite;
 pub mod ids;
 pub mod ordinary_text_dispatch;

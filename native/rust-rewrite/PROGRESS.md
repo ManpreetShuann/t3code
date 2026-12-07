@@ -3,6 +3,18 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+- **ACP session-close transport:** A typed close request is available only
+  for the currently bound session when the peer advertised support. Only
+  a correlated success clears the binding. Failed or dropped exchanges
+  cannot be retried on that transport. Verified with in-memory peers, not
+  wired to the CLI, desktop, or a provider process.
+- **Generated first-send delivery:** Before a prompt, one read-only snapshot
+  checks the exact pending receipt and the current Start effect's owner and
+  claim generation. It binds the command, project, app thread, run, root node,
+  attempt, provider instance, provider thread, provider session, and driver.
+  The snapshot does not reserve delivery or survive an await; relevant later
+  calls recheck it. Initial process-free wire setup is separate from this gate.
+  No default route or real provider is enabled.
 - **Original chat request preflight:** The bounded original RPC envelope can
   be decoded and checked against server-held scopes and exact thread/message
   IDs without enabling `orchestration.dispatchCommand`. The pinned sign-out

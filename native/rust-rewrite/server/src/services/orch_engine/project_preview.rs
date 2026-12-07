@@ -40,6 +40,8 @@ mod prepare;
 mod recovery;
 mod seed;
 mod start;
+#[cfg(test)]
+mod start_scope_tests;
 mod stop;
 #[cfg(test)]
 mod wire_continuation_tests;
