@@ -1,0 +1,298 @@
+//! Disposable first-send backend for a generated native project preview.
+//!
+//! A backend owns one private SQLite directory for multiple generated threads.
+//! Callers cannot supply a database path. This does not register HTTP, launch
+//! providers, execute effects, or write to the existing project catalog.
+
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use super::{
+    first_send_sqlite::{
+        FirstSendOutcome, FirstSendRequest, persist_first_send, read_first_send_outcome,
+    },
+    ids::{IdAllocator, Timestamp},
+    outbox::{ClaimRequest, EffectRow},
+    outbox_sqlite::SqliteOutbox,
+};
+use crate::services::orchestration::db::{DATABASE_FILE, Store};
+
+mod identity;
+mod prepare;
+mod recovery;
+mod seed;
+
+pub use identity::PreviewSend;
+
+const PREVIEW_INSTANCE: &str = "fixture-project-acp";
+const PREVIEW_MODEL: &str = "fixture-model";
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum PreviewError {
+    Invalid,
+    State,
+}
+
+impl std::fmt::Display for PreviewError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid => f.write_str("invalid generated project send"),
+            Self::State => {
+                f.write_str("generated project preview state unavailable or conflicting")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PreviewError {}
+
+pub struct PreviewStore {
+    db: Store,
+    outbox: SqliteOutbox,
+    directory: tempfile::TempDir,
+}
+
+impl PreviewStore {
+    pub fn new() -> Result<Self, PreviewError> {
+        let directory = tempfile::tempdir().map_err(|_| PreviewError::State)?;
+        let (db, outbox) = Self::open(&directory)?;
+        Ok(Self {
+            db,
+            outbox,
+            directory,
+        })
+    }
+
+    fn open(directory: &tempfile::TempDir) -> Result<(Store, SqliteOutbox), PreviewError> {
+        let db = Store::open(directory.path()).map_err(|_| PreviewError::State)?;
+        let connection = rusqlite::Connection::open(directory.path().join(DATABASE_FILE))
+            .map_err(|_| PreviewError::State)?;
+        connection
+            .busy_timeout(Duration::from_secs(2))
+            .map_err(|_| PreviewError::State)?;
+        Ok((db, SqliteOutbox::new(connection)))
+    }
+
+    /// Reopen the same owned disposable DB. This is a persistence check, not
+    /// process recovery: a durable lease or pending intake is not proof a worker lives.
+    pub fn reopen(&mut self) -> Result<(), PreviewError> {
+        (self.db, self.outbox) = Self::open(&self.directory)?;
+        Ok(())
+    }
+
+    /// Explicitly register a generated thread and its synthetic provider
+    /// session. No command or provider work is created by registration.
+    pub fn register(&self, send: &PreviewSend) -> Result<(), PreviewError> {
+        seed::seed(&self.db, send, &now())
+    }
+
+    /// True for new first intake, false for an exact existing receipt. An
+    /// altered prompt or another command on the same thread is not a retry.
+    pub fn admit(&self, send: &PreviewSend) -> Result<bool, PreviewError> {
+        seed::require_registered(&self.db, send)?;
+        let now = now();
+        let template = provider_template(send, &now);
+        let model = model();
+        let result = persist_first_send(
+            &self.db,
+            &send.command,
+            request(send, &now, &template, &model),
+            &mut IdAllocator::random(),
+        )
+        .map_err(|_| PreviewError::State)?;
+        if result.result.committed {
+            self.outbox.notify_committed();
+        }
+        Ok(result.result.committed)
+    }
+
+    /// Resolve durable state for this exact request, without creating a row.
+    pub fn outcome(&self, send: &PreviewSend) -> Result<Option<FirstSendOutcome>, PreviewError> {
+        seed::require_registered(&self.db, send)?;
+        let now = now();
+        let template = provider_template(send, &now);
+        let model = model();
+        read_first_send_outcome(
+            &self.db,
+            &send.command,
+            request(send, &now, &template, &model),
+        )
+        .map_err(|_| PreviewError::State)
+    }
+
+    /// Read the first admitted command by its generated project/thread scope.
+    /// This checks canonical intake and outcome on one snapshot without a
+    /// second history write. Callers needing a finished reply must exclude
+    /// Pending and Interrupted rather than expose a partial transcript.
+    pub fn recover_first_outcome(
+        &self,
+        project: Uuid,
+        thread: Uuid,
+    ) -> Result<Option<(Uuid, FirstSendOutcome)>, PreviewError> {
+        let tx = self
+            .db
+            .connection()
+            .unchecked_transaction()
+            .map_err(|_| PreviewError::State)?;
+        seed::require_scope(&self.db, project, thread)?;
+        let recovered = match recovery::recover_send(&self.db, project, thread)? {
+            Some((command, send)) => {
+                Some((command, self.outcome(&send)?.ok_or(PreviewError::State)?))
+            }
+            None => None,
+        };
+        tx.commit().map_err(|_| PreviewError::State)?;
+        Ok(recovered)
+    }
+
+    /// Claim only this admitted command's own generated Start. A lease alone
+    /// is not permission to call an adapter or evidence of a running turn.
+    pub async fn claim_start(
+        &self,
+        send: &PreviewSend,
+        worker: &str,
+    ) -> Result<Option<EffectRow>, PreviewError> {
+        if self.outcome(send)? != Some(FirstSendOutcome::Pending) {
+            return Ok(None);
+        }
+        self.outbox
+            .claim_scoped_start(
+                &ClaimRequest {
+                    worker_id: worker.to_owned(),
+                    exclude_restart_continuations: true,
+                    ..Default::default()
+                },
+                &send.effect_id(),
+                send.command_id(),
+                send.thread_id(),
+            )
+            .await
+            .map_err(|_| PreviewError::State)
+    }
+
+    /// Prepare the exact admitted, leased run. This records server startup
+    /// state, not a provider call or provider observation.
+    pub fn prepare_claimed_start(
+        &self,
+        send: &PreviewSend,
+        lease: &EffectRow,
+    ) -> Result<(), PreviewError> {
+        if self.outcome(send)? != Some(FirstSendOutcome::Pending) {
+            return Err(PreviewError::State);
+        }
+        prepare::prepare_claimed_start(&self.db, send, lease)
+    }
+}
+
+fn now() -> Timestamp {
+    Timestamp::new(
+        jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string(),
+    )
+}
+
+fn model() -> Map<String, Value> {
+    Map::from_iter([
+        ("instanceId".to_owned(), json!(PREVIEW_INSTANCE)),
+        ("model".to_owned(), json!(PREVIEW_MODEL)),
+    ])
+}
+
+fn provider_template(send: &PreviewSend, now: &Timestamp) -> Value {
+    json!({
+        "id":send.target().provider_thread.as_str(),
+        "appThreadId":send.thread_id().as_str(),
+        "providerSessionId":send.provider_session.as_str(),
+        "providerInstanceId":PREVIEW_INSTANCE,
+        "driver":"acp",
+        "status":"idle",
+        "nativeThreadRef":{"driver":"acp","nativeId":send.thread_id().as_str(),"strength":"strong"},
+        "ownerNodeId":null,
+        "forkedFrom":null,
+        "nativeConversationHeadRef":null,
+        "firstRunOrdinal":null,
+        "lastRunOrdinal":null,
+        "handoffIds":[],
+        "pendingBackgroundTasks":[],
+        "createdAt":now.as_str(),
+        "updatedAt":now.as_str(),
+        "contextUsage":null
+    })
+}
+
+fn request<'a>(
+    send: &'a PreviewSend,
+    now: &'a Timestamp,
+    template: &'a Value,
+    model: &'a Map<String, Value>,
+) -> FirstSendRequest<'a> {
+    FirstSendRequest {
+        thread: send.thread_id(),
+        message: &send.message,
+        target: send.target(),
+        provider_template: template,
+        model,
+        accepted_at: now,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn prepares_only_the_exact_leased_preview_turn() {
+        let mut store = PreviewStore::new().unwrap();
+        let project = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let command = Uuid::new_v4();
+        let send = PreviewSend::new(project, thread, command, "Generated A").unwrap();
+        let other = PreviewSend::new(project, Uuid::new_v4(), command, "Generated B").unwrap();
+        store.register(&send).unwrap();
+        store.register(&other).unwrap();
+        assert!(store.admit(&send).unwrap());
+        assert!(store.admit(&other).unwrap());
+        let lease = store
+            .claim_start(&send, "preview-worker")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut stale = lease.clone();
+        stale.attempt_count += 1;
+        assert!(store.prepare_claimed_start(&send, &stale).is_err());
+        assert!(store.prepare_claimed_start(&other, &lease).is_err());
+        let wanted = send.target();
+        let run_shape = || {
+            store
+                .db
+                .connection()
+                .query_row(
+                    "SELECT status, (SELECT count(*) FROM orchestration_events
+              WHERE aggregate_kind='thread' AND stream_id=?1)
+             FROM orchestration_v2_projection_runs WHERE run_id=?2 AND thread_id=?1",
+                    [send.thread_id().as_str(), wanted.run.as_str()],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(run_shape(), ("starting".to_owned(), 7));
+        store.prepare_claimed_start(&send, &lease).unwrap();
+        assert!(store.prepare_claimed_start(&send, &lease).is_err());
+        assert_eq!(run_shape(), ("running".to_owned(), 12));
+        store.reopen().unwrap();
+        assert_eq!(
+            store.recover_first_outcome(project, thread).unwrap(),
+            Some((command, FirstSendOutcome::Pending))
+        );
+        assert!(
+            store
+                .claim_start(&other, "other-worker")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+}

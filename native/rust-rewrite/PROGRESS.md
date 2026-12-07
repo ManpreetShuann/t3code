@@ -1252,3 +1252,18 @@ performance, or live provider validation was performed.
   and cannot take an unrelated queued effect. It leaves malformed or
   unavailable candidates unchanged and still requires the normal
   pre-delivery checks before starting a turn.
+
+### Admit generated project turns into a shared Rust preview store
+
+- Multiple generated threads can share one private temporary SQLite store.
+  The new backend accepts the exact first Send with bounded composer text.
+  Reusing a client command ID in another thread keeps receipts and Start
+  effects separate. A changed retry or a second distinct Send on the same
+  thread is refused instead of overwriting history.
+- It reads the first command back from the same SQLite store without a
+  separate history copy. This is a backend building block: no project routes
+  or real providers use it yet, and reopening the private database does not
+  make a new server process resume the preview.
+- A scoped claim can also prepare the exact generated run through the
+  existing startup writer. This records five startup events without any
+  provider call and still reports Pending until terminal settlement.
