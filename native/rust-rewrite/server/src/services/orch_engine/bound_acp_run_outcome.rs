@@ -9,6 +9,7 @@ use crate::services::orchestration::db::{Store, StoreError, Stored};
 
 use super::{
     assistant_text_sqlite::persist_plain_assistant_text_in,
+    bound_acp_assistant_item::persist_bound_acp_assistant_item_in,
     bound_acp_start::BoundAcpStart,
     completion_snapshot_sqlite::load_ordinary_completion_snapshot,
     event::StoredEvent,
@@ -153,6 +154,14 @@ pub fn settle_bound_acp_completion(
         scope.attempt,
         std::slice::from_ref(&reply),
     )?;
+    let item = persist_bound_acp_assistant_item_in(
+        &tx,
+        &binding(),
+        scope.attempt,
+        &reply,
+        ids.next_event_id(),
+    )?;
+    events.push(item.clone());
     events.push(persist_completed_provider_turn_in(
         &tx,
         &binding(),
@@ -174,6 +183,9 @@ pub fn settle_bound_acp_completion(
             .messages
             .iter()
             .any(|message| message == &reply.payload)
+        || snapshot.turn_items.len() != 2
+        || snapshot.turn_items[0]["type"] != "user_message"
+        || snapshot.turn_items[1] != item.event.payload
     {
         return Err(conflict());
     }

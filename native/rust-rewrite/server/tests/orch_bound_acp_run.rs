@@ -13,6 +13,10 @@ use t3_native_server::{
     services::{
         orch_engine::{
             bound_acp_begin::{BoundAcpBeginRequest, begin_bound_acp_turn},
+            bound_acp_native_history::BoundAcpNativeHistoryScope,
+            bound_acp_original_history::{
+                BoundAcpOriginalHistory, read_bound_acp_original_history,
+            },
             bound_acp_run_outcome::{BoundAcpCompletionFrames, settle_bound_acp_completion},
             bound_acp_start::BoundAcpStart,
             command::ServerCommand,
@@ -36,7 +40,10 @@ use t3_native_server::{
             start_ack_sqlite::acknowledge_claimed_start,
             start_claim_delivery_sqlite::StartDeliveryClaim,
         },
-        orchestration::db::{DATABASE_FILE, Store},
+        orchestration::{
+            db::{DATABASE_FILE, Store},
+            events::EventStore,
+        },
     },
 };
 use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex, split};
@@ -346,20 +353,70 @@ async fn bound_begin_sends_one_prompt_and_reopens_the_exact_saved_outcome() {
             instance: &instance,
             driver: "acp",
         };
-        settle_bound_acp_completion(
+        let completion = || BoundAcpCompletionFrames {
+            running: &running,
+            reply: &reply,
+            provider: &provider,
+            terminal: &terminal,
+        };
+        store
+            .connection()
+            .execute_batch(
+                "CREATE TEMP TRIGGER reject_final_item
+             BEFORE INSERT ON orchestration_v2_projection_turn_items
+             WHEN NEW.type = 'assistant_message'
+             BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
+            )
+            .unwrap();
+        assert!(
+            settle_bound_acp_completion(
+                &store,
+                &binding,
+                session.as_ref(),
+                &root_scope,
+                completion(),
+                &mut ids,
+            )
+            .is_err()
+        );
+        let assistant_rows: i64 = store
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM orchestration_v2_projection_messages WHERE role='assistant'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            assistant_rows, 0,
+            "failed assistant item rolls back final message"
+        );
+        store
+            .connection()
+            .execute_batch("DROP TRIGGER reject_final_item")
+            .unwrap();
+
+        let settlement = settle_bound_acp_completion(
             &store,
             &binding,
             session.as_ref(),
             &root_scope,
-            BoundAcpCompletionFrames {
-                running: &running,
-                reply: &reply,
-                provider: &provider,
-                terminal: &terminal,
-            },
+            completion(),
             &mut ids,
         )
         .unwrap();
+        let saved_item = settlement
+            .iter()
+            .find(|stored| {
+                stored.event.kind.as_str() == "turn-item.updated"
+                    && stored.event.payload["type"] == "assistant_message"
+            })
+            .expect("commit the real assistant item with the root")
+            .event
+            .payload
+            .clone();
+        assert_eq!(saved_item["text"], RESPONSE);
+        assert_eq!(saved_item["streaming"], false);
 
         assert!(
             begin_bound_acp_turn(
@@ -388,29 +445,68 @@ async fn bound_begin_sends_one_prompt_and_reopens_the_exact_saved_outcome() {
                 )
                 .unwrap(),
         );
-        let outcome = read_scoped_first_send_outcome(
-            &store,
-            &project,
-            &command,
-            FirstSendRequest {
-                thread: &thread,
-                message: &message,
-                target: FirstSendIds {
-                    run: &run,
-                    attempt: &attempt,
-                    root: &root,
-                    provider_thread: binding.provider_thread(),
-                    checkpoint_scope: &checkpoint_scope,
-                    instance: &instance,
-                },
-                provider_template: binding.idle(),
-                model: &model_selection,
-                accepted_at: &accepted,
+        let restored_request = || FirstSendRequest {
+            thread: &thread,
+            message: &message,
+            target: FirstSendIds {
+                run: &run,
+                attempt: &attempt,
+                root: &root,
+                provider_thread: binding.provider_thread(),
+                checkpoint_scope: &checkpoint_scope,
+                instance: &instance,
             },
-        )
-        .unwrap();
+            provider_template: binding.idle(),
+            model: &model_selection,
+            accepted_at: &accepted,
+        };
+        let outcome =
+            read_scoped_first_send_outcome(&store, &project, &command, restored_request()).unwrap();
         assert!(
             matches!(outcome, Some(FirstSendOutcome::Completed { reply, .. }) if reply == RESPONSE)
+        );
+        let item_after_reopen: String = store
+            .connection()
+            .query_row(
+                "SELECT payload_json FROM orchestration_v2_projection_turn_items
+             WHERE thread_id=?1 AND type='assistant_message'",
+                [thread.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&item_after_reopen).unwrap(),
+            saved_item
+        );
+        let scope = || BoundAcpNativeHistoryScope {
+            project: &project,
+            thread: &thread,
+            command: command.command_id(),
+        };
+        let BoundAcpOriginalHistory::Completed(page) = read_bound_acp_original_history(
+            &store,
+            scope(),
+            &binding,
+            &command,
+            restored_request(),
+        )
+        .unwrap() else {
+            panic!("only the complete original local timeline is valid here");
+        };
+        let wire = serde_json::to_value(page).unwrap();
+        assert_eq!(wire["items"][0]["position"], 0);
+        assert_eq!(wire["items"][1]["position"], 1);
+        assert_eq!(wire["items"][1]["visibility"], "local");
+        assert_eq!(wire["items"][1]["sourceThreadId"], thread.as_str());
+        assert_eq!(wire["items"][1]["sourceItemId"], saved_item["id"]);
+        assert_eq!(wire["items"][1]["item"], saved_item);
+        assert_eq!(wire["nextCursor"], Value::Null);
+        assert_eq!(wire["hasMoreHistory"], false);
+        assert_eq!(
+            wire["snapshotSequence"],
+            EventStore::new(&store)
+                .latest_agent_sequence(Some(thread.as_str()))
+                .unwrap()
         );
         drop(session);
         peer.await.unwrap();

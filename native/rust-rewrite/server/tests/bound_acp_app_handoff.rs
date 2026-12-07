@@ -120,6 +120,20 @@ async fn scratch_handoff_issues_only_the_verified_peers_private_capability() {
                         .await
                         .unwrap();
                     assert_eq!(anonymous.status(), StatusCode::FORBIDDEN);
+                    let disabled_original = router
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .uri("/api/projects")
+                                .header(header::HOST, BIND)
+                                .header(header::ORIGIN, access.origin.as_str())
+                                .header(header::AUTHORIZATION, access.authorization().clone())
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(disabled_original.status(), StatusCode::NOT_FOUND);
                     let valid = router
                         .oneshot(
                             request()

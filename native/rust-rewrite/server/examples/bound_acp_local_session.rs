@@ -21,7 +21,7 @@ async fn main() -> std::process::ExitCode {
     match result {
         Ok(Ok(())) => {
             println!(
-                "Synthetic native ACP session passed: private catalog, Send, completed history, no replay."
+                "Synthetic native ACP session passed: private native and original catalogs, Send, completed history, no replay."
             );
             ExitCode::SUCCESS
         }
@@ -44,7 +44,9 @@ mod demo {
     use t3_native_server::{
         acp_transport::{AcpTransport, Frame, RequestId},
         services::orch_engine::{
-            bound_acp_app_handoff::{BoundAcpAppAccess, BoundAcpAppHost, provision_bound_acp_app},
+            bound_acp_app_handoff::{
+                BoundAcpAppAccess, BoundAcpAppHost, provision_bound_acp_app_with_original_projects,
+            },
             ids::ProviderInstanceId,
         },
     };
@@ -74,7 +76,7 @@ mod demo {
         let (allow_reply, reply_gate) = oneshot::channel();
         let peer_job = tokio::spawn(fake_peer(peer, reply_gate));
         let mut access = None;
-        let (router, actor) = provision_bound_acp_app(
+        let (router, actor) = provision_bound_acp_app_with_original_projects(
             BoundAcpAppHost {
                 bind,
                 instance: ProviderInstanceId::new("scratch-demo-acp"),
@@ -146,6 +148,34 @@ mod demo {
                 .is_some_and(|value| !value.is_null())
         {
             return Err("catalog is not the exact isolated scope");
+        }
+        require_code(
+            http(bind, access, false, "GET", "/api/projects", None).await?,
+            403,
+        )?;
+        let original = require_code(
+            http(bind, access, true, "GET", "/api/projects", None).await?,
+            200,
+        )?;
+        let [project] = original["projects"]
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or("original project shape")?
+        else {
+            return Err("original project is not the exact isolated scope");
+        };
+        if project["id"] != access.project.as_str()
+            || project["title"] != projects[0]["title"]
+            || !project["workspaceRoot"]
+                .as_str()
+                .is_some_and(|root| std::path::Path::new(root).is_absolute())
+            || !project["defaultModelSelection"].is_null()
+            || project["scripts"] != json!([])
+            || !original["updatedAt"]
+                .as_str()
+                .is_some_and(|stamp| stamp.parse::<jiff::Timestamp>().is_ok())
+        {
+            return Err("original project snapshot differs from the private scope");
         }
         let send_body = json!({"commandId":access.command.as_str(),"text":PROMPT});
         let path = "/bound-acp/send";

@@ -16,6 +16,7 @@ use super::{
     bound_acp_http::{BoundAcpHttpConfig, bound_acp_http_router_with_catalog},
     bound_acp_http_intake::BoundAcpHttpIntake,
     bound_acp_model_policy::{BoundAcpModelPreference, authorize_first_model},
+    bound_acp_original_projects::read_bound_acp_original_projects,
     bound_acp_owned_store::BoundAcpOwnedStore,
     bound_acp_start::BoundAcpStart,
     ids::{CommandId, ProjectId, ProviderInstanceId, ProviderSessionId, ThreadId, Timestamp},
@@ -68,6 +69,32 @@ pub async fn provision_bound_acp_app<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    provision(host, peer, deliver, false).await
+}
+
+/// Separate opt-in for a host that wants the pinned original read-only
+/// project snapshot. The authorized client may see this owner's disposable
+/// workspace path; select this only for that intended audience.
+pub async fn provision_bound_acp_app_with_original_projects<T>(
+    host: BoundAcpAppHost,
+    peer: T,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, OwnerTask)>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    provision(host, peer, deliver, true).await
+}
+
+async fn provision<T>(
+    host: BoundAcpAppHost,
+    peer: T,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+    original_projects: bool,
+) -> Stored<(Router, OwnerTask)>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     if !host.bind.ip().is_loopback() || host.bind.port() == 0 {
         return Err(refused());
     }
@@ -87,6 +114,11 @@ where
 
     let owned = BoundAcpOwnedStore::new(host.instance.clone(), Timestamp::now())?;
     let catalog = owned.catalog()?;
+    // No HTTP request can select or populate this immutable snapshot. Capture
+    // it from the exact owned store, before moving the DB into the actor.
+    let original_snapshot = original_projects
+        .then(|| read_bound_acp_original_projects(&owned))
+        .transpose()?;
     let project = owned.project().clone();
     let thread = owned.thread().clone();
     let model = Map::from_iter([
@@ -158,6 +190,7 @@ where
             intake: BoundAcpHttpIntake::new(thread.clone(), model),
         },
         catalog,
+        original_snapshot,
     )?;
     deliver(BoundAcpAppAccess {
         origin,

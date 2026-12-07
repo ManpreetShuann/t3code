@@ -38,6 +38,12 @@ The headless local-session example runs the same private router over
 loopback with an in-memory ACP peer. It needs no provider binary, real
 account, user checkout, or external connection.
 
+A separate private opt-in exposes the original project snapshot for that
+owned scratch project only. Bound ACP completion also records its final
+assistant turn item atomically with the message, and the original-format
+history reader can recover one verified completed local pair. That reader
+has no default HTTP route and does not claim Stop history or older paging.
+
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,
 provision a disposable provider account/service and an isolated execution

@@ -8,7 +8,7 @@ use axum::{
     Json, Router,
     body::to_bytes,
     extract::{Path, Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -19,6 +19,7 @@ use crate::services::orchestration::db::{StoreError, Stored};
 use super::{
     bound_acp_actor::BoundAcpOwner,
     bound_acp_http_intake::BoundAcpHttpIntake,
+    bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
     bound_acp_owned_store::BoundAcpCatalog,
     bound_acp_project_wire::{
         BOUND_PROJECT_MAX_SEND_BODY, BoundAcpProjectSend, bound_project_command_id,
@@ -49,6 +50,7 @@ struct HttpState {
     run: RunId,
     owner: BoundAcpOwner,
     catalog: Option<BoundAcpCatalog>,
+    original_projects: Option<BoundAcpOriginalProjectSnapshot>,
 }
 
 /// Construct the private router only. An exact loopback Host and same Origin
@@ -56,7 +58,7 @@ struct HttpState {
 /// even for read-only status. A rejected request never polls the request body
 /// or addresses the owner.
 pub fn bound_acp_http_router(owner: BoundAcpOwner, config: BoundAcpHttpConfig) -> Stored<Router> {
-    build_router(owner, config, None)
+    build_router(owner, config, None, None)
 }
 
 /// The app provisioning path alone may pair a scoped catalog snapshot with
@@ -65,14 +67,16 @@ pub(super) fn bound_acp_http_router_with_catalog(
     owner: BoundAcpOwner,
     config: BoundAcpHttpConfig,
     catalog: BoundAcpCatalog,
+    original_projects: Option<BoundAcpOriginalProjectSnapshot>,
 ) -> Stored<Router> {
-    build_router(owner, config, Some(catalog))
+    build_router(owner, config, Some(catalog), original_projects)
 }
 
 fn build_router(
     owner: BoundAcpOwner,
     config: BoundAcpHttpConfig,
     catalog: Option<BoundAcpCatalog>,
+    original_projects: Option<BoundAcpOriginalProjectSnapshot>,
 ) -> Stored<Router> {
     let authority = config.bind.to_string();
     if !config.bind.ip().is_loopback()
@@ -101,12 +105,14 @@ fn build_router(
     }
     let run = config.intake.run_for(&config.command)?;
     let has_catalog = catalog.is_some();
+    let has_original_projects = original_projects.is_some();
     let state = Arc::new(HttpState {
         authority,
         config,
         run,
         owner,
         catalog,
+        original_projects,
     });
     let router = Router::new()
         .route("/bound-acp/send", post(send))
@@ -118,7 +124,34 @@ fn build_router(
     } else {
         router
     };
+    let router = if has_original_projects {
+        router.route("/api/projects", get(original_project_snapshot))
+    } else {
+        router
+    };
     Ok(router.with_state(state))
+}
+
+async fn original_project_snapshot(
+    State(state): State<Arc<HttpState>>,
+    request: Request,
+) -> Response {
+    if !authorized(&state, &request) {
+        return rejected(StatusCode::FORBIDDEN);
+    }
+    // Axum's GET router otherwise falls back to the same handler for HEAD.
+    if request.method() != Method::GET {
+        return private((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]).into_response());
+    }
+    if let Err(response) = require_empty(request).await {
+        return response;
+    }
+    // This immutable original-contract snapshot is not the native catalog.
+    // Only the explicitly authorized request may access the scratch path.
+    match state.original_projects.as_ref() {
+        Some(projects) => private(Json(projects).into_response()),
+        None => rejected(StatusCode::NOT_FOUND),
+    }
 }
 
 async fn catalog_snapshot(State(state): State<Arc<HttpState>>, request: Request) -> Response {
