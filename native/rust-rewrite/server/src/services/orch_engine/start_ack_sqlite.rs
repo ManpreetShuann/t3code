@@ -1,4 +1,4 @@
-//! Acknowledge exactly one claimed Start after a running provider observation.
+//! Settle exactly one claimed Start after durable local Running evidence.
 
 use rusqlite::{Transaction, TransactionBehavior, params};
 use serde_json::Value;
@@ -14,8 +14,10 @@ use super::{
 use crate::services::orchestration::db::{Store, StoreError, Stored};
 
 /// Checks the current claim and bound running turn again under one immediate
-/// transaction. This records delivery only; the caller must already have
-/// observed and durably projected Running. It does not publish or notify.
+/// transaction. The caller must already have durably projected Running.
+/// The wire ACP adapter emits Running before it sends a prompt, so a
+/// Succeeded Start is not a remote acceptance receipt or restart proof.
+/// This does not publish or notify.
 pub fn acknowledge_claimed_start(
     store: &Store,
     scope: &RunStartTarget<'_>,

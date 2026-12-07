@@ -251,8 +251,9 @@ async fn own<R, W>(
                 continue;
             }
         };
-        // Refuse to start if there is no in-process observer. This local
-        // admission frame does not claim that a remote prompt has finished.
+        // Refuse to start if there is no in-process observer. Running and
+        // the command reply below are local admission, before drive writes
+        // session/prompt. Neither is a remote acceptance receipt.
         if events.send(running).is_err() {
             let _ = reply.send(Err(unavailable()));
             continue;

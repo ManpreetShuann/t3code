@@ -91,6 +91,18 @@ Disposable tests cover concurrent claiming, rollback on a wrong run, and a
 previously attempted second Start that leaves the reopened database and
 first-turn history unchanged without sending a second prompt.
 
+The outbox has a separate reconciliation operation for an exclusive owner
+after confirmed process loss. It cancels pending and running process-bound
+Starts, including attempted Starts returned to Pending. Only running effects
+of replay-safe kinds are requeued. This operation does not recover an ACP
+session or prove whether a prompt was delivered.
+
+On the wire preview, the adapter emits Running and acknowledges Start
+locally before driving the ACP prompt. Neither observation confirms remote
+acceptance. An exact durable terminal outcome can be read after reopening
+without sending again; without one, the outcome may be unknown. Do not
+treat a locally acknowledged Start as a reason to replay the prompt.
+
 When updating this ledger, name the revision, exact workflow and environment,
 and separate source inventory, bounded fixture checks, unchanged-client checks,
 authorized real-provider runs, and paired visual/interaction reviews. A test

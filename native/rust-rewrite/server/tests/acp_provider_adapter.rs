@@ -431,6 +431,82 @@ async fn real_acp_v1_and_v2_frames_drive_exact_provider_turns() {
 }
 
 #[tokio::test]
+async fn local_running_is_not_peer_acceptance_in_either_acp_dialect() {
+    for generation in [ProtocolGeneration::V1, ProtocolGeneration::V2] {
+        timeout(Duration::from_secs(8), async {
+            // The peer stops reading after session/new. A one-byte pipe
+            // cannot hold a complete newline-delimited prompt frame.
+            let (stream, peer) = duplex(1);
+            let stream = Mutex::new(Some(stream));
+            let instance = ProviderInstanceId::new("fixture-wire-admission");
+            let adapter =
+                AcpProviderAdapter::new(instance.clone(), MODEL, generation, move || {
+                    stream.lock().unwrap().take().ok_or_else(|| {
+                        AdapterError::new("TestReuse", "Only one stream was supplied")
+                    })
+                })
+                .unwrap();
+            let (drop_peer, disconnect) = oneshot::channel();
+            let peer = tokio::spawn(async move {
+                let (reader, writer) = split(peer);
+                let mut peer = AcpTransport::new(BufReader::new(reader), writer);
+                negotiate(&mut peer, generation).await;
+                disconnect.await.unwrap();
+                drop(peer);
+            });
+            let thread = ThreadId::new("fixture-thread");
+            let selection = json!({"instanceId":instance,"model":MODEL})
+                .as_object()
+                .unwrap()
+                .clone();
+            let session = adapter
+                .open_session(OpenSessionInput {
+                    thread_id: thread.clone(),
+                    provider_session_id: ProviderSessionId::new("fixture-app-provider-session"),
+                    model_selection: selection.clone(),
+                    runtime_policy: Map::new(),
+                    rest: Map::new(),
+                })
+                .await
+                .unwrap();
+            let record = session
+                .ensure_thread(EnsureThreadInput {
+                    thread_id: thread.clone(),
+                    model_selection: selection.clone(),
+                    runtime_policy: Map::new(),
+                    rest: Map::new(),
+                })
+                .await
+                .unwrap();
+            let mut events = session.subscribe();
+            session
+                .start_turn(build_turn(
+                    &thread, &instance, &selection, &record, 1, FIRST,
+                ))
+                .await
+                .unwrap();
+            let observed = event(&mut events, "provider_turn.updated").await;
+            assert_ingestible(&observed, &thread, &instance, &record, 1, "running");
+            let running = turn_fact(&observed, 1, "running");
+            assert!(matches!(
+                events.try_recv(),
+                Err(broadcast::error::TryRecvError::Empty)
+            ));
+
+            drop_peer.send(()).unwrap();
+            peer.await.unwrap();
+            let failed = event(&mut events, "turn.terminal").await;
+            assert_eq!(failed.body["providerTurnId"], running["id"]);
+            assert_eq!(failed.body["status"], "failed");
+            assert_eq!(failed.body["threadDisposition"], "broken");
+            assert!(!session.can_resume_after_restart());
+        })
+        .await
+        .expect("gated ACP admission/disconnect must settle");
+    }
+}
+
+#[tokio::test]
 async fn unsolicited_permission_callback_fails_closed_without_peer_data() {
     timeout(Duration::from_secs(8), async {
         let (stream, peer) = duplex(4096);

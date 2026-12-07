@@ -647,6 +647,10 @@ async fn wire_second_completion_is_durable_after_interrupted_predecessor() {
 #[tokio::test]
 async fn wire_second_completion_rolls_back_on_late_run_projection_failure() {
     use crate::preview_wire_peer::PreviewPromptLimit;
+    use crate::services::orch_engine::{
+        effect::EffectStatus,
+        outbox::{ClaimRequest, Outbox},
+    };
 
     let project = Uuid::new_v4();
     let thread = Uuid::new_v4();
@@ -720,6 +724,32 @@ async fn wire_second_completion_rolls_back_on_late_run_projection_failure() {
     assert_no_checkpoint(&store);
     drop(continued);
     store.reopen().unwrap();
+    // The private fixture now has no live delivery/settlement owner. The
+    // second Start settled local admission before the failed root commit.
+    // Reconciliation must not manufacture a durable outcome or retry it.
+    let effect = second.effect_id();
+    let admitted = store.outbox.get(&effect).await.unwrap().unwrap();
+    assert_eq!(admitted.status, EffectStatus::Succeeded);
+    assert_eq!(admitted.attempt_count, 1);
+    store.outbox.reconcile_after_process_loss().await.unwrap();
+    assert_eq!(store.outbox.get(&effect).await.unwrap(), Some(admitted));
+    assert!(
+        store
+            .outbox
+            .claim_fresh_scoped_start(
+                &ClaimRequest {
+                    worker_id: "test-new-process".into(),
+                    ..ClaimRequest::default()
+                },
+                &effect,
+                second.command_id(),
+                second.thread_id(),
+                second.target().run,
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(counts(&store), before);
     assert_second_start_only(&store, &second, &turn);
     assert_no_checkpoint(&store);

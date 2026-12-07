@@ -134,41 +134,72 @@ async fn a_backed_off_effect_blocks_later_same_lane_work() {
 }
 
 #[tokio::test]
-async fn process_loss_cancels_process_bound_and_requeues_only_running_safe_rows() {
+async fn process_loss_after_reopen_cancels_every_old_start_and_requeues_only_running_safe_rows() {
     let (dir, clock) = fixture();
     let b = box_at(&dir, &clock);
     let safe = pending("a", "safe", "terminal.cleanup");
     let pending_safe =
         pending("later", "safe", "preview.cleanup").at(Timestamp::new("2026-12-07T17:00:00Z"));
-    let bound = pending("c", "bound", "provider-turn.start");
+    let spent_start = pending("b", "spent", "provider-turn.start");
+    let running_start = pending("c", "bound", "provider-turn.start");
+    let untouched_start = pending("d", "untouched", "provider-turn.start");
     let pending_bound = pending("later", "bound", "provider-turn.interrupt");
     b.enqueue(&[
         safe.clone(),
         pending_safe.clone(),
-        bound.clone(),
+        spent_start.clone(),
+        running_start.clone(),
+        untouched_start.clone(),
         pending_bound.clone(),
     ])
     .await
     .unwrap();
-    b.claim_next(&worker("old")).await.unwrap().unwrap();
-    b.claim_next(&worker("old")).await.unwrap().unwrap();
+    for expected in [&safe, &spent_start, &running_start] {
+        let claimed = b.claim_next(&worker("old")).await.unwrap().unwrap();
+        assert_eq!((&claimed.id, claimed.attempt_count), (&expected.id, 1));
+    }
+    assert!(
+        b.retry(&spent_start.id, "old", "retry", 60_000)
+            .await
+            .unwrap()
+    );
+    drop(b);
     point(&clock, "2026-12-06T17:10:00Z");
     let a = box_at(&dir, &clock);
     let result = a.reconcile_after_process_loss().await.unwrap();
-    assert_eq!((result.requeued, result.cancelled), (1, 2));
-    for e in [bound, pending_bound] {
+    assert_eq!((result.requeued, result.cancelled), (1, 4));
+    for (e, generation) in [
+        (spent_start, 1),
+        (running_start, 1),
+        (untouched_start, 0),
+        (pending_bound, 0),
+    ] {
+        let cancelled = a.get(&e.id).await.unwrap().unwrap();
+        assert_eq!(cancelled.status, EffectStatus::Cancelled);
+        assert_eq!(cancelled.attempt_count, generation);
+        assert!(cancelled.lease_owner.is_none());
         assert_eq!(
-            a.get(&e.id).await.unwrap().unwrap().status,
-            EffectStatus::Cancelled
+            cancelled.completed_at.as_ref().map(Timestamp::as_str),
+            Some("2026-12-06T17:10:00.000Z")
         );
+        assert!(!a.succeed(&e.id, "old").await.unwrap());
     }
+    let requeued = a.get(&safe.id).await.unwrap().unwrap();
+    assert_eq!(requeued.status, EffectStatus::Pending);
+    assert!(requeued.lease_owner.is_none());
+    assert_eq!(requeued.available_at.as_str(), "2026-12-06T17:10:00.000Z");
     let pending = a.get(&pending_safe.id).await.unwrap().unwrap();
     assert_eq!(pending.status, EffectStatus::Pending);
     assert_eq!(pending.available_at.as_str(), "2026-12-07T17:00:00.000Z");
+    assert_eq!(
+        a.reconcile_after_process_loss().await.unwrap(),
+        outbox::Reconciled::default()
+    );
     let row = a.claim_next(&worker("new")).await.unwrap().unwrap();
     assert_eq!((row.id, row.attempt_count), (safe.id.clone(), 2));
-    assert!(!b.succeed(&safe.id, "old").await.unwrap());
-    assert_eq!(a.reconcile_after_process_loss().await.unwrap().cancelled, 0);
+    assert!(!a.succeed(&safe.id, "old").await.unwrap());
+    assert!(a.succeed(&safe.id, "new").await.unwrap());
+    assert!(a.claim_next(&worker("new")).await.unwrap().is_none());
 }
 
 #[tokio::test]
