@@ -137,6 +137,86 @@ impl SelectedEnrollmentProof {
             .map_err(|_| refuse())
     }
 
+    /// Verify the original immutable creation event and accepted receipt
+    /// inside the caller's snapshot. This does not prove a terminal result.
+    pub(super) fn verify_immutable_creation_in(&self, tx: &Connection) -> Stored<()> {
+        let thread = self.thread.as_str();
+        let t0 = self.creation.event.base.occurred_at.as_str();
+        if !exact_event(tx, &self.creation, &self.creation_command, 0)?
+            || count_by_command(tx, &self.creation_command, 2)? != 1
+        {
+            return Err(refuse());
+        }
+        let receipts = ReceiptStore::on_connection(tx);
+        let created = receipts
+            .get(self.creation_command.as_str())?
+            .ok_or_else(refuse)?;
+        if created.aggregate_kind != Aggregate::Thread
+            || created.aggregate_id != thread
+            || created.command_type != "thread.create"
+            || created.accepted_at != t0
+            || created.result_sequence != number(self.creation.sequence)?
+            || created.status != "accepted"
+            || created.error.is_some()
+        {
+            return Err(refuse());
+        }
+        Ok(())
+    }
+
+    /// Called only after the same read transaction has proved the selected
+    /// native Send's natural terminal result and exact settled time.
+    pub(super) fn verify_completed_scope_in(
+        &self,
+        tx: &Connection,
+        binding: &BoundAcpStart,
+        completed_at: &str,
+    ) -> Stored<()> {
+        let Some((ready, idle)) = &self.confirmed else {
+            return Err(refuse());
+        };
+        let at = instant(completed_at)?;
+        if !self.scope(binding)
+            || ready != binding.ready()
+            || idle != binding.idle()
+            || at < instant(s(ready, "updatedAt").ok_or_else(refuse)?)?
+            || at < instant(s(idle, "updatedAt").ok_or_else(refuse)?)?
+        {
+            return Err(refuse());
+        }
+        self.verify_immutable_creation_in(tx)?;
+        let valid: bool = tx.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_threads t
+                JOIN projection_projects p ON p.project_id=t.project_id
+                WHERE t.thread_id=?1 AND t.project_id=?2 AND t.title=?3
+                  AND t.default_provider=?4 AND t.provider_instance_id=?4
+                  AND t.created_at=?5 AND t.updated_at=?6
+                  AND t.active_provider_thread_id=?7
+                  AND t.runtime_mode='approval-required' AND t.interaction_mode='default'
+                  AND t.fork_run_ids_json IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL
+                  AND p.workspace_root=?8 AND p.archived_at IS NULL AND p.deleted_at IS NULL
+                  AND t.payload_json=json_set(?9,'$.activeProviderThreadId',?7,'$.updatedAt',?6)
+            )",
+            params![
+                self.thread.as_str(),
+                self.project.as_str(),
+                self.title,
+                self.instance.as_str(),
+                self.creation.event.base.occurred_at.as_str(),
+                completed_at,
+                binding.provider_thread().as_str(),
+                binding.cwd(),
+                self.creation.event.payload.to_string()
+            ],
+            |row| row.get(0),
+        )?;
+        if !valid {
+            return Err(refuse());
+        }
+        Ok(())
+    }
+
     fn verify_inner(
         &self,
         tx: &Connection,
@@ -170,23 +250,11 @@ impl SelectedEnrollmentProof {
             params![project,binding.cwd(),thread,self.title,instance,t0,self.creation.event.payload.to_string()],
             |row| row.get(0),
         )?;
-        if !initial || !exact_event(tx, &self.creation, &self.creation_command, 0)? {
+        if !initial {
             return Err(refuse());
         }
+        self.verify_immutable_creation_in(tx)?;
         let receipts = ReceiptStore::on_connection(tx);
-        let created = receipts
-            .get(self.creation_command.as_str())?
-            .ok_or_else(refuse)?;
-        if created.aggregate_kind != Aggregate::Thread
-            || created.aggregate_id != thread
-            || created.command_type != "thread.create"
-            || created.accepted_at != t0
-            || created.result_sequence != number(self.creation.sequence)?
-            || created.status != "accepted"
-            || created.error.is_some()
-        {
-            return Err(refuse());
-        }
 
         let (expected_events, expected_receipts) = if let Some((id, events)) = staged_send {
             const TAGS: [&str; 7] = [
@@ -263,7 +331,6 @@ impl SelectedEnrollmentProof {
         if events != expected_events
             || receipts != expected_receipts
             || legacy
-            || count_by_command(tx, &self.creation_command, 2)? != 1
             || has_extra_work(tx, thread, binding.session().as_str())?
         {
             return Err(refuse());
@@ -361,4 +428,67 @@ fn number(sequence: u64) -> Stored<i64> {
 
 fn refuse() -> StoreError {
     StoreError("selected disposable ACP enrollment proof refused".into())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::{
+        native_project_store::{Command, SupervisorDisposableCatalog},
+        services::orch_engine::{bound_acp_owned_store::BoundAcpOwnedStore, ids::Timestamp},
+    };
+
+    #[test]
+    fn immutable_evidence_rejects_creation_event_and_receipt_tampering() {
+        let id = || uuid::Uuid::new_v4().to_string();
+        let catalog = SupervisorDisposableCatalog::new().unwrap();
+        let project = id();
+        let thread = id();
+        catalog
+            .apply(Command::ProjectCreate {
+                command_id: id(),
+                project_id: project.clone(),
+                title: "Real project".into(),
+            })
+            .unwrap();
+        catalog
+            .apply(Command::ThreadCreate {
+                command_id: id(),
+                project_id: project.clone(),
+                thread_id: thread.clone(),
+                title: "Real thread".into(),
+            })
+            .unwrap();
+        let selected = catalog.select(&project, &thread).unwrap();
+        let owned = BoundAcpOwnedStore::new_selected(
+            catalog,
+            selected,
+            ProviderInstanceId::new("acp-fixture"),
+            "proof-only",
+            Timestamp::new("2026-12-07T20:00:00.000Z"),
+        )
+        .unwrap();
+        let proof = owned.selected_enrollment().unwrap();
+        let db = owned.store().connection();
+        let command = [proof.creation_command.as_str()];
+        proof.verify_immutable_creation_in(db).unwrap();
+
+        let tx = db.unchecked_transaction().unwrap();
+        assert_eq!(tx.execute(
+            "UPDATE orchestration_events SET payload_json=json_set(payload_json,'$.historyOrigin','native')
+             WHERE command_id=?1", command,
+        ).unwrap(), 1);
+        assert!(proof.verify_immutable_creation_in(&tx).is_err());
+        tx.rollback().unwrap();
+        proof.verify_immutable_creation_in(db).unwrap();
+
+        let tx = db.unchecked_transaction().unwrap();
+        assert_eq!(tx.execute(
+            "UPDATE orchestration_command_receipts SET result_sequence=result_sequence+1 WHERE command_id=?1",
+            command,
+        ).unwrap(), 1);
+        assert!(proof.verify_immutable_creation_in(&tx).is_err());
+        tx.rollback().unwrap();
+        proof.verify_immutable_creation_in(db).unwrap();
+    }
 }

@@ -21,12 +21,15 @@ use super::{
     },
     bound_acp_original_bounded::{BoundAcpOriginalBounded, read_bound_acp_original_bounded},
     bound_acp_original_history::{BoundAcpOriginalHistory, read_bound_acp_original_history},
-    bound_acp_owned_store::{BoundAcpOwnedStore, BoundAcpRetainedArtifact},
+    bound_acp_owned_store::{
+        BoundAcpOwnedStore, BoundAcpRetainedArtifact, SelectedRetiredArtifact,
+    },
     bound_acp_project_wire::bound_project_command_id,
     bound_acp_route_status::{
         BoundAcpRouteStatus, OwnedBoundAcpRouteStatus, read_bound_acp_route_status,
     },
     bound_acp_second_owner::run_bound_acp_second_send,
+    bound_acp_selected_retained_snapshot::SelectedRetiredProof,
     bound_acp_start::BoundAcpStart,
     bound_acp_stop_begin::begin_bound_acp_stop,
     bound_acp_two_turn_history::{BoundAcpTwoTurnHistory, read_bound_acp_two_turn_history},
@@ -241,7 +244,7 @@ pub fn new_bound_acp_owner(
 ) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
     let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
     Ok((owner, async move {
-        let (owned, _) = run(owned, &binding, &adapter, live.as_ref(), rx, None).await;
+        let (owned, _, _) = run(owned, &binding, &adapter, live.as_ref(), rx, None, false).await;
         drop(live);
         drop(adapter);
         drop(owned);
@@ -278,7 +281,16 @@ pub fn new_two_slot_bound_acp_owner(
         second: second_command,
     };
     Ok((owner, async move {
-        let (owned, _) = run(owned, &binding, &adapter, live.as_ref(), rx, Some(slots)).await;
+        let (owned, _, _) = run(
+            owned,
+            &binding,
+            &adapter,
+            live.as_ref(),
+            rx,
+            Some(slots),
+            false,
+        )
+        .await;
         drop(live);
         drop(adapter);
         drop(owned);
@@ -307,7 +319,8 @@ pub(super) fn new_retained_bound_acp_owner(
     }
     let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
     Ok((owner, async move {
-        let (owned, saved) = run(owned, &binding, &adapter, live.as_ref(), rx, None).await;
+        let (owned, saved, _) =
+            run(owned, &binding, &adapter, live.as_ref(), rx, None, false).await;
         let terminal = match saved {
             None => Ok(()),
             Some(send) => status(&owned, &binding, &send, None).and_then(|result| match result {
@@ -330,6 +343,55 @@ pub(super) fn new_retained_bound_acp_owner(
         .map_err(|_| unresolved())?;
         terminal?;
         owned.retire_clean()
+    }))
+}
+
+/// Retire only a naturally completed selected one-Send owner. No
+/// ordinary retained artifact or live transport survives this path.
+pub(super) fn new_selected_retained_bound_acp_owner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+) -> Stored<(
+    BoundAcpOwner,
+    impl Future<Output = Stored<SelectedRetiredArtifact>>,
+)> {
+    if owned.selected_enrollment().is_none()
+        || owned.retention_enrolled()
+        || Arc::strong_count(&live) != 1
+        || Arc::weak_count(&live) != 0
+    {
+        return Err(refused());
+    }
+    let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
+    Ok((owner, async move {
+        let (owned, saved, completed_naturally) =
+            run(owned, &binding, &adapter, live.as_ref(), rx, None, true).await;
+        let candidate: Stored<SelectedRetiredProof> = (|| {
+            let send = saved.ok_or_else(unresolved)?;
+            if !completed_naturally
+                || !matches!(
+                    status(&owned, &binding, &send, None)?,
+                    BoundAcpRouteStatus::Completed { .. }
+                )
+            {
+                return Err(unresolved());
+            }
+            let accepted = first_accepted_at(owned.store().connection(), &binding, &send)?;
+            Ok(SelectedRetiredProof::new(binding, *send, accepted))
+        })();
+        let ended = live.subscribe();
+        drop(live);
+        drop(adapter);
+        timeout(RETIRE_LIMIT, async {
+            while !ended.is_closed() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .map_err(|_| unresolved())?;
+        owned.retire_selected(candidate?)
     }))
 }
 
@@ -374,7 +436,8 @@ async fn run(
     live: &dyn ProviderSession,
     mut rx: mpsc::Receiver<Request>,
     slots: Option<TwoSlots>,
-) -> (BoundAcpOwnedStore, Option<Box<BoundAcpOwnerSend>>) {
+    keep_terminal_for_retirement: bool,
+) -> (BoundAcpOwnedStore, Option<Box<BoundAcpOwnerSend>>, bool) {
     let mut saved: Option<Box<BoundAcpOwnerSend>> = None;
     let mut second: Option<SecondSlot> = None;
     let mut active: Option<Active<'_>> = None;
@@ -388,7 +451,7 @@ async fn run(
             &owned,
             &mut active,
             &mut naturally_completed,
-            slots.is_some(),
+            slots.is_some() || keep_terminal_for_retirement,
             &mut ids,
         );
         let next = tokio::select! {
@@ -518,7 +581,7 @@ async fn run(
                     &owned,
                     &mut active,
                     &mut naturally_completed,
-                    slots.is_some(),
+                    slots.is_some() || keep_terminal_for_retirement,
                     &mut ids,
                 ) {
                     let _ = respond.send(status(&owned, binding, send, None));
@@ -712,7 +775,9 @@ async fn run(
             }
         }
     }
-    (owned, saved)
+    let completed_naturally = naturally_completed.is_some();
+    drop(naturally_completed);
+    (owned, saved, completed_naturally)
 }
 
 struct SecondSlot {
@@ -767,7 +832,7 @@ fn poll_first<'a>(
     owned: &BoundAcpOwnedStore,
     active: &mut Option<Active<'a>>,
     completed: &mut Option<BoundAcpFinalizer<'a>>,
-    allow_second: bool,
+    keep_natural: bool,
     ids: &mut IdAllocator,
 ) -> bool {
     let Some(current) = active.as_mut() else {
@@ -783,7 +848,7 @@ fn poll_first<'a>(
         false
     };
     let mut pump = active.take().expect("active first pump").pump;
-    if allow_second && natural {
+    if keep_natural && natural {
         *completed = Some(pump);
     } else {
         pump.abandon();

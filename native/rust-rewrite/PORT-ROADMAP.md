@@ -114,8 +114,13 @@ remain first. In a loopback test, the held synthetic peer got exactly one
 prompt and native status/history returned the actual completed pair for
 the chosen IDs. The private catalog does not show sibling records. This does not
 make both databases atomic, adopt an existing workspace, start a real
-provider, or enable selected-thread retention, a second Send, or the
-original bounded history route.
+provider, or enable a second selected Send or the original bounded
+history route. The explicit selected-retained supervisor path can reopen
+one naturally completed pair after the exact peer and both writers are
+gone. Its native-only artifact rechecks the same catalog selection,
+immutable creation receipt, and real stored message IDs in a fresh
+read-only snapshot. The ordinary retained viewer and original routes do
+not accept this artifact. There is no cross-supervisor recovery.
 
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,

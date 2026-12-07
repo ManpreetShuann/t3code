@@ -11,14 +11,16 @@ use axum::{
     http::{Request, Response, StatusCode, header},
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use t3_native_server::{
     acp_transport::{AcpTransport, Frame},
     native_project_store::{Command, SupervisorDisposableCatalog},
     services::orch_engine::{
         bound_acp_app_handoff::{
             BoundAcpAppAccess, BoundAcpAppHost, provision_selected_bound_acp_app,
+            provision_selected_retained_bound_acp_app,
         },
-        ids::ProviderInstanceId,
+        ids::{CommandId, ProviderInstanceId},
     },
 };
 use tokio::{
@@ -215,6 +217,134 @@ async fn exercise_selected() {
     drop(listener);
     owner.await.unwrap();
     peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn selected_retained_completion_reopens_exact_authored_pair_after_shutdown() {
+    timeout(
+        TEST_LIMIT,
+        LocalSet::new().run_until(exercise_selected_retained()),
+    )
+    .await
+    .expect("selected retained ACP reopen test deadline");
+}
+
+async fn exercise_selected_retained() {
+    let catalog = SupervisorDisposableCatalog::new().unwrap();
+    let (project, thread) = create_pair(&catalog, PROJECT_TITLE, THREAD_TITLE);
+    let selected = catalog.select(&project, &thread).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (wire, peer) = duplex(4096);
+    let (allow_reply, gate) = oneshot::channel();
+    let (observed, prompt_seen) = oneshot::channel();
+    let peer = tokio::spawn(synthetic_peer(peer, observed, Finish::Natural(gate)));
+    let mut handed = None;
+    let (router, actor) = provision_selected_retained_bound_acp_app(
+        host(address),
+        catalog,
+        selected,
+        wire,
+        |access| {
+            assert!(handed.replace(access).is_none());
+            Ok(())
+        },
+    )
+    .await
+    .expect("explicit selected retained handoff");
+    let access = handed.expect("exact selected private capability");
+    assert_eq!(access.project.as_str(), project);
+    assert_eq!(access.thread.as_str(), thread);
+    assert!(access.second_command.is_none());
+    let command = access.command.clone();
+    let owner = tokio::task::spawn_local(actor);
+    let api = Api {
+        address,
+        router,
+        access,
+    };
+    let status = format!("/bound-acp/{command}/status");
+    let history = format!("/bound-acp/{command}/history");
+    let send = json!({"commandId":command.as_str(),"text":PROMPT});
+    let started = body(
+        api.request("POST", "/bound-acp/send", Some(send.clone()), Access::Exact)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(started["phase"], "running");
+    prompt_seen.await.unwrap();
+    assert_eq!(api.read(&history).await["turns"], json!([]));
+    allow_reply.send(()).unwrap();
+    let completed = loop {
+        let result = api.read(&status).await;
+        match result["phase"].as_str() {
+            Some("completed") => break result,
+            Some("running") => tokio::time::sleep(Duration::from_millis(10)).await,
+            _ => panic!("expected selected retained completion"),
+        }
+    };
+    let turn = &completed["turn"];
+    assert_eq!(turn["commandId"], command.as_str());
+    assert_eq!(turn["ordinal"], 1);
+    assert_eq!(turn["text"], PROMPT);
+    assert_eq!(turn["reply"], REPLY);
+    assert_eq!(
+        api.read(&history).await,
+        json!({"phase":"completed","turns":[turn],"before":null}),
+    );
+    assert_eq!(
+        api.request("POST", "/bound-acp/send", Some(send), Access::Exact)
+            .await
+            .status(),
+        StatusCode::CONFLICT,
+    );
+    drop(api);
+    drop(listener);
+    let artifact = owner
+        .await
+        .unwrap()
+        .expect("clean selected retained artifact");
+    peer.await.unwrap();
+
+    // This is a fresh read of the cleanly retired scratch artifact, not
+    // process recovery or authorization to reopen its provider.
+    let wrong = CommandId::new(identifier());
+    assert!(artifact.read_completed(&wrong).is_err());
+    let expected_user = intake_id(&thread, &command, "message");
+    let expected_assistant = format!(
+        "acp-text-reply:acp-text-turn:{}:1",
+        intake_id(&thread, &command, "attempt")
+    );
+    for _ in 0..2 {
+        let transcript = artifact
+            .read_completed(&command)
+            .expect("selected exact readonly reopen");
+        assert_eq!(transcript.project_id.as_str(), project);
+        assert_eq!(transcript.thread_id.as_str(), thread);
+        assert_eq!(transcript.command_id, command);
+        assert_eq!(transcript.user_message_id.as_str(), expected_user);
+        assert_eq!(transcript.assistant_message_id.as_str(), expected_assistant);
+        assert_eq!(transcript.prompt, turn["text"].as_str().unwrap());
+        assert_eq!(transcript.reply, turn["reply"].as_str().unwrap());
+        assert_eq!(
+            transcript.completed_at,
+            turn["completedAt"].as_str().unwrap()
+        );
+        // Canonical creation, intake, local startup/attachment, Running,
+        // and one completed ACP reply/settlement share the same stream.
+        assert_eq!(transcript.snapshot_sequence, 1 + 7 + 6 + 1 + 7);
+    }
+}
+
+fn intake_id(thread: &str, command: &CommandId, kind: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"t3-bound-acp-http-v1");
+    for part in [kind, thread, command.as_str()] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    format!("bound-acp-{kind}-{:x}", hash.finalize())
 }
 
 #[tokio::test]

@@ -13,7 +13,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{
     bound_acp_actor::{
-        new_bound_acp_owner, new_retained_bound_acp_owner, new_two_slot_bound_acp_owner,
+        new_bound_acp_owner, new_retained_bound_acp_owner, new_selected_retained_bound_acp_owner,
+        new_two_slot_bound_acp_owner,
     },
     bound_acp_http::{
         BoundAcpHttpConfig, BoundAcpTwoSlotHttpConfig, bound_acp_http_router_with_catalog,
@@ -22,7 +23,9 @@ use super::{
     bound_acp_http_intake::BoundAcpHttpIntake,
     bound_acp_model_policy::{BoundAcpModelPreference, authorize_first_model},
     bound_acp_original_projects::read_bound_acp_original_projects,
-    bound_acp_owned_store::{BoundAcpOwnedStore, BoundAcpRetainedArtifact},
+    bound_acp_owned_store::{
+        BoundAcpOwnedStore, BoundAcpRetainedArtifact, SelectedRetiredArtifact,
+    },
     bound_acp_start::BoundAcpStart,
     ids::{CommandId, ProjectId, ProviderInstanceId, ProviderSessionId, ThreadId, Timestamp},
     provider::{AdapterError, EnsureThreadInput, OpenSessionInput, ProviderAdapter},
@@ -37,10 +40,13 @@ use crate::{
 const STARTUP_LIMIT: Duration = Duration::from_secs(25);
 type OwnerTask = Pin<Box<dyn Future<Output = ()>>>;
 type RetainedOwnerTask = Pin<Box<dyn Future<Output = Stored<BoundAcpRetainedArtifact>>>>;
+type SelectedRetainedOwnerTask = Pin<Box<dyn Future<Output = Stored<SelectedRetiredArtifact>>>>;
+type SelectedScope = Box<(SupervisorDisposableCatalog, SelectedActiveCatalogThread)>;
 
 enum ProvisionedOwner {
     Temporary(OwnerTask),
     Retained(RetainedOwnerTask),
+    SelectedRetained(SelectedRetainedOwnerTask),
 }
 
 enum ProvisionMode {
@@ -48,7 +54,8 @@ enum ProvisionMode {
     OriginalProjects,
     Retained,
     TwoSlot,
-    Selected(Box<(SupervisorDisposableCatalog, SelectedActiveCatalogThread)>),
+    Selected(SelectedScope),
+    SelectedRetained(SelectedScope),
 }
 
 /// Trusted host data; never populate it from HTTP headers or a request body.
@@ -120,6 +127,33 @@ where
     )
     .await?;
     let ProvisionedOwner::Temporary(owner) = owner else {
+        return Err(refused());
+    };
+    Ok((router, owner))
+}
+
+/// Separate trusted opt-in to retire the selected one-turn scope as a
+/// provider-free artifact after a verified terminal owner exit. The live
+/// routes are identical to the selected temporary mode; neither original
+/// project routes nor a second command is enabled.
+pub async fn provision_selected_retained_bound_acp_app<T>(
+    host: BoundAcpAppHost,
+    catalog: SupervisorDisposableCatalog,
+    selected: SelectedActiveCatalogThread,
+    peer: T,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, SelectedRetainedOwnerTask)>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (router, owner) = provision(
+        host,
+        peer,
+        deliver,
+        ProvisionMode::SelectedRetained(Box::new((catalog, selected))),
+    )
+    .await?;
+    let ProvisionedOwner::SelectedRetained(owner) = owner else {
         return Err(refused());
     };
     Ok((router, owner))
@@ -203,6 +237,7 @@ where
     let second_command = matches!(mode, ProvisionMode::TwoSlot)
         .then(|| CommandId::new(uuid::Uuid::new_v4().to_string()));
     let retain = matches!(mode, ProvisionMode::Retained);
+    let selected_retain = matches!(mode, ProvisionMode::SelectedRetained(_));
     let original_projects = matches!(
         mode,
         ProvisionMode::OriginalProjects | ProvisionMode::Retained
@@ -212,7 +247,7 @@ where
 
     let created_at = Timestamp::now();
     let mut owned = match mode {
-        ProvisionMode::Selected(selection) => {
+        ProvisionMode::Selected(selection) | ProvisionMode::SelectedRetained(selection) => {
             let (catalog, selected) = *selection;
             // The selected seed supplies its own thread.created projection.
             // The exact host literal is just a request until startup below
@@ -337,6 +372,10 @@ where
         let (owner, task) = new_retained_bound_acp_owner(owned, binding, adapter, live)?;
         let router = bound_acp_http_router_with_catalog(owner, config, catalog, original_snapshot)?;
         (router, ProvisionedOwner::Retained(Box::pin(task)))
+    } else if selected_retain {
+        let (owner, task) = new_selected_retained_bound_acp_owner(owned, binding, adapter, live)?;
+        let router = bound_acp_http_router_with_catalog(owner, config, catalog, None)?;
+        (router, ProvisionedOwner::SelectedRetained(Box::pin(task)))
     } else {
         let (owner, task) = new_bound_acp_owner(owned, binding, adapter, live)?;
         let router = bound_acp_http_router_with_catalog(owner, config, catalog, original_snapshot)?;

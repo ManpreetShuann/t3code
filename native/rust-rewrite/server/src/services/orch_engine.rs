@@ -63,6 +63,7 @@ pub mod bound_acp_route_status;
 pub mod bound_acp_run_outcome;
 pub mod bound_acp_second_owner;
 mod bound_acp_selected_enrollment;
+pub mod bound_acp_selected_retained_snapshot;
 pub mod bound_acp_session_sqlite;
 pub mod bound_acp_start;
 pub mod bound_acp_stop;

@@ -24,6 +24,7 @@ use super::{
     bound_acp_model_policy::BoundAcpModelEligibility,
     bound_acp_retained_open::RetainedScratchIdentity,
     bound_acp_retained_provenance::RETAINED_SEND_SCHEMA,
+    bound_acp_selected_retained_snapshot::SelectedRetiredProof,
     ids::{ProjectId, ProviderInstanceId, ThreadId, Timestamp},
     outbox_sqlite::SqliteOutbox,
 };
@@ -223,6 +224,32 @@ fn initial_thread_json(
 }
 
 #[cfg(unix)]
+fn capture_selected_identity(root: &Path) -> Stored<RetainedScratchIdentity> {
+    use crate::services::orchestration::db::DATABASE_FILE;
+    use rustix::fs::{Mode, OFlags, open};
+    use std::{
+        fs::{File, Permissions},
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+
+    let file = File::from(
+        open(
+            root.join(DATABASE_FILE),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| selected_error())?,
+    );
+    let meta = file.metadata().map_err(|_| selected_error())?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err(selected_error());
+    }
+    file.set_permissions(Permissions::from_mode(0o600))
+        .map_err(|_| selected_error())?;
+    drop(file);
+    RetainedScratchIdentity::capture_created(root).map_err(|_| selected_error())
+}
+
 fn selected_error() -> StoreError {
     StoreError("ACP selected scratch scope unavailable".into())
 }
@@ -247,6 +274,81 @@ impl BoundAcpCatalog {
     }
 }
 
+struct SelectedCatalogCustody {
+    catalog: SupervisorDisposableCatalog,
+    selection: SelectedActiveCatalogThread,
+    identity: RetainedScratchIdentity,
+}
+
+impl SelectedCatalogCustody {
+    fn require_current(&self, project: &ProjectId, thread: &ThreadId) -> Stored<()> {
+        if self.selection.project_id() != project.as_str()
+            || self.selection.thread_id() != thread.as_str()
+        {
+            return Err(selected_error());
+        }
+        self.catalog
+            .revalidate(&self.selection)
+            .map_err(|_| selected_error())
+    }
+}
+
+/// Opaque custody for a cleanly retired selected catalog thread. No
+/// conversion to the ordinary artifact, writer, or provider handle.
+pub struct SelectedRetiredArtifact {
+    custody: SelectedCatalogCustody,
+    project: ProjectId,
+    thread: ThreadId,
+    instance: ProviderInstanceId,
+    enrollment: SelectedEnrollmentProof,
+    completed: SelectedRetiredProof,
+    _root: tempfile::TempDir,
+}
+
+impl SelectedRetiredArtifact {
+    pub(super) fn open_readonly(&self) -> Stored<Store> {
+        self.custody.require_current(&self.project, &self.thread)?;
+        let store = self
+            .custody
+            .identity
+            .open_readonly()
+            .map_err(|_| selected_error())?;
+        let valid: bool = store
+            .connection()
+            .query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='bound_acp_retention')
+              AND EXISTS(SELECT 1 FROM orchestration_v2_projection_threads t
+                JOIN projection_projects p ON p.project_id=t.project_id
+                WHERE p.project_id=?1 AND p.title=?2 AND p.workspace_root=?3
+                  AND t.thread_id=?4 AND t.title=?5 AND t.provider_instance_id=?6
+                  AND p.archived_at IS NULL AND p.deleted_at IS NULL
+                  AND t.archived_at IS NULL AND t.deleted_at IS NULL)",
+                params![
+                    self.project.as_str(),
+                    self.custody.selection.project_title(),
+                    self.custody.identity.cwd().to_str(),
+                    self.thread.as_str(),
+                    self.custody.selection.thread_title(),
+                    self.instance.as_str()
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|_| selected_error())?;
+        if !valid {
+            return Err(selected_error());
+        }
+        self.custody.require_current(&self.project, &self.thread)?;
+        Ok(store)
+    }
+
+    pub(super) fn proof(&self) -> &SelectedRetiredProof {
+        &self.completed
+    }
+    pub(super) fn enrollment(&self) -> &SelectedEnrollmentProof {
+        &self.enrollment
+    }
+}
+
 pub struct BoundAcpOwnedStore {
     store: Store,
     outbox: SqliteOutbox,
@@ -257,7 +359,7 @@ pub struct BoundAcpOwnedStore {
     cwd: PathBuf,
     retention: Option<Retention>,
     selected_enrollment: Option<SelectedEnrollmentProof>,
-    _selected_catalog: Option<SupervisorDisposableCatalog>,
+    selected_custody: Option<SelectedCatalogCustody>,
     // Keep the lifetime of the private root beyond both DB connections.
     _root: tempfile::TempDir,
 }
@@ -389,7 +491,7 @@ impl BoundAcpOwnedStore {
                 )?;
             }
             txn.commit()?;
-            let (selected_enrollment, selected_catalog) = match selected {
+            let (selected_enrollment, selected_custody) = match selected {
                 Some((mut catalog, selection, model)) => {
                     let command = ServerCommand::decode_client(&json!({
                         "type": "thread.create",
@@ -414,7 +516,19 @@ impl BoundAcpOwnedStore {
                         &Timestamp::new(created_at),
                     )?;
                     let proof = SelectedEnrollmentProof::from_creation(&committed, &command)?;
-                    (Some(proof), Some(catalog))
+                    let identity =
+                        capture_selected_identity(cwd.parent().ok_or_else(selected_error)?)?;
+                    if identity.cwd() != cwd {
+                        return Err(selected_error());
+                    }
+                    (
+                        Some(proof),
+                        Some(SelectedCatalogCustody {
+                            catalog,
+                            selection,
+                            identity,
+                        }),
+                    )
                 }
                 None => (None, None),
             };
@@ -436,7 +550,7 @@ impl BoundAcpOwnedStore {
                 cwd,
                 retention: None,
                 selected_enrollment,
-                _selected_catalog: selected_catalog,
+                selected_custody,
                 _root: root,
             })
         }
@@ -632,6 +746,58 @@ impl BoundAcpOwnedStore {
         // Validate final identity and reversible read-side checks before the
         // caller can receive even an empty retained artifact.
         drop(artifact.open_readonly()?);
+        Ok(artifact)
+    }
+
+    /// Consume selected writer handles after the actor's clean shutdown.
+    pub(super) fn retire_selected(
+        self,
+        completed: SelectedRetiredProof,
+    ) -> Stored<SelectedRetiredArtifact> {
+        let Self {
+            store,
+            outbox,
+            project,
+            thread,
+            instance,
+            retention,
+            selected_enrollment,
+            selected_custody,
+            _root,
+            ..
+        } = self;
+        if retention.is_some() {
+            return Err(selected_error());
+        }
+        let custody = selected_custody.ok_or_else(selected_error)?;
+        let enrollment = selected_enrollment.ok_or_else(selected_error)?;
+        custody.require_current(&project, &thread)?;
+        drop(outbox);
+        let sql = store.connection();
+        let checkpoint: (i64, i64, i64) = sql
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(|_| selected_error())?;
+        let mode: String = sql
+            .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
+            .map_err(|_| selected_error())?;
+        if checkpoint != (0, 0, 0) || mode != "delete" {
+            return Err(selected_error());
+        }
+        drop(store);
+        let artifact = SelectedRetiredArtifact {
+            custody,
+            project,
+            thread,
+            instance,
+            enrollment,
+            completed,
+            _root,
+        };
+        artifact
+            .proof()
+            .validate_completed(&artifact.open_readonly()?, artifact.enrollment())?;
         Ok(artifact)
     }
 
