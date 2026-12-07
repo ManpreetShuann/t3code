@@ -156,7 +156,7 @@ impl ProviderAdapter for AcpProviderAdapter {
     }
 }
 
-fn capabilities() -> ProviderCapabilities {
+pub(crate) fn capabilities() -> ProviderCapabilities {
     let flags = |keys: &[&str]| {
         keys.iter()
             .map(|&key| (key.to_owned(), Value::Bool(false)))

@@ -12,6 +12,53 @@ const CWD: &str = "/fixture-not-executed";
 const MAX_PROJECTION_BYTES: usize = 32 * 1024;
 
 pub(super) fn seed(store: &Store, send: &PreviewSend, now: &Timestamp) -> Result<(), PreviewError> {
+    if send.wire() {
+        return Err(PreviewError::Invalid);
+    }
+    seed_ready(
+        store,
+        send,
+        now,
+        &ready_session(send.provider_session.as_str(), now, false),
+    )
+}
+
+/// Register an isolated wire thread with its actual handshaken ready record.
+/// This never converts an existing fake registration into a wire one.
+pub(super) fn seed_wire(
+    store: &Store,
+    send: &PreviewSend,
+    now: &Timestamp,
+    ready: &Value,
+) -> Result<(), PreviewError> {
+    let created = ready["createdAt"]
+        .as_str()
+        .and_then(|stamp| stamp.parse::<jiff::Timestamp>().ok())
+        .ok_or(PreviewError::State)?;
+    let seeded = now
+        .as_str()
+        .parse::<jiff::Timestamp>()
+        .map_err(|_| PreviewError::State)?;
+    if !send.wire()
+        || created > seeded
+        || ready
+            != &ready_session(
+                send.provider_session.as_str(),
+                &Timestamp::new(ready["createdAt"].as_str().ok_or(PreviewError::State)?),
+                true,
+            )
+    {
+        return Err(PreviewError::State);
+    }
+    seed_ready(store, send, now, ready)
+}
+
+fn seed_ready(
+    store: &Store,
+    send: &PreviewSend,
+    now: &Timestamp,
+    ready: &Value,
+) -> Result<(), PreviewError> {
     let thread = send.thread.as_str();
     let project = send.project.to_string();
     let session = send.provider_session.as_str();
@@ -21,7 +68,11 @@ pub(super) fn seed(store: &Store, send: &PreviewSend, now: &Timestamp) -> Result
     }
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)
         .map_err(|_| PreviewError::State)?;
-    if !registered(&tx, thread, &project, session)? {
+    if registered(&tx, thread, &project, session, send.wire())? {
+        if send.wire() {
+            return Err(PreviewError::Conflict);
+        }
+    } else {
         let app = json!({
             "id":thread,"projectId":project,"title":TITLE,"activeProviderThreadId":null,
             "providerInstanceId":PREVIEW_INSTANCE,"archivedAt":null,"deletedAt":null,
@@ -52,8 +103,8 @@ pub(super) fn seed(store: &Store, send: &PreviewSend, now: &Timestamp) -> Result
                 session,
                 thread,
                 PREVIEW_INSTANCE,
-                now_text,
-                ready_session(session, now).to_string()
+                ready["updatedAt"].as_str().ok_or(PreviewError::State)?,
+                ready.to_string()
             ],
         )
         .map_err(|_| PreviewError::State)?;
@@ -67,6 +118,7 @@ pub(super) fn require_registered(store: &Store, send: &PreviewSend) -> Result<()
         send.thread.as_str(),
         &send.project.to_string(),
         send.provider_session.as_str(),
+        send.wire(),
     )
 }
 
@@ -86,6 +138,7 @@ pub(super) fn require_scope(
         &thread.to_string(),
         &project.to_string(),
         session_id(thread).as_str(),
+        false,
     )
 }
 
@@ -94,10 +147,11 @@ fn require_scoped(
     thread: &str,
     project: &str,
     session: &str,
+    wire: bool,
 ) -> Result<(), PreviewError> {
     let connection = store.connection();
     if !connection.is_autocommit() {
-        return if registered(connection, thread, project, session)? {
+        return if registered(connection, thread, project, session, wire)? {
             Ok(())
         } else {
             Err(PreviewError::State)
@@ -106,7 +160,7 @@ fn require_scoped(
     let tx = connection
         .unchecked_transaction()
         .map_err(|_| PreviewError::State)?;
-    if !registered(&tx, thread, project, session)? {
+    if !registered(&tx, thread, project, session, wire)? {
         return Err(PreviewError::State);
     }
     tx.commit().map_err(|_| PreviewError::State)
@@ -117,6 +171,7 @@ fn registered(
     thread: &str,
     project: &str,
     session: &str,
+    wire: bool,
 ) -> Result<bool, PreviewError> {
     let app_exists = tx
         .query_row(
@@ -162,7 +217,7 @@ fn registered(
             .as_str()
             .filter(|value| value.parse::<jiff::Timestamp>().is_ok())
             .ok_or(PreviewError::State)?;
-        let mut expected = ready_session(session, &Timestamp::new(created));
+        let mut expected = ready_session(session, &Timestamp::new(created), wire);
         expected["updatedAt"] = json!(updated);
         if payload != expected || rows.next().map_err(|_| PreviewError::State)?.is_some() {
             return Err(PreviewError::State);
@@ -235,10 +290,15 @@ fn registered(
     }
 }
 
-fn ready_session(session: &str, now: &Timestamp) -> Value {
+fn ready_session(session: &str, now: &Timestamp, wire: bool) -> Value {
+    let caps = if wire {
+        Value::Object(crate::acp_provider_adapter::capabilities())
+    } else {
+        capabilities()
+    };
     json!({
         "id":session,"driver":"acp","providerInstanceId":PREVIEW_INSTANCE,
-        "status":"ready","cwd":CWD,"model":null,"capabilities":capabilities(),
+        "status":"ready","cwd":CWD,"model":null,"capabilities":caps,
         "extensionStatuses":[],"createdAt":now.as_str(),"updatedAt":now.as_str(),"lastError":null
     })
 }
@@ -346,6 +406,40 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn wire_registration_requires_exact_ready_record_and_cannot_read_as_fake() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let project = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let command = Uuid::new_v4();
+        let wire = PreviewSend::new_wire(project, thread, command, "Wire test").unwrap();
+        let fake = PreviewSend::new(project, thread, command, "Wire test").unwrap();
+        let opened = Timestamp::new("2026-12-07T01:31:00.000000001Z");
+        let now = Timestamp::new("2026-12-07T01:31:00.001Z");
+        let ready = ready_session(wire.provider_session.as_str(), &opened, true);
+        let mut wrong = ready.clone();
+        wrong["capabilities"]["turns"]["supportsInterrupt"] = Value::Bool(false);
+        assert!(seed_wire(&store, &wire, &now, &wrong).is_err());
+        assert!(require_scope(&store, project, thread).is_err());
+        assert!(seed(&store, &wire, &now).is_err());
+        seed_wire(&store, &wire, &now, &ready).unwrap();
+        assert!(matches!(
+            seed_wire(&store, &wire, &now, &ready),
+            Err(PreviewError::Conflict)
+        ));
+        assert!(require_scope(&store, project, thread).is_err());
+        require_registered(&store, &wire).unwrap();
+        assert!(require_registered(&store, &fake).is_err());
+        assert!(seed(&store, &fake, &now).is_err());
+        let persisted: String = store.connection().query_row(
+            "SELECT payload_json FROM orchestration_v2_projection_provider_sessions WHERE provider_session_id=?1",
+            [wire.provider_session.as_str()],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&persisted).unwrap(), ready);
     }
 
     #[test]

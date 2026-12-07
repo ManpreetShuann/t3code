@@ -1,0 +1,287 @@
+//! Durable startup for one explicitly selected, process-free ACP preview.
+//! Both the in-memory wire peer and disposable SQLite store are private.
+use std::{sync::Arc, time::Duration};
+
+use serde_json::{Map, Value, json};
+use tokio::{sync::broadcast, time::timeout};
+use uuid::Uuid;
+
+use crate::{
+    acp_provider_adapter::AcpProviderAdapter, acp_transport::ProtocolGeneration,
+    preview_wire_peer::open_preview_peer,
+};
+
+use super::super::{
+    effect::EffectStatus,
+    ids::{CommandId, EventId, IdAllocator, ProviderTurnId, ThreadId, Timestamp},
+    ingest::{
+        PendingNativeInputCounts, ProviderTurnEventStamp, ProviderTurnUpdateScope, TextBinding,
+        normalize_running_provider_turn,
+    },
+    outbox::Outbox,
+    provider::{
+        AdapterEvent, EnsureThreadInput, OpenSessionInput, ProviderAdapter, ProviderSession,
+    },
+    provider_turn_sqlite::persist_claimed_running_provider_turn,
+    run_start::{ResolvedRootStart, RootStartScope},
+    run_start_sqlite::{RunStartTarget, prepare_and_persist_claimed_ordinary_root_start},
+    start_ack_sqlite::acknowledge_claimed_start,
+    start_claim_delivery_sqlite::StartDeliveryClaim,
+    turn_start::{BoundTextTurn, TextTurnRequest, prepare_bound_text_turn},
+};
+use super::{
+    GENERATED_TURN_TIMEOUT, PREVIEW_MODEL, PreviewError, PreviewSend, PreviewStore, model, now,
+    seed,
+};
+
+const WORKER: &str = "generated-project-wire-start";
+
+pub(super) struct WireActive {
+    pub(super) owner: Uuid,
+    pub(super) thread: ThreadId,
+    pub(super) command: CommandId,
+    pub(super) adapter: AcpProviderAdapter,
+    pub(super) session: Arc<dyn ProviderSession>,
+    pub(super) frames: broadcast::Receiver<AdapterEvent>,
+    pub(super) provider_turn: ProviderTurnId,
+    pub(super) native_session: String,
+    pub(super) started_at: Timestamp,
+}
+
+/// The actor owns exact retries and at most one admitted turn per thread.
+/// A published Running frame is accepted only after exact claimed startup.
+pub(super) async fn start(
+    store: &PreviewStore,
+    send: &PreviewSend,
+) -> Result<WireActive, PreviewError> {
+    if !send.wire() {
+        return Err(PreviewError::Invalid);
+    }
+    timeout(GENERATED_TURN_TIMEOUT, start_inner(store, send))
+        .await
+        .map_err(|_| PreviewError::State)?
+}
+
+async fn start_inner(store: &PreviewStore, send: &PreviewSend) -> Result<WireActive, PreviewError> {
+    let target = send.target();
+    let identity = RunStartTarget {
+        thread: send.thread_id(),
+        run: target.run,
+        attempt: target.attempt,
+        root_node: target.root,
+        provider_thread: target.provider_thread,
+        provider_session: &send.provider_session,
+        instance: target.instance,
+        driver: "acp",
+    };
+    let native_session = send.wire_native_session_id();
+    let adapter = open_preview_peer(
+        target.instance.clone(),
+        PREVIEW_MODEL,
+        ProtocolGeneration::V2,
+        &native_session,
+    )
+    .map_err(|_| PreviewError::State)?;
+    let model = model();
+    let session = adapter
+        .open_session(OpenSessionInput {
+            thread_id: identity.thread.clone(),
+            provider_session_id: identity.provider_session.clone(),
+            model_selection: model.clone(),
+            runtime_policy: Map::new(),
+            rest: Map::new(),
+        })
+        .await
+        .map_err(|_| PreviewError::State)?;
+    let idle = session
+        .ensure_thread(EnsureThreadInput {
+            thread_id: identity.thread.clone(),
+            model_selection: model.clone(),
+            runtime_policy: Map::new(),
+            rest: Map::new(),
+        })
+        .await
+        .map_err(|_| PreviewError::State)?;
+    let ready = session.provider_session();
+    if idle["nativeThreadRef"]
+        != json!({"driver":"acp","nativeId":native_session,"strength":"strong"})
+        || idle["id"] != identity.provider_thread.as_str()
+    {
+        return Err(PreviewError::State);
+    }
+    let seed_at = after_handshake(ready["updatedAt"].as_str().ok_or(PreviewError::State)?).await?;
+    seed::seed_wire(&store.db, send, &seed_at, ready)?;
+    seed::require_registered(&store.db, send)?;
+    if !store.admit(send)? {
+        return Err(PreviewError::Conflict);
+    }
+    let lease = store
+        .claim_start(send, WORKER)
+        .await?
+        .ok_or(PreviewError::State)?;
+    if lease.id != send.effect_id()
+        || &lease.command_id != send.command_id()
+        || &lease.thread_id != send.thread_id()
+        || lease.status != EffectStatus::Running
+        || lease.lease_owner.as_deref() != Some(WORKER)
+        || lease.attempt_count != 1
+        || lease.request.to_wire() != json!({"type":"provider-turn.start","runId":target.run})
+    {
+        return Err(PreviewError::State);
+    }
+    let claim = StartDeliveryClaim {
+        effect: &lease.id,
+        worker_id: WORKER,
+        claim_attempt_count: lease.attempt_count,
+    };
+    let startup_at = now();
+    let startup = prepare_and_persist_claimed_ordinary_root_start(
+        &store.db,
+        &claim,
+        RootStartScope {
+            thread: identity.thread,
+            run: identity.run,
+            attempt: identity.attempt,
+            root_node: identity.root_node,
+            provider_thread: identity.provider_thread,
+            provider_session: identity.provider_session,
+            checkpoint_scope: target.checkpoint_scope,
+            instance: identity.instance,
+            driver: identity.driver,
+            native_thread_id: &native_session,
+        },
+        ResolvedRootStart {
+            provider_session: ready,
+            loaded_provider_thread: &idle,
+        },
+        &startup_at,
+        &mut IdAllocator::random(),
+    )
+    .map_err(|_| PreviewError::State)?;
+    let snapshot = super::start::check_delivery(store, send, &claim, &identity, &lease)?;
+    if ready["capabilities"].as_object() != Some(&snapshot.capabilities)
+        || snapshot.started_at != startup_at
+        || startup.get(1).map(|row| &row.event.payload) != Some(&snapshot.active_provider)
+    {
+        return Err(PreviewError::State);
+    }
+    let mut bound_idle = idle;
+    bound_idle["createdAt"] = snapshot.active_provider["createdAt"].clone();
+    bound_idle["updatedAt"] = snapshot.active_provider["updatedAt"].clone();
+    let turn = prepare_bound_text_turn(
+        BoundTextTurn {
+            thread: identity.thread,
+            session_id: identity.provider_session,
+            provider_thread: identity.provider_thread,
+            instance: identity.instance,
+            driver: identity.driver,
+        },
+        &adapter,
+        session.as_ref(),
+        TextTurnRequest {
+            run: identity.run,
+            attempt: identity.attempt,
+            root_node: identity.root_node,
+            run_ordinal: 1,
+            provider_turn_ordinal: 1,
+            app_thread: &snapshot.app,
+            provider_thread: &bound_idle,
+            message: &snapshot.message,
+            model_selection: &model,
+        },
+    )
+    .map_err(|_| PreviewError::State)?;
+    if turn.provider_thread != snapshot.active_provider {
+        return Err(PreviewError::State);
+    }
+    // No SQLite transaction lives across a provider call.
+    let mut frames = session.subscribe();
+    session
+        .start_turn(turn)
+        .await
+        .map_err(|_| PreviewError::State)?;
+    let running = frames.recv().await.map_err(|_| PreviewError::State)?;
+    let provider_turn = ProviderTurnId::new(format!("acp-text-turn:{}:1", target.attempt));
+    let observed_turn = running.field("providerTurn").ok_or(PreviewError::State)?;
+    let started_at = observed_turn["startedAt"]
+        .as_str()
+        .ok_or(PreviewError::State)?;
+    if observed_turn.get("nativeTurnRef") != Some(&Value::Null) {
+        return Err(PreviewError::State);
+    }
+    let started_at = Timestamp::new(started_at);
+    let fact = normalize_running_provider_turn(
+        TextBinding {
+            thread: identity.thread,
+            run: identity.run,
+            node: identity.root_node,
+            driver: identity.driver,
+            instance: identity.instance,
+            provider_thread: Some(identity.provider_thread),
+            provider_turn: Some(&provider_turn),
+        },
+        identity.instance,
+        &running,
+        ProviderTurnUpdateScope {
+            attempt: identity.attempt,
+            ordinal: 1,
+            native_turn_id: None,
+            native_thread_id: Some(&native_session),
+            pending: PendingNativeInputCounts {
+                requests: 0,
+                nodes: 0,
+                turn_items: 0,
+            },
+        },
+        ProviderTurnEventStamp {
+            event_id: EventId::new(format!("{provider_turn}:started")),
+            raw_event_id: None,
+            occurred_at: started_at.clone(),
+        },
+    )
+    .map_err(|_| PreviewError::State)?;
+    persist_claimed_running_provider_turn(
+        &store.db,
+        &claim,
+        &identity,
+        &provider_turn,
+        &native_session,
+        &fact,
+    )
+    .map_err(|_| PreviewError::State)?;
+    acknowledge_claimed_start(&store.db, &identity, &lease, &provider_turn, &now())
+        .map_err(|_| PreviewError::State)?;
+    store.outbox.clear_cancellation(&lease.id).await;
+    store.outbox.notify_committed();
+    Ok(WireActive {
+        owner: store.owner,
+        thread: send.thread_id().clone(),
+        command: send.command_id().clone(),
+        adapter,
+        session,
+        frames,
+        provider_turn,
+        native_session,
+        started_at,
+    })
+}
+
+/// SQLite startup uses canonical milliseconds; preserve the nanosecond
+/// handshake record, then choose a causal millisecond instant after it.
+async fn after_handshake(handshake: &str) -> Result<Timestamp, PreviewError> {
+    let handshake = handshake
+        .parse::<jiff::Timestamp>()
+        .map_err(|_| PreviewError::State)?;
+    loop {
+        let candidate = now();
+        if candidate
+            .as_str()
+            .parse::<jiff::Timestamp>()
+            .map_err(|_| PreviewError::State)?
+            >= handshake
+        {
+            return Ok(candidate);
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}

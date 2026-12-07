@@ -55,6 +55,9 @@ struct Args {
     /// Exercise streaming, Stop, and fixture permissions on a fresh project server.
     #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_appearance", "local_workspace", "check_local_workspace", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_project_run: bool,
+    /// Exercise first-turn Send, Stop and history against the isolated ACP wire peer.
+    #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_native_project_run", "app", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
+    check_native_project_wire_run: bool,
     /// Check persisted synthetic history for an existing native thread without printing text.
     #[arg(long, value_name = "THREAD_ID", requires = "check_native_projects")]
     check_native_project_chat: Option<String>,
@@ -3246,6 +3249,8 @@ fn activation_key(event: &KeyDownEvent) -> bool {
     !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
 
+const WIRE_PROJECT_COMPOSER_LABEL: &str = "T3 ACP wire project composer";
+
 fn read_environment(server: SocketAddr) -> Result<EnvironmentDescriptor, ureq::Error> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(None)
@@ -4245,7 +4250,11 @@ fn main() {
         );
         return;
     }
-    if args.native_projects || args.check_native_projects || args.check_native_project_run {
+    if args.native_projects
+        || args.check_native_projects
+        || args.check_native_project_run
+        || args.check_native_project_wire_run
+    {
         let project_session = || {
             let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
                 .map_err(|_| "Native projects require a fresh bootstrap credential.")?;
@@ -4296,7 +4305,14 @@ fn main() {
                 println!("Compared one approved file with its Git index entry.");
                 return Ok(());
             }
-            if args.check_native_project_run {
+            if args.check_native_project_wire_run {
+                if !read_environment(args.server)
+                    .is_ok_and(|descriptor| descriptor.label == WIRE_PROJECT_COMPOSER_LABEL)
+                {
+                    return Err("This check requires the isolated ACP wire project composer.");
+                }
+                project_run_check::check_wire(&session)?;
+            } else if args.check_native_project_run {
                 if session.is_generated_project_composer() {
                     project_run_check::check_generated(&session)?;
                 } else {
@@ -4368,6 +4384,9 @@ fn main() {
                         session.project_appearance()
                     }
                 })?;
+                let wire_preview = session.is_generated_project_composer()
+                    && read_environment(args.server)
+                        .is_ok_and(|descriptor| descriptor.label == WIRE_PROJECT_COMPOSER_LABEL);
                 project_app::run(
                     session,
                     mode,
@@ -4375,6 +4394,7 @@ fn main() {
                     args.approved_files_project,
                     args.project_git_index,
                     args.project_git_head,
+                    wire_preview,
                 );
                 return Ok(());
             }

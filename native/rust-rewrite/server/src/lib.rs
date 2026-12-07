@@ -27,6 +27,7 @@ pub mod linked_git_index;
 #[doc(hidden)]
 pub mod local_workspace;
 pub mod native_project_store;
+mod preview_wire_peer;
 pub mod services;
 pub mod settings_client_patch;
 pub mod settings_read_fixture;

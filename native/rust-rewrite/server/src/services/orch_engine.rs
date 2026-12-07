@@ -81,6 +81,7 @@ pub mod run_fence_sqlite;
 pub mod run_start;
 pub mod run_start_sqlite;
 pub mod shell_replay_sqlite;
+pub mod start_ack_sqlite;
 pub mod start_claim_delivery_sqlite;
 pub mod start_delivery_sqlite;
 pub mod start_lease_guard;

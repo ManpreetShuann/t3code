@@ -1,13 +1,13 @@
 //! Deliver exactly one prepared start to the in-process generated adapter.
 
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::params;
 use serde_json::{Map, Value};
 
 use super::super::{
     effect::EffectStatus,
     fake::FakeAdapter,
     first_send_sqlite::FirstSendOutcome,
-    ids::{EventId, RawEventId, Timestamp},
+    ids::{EventId, ProviderTurnId, RawEventId, Timestamp},
     ingest::{
         PendingNativeInputCounts, ProviderTurnEventStamp, ProviderTurnUpdateScope, TextBinding,
         normalize_running_provider_turn,
@@ -15,8 +15,8 @@ use super::super::{
     outbox::{EffectRow, Outbox},
     provider::OpenSessionInput,
     provider_turn_sqlite::persist_claimed_running_provider_turn,
-    run_fence_sqlite::require_current_running_attempt,
     run_start_sqlite::RunStartTarget,
+    start_ack_sqlite::acknowledge_claimed_start,
     start_claim_delivery_sqlite::{StartDeliveryClaim, require_claimed_ordinary_start_delivery},
     turn_start::{BoundTextTurn, TextTurnRequest, prepare_bound_text_turn},
 };
@@ -187,15 +187,15 @@ pub(super) async fn deliver(
 }
 
 #[derive(PartialEq)]
-struct DeliverySnapshot {
-    app: Value,
-    active_provider: Value,
-    message: Value,
-    capabilities: Map<String, Value>,
-    started_at: Timestamp,
+pub(super) struct DeliverySnapshot {
+    pub(super) app: Value,
+    pub(super) active_provider: Value,
+    pub(super) message: Value,
+    pub(super) capabilities: Map<String, Value>,
+    pub(super) started_at: Timestamp,
 }
 
-fn check_delivery(
+pub(super) fn check_delivery(
     store: &PreviewStore,
     send: &PreviewSend,
     claim: &StartDeliveryClaim<'_>,
@@ -285,51 +285,9 @@ pub(super) fn acknowledge_start(
     worker: &str,
     turn: &str,
 ) -> Result<(), PreviewError> {
-    let acknowledged = now();
-    let parsed = |stamp: &Timestamp| {
-        stamp
-            .as_str()
-            .parse::<jiff::Timestamp>()
-            .map_err(|_| PreviewError::State)
-    };
-    if parsed(&acknowledged)? < parsed(&lease.updated_at)? {
+    if lease.lease_owner.as_deref() != Some(worker) {
         return Err(PreviewError::State);
     }
-    let tx = Transaction::new_unchecked(store.db.connection(), TransactionBehavior::Immediate)
-        .map_err(|_| PreviewError::State)?;
-    require_current_running_attempt(&tx, scope.thread, scope.run, scope.attempt)
-        .map_err(|_| PreviewError::State)?;
-    let applied = tx
-        .execute(
-            "UPDATE orchestration_v2_effect_outbox
-             SET status='succeeded',lease_owner=NULL,lease_expires_at=NULL,
-                 updated_at=?1,completed_at=?1,last_error=NULL
-             WHERE effect_id=?2 AND thread_id=?3 AND command_id=?4
-               AND effect_type='provider-turn.start' AND status='running'
-               AND lease_owner=?5 AND attempt_count=?6 AND updated_at=?7
-               AND lease_expires_at IS NULL AND completed_at IS NULL AND last_error IS NULL
-               AND EXISTS (
-                 SELECT 1 FROM orchestration_v2_projection_provider_turns
-                 WHERE provider_turn_id=?8 AND thread_id=?3 AND provider_thread_id=?9
-                   AND node_id=?10 AND run_attempt_id=?11 AND status='running'
-               )",
-            params![
-                acknowledged.as_str(),
-                lease.id.as_str(),
-                scope.thread.as_str(),
-                lease.command_id.as_str(),
-                worker,
-                lease.attempt_count,
-                lease.updated_at.as_str(),
-                turn,
-                scope.provider_thread.as_str(),
-                scope.root_node.as_str(),
-                scope.attempt.as_str()
-            ],
-        )
-        .map_err(|_| PreviewError::State)?;
-    if applied != 1 {
-        return Err(PreviewError::State);
-    }
-    tx.commit().map_err(|_| PreviewError::State)
+    acknowledge_claimed_start(&store.db, scope, lease, &ProviderTurnId::new(turn), &now())
+        .map_err(|_| PreviewError::State)
 }

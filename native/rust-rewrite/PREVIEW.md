@@ -158,6 +158,24 @@ unpin write commands for an authenticated non-chat catalog. Both paths
 share saved state, but the switch does not provide the original clients
 with thread reads or live pin events.
 
+### Try Send and Stop through ACP in the project browser
+
+```sh
+bash tools/run_native_projects.sh --wire-composer
+```
+
+Select one of the two seeded threads and send a short test message. The Rust
+server sends it over ACP v2 to a simulated peer inside the server process.
+The peer returns a fixed reply after two seconds, or confirms **Stop** if you
+cancel in time. Each thread permits one turn. Completed replies appear in
+history; stopped turns do not. The local catalog is read-only and the
+temporary database is discarded when the launcher closes.
+
+Add `--headless` to verify Send, Stop, exact replay, and history through the
+same Rust client without opening a window. No real model, provider
+executable, credentials, or existing T3 state is used. This mode cannot be
+combined with the separate two-turn `--generated-composer` preview.
+
 ### Send a synthetic ACP message in a project thread
 
 ```sh

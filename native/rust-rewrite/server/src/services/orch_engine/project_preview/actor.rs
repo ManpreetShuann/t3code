@@ -1,4 +1,4 @@
-//! Bounded owner for one private generated-project store and its live fake turns.
+//! Bounded owner for one private generated-project store and its fixture turns.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -11,6 +11,8 @@ use uuid::Uuid;
 use super::{
     ActivePreviewTurn, PreviewError, PreviewFinish, PreviewSend, PreviewStore,
     identity::is_random_uuid,
+    wire_finish,
+    wire_start::{self, WireActive},
 };
 use crate::{
     native_project_store::ChatPage, services::orch_engine::first_send_sqlite::FirstSendOutcome,
@@ -89,6 +91,7 @@ enum Mode {
     Manual,
     Automatic,
     AutomaticTwoTurns,
+    WirePreview,
 }
 
 impl PreviewActor {
@@ -112,6 +115,14 @@ impl PreviewActor {
         threads: Vec<Uuid>,
     ) -> Result<Self, PreviewError> {
         Self::launch(project, threads, Mode::AutomaticTwoTurns).await
+    }
+
+    /// First-turn-only mode using an in-memory ACP peer, not a provider process.
+    pub async fn with_wire_preview(
+        project: Uuid,
+        threads: Vec<Uuid>,
+    ) -> Result<Self, PreviewError> {
+        Self::launch(project, threads, Mode::WirePreview).await
     }
 
     async fn launch(project: Uuid, threads: Vec<Uuid>, mode: Mode) -> Result<Self, PreviewError> {
@@ -278,12 +289,19 @@ struct ThreadSlot {
     // Exactly one continuation identity, held only after durable admission.
     // The owning process also owns the disposable database.
     second: Option<(Uuid, PreviewSend)>,
+    wire_first: Option<(Uuid, PreviewSend)>,
+    wire_failed: bool,
 }
 
 struct RunningTurn {
     command: Uuid,
-    active: ActivePreviewTurn,
+    active: RunningPreview,
     deadline: Option<Instant>,
+}
+
+enum RunningPreview {
+    Generated(Box<ActivePreviewTurn>),
+    Wire(Box<WireActive>),
 }
 
 impl Worker {
@@ -293,8 +311,11 @@ impl Worker {
         for thread in threads {
             // Registration creates a thread and ready fixture session, not a
             // Send, receipt, or effect. No request can add threads afterward.
-            let seed = PreviewSend::new(project, thread, Uuid::new_v4(), "Generated registration")?;
-            store.register(&seed)?;
+            if !matches!(mode, Mode::WirePreview) {
+                let seed =
+                    PreviewSend::new(project, thread, Uuid::new_v4(), "Generated registration")?;
+                store.register(&seed)?;
+            }
             configured.insert(thread, ThreadSlot::default());
         }
         Ok(Self {
@@ -421,6 +442,39 @@ impl Worker {
         prompt: &str,
     ) -> Result<PreviewActorStatus, PreviewError> {
         let slot = self.threads.get_mut(&thread).ok_or(PreviewError::Invalid)?;
+        if matches!(self.mode, Mode::WirePreview) {
+            let next = PreviewSend::new_wire(self.project, thread, command, prompt)?;
+            if let Some((prior, send)) = &slot.wire_first {
+                if *prior == command && send.prompt() == prompt {
+                    return wire_status(&self.store, slot, command, send);
+                }
+                return Err(if slot.running.is_some() && *prior != command {
+                    PreviewError::State
+                } else {
+                    PreviewError::Conflict
+                });
+            }
+            let result = wire_start::start(&self.store, &next).await;
+            slot.wire_first = Some((command, next));
+            return match result {
+                Ok(active) => {
+                    slot.running = Some(RunningTurn {
+                        command,
+                        active: RunningPreview::Wire(Box::new(active)),
+                        deadline: Some(Instant::now() + AUTO_COMPLETION_DELAY),
+                    });
+                    Ok(PreviewActorStatus::Running)
+                }
+                Err(PreviewError::Invalid) => {
+                    slot.wire_first = None;
+                    Err(PreviewError::Invalid)
+                }
+                Err(_) => {
+                    slot.wire_failed = true;
+                    Ok(PreviewActorStatus::Failed)
+                }
+            };
+        }
         let next = PreviewSend::new(self.project, thread, command, prompt)?;
         let deadline =
             || (!matches!(self.mode, Mode::Manual)).then(|| Instant::now() + AUTO_COMPLETION_DELAY);
@@ -470,7 +524,7 @@ impl Worker {
                 Ok(active) => {
                     slot.running = Some(RunningTurn {
                         command,
-                        active,
+                        active: RunningPreview::Generated(Box::new(active)),
                         deadline: deadline(),
                     });
                     Ok(PreviewActorStatus::Running)
@@ -491,7 +545,7 @@ impl Worker {
             Ok(active) => {
                 slot.running = Some(RunningTurn {
                     command,
-                    active,
+                    active: RunningPreview::Generated(Box::new(active)),
                     deadline: deadline(),
                 });
                 Ok(PreviewActorStatus::Running)
@@ -511,6 +565,14 @@ impl Worker {
             return Err(PreviewError::Invalid);
         }
         let slot = self.threads.get(&thread).ok_or(PreviewError::Invalid)?;
+        if matches!(self.mode, Mode::WirePreview) {
+            return match &slot.wire_first {
+                Some((id, send)) if *id == command => {
+                    Ok(Some(wire_turn(&self.store, slot, *id, send)?))
+                }
+                _ => Ok(None),
+            };
+        }
         let Some((first_id, first, first_outcome)) = self.store.recover_first_with_second(
             self.project,
             thread,
@@ -539,6 +601,13 @@ impl Worker {
 
     fn first(&self, thread: Uuid) -> Result<Option<PreviewActorTurn>, PreviewError> {
         let slot = self.threads.get(&thread).ok_or(PreviewError::Invalid)?;
+        if matches!(self.mode, Mode::WirePreview) {
+            return slot
+                .wire_first
+                .as_ref()
+                .map(|(id, send)| wire_turn(&self.store, slot, *id, send))
+                .transpose();
+        }
         Ok(self
             .store
             .recover_first_with_second(
@@ -554,6 +623,17 @@ impl Worker {
             return Err(PreviewError::Invalid);
         }
         let slot = self.threads.get(&thread).ok_or(PreviewError::Invalid)?;
+        if matches!(self.mode, Mode::WirePreview) {
+            if let Some((_, send)) = &slot.wire_first
+                && !slot.wire_failed
+            {
+                return self.store.generated_history(send, None, before);
+            }
+            return Ok(ChatPage {
+                turns: Vec::new(),
+                before: None,
+            });
+        }
         let Some((_, first, _)) = self.store.recover_first_with_second(
             self.project,
             thread,
@@ -582,6 +662,32 @@ impl Worker {
             return Err(PreviewError::Invalid);
         }
         let slot = self.threads.get_mut(&thread).ok_or(PreviewError::Invalid)?;
+        if matches!(self.mode, Mode::WirePreview) {
+            let Some((_, send)) = slot.wire_first.as_ref().filter(|(id, _)| *id == command) else {
+                return Ok(PreviewActorStatus::Missing);
+            };
+            let current = wire_status(&self.store, slot, command, send)?;
+            if current != PreviewActorStatus::Running {
+                return Ok(current);
+            }
+            let Some(RunningTurn {
+                active: RunningPreview::Wire(mut active),
+                ..
+            }) = slot.running.take()
+            else {
+                return Err(PreviewError::State);
+            };
+            let result = match mode {
+                PreviewFinish::Complete => {
+                    wire_finish::complete(&self.store, send, &mut active).await
+                }
+                PreviewFinish::Stop => wire_finish::stop(&self.store, send, &mut active).await,
+            };
+            return match result {
+                Ok(outcome) => Ok(outcome_status(outcome, false)),
+                Err(_) => wire_status(&self.store, slot, command, send),
+            };
+        }
         let Some((first_id, first, first_outcome)) = self.store.recover_first_with_second(
             self.project,
             thread,
@@ -614,23 +720,50 @@ impl Worker {
             return Ok(PreviewActorStatus::Failed);
         }
         let running = slot.running.take().ok_or(PreviewError::State)?;
+        let RunningPreview::Generated(active) = running.active else {
+            return Err(PreviewError::State);
+        };
         let settled = match second {
             Some(second) => {
                 self.store
-                    .settle_generated_continuation(&first, second, running.active, mode)
+                    .settle_generated_continuation(&first, second, *active, mode)
                     .await
             }
-            None => {
-                self.store
-                    .settle_deferred_turn(&first, running.active, mode)
-                    .await
-            }
+            None => self.store.settle_deferred_turn(&first, *active, mode).await,
         };
         match settled {
             Ok(outcome) => Ok(outcome_status(outcome, false)),
             Err(_) => self.status(thread, command),
         }
     }
+}
+
+fn wire_status(
+    store: &PreviewStore,
+    slot: &ThreadSlot,
+    command: Uuid,
+    send: &PreviewSend,
+) -> Result<PreviewActorStatus, PreviewError> {
+    if slot.wire_failed {
+        return Ok(PreviewActorStatus::Failed);
+    }
+    store
+        .outcome(send)?
+        .map(|outcome| outcome_status(outcome, is_live(slot, command)))
+        .ok_or(PreviewError::State)
+}
+
+fn wire_turn(
+    store: &PreviewStore,
+    slot: &ThreadSlot,
+    command: Uuid,
+    send: &PreviewSend,
+) -> Result<PreviewActorTurn, PreviewError> {
+    Ok(PreviewActorTurn {
+        command,
+        prompt: send.prompt().to_owned(),
+        status: wire_status(store, slot, command, send)?,
+    })
 }
 
 fn is_live(slot: &ThreadSlot, command: Uuid) -> bool {

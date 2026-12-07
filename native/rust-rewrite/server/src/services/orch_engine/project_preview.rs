@@ -1,8 +1,9 @@
 //! Disposable first-send backend for a generated native project preview.
 //!
 //! A backend owns one private SQLite directory for multiple generated threads.
-//! Callers cannot supply a database path. Only the in-process fake adapter
-//! runs here: no HTTP, provider process, checkpoint or catalog writes.
+//! Callers cannot supply a database path. Explicit modes run either the
+//! fake adapter or an in-process ACP peer; neither can open a provider process,
+//! capture a checkpoint, or edit the catalog.
 
 use std::{sync::Arc, time::Duration};
 
@@ -39,6 +40,8 @@ mod recovery;
 mod seed;
 mod start;
 mod stop;
+mod wire_finish;
+mod wire_start;
 
 pub use actor::{PreviewActor, PreviewActorStatus, PreviewActorTurn};
 pub use identity::PreviewSend;
@@ -357,6 +360,11 @@ fn model() -> Map<String, Value> {
 }
 
 fn provider_template(send: &PreviewSend, now: &Timestamp) -> Value {
+    let native = if send.wire() {
+        send.wire_native_session_id()
+    } else {
+        send.thread_id().as_str().to_owned()
+    };
     json!({
         "id":send.target().provider_thread.as_str(),
         "appThreadId":send.thread_id().as_str(),
@@ -364,7 +372,7 @@ fn provider_template(send: &PreviewSend, now: &Timestamp) -> Value {
         "providerInstanceId":PREVIEW_INSTANCE,
         "driver":"acp",
         "status":"idle",
-        "nativeThreadRef":{"driver":"acp","nativeId":send.thread_id().as_str(),"strength":"strong"},
+        "nativeThreadRef":{"driver":"acp","nativeId":native,"strength":"strong"},
         "ownerNodeId":null,
         "forkedFrom":null,
         "nativeConversationHeadRef":null,

@@ -58,6 +58,21 @@ struct Args {
         "workspace_services", "workspace_file", "workspace_git_compare",
     ])]
     enable_generated_project_composer: bool,
+    /// Serve one first text turn per seeded thread through an in-memory ACP wire peer.
+    #[arg(long, conflicts_with_all = [
+        "enable_generated_project_composer",
+        "state_dir", "native_project_metadata", "enable_synthetic_project_chat",
+        "enable_project_acp_drafts", "enable_project_rpc_title_compat",
+        "enable_project_rpc_archive_compat", "enable_project_rpc_pin_compat",
+        "enable_project_rpc_shell_compat", "enable_project_git_index", "enable_project_git_head",
+        "readiness_secret", "test_thread_fixture", "test_dormant_projection", "test_turn_submit",
+        "test_acp_drafts", "test_web_startup", "probe_codex_app_server", "probe_mock_codex_turn",
+        "probe_mock_codex_interrupt", "probe_acp_agent", "probe_generated_git_status",
+        "probe_generated_git_diff", "link_native_project_workspace",
+        "unlink_native_project_workspace", "native_project_workspace_path", "workspace_root",
+        "workspace_services", "workspace_file", "workspace_git_compare",
+    ])]
+    enable_wire_project_composer: bool,
     /// Manage disabled custom ACP configuration drafts, without launching an executable.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_acp_drafts: bool,
@@ -201,8 +216,9 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
-    if args.enable_generated_project_composer {
-        return serve_generated_project_composer(args.listen).await;
+    if args.enable_generated_project_composer || args.enable_wire_project_composer {
+        return serve_isolated_project_composer(args.listen, args.enable_wire_project_composer)
+            .await;
     }
     if args.test_dormant_projection {
         return serve_dormant_projection(
@@ -570,17 +586,23 @@ fn seed_generated_catalog(
     Ok((project, threads))
 }
 
-async fn serve_generated_project_composer(listen: SocketAddr) -> Result<(), Box<dyn Error>> {
+async fn serve_isolated_project_composer(
+    listen: SocketAddr,
+    wire: bool,
+) -> Result<(), Box<dyn Error>> {
+    let mode = if wire {
+        "ACP wire project composer"
+    } else {
+        "generated project composer"
+    };
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
-        return Err("The generated project composer is supported on Linux and macOS.".into());
+        return Err(format!("The {mode} is supported on Linux and macOS.").into());
     }
 
     let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
-        .map_err(|_| "The generated project composer requires an explicit bootstrap credential.")?;
+        .map_err(|_| format!("The {mode} requires an explicit bootstrap credential."))?;
     if nonce.bytes().all(|byte| byte == b'0') {
-        return Err(
-            "The generated project composer requires a random bootstrap credential.".into(),
-        );
+        return Err(format!("The {mode} requires a random bootstrap credential.").into());
     }
     let listener = tokio::net::TcpListener::bind(listen).await?;
     let id = uuid::Uuid::new_v4();
@@ -597,13 +619,17 @@ async fn serve_generated_project_composer(listen: SocketAddr) -> Result<(), Box<
     let directory = temp.tempdir()?;
     let store = ProjectStore::open(directory.path())?;
     let (project, threads) = seed_generated_catalog(&store)?;
-    let actor = PreviewActor::with_two_generated_turns(project, threads).await?;
+    let actor = if wire {
+        PreviewActor::with_wire_preview(project, threads).await?
+    } else {
+        PreviewActor::with_two_generated_turns(project, threads).await?
+    };
     let exit_receipt = actor.exit_receipt();
     let auth = auth.with_generated_project_composer(store, actor)?;
     let state = AppState {
         descriptor: EnvironmentDescriptor {
             environment_id: id.to_string(),
-            label: "T3 generated project composer".into(),
+            label: format!("T3 {mode}"),
             platform: Platform::current(),
             server_version: format!("{}-rust-preview", env!("CARGO_PKG_VERSION")),
             capabilities: Capabilities::default(),
@@ -612,7 +638,7 @@ async fn serve_generated_project_composer(listen: SocketAddr) -> Result<(), Box<
         readiness_secret: None,
     };
     eprintln!(
-        "Listening on http://{} (generated project composer, loopback only)",
+        "Listening on http://{} ({mode}, loopback only)",
         listener.local_addr()?
     );
     let result = axum::serve(listener, router(state).merge(auth_routes(auth)))
@@ -851,14 +877,11 @@ mod project_mode_tests {
     }
 
     #[test]
-    fn generated_composer_is_explicit_loopback_only_and_excludes_all_other_modes() {
-        let flag = "--enable-generated-project-composer";
-        let args = Args::try_parse_from(["app", flag, "--listen", "127.0.0.1:0"]).unwrap();
-        assert!(args.enable_generated_project_composer);
-        assert!(args.state_dir.is_none());
-        assert!(!args.native_project_metadata);
-        assert!(!args.enable_synthetic_project_chat);
-        assert!(Args::try_parse_from(["app", flag, "--listen", "0.0.0.0:0"]).is_err());
+    fn isolated_composers_are_explicit_loopback_only_and_exclude_all_other_modes() {
+        const GENERATED: &str = "--enable-generated-project-composer";
+        const WIRE: &str = "--enable-wire-project-composer";
+        assert!(Args::try_parse_from(["app", GENERATED, WIRE]).is_err());
+        assert!(Args::try_parse_from(["app", WIRE, GENERATED]).is_err());
         let conflicts: &[&[&str]] = &[
             &["--state-dir", "/unused"],
             &["--native-project-metadata", "--state-dir", "/unused"],
@@ -881,10 +904,22 @@ mod project_mode_tests {
             &["--probe-mock-codex-turn"],
             &["--probe-generated-git-status"],
         ];
-        for other in conflicts {
-            let mut arguments = vec!["app", flag];
-            arguments.extend_from_slice(other);
-            assert!(Args::try_parse_from(arguments).is_err(), "{other:?}");
+        for flag in [GENERATED, WIRE] {
+            let args = Args::try_parse_from(["app", flag, "--listen", "127.0.0.1:0"]).unwrap();
+            assert_eq!(args.enable_generated_project_composer, flag == GENERATED);
+            assert_eq!(args.enable_wire_project_composer, flag == WIRE);
+            assert!(args.state_dir.is_none());
+            assert!(!args.native_project_metadata);
+            assert!(!args.enable_synthetic_project_chat);
+            assert!(Args::try_parse_from(["app", flag, "--listen", "0.0.0.0:0"]).is_err());
+            for other in conflicts {
+                let mut arguments = vec!["app", flag];
+                arguments.extend_from_slice(other);
+                assert!(
+                    Args::try_parse_from(arguments).is_err(),
+                    "{flag}: {other:?}"
+                );
+            }
         }
     }
 

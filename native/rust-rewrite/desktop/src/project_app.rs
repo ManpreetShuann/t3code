@@ -831,6 +831,7 @@ struct ProjectView {
     chat: ProjectChat,
     chat_drafts: BTreeMap<String, String>,
     generated_settled_commands: BTreeMap<String, BTreeSet<String>>,
+    wire_preview: bool,
     chat_preference_retry_focus: FocusHandle,
     chat_options_focus: FocusHandle,
     chat_saved_draft_focus: [FocusHandle; 6],
@@ -1550,7 +1551,7 @@ impl ProjectView {
             .chain(settled.into_iter().flatten().map(String::as_str))
             .collect::<BTreeSet<_>>()
             .len()
-            >= 2
+            >= if self.wire_preview { 1 } else { 2 }
     }
 
     fn remember_generated_settlement(&mut self, key: &RunKey) {
@@ -3222,14 +3223,21 @@ impl ProjectView {
                 .flex_col()
                 .gap_2()
                 .child(div().text_sm().text_color(rgb(palette.muted)).child(
-                    if generated {
+                    if self.wire_preview {
+                        "ACP wire preview. One simulated turn per thread. No live provider, account, or workspace access."
+                    } else if generated {
                         "Generated preview. Up to two turns per thread, including stopped turns. No real provider, account, or workspace access."
                     } else {
                         "Synthetic ACP preview. No real provider, account, or workspace access."
                     },
                 ))
                 .children(generated_thread_exhausted.then(|| {
-                    div().text_sm().child("This thread used both generated turns. Select the other thread to try again.")
+                    let message = if self.wire_preview {
+                        "This thread used its one preview turn. Select the other thread to try again."
+                    } else {
+                        "This thread used both generated turns. Select the other thread to try again."
+                    };
+                    div().text_sm().child(message)
                 }))
                 .children(
                     archived.then(|| div().text_sm().child("Archived threads are read-only.")),
@@ -4647,7 +4655,9 @@ impl ProjectView {
             .flex_col()
             .gap_3()
             .child(div().text_sm().text_color(rgb(palette.muted))
-                .child(if self.session.is_generated_project_composer() {
+                .child(if self.wire_preview {
+                    "Read-only ACP wire preview with one simulated turn per thread."
+                } else if self.session.is_generated_project_composer() {
                     "Read-only generated catalog and up to two synthetic turns per thread."
                 } else if self.session.can_chat_projects() {
                     "Native projects and synthetic chat preview."
@@ -4886,6 +4896,7 @@ pub fn run(
     approved_files_project: Option<String>,
     git_index_enabled: bool,
     git_head_enabled: bool,
+    wire_preview: bool,
 ) {
     Application::new().run(move |cx: &mut App| {
         appearance::install(cx, appearance);
@@ -5073,6 +5084,7 @@ pub fn run(
                         chat: ProjectChat::default(),
                         chat_drafts: BTreeMap::new(),
                         generated_settled_commands: BTreeMap::new(),
+                        wire_preview,
                         chat_preference_retry_focus: cx.focus_handle(),
                         chat_options_focus: cx.focus_handle(),
                         chat_saved_draft_focus: std::array::from_fn(|_| cx.focus_handle()),

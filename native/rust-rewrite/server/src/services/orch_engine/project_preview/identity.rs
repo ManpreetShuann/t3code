@@ -31,6 +31,7 @@ pub struct PreviewSend {
     provider_thread: ProviderThreadId,
     checkpoint_scope: CheckpointScopeId,
     instance: ProviderInstanceId,
+    wire: bool,
 }
 
 impl PreviewSend {
@@ -81,7 +82,29 @@ impl PreviewSend {
             )),
             checkpoint_scope: CheckpointScopeId::new(format!("fixture-project:checkpoint:{scope}")),
             instance: ProviderInstanceId::new(PREVIEW_INSTANCE),
+            wire: false,
         })
+    }
+
+    pub(super) fn new_wire(
+        project: Uuid,
+        thread: Uuid,
+        command: Uuid,
+        prompt: &str,
+    ) -> Result<Self, PreviewError> {
+        let mut send = Self::new(project, thread, command, prompt)?;
+        send.provider_thread =
+            ProviderThreadId::new(format!("wire-acp:{}", send.provider_session.as_str()));
+        send.wire = true;
+        Ok(send)
+    }
+
+    pub(super) fn wire(&self) -> bool {
+        self.wire
+    }
+
+    pub(super) fn wire_native_session_id(&self) -> String {
+        format!("wire-preview-native:{}", self.thread_id().as_str())
     }
 
     pub fn prompt(&self) -> &str {

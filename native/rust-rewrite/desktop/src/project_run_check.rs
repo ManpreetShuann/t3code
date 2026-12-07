@@ -266,6 +266,15 @@ fn wait_for(
 /// Exercise the existing desktop Session transport against the isolated
 /// generated runtime, not the older synthetic catalog or a direct actor.
 pub fn check_generated(session: &Session) -> Result<(), &'static str> {
+    check_isolated(session, false)
+}
+
+/// Verify the opt-in in-memory ACP transport through the native Session.
+pub fn check_wire(session: &Session) -> Result<(), &'static str> {
+    check_isolated(session, true)
+}
+
+fn check_isolated(session: &Session, wire: bool) -> Result<(), &'static str> {
     const PROJECT: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647100";
     const STOP: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647101";
     const COMPLETE: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647102";
@@ -355,6 +364,30 @@ pub fn check_generated(session: &Session) -> Result<(), &'static str> {
             .is_empty()
     {
         return Err("The completed generated turn did not match its durable history.");
+    }
+    if wire {
+        if turn.reply != "Generated ACP preview reply. No live provider was contacted." {
+            return Err("The reply did not match the isolated ACP wire peer.");
+        }
+        let changed = ChatRequest {
+            text: "An edited retry must not replace the admitted wire prompt".into(),
+            ..complete_request.clone()
+        };
+        let second = ChatRequest {
+            command_id: Uuid::new_v4().to_string(),
+            ..changed.clone()
+        };
+        for id in [STOP, COMPLETE] {
+            for rejected in [&changed, &second] {
+                if session.project_run_start(id, rejected)
+                    != Err(crate::thread::GENERATED_COMPOSER_CONFLICT)
+                {
+                    return Err("The ACP wire preview accepted an edited retry or a second turn.");
+                }
+            }
+        }
+        println!("Native ACP wire composer verified first-turn Send, Stop, replay, and history.");
+        return Ok(());
     }
     let next_request = ChatRequest {
         command_id: Uuid::new_v4().to_string(),
