@@ -170,3 +170,99 @@ fn capped_sparse_replay_uses_store_high_water_and_excludes_completion_marker() {
         ThreadResumePlan::Snapshot
     );
 }
+
+#[test]
+fn equal_title_threads_keep_exact_replay_scope_and_own_high_water() {
+    use t3_native_server::services::orchestration::{
+        db::Store,
+        events::{AgentEvent, EventStore, ReadQuery},
+    };
+
+    const LEFT: &str = "c1d54c86-b620-448d-99cb-8d77e088c147";
+    const RIGHT: &str = "b65a806e-d966-4993-be80-08763b681b31";
+    let store = Store::open_memory().unwrap();
+    let log = EventStore::new(&store);
+    let add = |id: &str, thread: &str, kind: &str, text: &str| {
+        log.append(
+            None,
+            &[AgentEvent {
+                id: id.to_owned(),
+                thread_id: thread.to_owned(),
+                event_type: kind.to_owned(),
+                occurred_at: "2026-12-07T12:00:00Z".into(),
+                payload: json!({"title":"Equal synthetic title","text":text}),
+                run_id: None,
+                node_id: None,
+                driver: None,
+                provider_instance_id: None,
+                raw_event_id: None,
+            }],
+        )
+        .unwrap()[0]
+            .sequence
+    };
+
+    let cursor = add("fixture-left-create", LEFT, "thread.created", "");
+    add("fixture-right-create", RIGHT, "thread.created", "");
+    let through = add("fixture-left-update", LEFT, "thread.updated", "left only");
+    let sibling_tail = add(
+        "fixture-right-update",
+        RIGHT,
+        "thread.updated",
+        "right only",
+    );
+    assert_eq!(log.latest_agent_sequence(Some(LEFT)).unwrap(), through);
+    assert_eq!(
+        log.latest_agent_sequence(Some(RIGHT)).unwrap(),
+        sibling_tail
+    );
+
+    let count = |scope: &str, upper| {
+        log.agent_replay_stats(scope, cursor, upper, THREAD_RESUME_MAX_REPLAY_EVENTS as i64)
+            .unwrap()
+    };
+    // The sibling creation is between the selected thread's bounds; it
+    // must not trigger that thread's retained-create snapshot preflight.
+    let (event_count, bytes, create) = count(LEFT, through);
+    assert_eq!(event_count, 1);
+    assert!(!create);
+    assert_eq!(count(RIGHT, sibling_tail).0, 2);
+    assert!(count(RIGHT, sibling_tail).2);
+    let read = |scope: &str| {
+        log.read_agent_events(&ReadQuery {
+            after_sequence: cursor,
+            through_sequence: Some(through),
+            thread_id: Some(scope.to_owned()),
+            limit: Some(THREAD_RESUME_MAX_REPLAY_EVENTS as i64),
+            ..ReadQuery::default()
+        })
+        .unwrap()
+    };
+    let rows = read(LEFT);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].sequence, through);
+    assert_eq!(rows[0].event["threadId"], LEFT);
+    assert_eq!(rows[0].event["payload"]["text"], "left only");
+
+    let window = replay_window(Some(cursor as u64), through as u64).unwrap();
+    let stats = ReplayStats {
+        event_count: event_count as usize,
+        raw_payload_bytes: bytes as usize,
+        has_create_with_current_shell: create,
+    };
+    let projected = json!({"kind":"event","sequence":through,"event":rows[0].event});
+    assert_eq!(
+        window.finish(0, stats, &[projected]),
+        ThreadResumePlan::Replay {
+            after_sequence: cursor as u64,
+            through_sequence: through as u64,
+        }
+    );
+
+    // The store compares opaque thread identities exactly; alternate
+    // spellings do not resolve a selected thread or borrow its high-water.
+    let alternate = LEFT.to_ascii_uppercase();
+    assert!(read(&alternate).is_empty());
+    assert_eq!(count(&alternate, through), (0, 0, false));
+    assert_eq!(log.latest_agent_sequence(Some(&alternate)).unwrap(), 0);
+}

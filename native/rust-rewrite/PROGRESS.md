@@ -3,6 +3,11 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+- **Native Copy thread ID:** The project header can copy only the exact
+  persisted selected thread UUID as plain text, including archived rows.
+  Titles, project selections, drafts and stale callbacks cannot substitute
+  for that UUID. This is the original's ID action, not its separate share
+  link or rich thread-reference copy.
 - **Native composer recovery:** A read-only **Check saved history** action
   keeps an unconfirmed send and its draft intact unless fresh completed
   history contains that exact command, text, and ACP options. It never

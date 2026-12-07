@@ -91,6 +91,16 @@ enum Selection {
     Thread(String),
 }
 
+fn selected_thread_clipboard_id<'a>(
+    snapshot: &'a Snapshot,
+    selection: &Selection,
+) -> Option<&'a str> {
+    let Selection::Thread(id) = selection else {
+        return None;
+    };
+    snapshot.clipboard_thread_id(id)
+}
+
 enum EditKind {
     CreateProject,
     CreateThread(String),
@@ -1020,7 +1030,7 @@ struct ProjectView {
     project_pin_generation: u64,
     project_pin_error: Option<&'static str>,
     project_pin_focus: FocusHandle,
-    project_id_focus: FocusHandle,
+    catalog_id_focus: FocusHandle,
     copied_project_id: Option<String>,
     save_focus: FocusHandle,
     cancel_focus: FocusHandle,
@@ -1420,6 +1430,20 @@ impl ProjectView {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(expected_id.to_owned()));
         self.copied_project_id = Some(expected_id.to_owned());
         cx.notify();
+    }
+
+    fn copyable_thread_id(&self) -> Option<&str> {
+        if self.stale || self.busy || self.edit.is_some() || self.pending.is_some() {
+            return None;
+        }
+        selected_thread_clipboard_id(self.snapshot.as_ref()?, self.selection.as_ref()?)
+    }
+
+    fn copy_thread_id(&self, expected_id: &str, cx: &mut Context<Self>) {
+        // A delayed press must not copy the ID of whichever row is now selected.
+        if self.copyable_thread_id() == Some(expected_id) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(expected_id.to_owned()));
+        }
     }
 
     fn selected_project(&self) -> Option<&str> {
@@ -5075,8 +5099,16 @@ impl ProjectView {
                             };
                             control(
                                 palette, "native-catalog-copy-project-id", label.into(),
-                                &self.project_id_focus, window, cx,
+                                &self.catalog_id_focus, window, cx,
                                 move |view, _, cx| view.copy_project_id(&id, cx),
+                            )
+                        }))
+                        .children(self.copyable_thread_id().map(|thread_id| {
+                            let id = thread_id.to_owned();
+                            control(
+                                palette, "native-catalog-copy-thread-id", "Copy thread ID".into(),
+                                &self.catalog_id_focus, window, cx,
+                                move |view, _, cx| view.copy_thread_id(&id, cx),
                             )
                         }))
                         .children(self.known_git_selection().filter(|_| self.can_open_git(cx)).map(|project_id| {
@@ -5603,7 +5635,7 @@ pub fn run(
                         project_pin_generation: 0,
                         project_pin_error: None,
                         project_pin_focus: cx.focus_handle(),
-                        project_id_focus: cx.focus_handle(),
+                        catalog_id_focus: cx.focus_handle(),
                         copied_project_id: None,
                         save_focus: cx.focus_handle(),
                         cancel_focus: cx.focus_handle(),
@@ -5629,6 +5661,38 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thread_id_clipboard_keeps_project_and_thread_identity_separate() {
+        let id = "3a70db81-4494-43ba-bfd1-af1682976262".to_owned();
+        let snapshot = Snapshot {
+            sequence: 2,
+            projects: vec![project_data::Project {
+                id: id.clone(),
+                title: "Same".into(),
+            }],
+            threads: vec![project_data::Thread {
+                id: id.clone(),
+                project_id: id.clone(),
+                title: "Same".into(),
+                archived_sequence: None,
+            }],
+        }
+        .checked()
+        .unwrap();
+        assert_eq!(
+            selected_thread_clipboard_id(&snapshot, &Selection::Project(id.clone())),
+            None
+        );
+        assert_eq!(
+            selected_thread_clipboard_id(&snapshot, &Selection::Thread(id.clone())),
+            Some(id.as_str())
+        );
+        assert_eq!(
+            selected_thread_clipboard_id(&snapshot, &Selection::Thread("Same".into())),
+            None
+        );
+    }
+
     #[test]
     fn wire_modes_have_distinct_caps_and_descriptions() {
         assert_eq!(WirePreview::None.command_capacity(), 2); // Generated fixture.

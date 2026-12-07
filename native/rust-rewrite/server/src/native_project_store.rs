@@ -1157,6 +1157,75 @@ mod tests {
     }
 
     #[test]
+    fn equal_titles_do_not_alias_a_selected_thread_after_rename_archive_and_reload() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProjectStore::open(dir.path()).unwrap();
+        let (parent, picked_id, sibling_id) = (uuid(), uuid(), uuid());
+        store
+            .dispatch(project(&uuid(), &parent, "Preview"))
+            .unwrap();
+        store
+            .dispatch(thread(&uuid(), &picked_id, &parent, "Original title"))
+            .unwrap();
+        store
+            .dispatch(thread(&uuid(), &sibling_id, &parent, "Shared title"))
+            .unwrap();
+        store
+            .dispatch(Command::ThreadUpdate {
+                command_id: uuid(),
+                thread_id: picked_id.clone(),
+                title: "Shared title".into(),
+            })
+            .unwrap();
+        let archive = store
+            .dispatch(archive_command(&uuid(), &picked_id, true))
+            .unwrap();
+        drop(store);
+
+        let assert_rows = |store: &ProjectStore, archived_sequence| {
+            let snapshot = serde_json::to_value(store.snapshot().unwrap()).unwrap();
+            let rows = snapshot["threads"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|row| row["title"] == "Shared title"));
+            let exact = |id: &str| {
+                let mut matching = rows.iter().filter(|row| row["id"] == id);
+                let row = matching
+                    .next()
+                    .expect("the exact selection must survive reload");
+                assert!(matching.next().is_none());
+                row
+            };
+            assert_eq!(
+                exact(&picked_id),
+                &json!({
+                    "id": picked_id,
+                    "projectId": parent,
+                    "title": "Shared title",
+                    "archivedSequence": archived_sequence,
+                })
+            );
+            assert_eq!(
+                exact(&sibling_id),
+                &json!({
+                    "id": sibling_id,
+                    "projectId": parent,
+                    "title": "Shared title",
+                    "archivedSequence": null,
+                })
+            );
+        };
+        let store = ProjectStore::open(dir.path()).unwrap();
+        assert_rows(&store, Some(archive.sequence));
+        store
+            .dispatch(archive_command(&uuid(), &picked_id, false))
+            .unwrap();
+        drop(store);
+        assert_rows(&ProjectStore::open(dir.path()).unwrap(), None);
+    }
+
+    #[test]
     fn v1_migration_keeps_rows_and_receipts_and_anchors_new_archive_sequence() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(STORE_FILE);

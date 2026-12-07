@@ -177,6 +177,23 @@ impl Snapshot {
         }
         Ok(self)
     }
+
+    /// Clipboard payload for an already selected, persisted thread. Callers
+    /// must distinguish thread selection from project selection.
+    pub(crate) fn clipboard_thread_id(&self, selected_thread_id: &str) -> Option<&str> {
+        if !valid_id(selected_thread_id) || self.threads.len() > MAX_THREADS {
+            return None;
+        }
+        let mut rows = self
+            .threads
+            .iter()
+            .filter(|row| row.id == selected_thread_id);
+        let row = rows.next()?;
+        if rows.next().is_some() {
+            return None;
+        }
+        Some(row.id.as_str())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -235,6 +252,35 @@ mod tests {
     const PROJECT: &str = "3a70db81-4494-43ba-bfd1-af1682976261";
     const THREAD: &str = "3a70db81-4494-43ba-bfd1-af1682976262";
     const COMMAND: &str = "3a70db81-4494-43ba-bfd1-af1682976263";
+
+    #[test]
+    fn thread_clipboard_payload_uses_only_exact_unique_thread_identity() {
+        let snapshot = serde_json::from_value::<Snapshot>(json!({
+            "sequence":3,
+            "projects":[{"id":PROJECT,"title":"Same title"}],
+            "threads":[
+                {"id":THREAD,"projectId":PROJECT,"title":"Same title","archivedSequence":null},
+                {"id":COMMAND,"projectId":PROJECT,"title":"Same title","archivedSequence":3}
+            ],
+        }))
+        .unwrap()
+        .checked()
+        .unwrap();
+        assert_eq!(snapshot.clipboard_thread_id(THREAD), Some(THREAD));
+        assert_eq!(snapshot.clipboard_thread_id(COMMAND), Some(COMMAND));
+        for other in [
+            PROJECT,
+            "Same title",
+            "",
+            "3A70DB81-4494-43BA-BFD1-AF1682976262",
+            "3a70db81-4494-43ba-bfd1-af1682976264",
+        ] {
+            assert_eq!(snapshot.clipboard_thread_id(other), None);
+        }
+        let mut ambiguous = snapshot.clone();
+        ambiguous.threads.push(snapshot.threads[0].clone());
+        assert_eq!(ambiguous.clipboard_thread_id(THREAD), None);
+    }
 
     #[test]
     fn commands_preserve_the_private_wire_and_validate_before_network() {
