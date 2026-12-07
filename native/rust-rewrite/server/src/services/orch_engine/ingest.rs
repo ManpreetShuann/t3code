@@ -230,6 +230,62 @@ pub(super) fn normalize_running_generated_continuation(
     )
 }
 
+/// Exact second ordinary wire running observation in the isolated preview.
+/// The live owner and scoped claim must already have been proven by the
+/// caller. An application turn ID never supplies a native turn reference.
+#[cfg(test)]
+pub(super) fn normalize_running_wire_continuation(
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    scope: ProviderTurnUpdateScope<'_>,
+    stamp: ProviderTurnEventStamp,
+) -> Decoded<DomainEvent> {
+    let thread = binding.thread.as_str();
+    let attempt = scope.attempt.as_str();
+    let canonical_uuid = |raw: &str| {
+        uuid::Uuid::try_parse(raw).is_ok_and(|id| {
+            id.get_variant() == uuid::Variant::RFC4122
+                && id.get_version() == Some(uuid::Version::Random)
+                && id.to_string() == raw
+        })
+    };
+    let wrong_root = attempt
+        .strip_prefix(&format!("fixture-project:attempt:{thread}:"))
+        .is_none_or(|command| {
+            !canonical_uuid(command)
+                || binding.run.as_str() != format!("fixture-project:run:{thread}:{command}")
+                || binding.node.as_str() != format!("fixture-project:root:{thread}:{command}")
+        });
+    let native_thread = format!("wire-preview-native:{thread}");
+    let turn = format!("acp-text-turn:{attempt}:2");
+    if binding.driver != "acp"
+        || binding.instance.as_str() != PREVIEW_INSTANCE
+        || !canonical_uuid(thread)
+        || wrong_root
+        || binding.provider_thread.is_none_or(|id| {
+            id.as_str() != format!("wire-acp:fixture-project:provider-session:{thread}")
+        })
+        || binding.provider_turn.map(ProviderTurnId::as_str) != Some(turn.as_str())
+        || event.str_field("threadId") != Some(thread)
+        || scope.native_thread_id != Some(native_thread.as_str())
+        || scope.native_turn_id.is_some()
+        || stamp.raw_event_id.is_some()
+    {
+        return Err(invalid(
+            "provider turn is outside the wire continuation fixture",
+        ));
+    }
+    normalize_ordinary_provider_turn(
+        binding,
+        source,
+        event,
+        scope,
+        stamp,
+        ProviderTurnPhase::RunningContinuation,
+    )
+}
+
 #[derive(Clone, Copy)]
 enum ProviderTurnPhase {
     Running,
@@ -697,5 +753,102 @@ mod generated_continuation_tests {
                 .is_err()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod wire_continuation_tests {
+    use super::*;
+
+    #[test]
+    fn wire_running_requires_the_exact_second_app_turn_without_native_turn_id() {
+        const THREAD: &str = "00000000-0000-4000-8000-000000000001";
+        const COMMAND: &str = "00000000-0000-4000-8000-000000000002";
+        const NOW: &str = "2026-12-07T07:31:00.000Z";
+        let thread = ThreadId::new(THREAD);
+        let run = RunId::new(format!("fixture-project:run:{THREAD}:{COMMAND}"));
+        let node = NodeId::new(format!("fixture-project:root:{THREAD}:{COMMAND}"));
+        let attempt = RunAttemptId::new(format!("fixture-project:attempt:{THREAD}:{COMMAND}"));
+        let provider_thread = ProviderThreadId::new(format!(
+            "wire-acp:fixture-project:provider-session:{THREAD}"
+        ));
+        let turn = ProviderTurnId::new(format!("acp-text-turn:{}:2", attempt.as_str()));
+        let native_thread = format!("wire-preview-native:{THREAD}");
+        let instance = ProviderInstanceId::new(PREVIEW_INSTANCE);
+        let payload = serde_json::json!({
+            "type":"provider_turn.updated","driver":"acp","threadId":THREAD,
+            "providerTurn":{
+                "id":turn.as_str(),"providerThreadId":provider_thread.as_str(),
+                "nodeId":node.as_str(),"runAttemptId":attempt.as_str(),"ordinal":2,"status":"running",
+                "nativeTurnRef":null,
+                "nativeThreadRef":{"driver":"acp","nativeId":native_thread,"strength":"strong"},
+                "startedAt":NOW,"completedAt":null
+            }
+        });
+        let normalize = |payload: &Value, run: &RunId, native_turn_id: Option<&str>| {
+            normalize_running_wire_continuation(
+                TextBinding {
+                    thread: &thread,
+                    run,
+                    node: &node,
+                    driver: "acp",
+                    instance: &instance,
+                    provider_thread: Some(&provider_thread),
+                    provider_turn: Some(&turn),
+                },
+                &instance,
+                &AdapterEvent::decode(payload).unwrap(),
+                ProviderTurnUpdateScope {
+                    attempt: &attempt,
+                    ordinal: 2,
+                    native_turn_id,
+                    native_thread_id: Some(native_thread.as_str()),
+                    pending: PendingNativeInputCounts {
+                        requests: 0,
+                        nodes: 0,
+                        turn_items: 0,
+                    },
+                },
+                ProviderTurnEventStamp {
+                    event_id: EventId::new("wire-running"),
+                    raw_event_id: None,
+                    occurred_at: Timestamp::new(NOW),
+                },
+            )
+        };
+        let fact = normalize(&payload, &run, None).unwrap();
+        assert_eq!(fact.payload, payload["providerTurn"]);
+        for pointer_value in [
+            (
+                "/providerTurn/id",
+                serde_json::json!("acp-text-turn:other:2"),
+            ),
+            ("/providerTurn/ordinal", serde_json::json!(1)),
+            (
+                "/providerTurn/nativeThreadRef/nativeId",
+                serde_json::json!(THREAD),
+            ),
+            (
+                "/providerTurn/nativeThreadRef/strength",
+                serde_json::json!("weak"),
+            ),
+            (
+                "/providerTurn/nativeTurnRef",
+                serde_json::json!({"driver":"acp","nativeId":"forged","strength":"strong"}),
+            ),
+        ] {
+            let (pointer, value) = pointer_value;
+            let mut malformed = payload.clone();
+            *malformed.pointer_mut(pointer).unwrap() = value;
+            assert!(normalize(&malformed, &run, None).is_err(), "{pointer}");
+        }
+        let mut absent = payload.clone();
+        absent["providerTurn"]
+            .as_object_mut()
+            .unwrap()
+            .remove("nativeTurnRef");
+        assert!(normalize(&absent, &run, None).is_err());
+        assert!(normalize(&payload, &RunId::new("another-run"), None).is_err());
+        assert!(normalize(&payload, &run, Some("forged")).is_err());
     }
 }

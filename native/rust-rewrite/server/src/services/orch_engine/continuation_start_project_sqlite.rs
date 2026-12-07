@@ -1,13 +1,14 @@
-//! Passive, second-only startup for the generated ordinary continuation.
+//! Passive, second-only startup for ordinary ACP preview continuation.
 //! No provider, checkpoint or external effect is executed here.
 
 use rusqlite::{Params, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
 use super::{
+    continuation_proof_sqlite::PreviewIdentity,
     continuation_start_snapshot_sqlite::{
         ContinuationStartPhase, ContinuationStartScope, ContinuationStartSnapshot,
-        load_continuation_start_snapshot,
+        load_preview_continuation_start_snapshot,
     },
     event::{DomainEvent, EventBase, EventKind, StoredEvent},
     ids::{IdAllocator, Timestamp},
@@ -29,17 +30,47 @@ pub fn prepare_and_persist_claimed_continuation_start(
     started_at: &Timestamp,
     ids: &mut IdAllocator,
 ) -> Stored<Vec<StoredEvent>> {
+    prepare_preview_continuation_start(
+        store,
+        scope,
+        lease,
+        started_at,
+        ids,
+        PreviewIdentity::Generated,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn prepare_and_persist_claimed_wire_continuation_start(
+    store: &Store,
+    scope: &ContinuationStartScope<'_>,
+    lease: &EffectRow,
+    started_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
+    prepare_preview_continuation_start(store, scope, lease, started_at, ids, PreviewIdentity::Wire)
+}
+
+fn prepare_preview_continuation_start(
+    store: &Store,
+    scope: &ContinuationStartScope<'_>,
+    lease: &EffectRow,
+    started_at: &Timestamp,
+    ids: &mut IdAllocator,
+    identity: PreviewIdentity,
+) -> Stored<Vec<StoredEvent>> {
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
     let target = &scope.target;
     require_current_starting_attempt(&tx, target.thread, target.run, target.attempt)?;
-    let old = load_continuation_start_snapshot(
+    let old = load_preview_continuation_start_snapshot(
         store,
         &tx,
         scope,
         lease,
         ContinuationStartPhase::Admitted,
+        identity,
     )?;
-    let facts = startup_facts(scope, &old, started_at, ids)?;
+    let facts = startup_facts(scope, &old, started_at, ids, identity)?;
     let records = facts.iter().map(agent_event).collect::<Vec<_>>();
     let appended = EventStore::append_in_transaction(&tx, None, &records)?;
     if appended.len() != facts.len() {
@@ -62,7 +93,14 @@ pub fn prepare_and_persist_claimed_continuation_start(
         .collect::<Stored<Vec<_>>>()?;
     apply(&tx, scope, &old, &stored, started_at)?;
     require_current_running_attempt(&tx, target.thread, target.run, target.attempt)?;
-    load_continuation_start_snapshot(store, &tx, scope, lease, ContinuationStartPhase::Prepared)?;
+    load_preview_continuation_start_snapshot(
+        store,
+        &tx,
+        scope,
+        lease,
+        ContinuationStartPhase::Prepared,
+        identity,
+    )?;
     tx.commit()?;
     Ok(stored)
 }
@@ -72,6 +110,7 @@ fn startup_facts(
     old: &ContinuationStartSnapshot,
     started_at: &Timestamp,
     ids: &mut IdAllocator,
+    identity: PreviewIdentity,
 ) -> Stored<[DomainEvent; 5]> {
     let t = &scope.target;
     let now = utc(started_at.as_str()).ok_or_else(refused)?;
@@ -106,7 +145,7 @@ fn startup_facts(
     run["startedAt"] = json!(started_at);
     let mut attempt = old.attempt.clone();
     attempt["status"] = json!("running");
-    attempt["nativeThreadId"] = json!(t.thread);
+    attempt["nativeThreadId"] = json!(identity.native_thread(t.thread.as_str()));
     attempt["startedAt"] = json!(started_at);
     attempt["startedModes"] = json!({"runtimeMode": runtime, "interactionMode": interaction});
     let mut node = old.node.clone();

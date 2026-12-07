@@ -1,4 +1,4 @@
-//! Exact, read-only Start snapshot for the second generated ACP turn. This
+//! Exact, read-only Start snapshot for the second ACP preview turn. This
 //! does not claim work, write events, open a provider, or weaken first Start.
 
 use rusqlite::{Params, Transaction, params};
@@ -11,7 +11,7 @@ use super::{
     command_replay_sqlite::read_early_thread_replay,
     continuation_checkpoint_sqlite::CANCELLED_FIXTURE_CHECKPOINT_REASON,
     continuation_plan::{ContinuationPredecessor, plan_continuation},
-    continuation_proof_sqlite::require_generated_scope,
+    continuation_proof_sqlite::PreviewIdentity,
     effect::EffectStatus,
     first_send::FirstSendIds,
     ids::{CheckpointScopeId, IdAllocator, MessageId, ProjectId, RunId, Timestamp},
@@ -21,6 +21,9 @@ use super::{
     run_start_sqlite::RunStartTarget,
     start_claim_delivery_sqlite::{StartDeliveryClaim, require_current_start_claim},
 };
+
+#[cfg(test)]
+use super::continuation_proof_sqlite::require_wire_turn_ref;
 
 const MAX: i64 = 16 * 1024;
 const MODES: (&str, &str) = ("approval-required", "default");
@@ -70,6 +73,35 @@ pub(super) fn load_continuation_start_snapshot(
     lease: &EffectRow,
     phase: ContinuationStartPhase,
 ) -> Stored<ContinuationStartSnapshot> {
+    load_preview_continuation_start_snapshot(
+        store,
+        tx,
+        scope,
+        lease,
+        phase,
+        PreviewIdentity::Generated,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn load_wire_continuation_start_snapshot(
+    store: &Store,
+    tx: &Transaction<'_>,
+    scope: &ContinuationStartScope<'_>,
+    lease: &EffectRow,
+    phase: ContinuationStartPhase,
+) -> Stored<ContinuationStartSnapshot> {
+    load_preview_continuation_start_snapshot(store, tx, scope, lease, phase, PreviewIdentity::Wire)
+}
+
+pub(super) fn load_preview_continuation_start_snapshot(
+    store: &Store,
+    tx: &Transaction<'_>,
+    scope: &ContinuationStartScope<'_>,
+    lease: &EffectRow,
+    phase: ContinuationStartPhase,
+    identity: PreviewIdentity,
+) -> Stored<ContinuationStartSnapshot> {
     // Replay and projection reads must share exactly one SQLite snapshot.
     if !std::ptr::eq(store.connection(), &**tx) || tx.is_autocommit() {
         return Err(conflict());
@@ -86,7 +118,8 @@ pub(super) fn load_continuation_start_snapshot(
     let checkpoint = scope.checkpoint_scope.as_str();
     let project = scope.project.as_str();
     let command = scope.command.command_id().as_str();
-    require_generated_scope(
+    let native_thread = identity.native_thread(thread);
+    identity.require(
         project,
         target.thread,
         target.instance,
@@ -111,8 +144,12 @@ pub(super) fn load_continuation_start_snapshot(
     if dispatch.text().len() > 512 || dispatch.source().as_str() != "web" {
         return Err(conflict());
     }
+    #[cfg(test)]
+    if identity == PreviewIdentity::Wire && lease.attempt_count != 1 {
+        return Err(conflict());
+    }
     require_lease(tx, scope, lease)?;
-    let predecessor_raw = load_terminal_predecessor(tx, scope, prior)?;
+    let predecessor_raw = load_preview_terminal_predecessor(tx, scope, prior, identity)?;
 
     // Don't ask the shared replay reader to deserialize arbitrary event
     // counts or unbounded payloads. It separately checks exact receipt status,
@@ -156,6 +193,16 @@ pub(super) fn load_continuation_start_snapshot(
         .get("completedAt")
         .cloned()
         .ok_or_else(conflict)?;
+    #[cfg(test)]
+    if identity == PreviewIdentity::Wire
+        && (accepted_time != utc(&predecessor_raw[4])?
+            || accepted_time
+                < utc(predecessor_provider["updatedAt"]
+                    .as_str()
+                    .ok_or_else(conflict)?)?)
+    {
+        return Err(conflict());
+    }
     let item_ordinal = item_event.event.payload["ordinal"]
         .as_u64()
         .ok_or_else(conflict)?;
@@ -198,7 +245,7 @@ pub(super) fn load_continuation_start_snapshot(
         || expected.effect.id != lease.id
         || expected.effect.request != lease.request
         || prior_provider["providerSessionId"] != session
-        || prior_provider["nativeThreadRef"] != native_ref(thread)
+        || prior_provider["nativeThreadRef"] != native_ref(&native_thread)
         || accepted_time != utc(lease.created_at.as_str())?
         || accepted_time != utc(lease.available_at.as_str())?
     {
@@ -358,7 +405,7 @@ pub(super) fn load_continuation_start_snapshot(
             want_run["startedAt"] = json!(start);
             want_attempt["status"] = json!("running");
             want_attempt["startedAt"] = json!(start);
-            want_attempt["nativeThreadId"] = json!(thread);
+            want_attempt["nativeThreadId"] = json!(native_thread);
             want_attempt["startedModes"] = json!({"runtimeMode":MODES.0,"interactionMode":MODES.1});
             want_node["status"] = json!("running");
             want_node["startedAt"] = json!(start);
@@ -489,16 +536,30 @@ pub(super) fn load_terminal_predecessor(
     scope: &ContinuationStartScope<'_>,
     prior: &str,
 ) -> Stored<[String; 5]> {
+    load_preview_terminal_predecessor(tx, scope, prior, PreviewIdentity::Generated)
+}
+
+fn load_preview_terminal_predecessor(
+    tx: &Transaction<'_>,
+    scope: &ContinuationStartScope<'_>,
+    prior: &str,
+    identity: PreviewIdentity,
+) -> Stored<[String; 5]> {
     let thread = scope.target.thread.as_str();
+    let native_thread = identity.native_thread(thread);
     let provider = scope.target.provider_thread.as_str();
     let instance = scope.target.instance.as_str();
     let run = scope.prior_run.as_str();
     let attempt = generated("attempt", thread, prior);
     let node = generated("root", thread, prior);
-    let turn = format!(
-        "fixture-project:provider-turn:{}",
-        generated("send", thread, prior)
-    );
+    let turn = match identity {
+        PreviewIdentity::Generated => format!(
+            "fixture-project:provider-turn:{}",
+            generated("send", thread, prior)
+        ),
+        #[cfg(test)]
+        PreviewIdentity::Wire => format!("acp-text-turn:{attempt}:1"),
+    };
     let (run_raw, status, settled): (String, String, String) = tx.query_row(
         "SELECT payload_json,status,completed_at FROM orchestration_v2_projection_runs
          WHERE run_id=?1 AND thread_id=?2 AND provider_thread_id=?3
@@ -535,6 +596,19 @@ pub(super) fn load_terminal_predecessor(
     let prior_attempt = object(&attempt_raw)?;
     let prior_node = object(&node_raw)?;
     let prior_turn = object(&turn_raw)?;
+    let native_turn_matches = match identity {
+        PreviewIdentity::Generated => prior_turn["nativeTurnRef"] == native_ref(&turn),
+        #[cfg(test)]
+        PreviewIdentity::Wire => {
+            require_wire_turn_ref(&prior_turn, &turn, &attempt, 1)
+                && prior_attempt["nativeThreadId"] == native_thread
+                && [&prior_attempt, &prior_node].iter().all(|record| {
+                    record.get("providerTurnId").is_some_and(|value| {
+                        value.is_null() || value.as_str() == Some(turn.as_str())
+                    })
+                })
+        }
+    };
     if !fields(
         &prior_run,
         &[
@@ -592,8 +666,8 @@ pub(super) fn load_terminal_predecessor(
             ],
         )
         || prior_turn["ordinal"] != 1
-        || prior_turn["nativeTurnRef"] != native_ref(&turn)
-        || prior_turn["nativeThreadRef"] != native_ref(thread)
+        || !native_turn_matches
+        || prior_turn["nativeThreadRef"] != native_ref(&native_thread)
         || prior_turn.get("promptDropped").is_some()
         || utc(&turn_started)? > utc(&turn_completed)?
         || utc(&turn_completed)? > utc(&settled)?
@@ -619,9 +693,17 @@ pub(super) fn load_terminal_predecessor(
             ],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
+    let settled = utc(&settled)?;
+    // Outbox timestamps have millisecond precision even when the wire
+    // provider observation and terminal projection retain nanoseconds.
+    let checkpoint_created_at = match identity {
+        PreviewIdentity::Generated => settled,
+        #[cfg(test)]
+        PreviewIdentity::Wire => utc(&settled.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())?,
+    };
     if object(&skipped_payload)?
         != json!({"type":"checkpoint.capture","runId":run,"scopeId":checkpoint})
-        || utc(&created)? != utc(&settled)?
+        || utc(&created)? != checkpoint_created_at
         || utc(&available)? != utc(&created)?
         || utc(&skipped_at)? < utc(&created)?
     {

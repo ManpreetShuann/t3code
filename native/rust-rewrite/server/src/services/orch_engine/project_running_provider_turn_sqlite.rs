@@ -58,10 +58,41 @@ pub(super) fn project_running_generated_continuation(
     )
 }
 
+/// The second wire Running fact is only accepted on its prepared fixture
+/// projection and never aliases the generated adapter's native turn ID.
+#[cfg(test)]
+pub(super) fn project_running_wire_continuation(
+    tx: &Transaction<'_>,
+    target: &RunStartTarget<'_>,
+    turn: &ProviderTurnId,
+    events: &[StoredEvent],
+) -> Stored<()> {
+    let thread = target.thread.as_str();
+    if target.instance.as_str() != PREVIEW_INSTANCE
+        || target.driver != "acp"
+        || target.provider_thread.as_str()
+            != format!("wire-acp:fixture-project:provider-session:{thread}")
+        || target.provider_session.as_str() != format!("fixture-project:provider-session:{thread}")
+        || turn.as_str() != format!("acp-text-turn:{}:2", target.attempt)
+    {
+        return Err(unsupported());
+    }
+    project_running_turn(
+        tx,
+        target,
+        turn,
+        &format!("wire-preview-native:{thread}"),
+        events,
+        RunningTurnKind::WireContinuation,
+    )
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum RunningTurnKind {
     First,
     GeneratedContinuation,
+    #[cfg(test)]
+    WireContinuation,
 }
 
 fn project_running_turn(
@@ -75,6 +106,8 @@ fn project_running_turn(
     let ordinal = match kind {
         RunningTurnKind::First => 1,
         RunningTurnKind::GeneratedContinuation => 2,
+        #[cfg(test)]
+        RunningTurnKind::WireContinuation => 2,
     };
     let [stored] = events else {
         return Err(unsupported());
@@ -145,6 +178,17 @@ fn project_running_turn(
         || payload
             .get("nativeThreadRef")
             .is_some_and(|reference| strong_ref(reference, driver) != Some(native_thread_id))
+    {
+        return Err(unsupported());
+    }
+    #[cfg(test)]
+    if kind == RunningTurnKind::WireContinuation
+        && (payload.get("nativeTurnRef") != Some(&Value::Null)
+            || payload
+                .get("nativeThreadRef")
+                .and_then(|reference| strong_ref(reference, driver))
+                != Some(native_thread_id)
+            || base.raw_event_id.is_some())
     {
         return Err(unsupported());
     }

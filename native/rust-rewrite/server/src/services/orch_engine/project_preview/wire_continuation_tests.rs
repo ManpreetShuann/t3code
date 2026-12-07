@@ -1,5 +1,5 @@
-//! Disposable ACP wire continuation admission, intentionally without a
-//! second delivery. These tests never grant an HTTP caller a second turn.
+//! Disposable ACP wire continuation admission and Start delivery.
+//! Never exposes a second turn to HTTP callers or settles it in SQLite.
 use super::*;
 use crate::services::{
     orch_engine::{
@@ -205,4 +205,185 @@ async fn wire_admission_after_completed_turn() {
 #[tokio::test]
 async fn wire_admission_after_confirmed_stop() {
     verify_admission(PreviewFinish::Stop).await;
+}
+
+/// Read the exact claim's durable acknowledgement and the correlated
+/// nonterminal second-turn projection on one SQLite statement.
+fn assert_second_start_only(
+    store: &PreviewStore,
+    second: &PreviewSend,
+    provider_turn: &ProviderTurnId,
+) {
+    let target = second.target();
+    let effect = second.effect_id();
+    let bound: bool = store
+        .db
+        .connection()
+        .query_row(
+            "SELECT EXISTS(
+               SELECT 1
+               FROM orchestration_v2_effect_outbox e
+               JOIN orchestration_v2_projection_runs r ON r.thread_id=e.thread_id
+               JOIN orchestration_v2_projection_provider_turns t
+                 ON t.thread_id=r.thread_id AND t.provider_thread_id=r.provider_thread_id
+               WHERE e.effect_id=?1 AND e.command_id=?2 AND e.thread_id=?3
+                 AND e.effect_type='provider-turn.start' AND e.status='succeeded'
+                 AND e.attempt_count=1 AND e.completed_at IS NOT NULL
+                 AND e.lease_owner IS NULL AND e.lease_expires_at IS NULL AND e.last_error IS NULL
+                 AND r.run_id=?4 AND r.ordinal=2 AND r.status='running' AND r.completed_at IS NULL
+                 AND t.provider_turn_id=?5 AND t.run_attempt_id=?6 AND t.node_id=?7
+                 AND t.provider_thread_id=?8 AND t.ordinal=2 AND t.status='running'
+                 AND t.started_at IS NOT NULL AND t.completed_at IS NULL
+                 AND json_type(t.payload_json,'$.nativeTurnRef')='null'
+                 AND json_extract(t.payload_json,'$.nativeThreadRef.nativeId')=?9
+                 AND json_extract(t.payload_json,'$.nativeThreadRef.strength')='strong'
+                 AND NOT EXISTS(
+                   SELECT 1 FROM orchestration_v2_projection_messages m
+                   WHERE m.thread_id=r.thread_id AND m.run_id=r.run_id AND m.role='assistant'
+                 )
+             )",
+            rusqlite::params![
+                effect.as_str(),
+                second.command_id().as_str(),
+                second.thread_id().as_str(),
+                target.run.as_str(),
+                provider_turn.as_str(),
+                target.attempt.as_str(),
+                target.root.as_str(),
+                target.provider_thread.as_str(),
+                second.wire_native_session_id(),
+            ],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        bound,
+        "the exact Start is acknowledged without terminal settlement"
+    );
+}
+
+async fn verify_same_session_start_delivery(finish: PreviewFinish) {
+    use crate::preview_wire_peer::{PreviewPromptLimit, WIRE_PREVIEW_REPLY};
+    use tokio::sync::broadcast::error::TryRecvError;
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let first = PreviewSend::new_wire(project, thread, Uuid::new_v4(), "First prompt").unwrap();
+    let second = PreviewSend::new_wire(project, thread, Uuid::new_v4(), "Second prompt").unwrap();
+    let mut store = PreviewStore::new().unwrap();
+    let mut active = wire_start::start_with_limit(&store, &first, PreviewPromptLimit::Two)
+        .await
+        .unwrap();
+    let running = counts(&store);
+    assert!(wire_continue_start::require_reusable(&store, &first, &second, &active).is_err());
+    assert_eq!(counts(&store), running);
+
+    let settled = match finish {
+        PreviewFinish::Complete => wire_finish::complete(&store, &first, &mut active)
+            .await
+            .unwrap(),
+        PreviewFinish::Stop => wire_finish::stop(&store, &first, &mut active)
+            .await
+            .unwrap(),
+    };
+    match finish {
+        PreviewFinish::Complete => assert!(matches!(&settled, FirstSendOutcome::Completed { .. })),
+        PreviewFinish::Stop => assert_eq!(settled, FirstSendOutcome::Interrupted),
+    }
+
+    let baseline = counts(&store);
+    let wrong_scope = PreviewSend::new_wire(
+        Uuid::new_v4(),
+        thread,
+        Uuid::new_v4(),
+        "Wrong project prompt",
+    )
+    .unwrap();
+    let other_store = PreviewStore::new().unwrap();
+    assert!(wire_continue_start::require_reusable(&store, &first, &wrong_scope, &active).is_err());
+    assert!(wire_continue_start::require_reusable(&other_store, &first, &second, &active).is_err());
+    assert_eq!(counts(&store), baseline);
+
+    let session = Arc::clone(&active.session);
+    let prior_turn = active.provider_turn.clone();
+    let native_session = active.native_session.clone();
+    let mut continued = wire_continue_start::start_next(&store, &first, &second, active)
+        .await
+        .unwrap();
+    assert!(
+        Arc::ptr_eq(&continued.session, &session),
+        "must reuse the live owner"
+    );
+    assert_eq!(
+        continued.session.provider_session()["id"],
+        first.provider_session.as_str()
+    );
+    assert_eq!(continued.native_session, native_session);
+    assert_eq!(&continued.command, second.command_id());
+    assert_ne!(continued.provider_turn, prior_turn);
+    assert_eq!(
+        continued.provider_turn.as_str(),
+        format!("acp-text-turn:{}:2", second.target().attempt)
+    );
+    assert_second_start_only(&store, &second, &continued.provider_turn);
+
+    // Observe the reply and successful end of the actual same-session wire
+    // prompt, then verify those observations have not yet modified SQLite.
+    let [message, provider, terminal] = tokio::time::timeout(GENERATED_TURN_TIMEOUT, async {
+        [
+            continued.frames.recv().await.unwrap(),
+            continued.frames.recv().await.unwrap(),
+            continued.frames.recv().await.unwrap(),
+        ]
+    })
+    .await
+    .expect("second prompt reaches the existing peer");
+    let turn = continued.provider_turn.as_str();
+    assert_eq!(message.kind.as_str(), "message.updated");
+    let reply = message.field("message").unwrap();
+    assert_eq!(reply["id"], format!("acp-text-reply:{turn}"));
+    assert_eq!(reply["runId"], second.target().run.as_str());
+    assert_eq!(reply["text"], WIRE_PREVIEW_REPLY);
+    assert_eq!(reply["streaming"], false);
+
+    assert_eq!(provider.kind.as_str(), "provider_turn.updated");
+    let observed = provider.field("providerTurn").unwrap();
+    assert_eq!(observed["id"], turn);
+    assert_eq!(observed["ordinal"], 2);
+    assert_eq!(observed["status"], "completed");
+    assert_eq!(observed.get("nativeTurnRef"), Some(&Value::Null));
+    assert_eq!(
+        observed["nativeThreadRef"],
+        json!({"driver":"acp","nativeId":native_session,"strength":"strong"})
+    );
+    assert_eq!(terminal.kind.as_str(), "turn.terminal");
+    assert_eq!(terminal.str_field("providerTurnId"), Some(turn));
+    assert_eq!(terminal.field("runOrdinal"), Some(&json!(2)));
+    assert_eq!(terminal.str_field("status"), Some("completed"));
+    assert!(matches!(
+        continued.frames.try_recv(),
+        Err(TryRecvError::Empty)
+    ));
+
+    let replay = admit(&store, project, &first, 1, &second).unwrap();
+    assert!(!replay.result.committed);
+    assert!(replay.cancelled_effect_ids.is_empty());
+    assert_eq!(store.outcome(&first).unwrap().as_ref(), Some(&settled));
+    assert_second_start_only(&store, &second, &continued.provider_turn);
+    let provider_turn = continued.provider_turn.clone();
+    drop(continued);
+    drop(session);
+    store.reopen().unwrap();
+    assert_eq!(store.outcome(&first).unwrap().as_ref(), Some(&settled));
+    assert_second_start_only(&store, &second, &provider_turn);
+}
+
+#[tokio::test]
+async fn wire_claimed_second_start_reuses_session_after_completion() {
+    verify_same_session_start_delivery(PreviewFinish::Complete).await;
+}
+
+#[tokio::test]
+async fn wire_claimed_second_start_reuses_session_after_confirmed_stop() {
+    verify_same_session_start_delivery(PreviewFinish::Stop).await;
 }

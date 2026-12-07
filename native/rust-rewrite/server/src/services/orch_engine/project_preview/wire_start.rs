@@ -7,8 +7,9 @@ use tokio::{sync::broadcast, time::timeout};
 use uuid::Uuid;
 
 use crate::{
-    acp_provider_adapter::AcpProviderAdapter, acp_transport::ProtocolGeneration,
-    preview_wire_peer::open_preview_peer,
+    acp_provider_adapter::AcpProviderAdapter,
+    acp_transport::ProtocolGeneration,
+    preview_wire_peer::{PreviewPromptLimit, open_preview_peer},
 };
 
 use super::super::{
@@ -54,15 +55,27 @@ pub(super) async fn start(
     store: &PreviewStore,
     send: &PreviewSend,
 ) -> Result<WireActive, PreviewError> {
+    start_with_limit(store, send, PreviewPromptLimit::One).await
+}
+
+pub(super) async fn start_with_limit(
+    store: &PreviewStore,
+    send: &PreviewSend,
+    limit: PreviewPromptLimit,
+) -> Result<WireActive, PreviewError> {
     if !send.wire() {
         return Err(PreviewError::Invalid);
     }
-    timeout(GENERATED_TURN_TIMEOUT, start_inner(store, send))
+    timeout(GENERATED_TURN_TIMEOUT, start_inner(store, send, limit))
         .await
         .map_err(|_| PreviewError::State)?
 }
 
-async fn start_inner(store: &PreviewStore, send: &PreviewSend) -> Result<WireActive, PreviewError> {
+async fn start_inner(
+    store: &PreviewStore,
+    send: &PreviewSend,
+    limit: PreviewPromptLimit,
+) -> Result<WireActive, PreviewError> {
     let target = send.target();
     let identity = RunStartTarget {
         thread: send.thread_id(),
@@ -75,12 +88,22 @@ async fn start_inner(store: &PreviewStore, send: &PreviewSend) -> Result<WireAct
         driver: "acp",
     };
     let native_session = send.wire_native_session_id();
-    let adapter = open_preview_peer(
-        target.instance.clone(),
-        PREVIEW_MODEL,
-        ProtocolGeneration::V2,
-        &native_session,
-    )
+    let adapter = match limit {
+        PreviewPromptLimit::One => open_preview_peer(
+            target.instance.clone(),
+            PREVIEW_MODEL,
+            ProtocolGeneration::V2,
+            &native_session,
+        ),
+        #[cfg(test)]
+        PreviewPromptLimit::Two => crate::preview_wire_peer::open_preview_peer_with_limit(
+            target.instance.clone(),
+            PREVIEW_MODEL,
+            ProtocolGeneration::V2,
+            &native_session,
+            limit,
+        ),
+    }
     .map_err(|_| PreviewError::State)?;
     let model = model();
     let session = adapter
@@ -109,7 +132,8 @@ async fn start_inner(store: &PreviewStore, send: &PreviewSend) -> Result<WireAct
     {
         return Err(PreviewError::State);
     }
-    let seed_at = after_handshake(ready["updatedAt"].as_str().ok_or(PreviewError::State)?).await?;
+    let seed_at =
+        canonical_at_or_after(ready["updatedAt"].as_str().ok_or(PreviewError::State)?).await?;
     seed::seed_wire(&store.db, send, &seed_at, ready)?;
     seed::require_registered(&store.db, send)?;
     if !store.admit(send)? {
@@ -266,9 +290,9 @@ async fn start_inner(store: &PreviewStore, send: &PreviewSend) -> Result<WireAct
     })
 }
 
-/// SQLite startup uses canonical milliseconds; preserve the nanosecond
-/// handshake record, then choose a causal millisecond instant after it.
-async fn after_handshake(handshake: &str) -> Result<Timestamp, PreviewError> {
+/// SQLite writes use canonical milliseconds; preserve the nanosecond
+/// wire observation and choose a causal millisecond instant after it.
+pub(super) async fn canonical_at_or_after(handshake: &str) -> Result<Timestamp, PreviewError> {
     let handshake = handshake
         .parse::<jiff::Timestamp>()
         .map_err(|_| PreviewError::State)?;

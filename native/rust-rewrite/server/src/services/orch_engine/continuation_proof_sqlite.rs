@@ -41,7 +41,7 @@ impl PreviewIdentity {
         }
     }
 
-    fn native_thread(self, thread: &str) -> String {
+    pub(super) fn native_thread(self, thread: &str) -> String {
         match self {
             Self::Generated => thread.to_owned(),
             #[cfg(test)]
@@ -53,10 +53,7 @@ impl PreviewIdentity {
         match self {
             Self::Generated => true,
             #[cfg(test)]
-            Self::Wire => {
-                _turn.get("nativeTurnRef") == Some(&Value::Null)
-                    && _turn_id == format!("acp-text-turn:{_attempt}:1")
-            }
+            Self::Wire => require_wire_turn_ref(_turn, _turn_id, _attempt, 1),
         }
     }
 
@@ -94,6 +91,21 @@ impl PreviewIdentity {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+pub(super) fn require_wire_turn_ref(
+    turn: &Value,
+    turn_id: &str,
+    attempt: &str,
+    ordinal: u64,
+) -> bool {
+    matches!(ordinal, 1 | 2)
+        && turn["id"] == turn_id
+        && turn["runAttemptId"] == attempt
+        && turn["ordinal"].as_u64() == Some(ordinal)
+        && turn.get("nativeTurnRef") == Some(&Value::Null)
+        && turn_id == format!("acp-text-turn:{attempt}:{ordinal}")
 }
 
 pub(super) fn require_generated_scope(

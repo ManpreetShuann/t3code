@@ -61,7 +61,15 @@ cover the next step without enabling a second Send on the desktop:
   identity, record its untouched checkpoint intent as cancelled, and
   replay the second command receipt without writing or delivering a turn.
 
-The tests do not join these seams: claiming and delivering the second
-Start on the same live handle, settling the second turn, reading both exact
-outcomes and history, and running the native composer are still gates.
-Do not reconnect or reuse a saved session across process restart.
+A test-only backend path now joins admission and delivery. It retains
+the exact live adapter and session after the first turn settles, claims
+the second Start once, projects ordinal-two Running, acknowledges that
+lease, and observes the peer's correlated reply and terminal frames.
+Tests exercise this after both natural completion and confirmed Stop;
+they also verify that replay does not redeliver and that the first
+outcome and second Running record survive reopening the fixture database.
+
+The second reply and terminal observations are deliberately not persisted
+yet. Ordinal-two settlement, exact outcomes and history, and a tested
+native composer are still gates. Do not reconnect or reuse a saved
+session across process restart.

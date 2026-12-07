@@ -45,7 +45,7 @@ pub fn prepare_bound_text_turn(
     session: &dyn ProviderSession,
     request: TextTurnRequest<'_>,
 ) -> Decoded<TurnInput> {
-    prepare_text_turn(binding, adapter, session, request, false)
+    prepare_text_turn(binding, adapter, session, request, None)
 }
 
 /// Prepare exactly the second generated envelope. The caller must prove that
@@ -77,7 +77,57 @@ pub(in crate::services::orch_engine) fn prepare_bound_generated_continuation_tur
     {
         return Err(invalid("unsupported generated continuation turn binding"));
     }
-    prepare_text_turn(binding, adapter, session, request, true)
+    let native_thread = binding.thread.as_str();
+    prepare_text_turn(binding, adapter, session, request, Some(native_thread))
+}
+
+/// Prepare only the isolated second wire envelope. The caller retains and
+/// fences the exact adapter and session handles from the settled first turn.
+/// No session operation, native turn ID, or restart hint is introduced.
+#[cfg(test)]
+pub(in crate::services::orch_engine) fn prepare_bound_wire_continuation_turn(
+    binding: BoundTextTurn<'_>,
+    adapter: &crate::acp_provider_adapter::AcpProviderAdapter,
+    session: &dyn ProviderSession,
+    request: TextTurnRequest<'_>,
+) -> Decoded<TurnInput> {
+    use super::continuation_proof_sqlite::PreviewIdentity;
+
+    let rejected = || invalid("unsupported wire continuation turn binding");
+    let project = field(request.app_thread, "projectId").ok_or_else(rejected)?;
+    let thread = binding.thread.as_str();
+    PreviewIdentity::Wire
+        .require(
+            project,
+            binding.thread,
+            binding.instance,
+            binding.provider_thread,
+        )
+        .map_err(|_| rejected())?;
+    if binding.driver != "acp"
+        || binding.session_id.as_str() != format!("fixture-project:provider-session:{thread}")
+        || request.run_ordinal != 2
+        || request.provider_turn_ordinal != 2
+        || request.model_selection.get("model").and_then(Value::as_str) != Some(PREVIEW_MODEL)
+        || field(request.message, "text").is_none_or(|text| text.len() > 512)
+        || !matches_field(request.message, "creationSource", "web")
+        || !PreviewIdentity::Wire.matches_recorded_binding(binding.thread, request.provider_thread)
+        || !null(request.provider_thread, "ownerNodeId")
+        || request
+            .app_thread
+            .get("cwd")
+            .is_some_and(|cwd| !cwd.is_null())
+        || !matches_field(
+            session.provider_session(),
+            "providerInstanceId",
+            binding.instance.as_str(),
+        )
+        || !matches_field(session.provider_session(), "cwd", "/fixture-not-executed")
+    {
+        return Err(rejected());
+    }
+    let native_thread = format!("wire-preview-native:{thread}");
+    prepare_text_turn(binding, adapter, session, request, Some(&native_thread))
 }
 
 fn prepare_text_turn(
@@ -85,8 +135,9 @@ fn prepare_text_turn(
     adapter: &dyn ProviderAdapter,
     session: &dyn ProviderSession,
     request: TextTurnRequest<'_>,
-    generated_continuation: bool,
+    continuation_native_thread: Option<&str>,
 ) -> Decoded<TurnInput> {
+    let continuation = continuation_native_thread.is_some();
     if ![
         binding.thread.as_str(),
         binding.session_id.as_str(),
@@ -100,7 +151,7 @@ fn prepare_text_turn(
         || !slug(binding.instance.as_str())
         || !slug(binding.driver)
         || !(1..=9_007_199_254_740_991).contains(&request.run_ordinal)
-        || request.provider_turn_ordinal != if generated_continuation { 2 } else { 1 }
+        || request.provider_turn_ordinal != if continuation { 2 } else { 1 }
     {
         return Err(invalid("invalid bound text turn identity or ordinal"));
     }
@@ -149,7 +200,7 @@ fn prepare_text_turn(
         || !matches!(field(target, "status"), Some("idle" | "active"))
         || !null(target, "forkedFrom")
         || !null(target, "nativeConversationHeadRef")
-        || !(if generated_continuation {
+        || !(if continuation {
             target["firstRunOrdinal"].as_i64() == Some(1)
                 && target["lastRunOrdinal"].as_i64() == Some(2)
         } else {
@@ -181,7 +232,7 @@ fn prepare_text_turn(
             .and_then(Value::as_str)
             .is_some_and(|native_id| {
                 entity(native_id)
-                    && (!generated_continuation || native_id == binding.thread.as_str())
+                    && continuation_native_thread.is_none_or(|expected| native_id == expected)
             })
             && value.get("strength").and_then(Value::as_str) == Some("strong")
     }) {
@@ -242,7 +293,7 @@ fn prepare_text_turn(
     // cloned record to startTurn. This is not a persisted state transition.
     let mut running_provider_thread = target.clone();
     running_provider_thread["status"] = json!("active");
-    if !generated_continuation {
+    if !continuation {
         running_provider_thread["firstRunOrdinal"] = json!(request.run_ordinal);
     }
     running_provider_thread["lastRunOrdinal"] = json!(request.run_ordinal);
@@ -269,10 +320,7 @@ fn prepare_text_turn(
             ("interactionMode".into(), json!("default")),
             ("cwd".into(), Value::Null),
         ]),
-        rest: Map::from_iter([(
-            "nativeThreadHasTurns".into(),
-            Value::Bool(generated_continuation),
-        )]),
+        rest: Map::from_iter([("nativeThreadHasTurns".into(), Value::Bool(continuation))]),
     })
 }
 
