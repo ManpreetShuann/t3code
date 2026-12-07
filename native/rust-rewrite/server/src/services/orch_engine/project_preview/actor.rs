@@ -1,6 +1,6 @@
 //! Bounded owner for one private generated-project store and its fixture turns.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, future::pending, time::Duration};
 
 use serde_json::Value;
 use tokio::{
@@ -10,7 +10,7 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
-    ActivePreviewTurn, PreviewError, PreviewFinish, PreviewSend, PreviewStore,
+    ActivePreviewTurn, PreviewError, PreviewFinish, PreviewSend, PreviewStore, acknowledgement,
     continuation_history::WireHistorySecond,
     identity::is_random_uuid,
     wire_continue_finish, wire_continue_start, wire_continue_stop, wire_finish,
@@ -26,6 +26,7 @@ const QUEUE_CAPACITY: usize = 16;
 const MAX_PROMPT_BYTES: usize = 512;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const AUTO_COMPLETION_DELAY: Duration = Duration::from_secs(2);
+const ACKNOWLEDGEMENT_PROBE_DELAY: Duration = Duration::from_millis(25);
 
 /// Status inferred from durable outcome and, only for Running, an active handle
 /// owned by this worker. Failed does not imply that a run was durably settled.
@@ -118,6 +119,15 @@ impl Mode {
 
     fn is_wire_two(self) -> bool {
         matches!(self, Self::WireTwo | Self::WireStream | Self::WirePlan)
+    }
+
+    fn observes_wire_acknowledgement(self) -> bool {
+        matches!(self, Self::WireStream | Self::WirePlan)
+    }
+
+    fn first_ack_probe(self) -> Option<Instant> {
+        self.observes_wire_acknowledgement()
+            .then(|| Instant::now() + ACKNOWLEDGEMENT_PROBE_DELAY)
     }
 }
 
@@ -339,6 +349,13 @@ async fn receive<T>(result: oneshot::Receiver<Result<T, PreviewError>>) -> Resul
         .map_err(|_| PreviewError::State)?
 }
 
+async fn wait_optional(when: Option<Instant>) {
+    match when {
+        Some(when) => sleep_until(when).await,
+        None => pending().await,
+    }
+}
+
 struct Worker {
     project: Uuid,
     store: PreviewStore,
@@ -364,6 +381,7 @@ struct RunningTurn {
     command: Uuid,
     active: RunningPreview,
     deadline: Option<Instant>,
+    ack_probe: Option<Instant>,
 }
 
 enum RunningPreview {
@@ -399,21 +417,26 @@ impl Worker {
             if queue.is_closed() {
                 break;
             }
-            let next = if let Some((when, thread, command)) = self.next_deadline() {
-                tokio::select! {
-                    biased;
-                    // An always-ready queue of read requests cannot stall a
-                    // due terminal decision. The timer shares this owner.
-                    () = sleep_until(when) => {
-                        if !queue.is_closed() {
-                            self.complete_due(thread, command).await;
-                        }
-                        continue;
+            let terminal = self.next_deadline();
+            let ack_probe = self.next_ack_probe();
+            let next = tokio::select! {
+                biased;
+                // An always-ready queue of read requests cannot stall a due
+                // terminal decision. Acknowledgement never takes priority
+                // over a due terminal decision.
+                () = wait_optional(terminal.map(|(when, _, _)| when)) => {
+                    if !queue.is_closed() && let Some((_, thread, command)) = terminal {
+                        self.complete_due(thread, command).await;
                     }
-                    next = queue.recv() => next,
+                    continue;
                 }
-            } else {
-                queue.recv().await
+                () = wait_optional(ack_probe) => {
+                    if !queue.is_closed() {
+                        self.capture_staged_acknowledgements();
+                    }
+                    continue;
+                }
+                next = queue.recv() => next,
             };
             let Some(next) = next else { break };
             // A caller that timed out while queued must not start new work.
@@ -480,6 +503,30 @@ impl Worker {
                 Some((running.deadline?, thread, running.command))
             })
             .min()
+    }
+
+    fn next_ack_probe(&self) -> Option<Instant> {
+        self.threads
+            .values()
+            .filter_map(|slot| slot.running.as_ref()?.ack_probe)
+            .min()
+    }
+
+    fn capture_staged_acknowledgements(&mut self) {
+        if self.mode.observes_wire_acknowledgement() {
+            for slot in self.threads.values_mut() {
+                let Some(running) = slot.running.as_mut() else {
+                    continue;
+                };
+                let send = slot
+                    .wire_first
+                    .as_ref()
+                    .into_iter()
+                    .chain(slot.wire_second.as_ref())
+                    .find_map(|(id, send)| (*id == running.command).then_some(send));
+                capture_staged_acknowledgement(&self.store, running, send);
+            }
+        }
     }
 
     async fn complete_due(&mut self, thread: Uuid, command: Uuid) {
@@ -576,6 +623,7 @@ impl Worker {
                             command,
                             active: RunningPreview::Wire(Box::new(active)),
                             deadline: Some(Instant::now() + AUTO_COMPLETION_DELAY),
+                            ack_probe: self.mode.first_ack_probe(),
                         });
                         Ok(PreviewActorStatus::Running)
                     }
@@ -601,6 +649,7 @@ impl Worker {
                         command,
                         active: RunningPreview::Wire(Box::new(active)),
                         deadline: Some(Instant::now() + AUTO_COMPLETION_DELAY),
+                        ack_probe: self.mode.first_ack_probe(),
                     });
                     Ok(PreviewActorStatus::Running)
                 }
@@ -665,6 +714,7 @@ impl Worker {
                         command,
                         active: RunningPreview::Generated(Box::new(active)),
                         deadline: deadline(),
+                        ack_probe: None,
                     });
                     Ok(PreviewActorStatus::Running)
                 }
@@ -686,6 +736,7 @@ impl Worker {
                     command,
                     active: RunningPreview::Generated(Box::new(active)),
                     deadline: deadline(),
+                    ack_probe: None,
                 });
                 Ok(PreviewActorStatus::Running)
             }
@@ -874,6 +925,13 @@ impl Worker {
             if current != PreviewActorStatus::Running {
                 return Ok(current);
             }
+            if self.mode.observes_wire_acknowledgement()
+                && let Some(running) = slot.running.as_mut().filter(|run| run.command == command)
+            {
+                // Capture a receipt already observed by the peer worker
+                // before Stop/settlement is allowed to retire that fact.
+                capture_staged_acknowledgement(&self.store, running, Some(second.unwrap_or(first)));
+            }
             let Some(RunningTurn {
                 active: RunningPreview::Wire(mut active),
                 ..
@@ -970,6 +1028,33 @@ impl Worker {
             Err(_) => self.status(thread, command),
         }
     }
+}
+
+fn capture_staged_acknowledgement(
+    store: &PreviewStore,
+    running: &mut RunningTurn,
+    send: Option<&PreviewSend>,
+) {
+    if running.ack_probe.is_none() {
+        return;
+    }
+    let (RunningPreview::Wire(active), Some(send)) = (&running.active, send) else {
+        running.ack_probe = None;
+        return;
+    };
+    if &active.command != send.command_id() || &active.thread != send.thread_id() {
+        running.ack_probe = None;
+        return;
+    }
+    if !active.prompt_acknowledged() {
+        running.ack_probe = Some(Instant::now() + ACKNOWLEDGEMENT_PROBE_DELAY);
+        return;
+    }
+    // Best-effort evidence, not a prerequisite for Stop or settlement. Even
+    // failure disarms this exact run: it must never spin on an expired timer
+    // or claim that an unrecorded acknowledgement was not delivered.
+    running.ack_probe = None;
+    let _ = acknowledgement::record(store, send, active);
 }
 
 fn wire_status(

@@ -23,6 +23,7 @@ use super::{
 };
 use crate::services::orchestration::db::{DATABASE_FILE, Store};
 
+mod acknowledgement;
 mod actor;
 mod complete;
 mod continuation;
@@ -105,6 +106,7 @@ impl std::error::Error for PreviewError {}
 
 pub struct PreviewStore {
     db: Store,
+    ack_db: Store,
     outbox: SqliteOutbox,
     directory: tempfile::TempDir,
     owner: Uuid,
@@ -120,29 +122,40 @@ impl PreviewStore {
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let directory = builder.tempdir().map_err(|_| PreviewError::State)?;
-        let (db, outbox) = Self::open(&directory)?;
+        let (db, ack_db, outbox) = Self::open(&directory)?;
         Ok(Self {
             db,
+            ack_db,
             outbox,
             directory,
             owner: Uuid::new_v4(),
         })
     }
 
-    fn open(directory: &tempfile::TempDir) -> Result<(Store, SqliteOutbox), PreviewError> {
+    fn open(directory: &tempfile::TempDir) -> Result<(Store, Store, SqliteOutbox), PreviewError> {
         let db = Store::open(directory.path()).map_err(|_| PreviewError::State)?;
+        // This database is owned by the disposable composer, never opened
+        // from a user path. Do not add preview receipts to the shared schema.
+        acknowledgement::ensure_table(&db)?;
+        let ack_db = Store::open(directory.path()).map_err(|_| PreviewError::State)?;
+        // Optional acknowledgement evidence must not wait on a SQLite
+        // writer and delay Stop or the normal terminal path.
+        ack_db
+            .connection()
+            .busy_timeout(Duration::ZERO)
+            .map_err(|_| PreviewError::State)?;
         let connection = rusqlite::Connection::open(directory.path().join(DATABASE_FILE))
             .map_err(|_| PreviewError::State)?;
         connection
             .busy_timeout(Duration::from_secs(2))
             .map_err(|_| PreviewError::State)?;
-        Ok((db, SqliteOutbox::new(connection)))
+        Ok((db, ack_db, SqliteOutbox::new(connection)))
     }
 
     /// Reopen the same owned disposable DB. This is a persistence check, not
     /// process recovery: a durable lease or pending intake is not proof a worker lives.
     pub fn reopen(&mut self) -> Result<(), PreviewError> {
-        (self.db, self.outbox) = Self::open(&self.directory)?;
+        (self.db, self.ack_db, self.outbox) = Self::open(&self.directory)?;
         Ok(())
     }
 

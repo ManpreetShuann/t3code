@@ -108,8 +108,12 @@ the peer's acknowledgement of the exact ACP v2 prompt request. The
 authenticated Running status can expose that observation separately from
 text, plan, and terminal settlement. The native composer displays it only
 for the active preview and clears it when that run is no longer active.
-It is in memory only, absent from committed history, and does not establish
-that a reply finished or that a real provider can recover after a restart.
+The displayed observation is live-only and absent from committed history.
+Separately, the staged actor can record the peer acknowledgement in its
+own disposable SQLite store without a status poll. That receipt identifies
+the exact attempt and owner; it does not write a reply or replay a prompt.
+An absent receipt still leaves delivery unknown. This does not reconstruct
+a provider session or enable recovery on production startup.
 
 When updating this ledger, name the revision, exact workflow and environment,
 and separate source inventory, bounded fixture checks, unchanged-client checks,

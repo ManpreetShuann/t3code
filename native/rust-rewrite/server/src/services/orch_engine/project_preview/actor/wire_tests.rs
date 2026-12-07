@@ -359,6 +359,7 @@ async fn install_observed_first(
         command,
         active: RunningPreview::Wire(Box::new(active)),
         deadline: None,
+        ack_probe: None,
     });
     observations
 }
@@ -711,4 +712,229 @@ async fn refused_durable_wire_settlement_hides_the_retained_prefix() {
         (PreviewActorStatus::Failed, None, None, false)
     );
     assert!(worker.history(thread, None).unwrap().turns.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn staged_ack_reaches_sqlite_without_status_requests() {
+    use rusqlite::{Connection, OpenFlags, OptionalExtension};
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let sibling = Uuid::new_v4();
+    let command = Uuid::new_v4();
+    let worker = Worker::new(project, vec![thread, sibling], Mode::WireStream).unwrap();
+    let reader = Connection::open_with_flags(
+        worker
+            .store
+            .directory
+            .path()
+            .join(super::super::DATABASE_FILE),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let exact = PreviewSend::new_wire(project, thread, command, "first").unwrap();
+    let (queue, receiver) = mpsc::channel(QUEUE_CAPACITY);
+    let observe = async move {
+        let (reply, result) = oneshot::channel();
+        assert!(
+            queue
+                .send(Command::Send {
+                    thread,
+                    command,
+                    prompt: "first".into(),
+                    reply,
+                })
+                .await
+                .is_ok()
+        );
+        assert_eq!(receive(result).await.unwrap(), PreviewActorStatus::Running);
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                // Read SQLite independently. Do not prod the worker with
+                // Status, Stop, History, or another HTTP-equivalent command.
+                let receipt = reader
+                    .query_row(
+                        "SELECT thread_id, ordinal,
+                             (SELECT COUNT(*) FROM preview_wire_acknowledgements)
+                         FROM preview_wire_acknowledgements WHERE command_id=?1",
+                        [exact.command_id().as_str()],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, i64>(1)?,
+                                row.get::<_, i64>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .unwrap();
+                if let Some(receipt) = receipt {
+                    assert_eq!(receipt, (thread.to_string(), 1, 1));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the staged worker must capture the prompt acknowledgement autonomously");
+        drop(queue);
+    };
+    tokio::join!(worker.serve(receiver), observe);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn staged_ack_keeps_exact_first_and_second_scope_on_reopen_without_replay() {
+    use super::super::acknowledgement::recorded;
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let sibling = Uuid::new_v4();
+    let first_id = Uuid::new_v4();
+    let second_id = Uuid::new_v4();
+    let first = PreviewSend::new_wire(project, thread, first_id, "first").unwrap();
+    let altered = PreviewSend::new_wire(project, thread, first_id, "different").unwrap();
+    let second = PreviewSend::new_wire(project, thread, second_id, "second").unwrap();
+    let other = PreviewSend::new_wire(project, sibling, first_id, "first").unwrap();
+    let mut worker = Worker::new(project, vec![thread, sibling], Mode::WirePlan).unwrap();
+
+    let owner = worker.store.owner;
+
+    assert_eq!(
+        worker.send(thread, first_id, "first").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+    assert!(!recorded(&worker.store, &first, owner, 1).unwrap());
+    wait_for_buffered_wire_completion(&worker, thread).await;
+    worker.capture_staged_acknowledgements();
+    worker.capture_staged_acknowledgements(); // exact repeat cannot add rows.
+    assert!(recorded(&worker.store, &first, owner, 1).unwrap());
+    assert_eq!(
+        recorded(&worker.store, &altered, owner, 1),
+        Err(PreviewError::State)
+    );
+    assert!(!matches!(
+        recorded(&worker.store, &other, owner, 1),
+        Ok(true)
+    ));
+    assert!(worker.history(thread, None).unwrap().turns.is_empty());
+
+    let terminal = worker
+        .settle(thread, first_id, PreviewFinish::Complete)
+        .await
+        .unwrap();
+    assert!(matches!(&terminal, PreviewActorStatus::Completed { .. }));
+    worker.store.reopen().unwrap();
+    assert!(worker.threads[&thread].wire_reusable.is_some());
+    assert!(recorded(&worker.store, &first, owner, 1).unwrap());
+    assert!(!matches!(
+        recorded(&worker.store, &second, owner, 2),
+        Ok(true)
+    ));
+    let history = worker.history(thread, None).unwrap();
+    assert_eq!(history.turns.len(), 1);
+    assert_eq!(
+        worker.send(thread, first_id, "first").await.unwrap(),
+        terminal
+    );
+    assert_eq!(worker.history(thread, None).unwrap(), history);
+    assert!(worker.threads[&thread].running.is_none());
+
+    assert_eq!(
+        worker.send(thread, second_id, "second").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+    assert!(!recorded(&worker.store, &second, owner, 2).unwrap());
+    assert!(recorded(&worker.store, &first, owner, 1).unwrap());
+    assert!(!matches!(
+        recorded(&worker.store, &first, owner, 2),
+        Ok(true)
+    ));
+    wait_for_buffered_wire_completion(&worker, thread).await;
+    worker.capture_staged_acknowledgements();
+    worker.store.reopen().unwrap();
+    assert!(recorded(&worker.store, &second, owner, 2).unwrap());
+    assert_eq!(worker.history(thread, None).unwrap(), history);
+    assert!(worker.history(sibling, None).unwrap().turns.is_empty());
+    worker.store.owner = Uuid::new_v4();
+    assert!(recorded(&worker.store, &first, owner, 1).unwrap());
+    assert!(recorded(&worker.store, &second, owner, 2).unwrap());
+    assert!(!matches!(
+        recorded(&worker.store, &second, worker.store.owner, 2),
+        Ok(true)
+    ));
+    let rows: i64 = worker
+        .store
+        .db
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM preview_wire_acknowledgements",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_busy_receipt_write_neither_blocks_for_sqlite_nor_retries_after_release() {
+    use super::super::acknowledgement::recorded;
+    use rusqlite::{Connection, TransactionBehavior};
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let command = Uuid::new_v4();
+    let send = PreviewSend::new_wire(project, thread, command, "exact").unwrap();
+    let mut worker = Worker::new(project, vec![thread], Mode::WireStream).unwrap();
+    let owner = worker.store.owner;
+    assert_eq!(
+        worker.send(thread, command, "exact").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+    wait_for_buffered_wire_completion(&worker, thread).await;
+    let running = worker.threads[&thread].running.as_ref().unwrap();
+    assert!(matches!(
+        &running.active,
+        RunningPreview::Wire(active) if active.prompt_acknowledged()
+    ));
+    let mut blocker = Connection::open(
+        worker
+            .store
+            .directory
+            .path()
+            .join(super::super::DATABASE_FILE),
+    )
+    .unwrap();
+    let held = blocker
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    let timeout: i64 = worker
+        .store
+        .ack_db
+        .connection()
+        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(timeout, 0);
+    worker.capture_staged_acknowledgements();
+    assert!(
+        worker.threads[&thread]
+            .running
+            .as_ref()
+            .unwrap()
+            .ack_probe
+            .is_none()
+    );
+    held.rollback().unwrap();
+    worker.capture_staged_acknowledgements();
+    assert!(!recorded(&worker.store, &send, owner, 1).unwrap());
+    // Losing optional evidence must not prevent ordinary terminal settlement.
+    assert!(matches!(
+        worker
+            .settle(thread, command, PreviewFinish::Complete)
+            .await
+            .unwrap(),
+        PreviewActorStatus::Completed { .. }
+    ));
+    assert!(!recorded(&worker.store, &send, owner, 1).unwrap());
+    assert_eq!(worker.history(thread, None).unwrap().turns.len(), 1);
 }
