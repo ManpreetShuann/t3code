@@ -42,6 +42,28 @@ impl BoundComposerHandoff {
         })
     }
 
+    pub(super) fn catalog_request(&self) -> (Arc<BoundAcpProjectClient>, String, String) {
+        (
+            self.client.clone(),
+            self.project.clone(),
+            self.thread.clone(),
+        )
+    }
+
+    pub(super) fn catalog_thread(&self, snapshot: &super::Snapshot) -> Option<String> {
+        let [project] = snapshot.projects.as_slice() else {
+            return None;
+        };
+        let [thread] = snapshot.threads.as_slice() else {
+            return None;
+        };
+        (project.id == self.project
+            && thread.project_id == self.project
+            && thread.id == self.thread
+            && thread.archived_sequence.is_none())
+        .then(|| thread.id.clone())
+    }
+
     pub(super) fn phase(&self) -> BoundAttemptPhase {
         self.attempt.phase()
     }
@@ -195,5 +217,45 @@ impl ProjectView {
         })
         .detach();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project_data::{Project, Snapshot, Thread};
+
+    #[test]
+    fn only_exact_active_single_thread_catalog_can_attach() {
+        const PROJECT: &str = "417195bb-38c8-4659-8380-60f06db746a9";
+        const THREAD: &str = "2deee2d5-9f43-435d-8ff1-f6766cda6fd4";
+        const COMMAND: &str = "f469df95-7a13-4b75-8e53-6835f5405398";
+        let client =
+            BoundAcpProjectClient::new("127.0.0.1:20000".parse().unwrap(), &"a".repeat(64))
+                .unwrap();
+        let handoff =
+            BoundComposerHandoff::new(PROJECT.into(), THREAD.into(), COMMAND, client).unwrap();
+        let mut snapshot = Snapshot {
+            sequence: 2,
+            projects: vec![Project {
+                id: PROJECT.into(),
+                title: "Approved project".into(),
+            }],
+            threads: vec![Thread {
+                id: THREAD.into(),
+                project_id: PROJECT.into(),
+                title: "Approved thread".into(),
+                archived_sequence: None,
+            }],
+        };
+        assert_eq!(handoff.catalog_thread(&snapshot).as_deref(), Some(THREAD));
+        snapshot.threads[0].archived_sequence = Some(2);
+        assert!(handoff.catalog_thread(&snapshot).is_none());
+        snapshot.threads[0].archived_sequence = None;
+        snapshot.threads[0].project_id = THREAD.into();
+        assert!(handoff.catalog_thread(&snapshot).is_none());
+        snapshot.threads[0].project_id = PROJECT.into();
+        snapshot.threads.push(snapshot.threads[0].clone());
+        assert!(handoff.catalog_thread(&snapshot).is_none());
     }
 }

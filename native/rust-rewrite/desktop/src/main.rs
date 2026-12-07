@@ -4513,6 +4513,35 @@ fn main() {
         );
         return;
     }
+    if args.private_bound_acp_handoff_stdin {
+        let result =
+            bound_acp_project_handoff::BoundAcpProjectHandoff::load_stdin().and_then(|access| {
+                project_app::BoundComposerHandoff::new(
+                    access.project,
+                    access.thread,
+                    &access.command,
+                    access.client,
+                )
+                .ok_or("The bound ACP handoff was invalid.")
+            });
+        match result {
+            Ok(handoff) => project_app::run(
+                thread::Session::disabled_for_bound_composer(),
+                args.appearance.unwrap_or(legacy_appearance),
+                None,
+                None,
+                false,
+                false,
+                project_app::WirePreview::None,
+                Some(handoff),
+            ),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.native_projects
         || args.check_native_projects
         || args.check_native_project_run
@@ -4718,33 +4747,6 @@ fn main() {
                     }
                 })?;
                 let wire_preview = isolated_mode()?;
-                let bound_handoff = if args.private_bound_acp_handoff_stdin {
-                    if session.is_generated_project_composer() {
-                        return Err("A bound ACP composer requires a separate native catalog.");
-                    }
-                    let access = bound_acp_project_handoff::BoundAcpProjectHandoff::load_stdin()?;
-                    let snapshot = session.project_snapshot()?;
-                    if !snapshot.projects.iter().any(|p| p.id == access.project)
-                        || !snapshot.threads.iter().any(|t| {
-                            t.project_id == access.project
-                                && t.id == access.thread
-                                && t.archived_sequence.is_none()
-                        })
-                    {
-                        return Err("The bound ACP thread is not active in this catalog.");
-                    }
-                    Some(
-                        project_app::BoundComposerHandoff::new(
-                            access.project,
-                            access.thread,
-                            &access.command,
-                            access.client,
-                        )
-                        .ok_or("The bound ACP handoff was invalid.")?,
-                    )
-                } else {
-                    None
-                };
                 project_app::run(
                     session,
                     mode,
@@ -4753,7 +4755,7 @@ fn main() {
                     args.project_git_index,
                     args.project_git_head,
                     wire_preview,
-                    bound_handoff,
+                    None,
                 );
                 return Ok(());
             }

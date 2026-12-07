@@ -11,7 +11,20 @@ use super::{
     ids::{ProjectId, ProviderInstanceId, ThreadId, Timestamp},
     outbox_sqlite::SqliteOutbox,
 };
-use crate::services::orchestration::db::{Store, StoreError, Stored};
+use crate::{
+    native_project_store::{Project, Snapshot, Thread},
+    services::orchestration::db::{Store, StoreError, Stored},
+};
+
+/// Only the disposable owner may create this read-only projection. It
+/// carries no worktree path, session details, or catalog write capability.
+pub(super) struct BoundAcpCatalog(Snapshot);
+
+impl BoundAcpCatalog {
+    pub(super) fn snapshot(&self) -> &Snapshot {
+        &self.0
+    }
+}
 
 pub struct BoundAcpOwnedStore {
     store: Store,
@@ -154,6 +167,45 @@ impl BoundAcpOwnedStore {
 
     pub fn cwd(&self) -> &Path {
         &self.cwd
+    }
+
+    /// Take the initial catalog view from the same authoritative scratch DB.
+    /// The owner never renames, adds, or archives these rows, so this view is
+    /// immutable for the lifetime of the paired private router.
+    pub(super) fn catalog(&self) -> Stored<BoundAcpCatalog> {
+        let (project_title, thread_title): (String, String) = self
+            .store
+            .connection()
+            .query_row(
+                "SELECT p.title,t.title
+             FROM projection_projects p
+             JOIN orchestration_v2_projection_threads t ON t.project_id=p.project_id
+             WHERE p.project_id=?1 AND p.archived_at IS NULL AND p.deleted_at IS NULL
+               AND t.thread_id=?2 AND t.provider_instance_id=?3
+               AND t.archived_at IS NULL AND t.deleted_at IS NULL",
+                rusqlite::params![
+                    self.project.as_str(),
+                    self.thread.as_str(),
+                    self.instance.as_str()
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|_| StoreError("ACP scratch catalog scope unavailable".into()))?;
+        Ok(BoundAcpCatalog(Snapshot {
+            // The normal DTO requires sequence >= membership count. The
+            // private scope has two initial members and no mutation API.
+            sequence: 2,
+            projects: vec![Project {
+                id: self.project.as_str().to_owned(),
+                title: project_title,
+            }],
+            threads: vec![Thread {
+                id: self.thread.as_str().to_owned(),
+                project_id: self.project.as_str().to_owned(),
+                title: thread_title,
+                archived_sequence: None,
+            }],
+        }))
     }
 
     pub(crate) fn store(&self) -> &Store {

@@ -945,6 +945,21 @@ impl LocalWorkspace {
 }
 
 impl Session {
+    /// No ordinary server, authority, or credential exists for this host's
+    /// private scratch composer. Its separately typed client owns all I/O.
+    pub(crate) fn disabled_for_bound_composer() -> Self {
+        Self {
+            server: SocketAddr::from(([127, 0, 0, 1], 0)),
+            cookie: String::new(),
+            writable: false,
+            acp_drafts_writable: false,
+            project_metadata_write: false,
+            project_synthetic_chat: false,
+            project_generated_composer: false,
+            project_acp_drafts: false,
+        }
+    }
+
     pub fn login(server: SocketAddr, nonce: &str) -> PreviewResult<Self> {
         if !server.ip().is_loopback() || server.port() == 0 || !token(nonce) {
             return Err("Use a loopback server and a fresh test bootstrap credential.");

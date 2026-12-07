@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{
     bound_acp_actor::new_bound_acp_owner,
-    bound_acp_http::{BoundAcpHttpConfig, bound_acp_http_router},
+    bound_acp_http::{BoundAcpHttpConfig, bound_acp_http_router_with_catalog},
     bound_acp_http_intake::BoundAcpHttpIntake,
     bound_acp_model_policy::{BoundAcpModelPreference, authorize_first_model},
     bound_acp_owned_store::BoundAcpOwnedStore,
@@ -86,6 +86,7 @@ where
     let origin = format!("http://{}", host.bind);
 
     let owned = BoundAcpOwnedStore::new(host.instance.clone(), Timestamp::now())?;
+    let catalog = owned.catalog()?;
     let project = owned.project().clone();
     let thread = owned.thread().clone();
     let model = Map::from_iter([
@@ -146,7 +147,7 @@ where
         &idle,
     )?;
     let (owner, actor) = new_bound_acp_owner(owned, binding, adapter, live)?;
-    let router = bound_acp_http_router(
+    let router = bound_acp_http_router_with_catalog(
         owner,
         BoundAcpHttpConfig {
             bind: host.bind,
@@ -156,6 +157,7 @@ where
             stop_command,
             intake: BoundAcpHttpIntake::new(thread.clone(), model),
         },
+        catalog,
     )?;
     deliver(BoundAcpAppAccess {
         origin,

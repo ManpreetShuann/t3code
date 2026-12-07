@@ -26,13 +26,17 @@ a private scratch project and thread, one already-bound peer, scoped Send
 and Stop, and receipt-backed status and history. Its separately constructed
 loopback router is not registered by the normal server or advertised by
 its descriptor. An explicit Linux launch can inject the private capability
-into the existing GPUI composer, but only for an exact active project and
-thread that are already visible in an authorized native catalog. That
-requires separately provisioned matching catalog metadata; this is not
-normal workspace integration. The scratch host removes its private state at
-teardown, so this is not product restart recovery. An unconfirmed send is
-shown without authorizing replay, and a provisional prefix is never stored
-as a completed reply.
+into the existing GPUI composer. The window reads its single project and
+thread directly from the private server's authoritative scratch catalog,
+without another server, extra catalog writes, or legacy tools. The scratch
+host removes its private state at teardown: this is not normal workspace
+integration or product restart recovery. An unconfirmed send is shown
+without authorizing replay, and a provisional prefix is never stored as a
+completed reply.
+
+The headless local-session example runs the same private router over
+loopback with an in-memory ACP peer. It needs no provider binary, real
+account, user checkout, or external connection.
 
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,

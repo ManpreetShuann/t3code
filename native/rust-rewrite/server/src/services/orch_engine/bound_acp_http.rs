@@ -19,6 +19,7 @@ use crate::services::orchestration::db::{StoreError, Stored};
 use super::{
     bound_acp_actor::BoundAcpOwner,
     bound_acp_http_intake::BoundAcpHttpIntake,
+    bound_acp_owned_store::BoundAcpCatalog,
     bound_acp_project_wire::{
         BOUND_PROJECT_MAX_SEND_BODY, BoundAcpProjectSend, bound_project_command_id,
         bound_project_thread_id, project_bound_acp_history, project_bound_acp_run,
@@ -47,6 +48,7 @@ struct HttpState {
     config: BoundAcpHttpConfig,
     run: RunId,
     owner: BoundAcpOwner,
+    catalog: Option<BoundAcpCatalog>,
 }
 
 /// Construct the private router only. An exact loopback Host and same Origin
@@ -54,6 +56,24 @@ struct HttpState {
 /// even for read-only status. A rejected request never polls the request body
 /// or addresses the owner.
 pub fn bound_acp_http_router(owner: BoundAcpOwner, config: BoundAcpHttpConfig) -> Stored<Router> {
+    build_router(owner, config, None)
+}
+
+/// The app provisioning path alone may pair a scoped catalog snapshot with
+/// the private router. Other test/proof owners retain their current routes.
+pub(super) fn bound_acp_http_router_with_catalog(
+    owner: BoundAcpOwner,
+    config: BoundAcpHttpConfig,
+    catalog: BoundAcpCatalog,
+) -> Stored<Router> {
+    build_router(owner, config, Some(catalog))
+}
+
+fn build_router(
+    owner: BoundAcpOwner,
+    config: BoundAcpHttpConfig,
+    catalog: Option<BoundAcpCatalog>,
+) -> Stored<Router> {
     let authority = config.bind.to_string();
     if !config.bind.ip().is_loopback()
         || config.bind.port() == 0
@@ -64,6 +84,12 @@ pub fn bound_acp_http_router(owner: BoundAcpOwner, config: BoundAcpHttpConfig) -
             .bytes()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
         || config.intake.thread() != owner.thread()
+        || catalog.as_ref().is_some_and(|catalog| {
+            let [thread] = catalog.snapshot().threads.as_slice() else {
+                return true;
+            };
+            thread.id != owner.thread().as_str()
+        })
         || bound_project_thread_id(owner.thread().as_str()).is_err()
         || config.command == config.stop_command
         || bound_project_command_id(config.command.as_str()).is_err()
@@ -74,18 +100,38 @@ pub fn bound_acp_http_router(owner: BoundAcpOwner, config: BoundAcpHttpConfig) -
         ));
     }
     let run = config.intake.run_for(&config.command)?;
+    let has_catalog = catalog.is_some();
     let state = Arc::new(HttpState {
         authority,
         config,
         run,
         owner,
+        catalog,
     });
-    Ok(Router::new()
+    let router = Router::new()
         .route("/bound-acp/send", post(send))
         .route("/bound-acp/{command}/stop", post(stop))
         .route("/bound-acp/{command}/status", get(status))
-        .route("/bound-acp/{command}/history", get(history))
-        .with_state(state))
+        .route("/bound-acp/{command}/history", get(history));
+    let router = if has_catalog {
+        router.route("/api/native-projects", get(catalog_snapshot))
+    } else {
+        router
+    };
+    Ok(router.with_state(state))
+}
+
+async fn catalog_snapshot(State(state): State<Arc<HttpState>>, request: Request) -> Response {
+    if !authorized(&state, &request) {
+        return rejected(StatusCode::FORBIDDEN);
+    }
+    if let Err(response) = require_empty(request).await {
+        return response;
+    }
+    match state.catalog.as_ref() {
+        Some(catalog) => private(Json(catalog.snapshot()).into_response()),
+        None => rejected(StatusCode::NOT_FOUND),
+    }
 }
 
 async fn send(State(state): State<Arc<HttpState>>, request: Request) -> Response {
@@ -197,6 +243,10 @@ async fn authorize_empty(
     if command != state.config.command.as_str() {
         return Err(rejected(StatusCode::NOT_FOUND));
     }
+    require_empty(request).await
+}
+
+async fn require_empty(request: Request) -> Result<(), Response> {
     match tokio::time::timeout(BODY_LIMIT_TIME, to_bytes(request.into_body(), 0)).await {
         Ok(Ok(bytes)) if bytes.is_empty() => Ok(()),
         Ok(_) => Err(rejected(StatusCode::BAD_REQUEST)),

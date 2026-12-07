@@ -7,6 +7,8 @@ use std::{net::SocketAddr, time::Duration};
 use serde::Serialize;
 use ureq::{Agent, Body, http::Response};
 
+use crate::project_data::{self, Snapshot};
+
 use super::bound_acp_project_wire::{
     BoundRun, decode_bound_history, decode_bound_run, valid_command_id, valid_prompt,
 };
@@ -20,6 +22,7 @@ const INVALID_PROMPT: &str = "The bound ACP prompt is invalid.";
 const UNCONFIRMED: &str =
     "Bound ACP did not confirm the request. Check status or history without resending.";
 const READ_FAILED: &str = "Unable to read the bound ACP route.";
+const CATALOG_FAILED: &str = "Unable to read the bound ACP project and thread.";
 
 pub(crate) struct BoundAcpProjectClient {
     agent: Agent,
@@ -123,6 +126,16 @@ impl BoundAcpProjectClient {
         self.read(ReadRoute::History, command_id, submitted)
     }
 
+    /// Read the server-owned catalog only after the explicit handoff names its
+    /// scope. It cannot add unrelated rows or fall back to the ordinary catalog.
+    pub(crate) fn catalog(&self, project: &str, thread: &str) -> Result<Snapshot, &'static str> {
+        if !valid_command_id(project) || !valid_command_id(thread) {
+            return Err(CATALOG_FAILED);
+        }
+        let bytes = self.get(project_data::API_PATH).ok_or(CATALOG_FAILED)?;
+        decode_catalog(&bytes, project, thread)
+    }
+
     fn read(
         &self,
         route: ReadRoute,
@@ -134,20 +147,43 @@ impl BoundAcpProjectClient {
             ReadRoute::Status => "status",
             ReadRoute::History => "history",
         };
-        let response = self
-            .agent
-            .get(format!("{}/bound-acp/{command_id}/{suffix}", self.origin))
+        let bytes = self
+            .get(&format!("/bound-acp/{command_id}/{suffix}"))
+            .ok_or(READ_FAILED)?;
+        match route {
+            ReadRoute::Status => decode_bound_run(&bytes, command_id, submitted),
+            ReadRoute::History => decode_bound_history(&bytes, command_id, submitted),
+        }
+    }
+
+    fn get(&self, path: &str) -> Option<Vec<u8>> {
+        self.agent
+            .get(format!("{}{path}", self.origin))
             .header("Host", &self.authority)
             .header("Origin", &self.origin)
             .header("Authorization", &self.authorization)
             .header("Connection", "close")
             .call()
-            .map_err(|_| READ_FAILED)?;
-        let bytes = read_json(response).ok_or(READ_FAILED)?;
-        match route {
-            ReadRoute::Status => decode_bound_run(&bytes, command_id, submitted),
-            ReadRoute::History => decode_bound_history(&bytes, command_id, submitted),
+            .ok()
+            .and_then(read_json)
+    }
+}
+
+fn decode_catalog(bytes: &[u8], project: &str, thread: &str) -> Result<Snapshot, &'static str> {
+    let snapshot = serde_json::from_slice::<Snapshot>(bytes)
+        .ok()
+        .and_then(|snapshot| snapshot.checked().ok())
+        .ok_or(CATALOG_FAILED)?;
+    match (snapshot.projects.as_slice(), snapshot.threads.as_slice()) {
+        ([row], [child])
+            if row.id == project
+                && child.project_id == project
+                && child.id == thread
+                && child.archived_sequence.is_none() =>
+        {
+            Ok(snapshot)
         }
+        _ => Err(CATALOG_FAILED),
     }
 }
 
@@ -209,6 +245,12 @@ mod tests {
     const COMMAND: &str = "417195bb-38c8-4659-8380-60f06db746a9";
     const TOKEN: &str = "abcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd";
     const PROMPT: &str = "Exact prompt";
+    const PROJECT: &str = "194036bb-978c-4895-a932-ee9114492e83";
+    const THREAD: &str = "453550d6-bb6c-4fae-bf98-959c1dfb36ff";
+    const CATALOG: &str = r#"{"sequence":2,
+        "projects":[{"id":"194036bb-978c-4895-a932-ee9114492e83","title":"Native"}],
+        "threads":[{"id":"453550d6-bb6c-4fae-bf98-959c1dfb36ff","title":"Scoped",
+        "projectId":"194036bb-978c-4895-a932-ee9114492e83","archivedSequence":null}]}"#;
 
     #[test]
     fn rejected_target_and_path_input_are_checked_before_network() {
@@ -228,10 +270,11 @@ mod tests {
             Err(INVALID_COMMAND)
         );
         assert_eq!(client.send(COMMAND, "a\u{202e}b"), Err(INVALID_PROMPT));
+        assert_eq!(client.catalog("../send", THREAD), Err(CATALOG_FAILED));
     }
 
     #[test]
-    fn sends_exact_once_and_reads_only_exact_status_and_history() {
+    fn sends_exact_once_and_reads_only_exact_status_history_and_catalog() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
         let client = BoundAcpProjectClient::new(address, TOKEN).unwrap();
@@ -254,6 +297,7 @@ mod tests {
                     "POST /bound-acp/",
                     r#"{"phase":"stopping","text":"","turn":null}"#,
                 ),
+                ("GET /api/native-projects", CATALOG),
             ];
             for (index, (prefix, response)) in cases.into_iter().enumerate() {
                 let stream = accept(&listener);
@@ -261,7 +305,8 @@ mod tests {
                     0 => prefix.to_owned(),
                     1 => format!("{prefix}{COMMAND}/status"),
                     2 => format!("{prefix}{COMMAND}/history"),
-                    _ => format!("{prefix}{COMMAND}/stop"),
+                    3 => format!("{prefix}{COMMAND}/stop"),
+                    _ => prefix.to_owned(),
                 };
                 let mut stream = BufReader::new(stream);
                 let mut line = String::new();
@@ -313,7 +358,47 @@ mod tests {
             client.stop(COMMAND, Some(PROMPT)).unwrap(),
             BoundRun::Stopping
         );
+        let catalog = client.catalog(PROJECT, THREAD).unwrap();
+        assert_eq!(
+            (&*catalog.projects[0].title, &*catalog.threads[0].title),
+            ("Native", "Scoped")
+        );
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn catalog_requires_one_exact_active_pair() {
+        use serde_json::{Value, json};
+
+        let snapshot = decode_catalog(CATALOG.as_bytes(), PROJECT, THREAD).unwrap();
+        assert_eq!(snapshot.projects[0].id, PROJECT);
+        assert_eq!(snapshot.threads[0].id, THREAD);
+        assert_eq!(
+            decode_catalog(CATALOG.as_bytes(), PROJECT, COMMAND),
+            Err(CATALOG_FAILED),
+        );
+        let pristine: Value = serde_json::from_str(CATALOG).unwrap();
+        let mut archived = pristine.clone();
+        archived["threads"][0]["archivedSequence"] = json!(2);
+        let mut wrong_parent = pristine.clone();
+        wrong_parent["threads"][0]["projectId"] = json!(THREAD);
+        let mut extra = pristine.clone();
+        extra["sequence"] = json!(3);
+        extra["projects"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":COMMAND,"title":"Other"}));
+        let mut missing_active_flag = pristine;
+        missing_active_flag["threads"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("archivedSequence");
+        for invalid in [archived, wrong_parent, extra, missing_active_flag] {
+            assert_eq!(
+                decode_catalog(&serde_json::to_vec(&invalid).unwrap(), PROJECT, THREAD),
+                Err(CATALOG_FAILED),
+            );
+        }
     }
 
     #[test]

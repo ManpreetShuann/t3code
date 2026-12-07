@@ -1073,6 +1073,15 @@ impl ProjectView {
         refresh_pins: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        let bound_thread = self
+            .bound_handoff
+            .as_ref()
+            .map(|handoff| {
+                handoff
+                    .catalog_thread(&snapshot)
+                    .ok_or("The bound catalog did not identify the approved project and thread.")
+            })
+            .transpose()?;
         if snapshot.sequence < self.min_sequence {
             return Err("The catalog response was older than the last confirmed change.");
         }
@@ -1116,6 +1125,11 @@ impl ProjectView {
         {
             self.selection = None;
         }
+        if self.selection.is_none()
+            && let Some(thread) = bound_thread
+        {
+            self.selection = Some(Selection::Thread(thread));
+        }
         self.thread_pins.catalog_changed(snapshot.sequence);
         self.snapshot = Some(snapshot);
         self.stale = false;
@@ -1125,15 +1139,17 @@ impl ProjectView {
             self.clear_git_filter(cx);
         }
         self.sync_chat(cx);
-        if refresh_pins {
-            self.read_thread_pins(cx);
+        if self.bound_handoff.is_none() {
+            if refresh_pins {
+                self.read_thread_pins(cx);
+            }
+            self.read_project_pins(cx);
         }
-        self.read_project_pins(cx);
         Ok(())
     }
 
     fn project_pins_allowed(&self) -> bool {
-        self.session.can_edit_project_pins()
+        self.bound_handoff.is_none() && self.session.can_edit_project_pins()
     }
 
     fn project_pin_rank(&self, project: &str) -> Option<usize> {
@@ -1272,7 +1288,7 @@ impl ProjectView {
     }
 
     fn read_thread_pins(&mut self, cx: &mut Context<Self>) {
-        if self.stale || !self.session.can_edit_projects() {
+        if self.bound_handoff.is_some() || self.stale || !self.session.can_edit_projects() {
             return;
         }
         let Some(snapshot) = self.snapshot.as_ref() else {
@@ -1371,7 +1387,11 @@ impl ProjectView {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.busy
+        if self
+            .bound_handoff
+            .as_ref()
+            .is_some_and(BoundComposerHandoff::busy)
+            || self.busy
             || self.transcript_search_open
             || self.edit.is_some()
             || self.pending.is_some()
@@ -1384,10 +1404,15 @@ impl ProjectView {
         }
         self.busy = true;
         self.error = None;
-        let session = self.session.clone();
-        let request = cx
-            .background_executor()
-            .spawn(async move { session.project_snapshot() });
+        let request = if let Some(handoff) = &self.bound_handoff {
+            let (client, project, thread) = handoff.catalog_request();
+            cx.background_executor()
+                .spawn(async move { client.catalog(&project, &thread) })
+        } else {
+            let session = self.session.clone();
+            cx.background_executor()
+                .spawn(async move { session.project_snapshot() })
+        };
         cx.spawn(async move |view, cx| {
             let result = request.await;
             let _ = view.update(cx, |view, cx| {
@@ -1398,6 +1423,7 @@ impl ProjectView {
                 if view.error.is_some() {
                     view.stale = true;
                     view.chat.saved_message_target = None;
+                    view.sync_bound_selection();
                 }
                 cx.notify();
             });
@@ -1407,7 +1433,8 @@ impl ProjectView {
     }
 
     fn can_edit(&self) -> bool {
-        self.snapshot.is_some()
+        self.bound_handoff.is_none()
+            && self.snapshot.is_some()
             && self.session.can_edit_projects()
             && !self.busy
             && !self.transcript_search_open
@@ -1560,7 +1587,11 @@ impl ProjectView {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.pending.is_some() || !self.session.can_edit_projects() {
+        if self.bound_handoff.is_some()
+            || self.busy
+            || self.pending.is_some()
+            || !self.session.can_edit_projects()
+        {
             return;
         }
         let Some(edit) = self.edit.as_ref() else {
@@ -1583,7 +1614,7 @@ impl ProjectView {
     }
 
     fn dispatch_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !self.session.can_edit_projects() {
+        if self.bound_handoff.is_some() || self.busy || !self.session.can_edit_projects() {
             return;
         }
         let Some((command, selection)) = self.pending.clone() else {
@@ -1635,7 +1666,7 @@ impl ProjectView {
 
     fn sync_chat(&mut self, cx: &mut Context<Self>) {
         let bound = self.sync_bound_selection();
-        let next = (bound || self.session.can_chat_projects())
+        let next = (bound || (self.bound_handoff.is_none() && self.session.can_chat_projects()))
             .then(|| self.selected_thread().map(|thread| thread.id.clone()))
             .flatten();
         if next == self.chat.thread_id {
@@ -1722,6 +1753,9 @@ impl ProjectView {
     }
 
     fn load_chat_preferences(&mut self, cx: &mut Context<Self>) {
+        if self.bound_handoff.is_some() {
+            return;
+        }
         let Some(key) = self.preference_thread() else {
             return;
         };
@@ -1815,6 +1849,9 @@ impl ProjectView {
         pending: Option<ChatRequest>,
         cx: &mut Context<Self>,
     ) {
+        if self.bound_handoff.is_some() {
+            return;
+        }
         if self.chat.loading
             || self.chat.writing
             || self.chat.pending.as_ref() != pending.as_ref()
@@ -2027,7 +2064,7 @@ impl ProjectView {
     }
 
     fn send_chat_with_preview(&mut self, kind: PreviewKind, cx: &mut Context<Self>) {
-        if self.selected_bound().is_some()
+        if self.bound_handoff.is_some()
             || (self.chat.pending.is_none() && self.generated_thread_exhausted())
             || self.files_open
             || self.providers_open
@@ -2148,6 +2185,9 @@ impl ProjectView {
     // A lost send response is not evidence that the server never started.
     // Query the exact pending command before offering any other send.
     fn check_run_status(&mut self, expected: &RunKey, cx: &mut Context<Self>) {
+        if self.bound_handoff.is_some() {
+            return;
+        }
         if self.busy
             || self.stale
             || self.files_open
@@ -2205,6 +2245,9 @@ impl ProjectView {
     }
 
     fn watch_run(&mut self, key: RunKey, cx: &mut Context<Self>) {
+        if self.bound_handoff.is_some() {
+            return;
+        }
         let session = self.session.clone();
         let executor = cx.background_executor().clone();
         let limit = if self.chat.preview_kind == PreviewKind::Permission {
@@ -2356,6 +2399,9 @@ impl ProjectView {
     }
 
     fn stop_chat(&mut self, cx: &mut Context<Self>) {
+        if self.bound_handoff.is_some() {
+            return;
+        }
         if !self.chat.writing
             || self.chat.stop_pending
             || self.chat.phase != Some(RunPhase::Running)
@@ -2407,6 +2453,9 @@ impl ProjectView {
         decision: PermissionDecision,
         cx: &mut Context<Self>,
     ) {
+        if self.bound_handoff.is_some() {
+            return;
+        }
         if !self.matches_run(&key)
             || self.chat.preview_kind != PreviewKind::Permission
             || !self.chat.writing
@@ -2529,7 +2578,7 @@ impl ProjectView {
     }
 
     fn can_configure_chat(&self, cx: &App) -> bool {
-        if self.selected_bound().is_some() {
+        if self.bound_handoff.is_some() {
             return false;
         }
         !self.session.is_generated_project_composer()
@@ -2549,7 +2598,7 @@ impl ProjectView {
     }
 
     fn can_use_saved_draft(&self, cx: &App) -> bool {
-        if self.selected_bound().is_some() {
+        if self.bound_handoff.is_some() {
             return false;
         }
         !self.session.is_generated_project_composer()
@@ -3266,7 +3315,7 @@ impl ProjectView {
     }
 
     fn can_open_find(&self, cx: &App) -> bool {
-        if self.selected_bound().is_some() {
+        if self.bound_handoff.is_some() {
             return false;
         }
         !self.picker.open && self.can_route_to_find(cx)
@@ -4693,7 +4742,7 @@ impl ProjectView {
     }
 
     fn known_git_selection(&self) -> Option<&str> {
-        if !self.git_index_enabled || self.stale {
+        if self.bound_handoff.is_some() || !self.git_index_enabled || self.stale {
             return None;
         }
         let selected = self.selected_project()?;
@@ -4900,6 +4949,9 @@ impl ProjectView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.bound_handoff.is_some() {
+            return;
+        }
         appearance::select(cx, window, choice);
         if let Some(choice) = self.appearance_save.choose(choice) {
             self.save_appearance(choice, cx);
@@ -4908,6 +4960,9 @@ impl ProjectView {
     }
 
     fn save_appearance(&mut self, choice: Appearance, cx: &mut Context<Self>) {
+        if self.bound_handoff.is_some() {
+            return;
+        }
         let session = self.session.clone();
         let request = cx
             .background_executor()
@@ -5096,8 +5151,9 @@ impl ProjectView {
                     .items_center()
                     .gap_2()
                     .children(
-                        (!self.session.is_generated_project_composer())
-                            .then(|| self.render_appearance(window, cx)),
+                        (self.bound_handoff.is_none()
+                            && !self.session.is_generated_project_composer())
+                        .then(|| self.render_appearance(window, cx)),
                     )
                     .child(
                         control(
@@ -5271,7 +5327,9 @@ impl ProjectView {
             .flex_col()
             .gap_3()
             .child(div().text_sm().text_color(rgb(palette.muted))
-                .child(self.wire_preview.catalog_notice().unwrap_or(if self.session.is_generated_project_composer() {
+                .child(if self.bound_handoff.is_some() {
+                    "Read-only bound project and thread."
+                } else { self.wire_preview.catalog_notice().unwrap_or(if self.session.is_generated_project_composer() {
                     "Read-only generated catalog and up to two synthetic turns per thread."
                 } else if self.session.can_chat_projects() {
                     "Native projects and synthetic chat preview."
@@ -5279,7 +5337,7 @@ impl ProjectView {
                     "Native metadata preview. Catalog records do not grant workspace access."
                 } else {
                     "Native metadata preview. No messages, workspace access, or providers."
-                })))
+                }) }))
             .children(self.error.map(|error| {
                 div().text_sm().text_color(rgb(palette.error)).child(error)
             }))
@@ -5733,35 +5791,43 @@ pub fn run(
                         }
                     })
                     .detach();
-                    let approved_files = approved_files.map(|client| {
-                        let files = cx.new(|cx| project_files::View::new(client, window, cx));
-                        cx.subscribe_in(
-                            &files,
-                            window,
-                            |view: &mut ProjectView, _, _: &project_files::Dismiss, window, cx| {
-                                view.close_files(window, cx);
-                            },
-                        )
-                        .detach();
-                        files
-                    });
-                    let providers = session.can_manage_project_drafts().then(|| {
-                        let providers =
-                            cx.new(|cx| project_providers::View::new(session.clone(), window, cx));
-                        cx.subscribe_in(
-                            &providers,
-                            window,
-                            |view: &mut ProjectView,
-                             _,
-                             _: &project_providers::Dismiss,
-                             window,
-                             cx| {
-                                view.close_providers(window, cx);
-                            },
-                        )
-                        .detach();
-                        providers
-                    });
+                    let ordinary_catalog = bound_handoff.is_none();
+                    let approved_files =
+                        approved_files.filter(|_| ordinary_catalog).map(|client| {
+                            let files = cx.new(|cx| project_files::View::new(client, window, cx));
+                            cx.subscribe_in(
+                                &files,
+                                window,
+                                |view: &mut ProjectView,
+                                 _,
+                                 _: &project_files::Dismiss,
+                                 window,
+                                 cx| {
+                                    view.close_files(window, cx);
+                                },
+                            )
+                            .detach();
+                            files
+                        });
+                    let providers =
+                        (ordinary_catalog && session.can_manage_project_drafts()).then(|| {
+                            let providers = cx.new(|cx| {
+                                project_providers::View::new(session.clone(), window, cx)
+                            });
+                            cx.subscribe_in(
+                                &providers,
+                                window,
+                                |view: &mut ProjectView,
+                                 _,
+                                 _: &project_providers::Dismiss,
+                                 window,
+                                 cx| {
+                                    view.close_providers(window, cx);
+                                },
+                            )
+                            .detach();
+                            providers
+                        });
                     let git_filter = cx
                         .new(|cx| Composer::with_placeholder("Type a path or filename…", true, cx));
                     cx.observe(&git_filter, |view: &mut ProjectView, input, cx| {
@@ -5775,7 +5841,8 @@ pub fn run(
                         }
                     })
                     .detach();
-                    let transcript_search = (session.can_chat_projects()
+                    let transcript_search = (ordinary_catalog
+                        && session.can_chat_projects()
                         && !session.is_generated_project_composer())
                     .then(|| {
                         let search = cx
@@ -5819,9 +5886,9 @@ pub fn run(
                         transcript_search,
                         transcript_search_open: false,
                         transcript_search_focus: cx.focus_handle(),
-                        git_index_enabled,
+                        git_index_enabled: ordinary_catalog && git_index_enabled,
                         git_index: project_git_view::View::default(),
-                        git_head_enabled,
+                        git_head_enabled: ordinary_catalog && git_head_enabled,
                         git_head: project_git_view::HeadView::default(),
                         git_head_focus: cx.focus_handle(),
                         git_open_focus: cx.focus_handle(),
