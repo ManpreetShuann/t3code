@@ -141,16 +141,16 @@ pub fn check_reopened(session: &Session) -> Result<(), &'static str> {
             return Err("A reopened native completion did not match its exact persisted turn.");
         }
     }
-    // Stopped responses are in-memory; the absence of a durable receipt
-    // here also distinguishes an actual restart from a same-session reload.
-    if session.project_run_status(CHECK_THREAD, CHECK_STOP)
-        != Err("This native thread is not available for synthetic chat.")
+    let stopped = session.project_run_status(CHECK_THREAD, CHECK_STOP)?;
+    if stopped.phase != RunPhase::Stopped
+        || !stopped.text.is_empty()
+        || stopped.turn.is_some()
+        || stopped.permission.is_some()
+        || stopped.plan.is_some()
     {
-        return Err("The reopened native client found a durable receipt for the stopped turn.");
+        return Err("The reopened native Stop receipt was not settled and empty.");
     }
-    println!(
-        "Native synthetic project history restored after restart; stopped text was not saved."
-    );
+    println!("Native synthetic project history and empty Stop receipt restored after restart.");
     Ok(())
 }
 

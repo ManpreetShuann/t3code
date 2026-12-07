@@ -3,6 +3,7 @@
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::{ProjectStore, StoreError, valid_id};
 use crate::fixture_acp_peer::{FixtureMode, FixtureModel, FixtureProfile};
@@ -10,6 +11,7 @@ use crate::fixture_acp_peer::{FixtureMode, FixtureModel, FixtureProfile};
 const PAGE_SIZE: usize = 8;
 const MAX_TURNS_PER_THREAD: u64 = 64;
 const MAX_TURNS_TOTAL: u64 = 1024;
+const MAX_STOP_RECEIPTS: u64 = 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -86,6 +88,19 @@ pub(super) fn migrate_mode(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Terminal synthetic stops reserve the command ID but are not history.
+pub(super) fn migrate_stops(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chat_stopped (
+            thread_id TEXT NOT NULL REFERENCES threads(id),
+            command_id TEXT NOT NULL,
+            fingerprint BLOB NOT NULL CHECK (length(fingerprint) = 32),
+            PRIMARY KEY (thread_id, command_id)
+        ) STRICT, WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
@@ -119,6 +134,23 @@ fn valid_text(value: &str, limit: usize) -> bool {
 }
 
 impl ChatRequest {
+    pub(crate) fn stop_fingerprint(&self, permission_mode: bool, plan_mode: bool) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"t3-native-stopped-fixture-v1\0");
+        for field in [
+            self.command_id.as_str(),
+            self.text.as_str(),
+            profile_name(self.profile),
+            model_name(self.model),
+            self.mode.storage_name(),
+        ] {
+            hash.update((field.len() as u64).to_le_bytes());
+            hash.update(field.as_bytes());
+        }
+        hash.update([u8::from(permission_mode), u8::from(plan_mode)]);
+        hash.finalize().into()
+    }
+
     pub(crate) fn validate(&self, thread_id: &str) -> Result<(), StoreError> {
         if !valid_id(thread_id) || !valid_id(&self.command_id) || !valid_text(&self.text, 512) {
             return Err(StoreError::Invalid);
@@ -159,12 +191,31 @@ fn find_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatTurn> {
     })
 }
 
+fn stopped_fingerprint(
+    conn: &Connection,
+    thread_id: &str,
+    command_id: &str,
+) -> Result<Option<[u8; 32]>, StoreError> {
+    let raw: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT fingerprint FROM chat_stopped WHERE thread_id = ?1 AND command_id = ?2",
+            params![thread_id, command_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    raw.map(|blob| blob.try_into().map_err(|_| StoreError::Storage))
+        .transpose()
+}
+
 fn prepared(
     conn: &Connection,
     thread_id: &str,
     request: &ChatRequest,
 ) -> Result<ChatPreparation, StoreError> {
     let (archived, generation) = thread_state(conn, thread_id)?;
+    if stopped_fingerprint(conn, thread_id, &request.command_id)?.is_some() {
+        return Err(StoreError::Conflict);
+    }
     let existing = conn
         .query_row(
             "SELECT ordinal, command_id, text, reply, profile, model, mode FROM chat_turns
@@ -191,8 +242,52 @@ fn prepared(
 }
 
 impl ProjectStore {
+    pub(crate) fn read_chat_stop(
+        &self,
+        thread_id: &str,
+        command_id: &str,
+    ) -> Result<Option<[u8; 32]>, StoreError> {
+        if !valid_id(thread_id) || !valid_id(command_id) {
+            return Err(StoreError::Invalid);
+        }
+        stopped_fingerprint(&self.connect(true)?, thread_id, command_id)
+    }
+
+    pub(crate) fn record_chat_stop(
+        &self,
+        thread_id: &str,
+        request: &ChatRequest,
+        expected_generation: u64,
+        fingerprint: [u8; 32],
+    ) -> Result<(), StoreError> {
+        request.validate(thread_id)?;
+        let mut conn = self.connect(true)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(existing) = stopped_fingerprint(&tx, thread_id, &request.command_id)? {
+            return if existing == fingerprint {
+                Ok(())
+            } else {
+                Err(StoreError::Conflict)
+            };
+        }
+        match prepared(&tx, thread_id, request)? {
+            ChatPreparation::Pending(generation) if generation == expected_generation => {}
+            _ => return Err(StoreError::Conflict),
+        }
+        let count: u64 = tx.query_row("SELECT count(*) FROM chat_stopped", [], |row| row.get(0))?;
+        if count >= MAX_STOP_RECEIPTS {
+            return Err(StoreError::Limit);
+        }
+        tx.execute(
+            "INSERT INTO chat_stopped (thread_id, command_id, fingerprint) VALUES (?1, ?2, ?3)",
+            params![thread_id, request.command_id, fingerprint.as_slice()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Return a completed receipt scoped to this exact thread and command.
-    /// The caller must authenticate first; interrupted runs are never stored.
+    /// The caller must authenticate first; stopped receipts are stored separately.
     pub fn chat_receipt(&self, thread_id: &str, command_id: &str) -> Result<ChatTurn, StoreError> {
         if !valid_id(thread_id) || !valid_id(command_id) {
             return Err(StoreError::Invalid);
@@ -368,6 +463,116 @@ mod tests {
                 .unwrap();
         }
         (dir, store, a, b)
+    }
+
+    #[test]
+    fn stopped_reservation_is_exact_and_survives_reopen_without_history() {
+        let (dir, store, left, right) = setup();
+        let input = request("  exact stopped input  ");
+        let signature = input.stop_fingerprint(false, false);
+        assert_ne!(signature, input.stop_fingerprint(true, false));
+        assert_ne!(signature, input.stop_fingerprint(false, true));
+        let mut altered = input.clone();
+        altered.text = altered.text.trim().to_owned();
+        assert_ne!(signature, altered.stop_fingerprint(false, false));
+
+        assert_eq!(
+            store.record_chat_stop(&left, &input, 1, signature),
+            Err(StoreError::Conflict)
+        );
+        store.record_chat_stop(&left, &input, 0, signature).unwrap();
+        store.record_chat_stop(&left, &input, 0, signature).unwrap();
+        assert_eq!(
+            store.record_chat_stop(&left, &altered, 0, altered.stop_fingerprint(false, false)),
+            Err(StoreError::Conflict)
+        );
+        drop(store);
+        let reopened = ProjectStore::open(dir.path()).unwrap();
+        assert_eq!(
+            reopened.read_chat_stop(&left, &input.command_id),
+            Ok(Some(signature))
+        );
+        assert_eq!(reopened.read_chat_stop(&right, &input.command_id), Ok(None));
+        assert_eq!(
+            reopened.prepare_chat(&left, &input),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(
+            reopened.commit_chat(&left, &input, "Never committed", 0),
+            Err(StoreError::Conflict)
+        );
+        assert!(reopened.chat_history(&left, None).unwrap().turns.is_empty());
+        assert_eq!(
+            reopened.chat_receipt(&left, &input.command_id),
+            Err(StoreError::NotFound)
+        );
+
+        let turn = reopened
+            .commit_chat(&right, &input, "Independent", 0)
+            .unwrap();
+        assert_eq!(
+            reopened.record_chat_stop(&right, &input, 0, signature),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(reopened.chat_receipt(&right, &input.command_id), Ok(turn));
+    }
+
+    #[test]
+    fn stopped_receipt_limit_never_evicts_a_settled_command() {
+        let (_dir, store, left, _) = setup();
+        let settled = request("Older exact stop");
+        let other = request("Cannot be recorded at capacity");
+        let sig = settled.stop_fingerprint(false, false);
+        store.record_chat_stop(&left, &settled, 0, sig).unwrap();
+        let conn = store.connect(true).unwrap();
+        conn.execute(
+            "WITH RECURSIVE ids(n) AS (
+                SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < ?2
+             )
+             INSERT INTO chat_stopped (thread_id, command_id, fingerprint)
+             SELECT ?1, printf('synthetic-capacity-row-%d', n), zeroblob(32) FROM ids",
+            params![left, MAX_STOP_RECEIPTS - 1],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(
+            store.record_chat_stop(&left, &other, 0, other.stop_fingerprint(false, false)),
+            Err(StoreError::Limit)
+        );
+        assert_eq!(store.read_chat_stop(&left, &other.command_id), Ok(None));
+        assert_eq!(
+            store.read_chat_stop(&left, &settled.command_id),
+            Ok(Some(sig))
+        );
+        store.record_chat_stop(&left, &settled, 0, sig).unwrap();
+    }
+
+    #[test]
+    fn version_sixteen_upgrade_preserves_completed_chat_and_adds_stop_receipts() {
+        let (dir, store, left, right) = setup();
+        let completed = request("Existing completed input");
+        let turn = store
+            .commit_chat(&left, &completed, "Existing reply", 0)
+            .unwrap();
+        let conn = store.connect(true).unwrap();
+        conn.execute_batch("DROP TABLE chat_stopped;").unwrap();
+        conn.pragma_update(None, "user_version", super::super::PROJECT_PIN_VERSION)
+            .unwrap();
+        drop(conn);
+        drop(store);
+
+        let reopened = ProjectStore::open(dir.path()).unwrap();
+        assert_eq!(
+            reopened.chat_receipt(&left, &completed.command_id),
+            Ok(turn)
+        );
+        let stopped = request("Newly stopped input");
+        let sig = stopped.stop_fingerprint(false, false);
+        reopened.record_chat_stop(&right, &stopped, 0, sig).unwrap();
+        assert_eq!(
+            reopened.read_chat_stop(&right, &stopped.command_id),
+            Ok(Some(sig))
+        );
     }
 
     #[test]

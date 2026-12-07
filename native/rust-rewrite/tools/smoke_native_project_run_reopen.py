@@ -13,7 +13,7 @@ from smoke_local_workspace import clean_env
 from smoke_native_project_chat import launch
 
 SEED = "Native synthetic project streaming and Stop verified."
-REOPEN = "Native synthetic project history restored after restart; stopped text was not saved."
+REOPEN = "Native synthetic project history and empty Stop receipt restored after restart."
 
 
 def native(desktop, address, nonce, flag, expected, *, reopen=False):
@@ -47,4 +47,4 @@ if __name__ == "__main__":
     parser.add_argument("desktop", type=Path, help="Built t3-native-desktop executable.")
     args = parser.parse_args()
     smoke(args.server.resolve(), args.desktop.resolve())
-    print("Fresh Rust server and native client reopened exact settled history without re-sending.")
+    print("Fresh Rust server and native client reopened exact history and Stop receipt without re-sending.")

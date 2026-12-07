@@ -29,12 +29,14 @@ real T3 user state are not changed by these passes.
   Latest-page refresh retains already loaded rows only when the overlap is
   exact. The disposable restart smoke drives the same reducer with 19
   committed messages across three pages and a later read-only refresh.
-- **Native synthetic chat reopen:** The headless native client checks committed
-  replies and the absence of stopped text after a real Rust listener restart,
-  with a fresh bootstrap lease and private generated state. Read-back does
-  not resend any turn. Stopped receipts are not durable in this ordinary
-  synthetic mode; isolated wire runtimes and live provider resume are not
-  covered.
+- **Native synthetic chat reopen:** In the explicitly enabled ordinary
+  synthetic mode, a settled Stop remains stopped after a Rust listener
+  restart. An exact retry returns that receipt without starting a new turn;
+  the stopped request and reply are not added to history. The headless native
+  reopen check uses a fresh bootstrap lease and reads status and completed
+  history without resending. `Stopping` remains provisional until settlement;
+  recovery of an unresolved in-flight turn is not covered. Isolated wire
+  runtimes and live providers are unchanged.
 - **Bundled attachment cards:** An offline GPUI screen renders the sample
   image/file names, type and size labels, and the different unavailable
   states. Its standalone headless check exercises bundled metadata only;
@@ -545,7 +547,8 @@ real T3 user state are not changed by these passes.
 - Signed-in loopback runs are scoped to a session, thread and command
   ID. Stop wins before commit; after commit begins it cannot claim
   the reply was stopped. A completed reply is recovered from SQLite even
-  after restarting; stopped IDs are held only for the running server.
+  after restarting. Settled Stop IDs also survive restart; unsettled runs
+  are not recovered.
 - Headless checks exercise real loopback incremental delivery, Stop without
   a stored partial turn, thread isolation and completed restart replay.
   This does not launch or test live ACP providers or verify GPUI pixels.

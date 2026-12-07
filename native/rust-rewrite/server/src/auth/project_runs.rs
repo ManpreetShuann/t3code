@@ -1,5 +1,5 @@
 //! Disposable run coordination for the in-memory native chat fixture.
-//! Only a completed response crosses the SQLite commit boundary.
+//! Completed turns and transcript-free Stop receipts cross the SQLite boundary.
 
 use std::{
     collections::HashMap,
@@ -130,6 +130,38 @@ struct Entry {
     cancel: Option<oneshot::Sender<()>>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Settlement {
+    None,
+    Reply,
+    Stop,
+}
+
+enum PreparedStart {
+    Stopped([u8; 32]),
+    Chat(ChatPreparation),
+}
+
+fn stopped_response() -> Response {
+    no_store(Json(serde_json::json!({
+        "phase": Phase::Stopped,
+        "text": "",
+        "turn": null,
+    })))
+}
+
+fn stopped_replay(
+    input: &ChatRequest,
+    permission_mode: bool,
+    plan_mode: bool,
+    stored: [u8; 32],
+) -> Result<Response, Failure> {
+    if input.stop_fingerprint(permission_mode, plan_mode) != stored {
+        return Err(Failure::Store(StoreError::Conflict));
+    }
+    Ok(stopped_response())
+}
+
 impl Entry {
     fn completed(request: ChatRequest, turn: ChatTurn) -> Self {
         Self {
@@ -191,6 +223,7 @@ impl Entry {
             self.phase = Phase::Stopping;
             self.permission = None;
             self.plan = None;
+            self.text.clear();
             if let Some(cancel) = self.cancel.take() {
                 let _ = cancel.send(());
             }
@@ -204,20 +237,32 @@ impl Entry {
         self.cancel = None;
     }
 
-    fn begin_commit(&mut self, success: bool) -> bool {
+    fn begin_settlement(&mut self, success: bool) -> Settlement {
         self.permission = None;
         self.plan = None;
         self.cancel = None;
         match self.phase {
-            Phase::Stopping => self.terminal_without_turn(Phase::Stopped),
+            Phase::Stopping => Settlement::Stop,
             Phase::Running if success => {
                 self.phase = Phase::Committing;
-                return true;
+                Settlement::Reply
             }
-            Phase::Running => self.terminal_without_turn(Phase::Failed),
-            _ => {}
+            Phase::Running => {
+                self.terminal_without_turn(Phase::Failed);
+                Settlement::None
+            }
+            _ => Settlement::None,
         }
-        false
+    }
+
+    fn end_stop(&mut self, persisted: bool) {
+        if self.phase == Phase::Stopping {
+            self.terminal_without_turn(if persisted {
+                Phase::Stopped
+            } else {
+                Phase::Failed
+            });
+        }
     }
 
     fn end_commit(&mut self, turn: Option<ChatTurn>) {
@@ -568,7 +613,12 @@ async fn start_inner(
     if !canonical_uuid(&thread) {
         return Err(Failure::Invalid);
     }
+    let headers = request.headers().clone();
     let input = chat_body(request).await?;
+    if project_run_owner(&auth, &headers)? != owner {
+        return Err(Failure::Unauthorized);
+    }
+    input.validate(&thread).map_err(Failure::Store)?;
     if permission_mode
         && (input.profile != FixtureProfile::CurrentNew || input.mode != FixtureMode::Selected)
     {
@@ -579,27 +629,51 @@ async fn start_inner(
         return entry.exact_replay(&input, permission_mode, plan_mode);
     }
 
+    // Hold the thread lane before reading durable state. A retry must not
+    // prepare as fresh during another session's Stop and then acquire the
+    // lane between that settlement's commit and its terminal publication.
+    let pending = match threads.start(key.thread.clone()) {
+        Ok(pending) => pending,
+        Err(error) => {
+            if let Some(entry) = runs.entries()?.get(&key) {
+                return entry.exact_replay(&input, permission_mode, plan_mode);
+            }
+            return Err(error);
+        }
+    };
     let probe_store = store.clone();
     let probe_thread = key.thread.clone();
-    let (prepared, input) = tokio::task::spawn_blocking(move || {
-        // A disconnected client cannot release a slot while SQLite still works.
+    let (prepared, input, pending) = tokio::task::spawn_blocking(move || {
+        // A disconnected client cannot release either guard while SQLite works.
         let _permit = permit;
-        (probe_store.prepare_chat(&probe_thread, &input), input)
+        let prepared = probe_store
+            .read_chat_stop(&probe_thread, &input.command_id)
+            .and_then(|stopped| match stopped {
+                Some(fingerprint) => Ok(PreparedStart::Stopped(fingerprint)),
+                None => probe_store
+                    .prepare_chat(&probe_thread, &input)
+                    .map(PreparedStart::Chat),
+            });
+        (prepared, input, pending)
     })
     .await
     .map_err(|_| Failure::Busy)?;
+    if project_run_owner(&auth, &headers)? != owner {
+        return Err(Failure::Unauthorized);
+    }
     let mut entries = runs.entries()?;
-    // A concurrent identical start may have inserted while this request
-    // prepared. Its original result and exact input take precedence.
     if let Some(entry) = entries.get(&key) {
         return entry.exact_replay(&input, permission_mode, plan_mode);
     }
     let generation = match prepared.map_err(Failure::Store)? {
-        ChatPreparation::Replay(_) if permission_mode => {
+        PreparedStart::Stopped(fingerprint) => {
+            return stopped_replay(&input, permission_mode, plan_mode, fingerprint);
+        }
+        PreparedStart::Chat(ChatPreparation::Replay(_)) if permission_mode => {
             // Approval and its one-shot identifier are never recovered from SQLite.
             return Err(Failure::Store(StoreError::Conflict));
         }
-        ChatPreparation::Replay(turn) => {
+        PreparedStart::Chat(ChatPreparation::Replay(turn)) => {
             let completed = Entry::completed(input, turn);
             let response = completed.response(false);
             if entries.len() < MAX_RECORDS {
@@ -607,7 +681,7 @@ async fn start_inner(
             }
             return Ok(response);
         }
-        ChatPreparation::Pending(generation) => generation,
+        PreparedStart::Chat(ChatPreparation::Pending(generation)) => generation,
     };
     if entries.len() >= MAX_RECORDS {
         // No eviction: a stopped command cannot be replayed as a new turn
@@ -622,7 +696,6 @@ async fn start_inner(
     {
         return Err(Failure::Busy);
     }
-    let pending = threads.start(key.thread.clone())?;
     let (cancel, signal) = oneshot::channel();
     let entry = Entry {
         request: input.clone(),
@@ -733,35 +806,53 @@ async fn run(
         .await
     };
     let success = !overflow && matches!(outcome, Ok(Ok(PromptStopReason::EndTurn)));
-    {
+    let settlement = {
         let Ok(mut entries) = runs.entries() else {
             return;
         };
         let Some(entry) = entries.get_mut(&key) else {
             return;
         };
-        if !entry.begin_commit(success) {
-            // Release the per-thread lane before publishing terminal state.
-            drop(pending);
-            return;
-        }
+        entry.begin_settlement(success)
+    };
+    if settlement == Settlement::None {
+        return;
     }
     let thread = key.thread.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        // Carry the per-thread lane all the way through any detached SQLite
-        // commit. New prompts must not race a commit from a stopped server.
-        let result = store.commit_chat(&thread, &input, &reply, generation);
+    let outcome = tokio::task::spawn_blocking(move || {
+        // Keep the lane through detached SQLite work and terminal publication.
+        let result = match settlement {
+            Settlement::Reply => store
+                .commit_chat(&thread, &input, &reply, generation)
+                .map(Some),
+            Settlement::Stop => store
+                .record_chat_stop(
+                    &thread,
+                    &input,
+                    generation,
+                    input.stop_fingerprint(permission_mode, plan_mode),
+                )
+                .map(|()| None),
+            Settlement::None => unreachable!(),
+        };
         (pending, result)
     })
     .await;
+    let (pending, result) = match outcome {
+        Ok((pending, result)) => (Some(pending), result.ok()),
+        Err(_) => (None, None),
+    };
     if let Ok(mut entries) = runs.entries()
         && let Some(entry) = entries.get_mut(&key)
     {
-        let turn = result.ok().and_then(|(pending, result)| {
-            drop(pending);
-            result.ok()
-        });
-        entry.end_commit(turn);
+        match settlement {
+            Settlement::Reply => entry.end_commit(result.flatten()),
+            Settlement::Stop => entry.end_stop(matches!(result, Some(None))),
+            Settlement::None => unreachable!(),
+        }
+        // A subsequent start must not see a free lane until the terminal
+        // outcome has been published under the entries lock.
+        drop(pending);
     }
 }
 
@@ -797,8 +888,12 @@ async fn control(
         return Err(Failure::Invalid);
     }
     let key = make_key(owner, thread, command)?;
+    let headers = request.headers().clone();
     if stop {
         empty_stop_body(request).await?;
+        if project_run_owner(&auth, &headers)? != owner {
+            return Err(Failure::Unauthorized);
+        }
     }
     {
         let mut entries = runs.entries()?;
@@ -811,18 +906,26 @@ async fn control(
             return Ok(entry.response(!stop));
         }
     }
-    if stop {
-        return Err(Failure::Store(StoreError::NotFound));
-    }
-    // Completed turns alone survive restart. The same scoped, authenticated
-    // route can recover their durable receipt without recreating a job.
-    let turn = tokio::task::spawn_blocking(move || {
+    // The same scoped route recovers a durable Stop status without a job
+    // or transcript. Preserve the existing completed-status-only fallback.
+    let receipt = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        store.chat_receipt(&key.thread, &key.command)
+        if store.read_chat_stop(&key.thread, &key.command)?.is_some() {
+            return Ok(None);
+        }
+        if stop {
+            return Err(StoreError::NotFound);
+        }
+        store.chat_receipt(&key.thread, &key.command).map(Some)
     })
     .await
-    .map_err(|_| Failure::Busy)?
-    .map_err(Failure::Store)?;
+    .map_err(|_| Failure::Busy)?;
+    if project_run_owner(&auth, &headers)? != owner {
+        return Err(Failure::Unauthorized);
+    }
+    let Some(turn) = receipt.map_err(Failure::Store)? else {
+        return Ok(stopped_response());
+    };
     let input = ChatRequest {
         command_id: turn.command_id.clone(),
         text: turn.text.clone(),
@@ -981,7 +1084,7 @@ mod tests {
 
         let (mut committing, _) = self::entry();
         committing.plan = fill();
-        assert!(committing.begin_commit(true));
+        assert_eq!(committing.begin_settlement(true), Settlement::Reply);
         assert!(committing.plan.is_none());
         assert_eq!(
             get_plan(committing.response(true)).await,
@@ -996,7 +1099,10 @@ mod tests {
         assert_eq!(entry.phase, Phase::Stopping);
         assert_eq!(signal.try_recv(), Ok(()));
         entry.stop();
-        assert!(!entry.begin_commit(true));
+        assert_eq!(entry.begin_settlement(true), Settlement::Stop);
+        assert_eq!(entry.phase, Phase::Stopping);
+        assert!(entry.text.is_empty());
+        entry.end_stop(true);
         assert_eq!(entry.phase, Phase::Stopped);
         assert!(entry.text.is_empty());
         assert!(entry.turn.is_none());
@@ -1028,9 +1134,48 @@ mod tests {
     }
 
     #[test]
+    fn failed_stop_write_never_reports_stopped_or_exposes_transient_text() {
+        let (mut stopped, _) = entry();
+        stopped.stop();
+        assert_eq!(stopped.begin_settlement(false), Settlement::Stop);
+        assert_eq!(stopped.phase, Phase::Stopping);
+        stopped.end_stop(false);
+        stopped.stop();
+        assert_eq!(stopped.phase, Phase::Failed);
+        assert!(stopped.text.is_empty());
+        assert!(stopped.turn.is_none());
+    }
+
+    #[tokio::test]
+    async fn durable_stop_replays_only_exact_fingerprint_without_run_details() {
+        let input = request("Exact prompt");
+        let stored = input.stop_fingerprint(false, true);
+        let changed = ChatRequest {
+            text: "Exact prompt ".into(),
+            ..input.clone()
+        };
+        for mismatch in [
+            stopped_replay(&changed, false, true, stored),
+            stopped_replay(&input, false, false, stored),
+            stopped_replay(&input, true, false, stored),
+        ] {
+            assert!(matches!(
+                mismatch,
+                Err(Failure::Store(StoreError::Conflict))
+            ));
+        }
+        let response = stopped_replay(&input, false, true, stored).unwrap();
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"phase":"stopped", "text":"", "turn":null})
+        );
+    }
+
+    #[test]
     fn accepted_commit_cannot_report_stopped_on_fast_or_repeated_stop() {
         let (mut entry, _) = entry();
-        assert!(entry.begin_commit(true));
+        assert_eq!(entry.begin_settlement(true), Settlement::Reply);
         assert_eq!(entry.phase, Phase::Committing);
         entry.stop();
         assert_eq!(entry.phase, Phase::Committing);
@@ -1052,12 +1197,12 @@ mod tests {
     #[test]
     fn outcome_and_commit_failure_have_no_result_or_partial_output() {
         let (mut run_fail, _) = entry();
-        assert!(!run_fail.begin_commit(false));
+        assert_eq!(run_fail.begin_settlement(false), Settlement::None);
         assert_eq!(run_fail.phase, Phase::Failed);
         assert!(run_fail.text.is_empty());
         assert!(run_fail.turn.is_none());
         let (mut commit_fail, _) = entry();
-        assert!(commit_fail.begin_commit(true));
+        assert_eq!(commit_fail.begin_settlement(true), Settlement::Reply);
         commit_fail.end_commit(None);
         assert_eq!(commit_fail.phase, Phase::Failed);
         assert!(commit_fail.text.is_empty());

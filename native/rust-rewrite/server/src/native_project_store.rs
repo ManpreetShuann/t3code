@@ -32,7 +32,8 @@ const THREAD_PIN_VERSION: u32 = 12;
 const PROVIDER_MODEL_VERSION: u32 = 13;
 const PREVIEW_MODE_VERSION: u32 = 14;
 const DORMANT_PROJECTION_VERSION: u32 = 15;
-const VERSION: u32 = 16;
+const PROJECT_PIN_VERSION: u32 = 16;
+const VERSION: u32 = 17;
 const MAX_PROJECTS: u64 = 32;
 const MAX_THREADS: u64 = 256;
 const MAX_COMMANDS: u64 = 4096;
@@ -345,6 +346,7 @@ impl ProjectStore {
             composer_preferences::migrate_mode(&tx)?;
             original_thread_projection::migrate(&tx)?;
             project_pin::migrate(&tx)?;
+            chat::migrate_stops(&tx)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else {
             let previous @ (_, version) = identity(&tx)?;
@@ -352,6 +354,7 @@ impl ProjectStore {
                 (
                     APPLICATION_ID,
                     VERSION
+                    | PROJECT_PIN_VERSION
                     | DORMANT_PROJECTION_VERSION
                     | PREVIEW_MODE_VERSION
                     | PROVIDER_MODEL_VERSION
@@ -457,8 +460,11 @@ impl ProjectStore {
             if version < DORMANT_PROJECTION_VERSION {
                 original_thread_projection::migrate(&tx)?;
             }
-            if version < VERSION {
+            if version < PROJECT_PIN_VERSION {
                 project_pin::migrate(&tx)?;
+            }
+            if version < VERSION {
+                chat::migrate_stops(&tx)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
             }
         }
@@ -742,6 +748,7 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
         || (header[60..64] != VERSION.to_be_bytes()
+            && header[60..64] != PROJECT_PIN_VERSION.to_be_bytes()
             && header[60..64] != DORMANT_PROJECTION_VERSION.to_be_bytes()
             && header[60..64] != PREVIEW_MODE_VERSION.to_be_bytes()
             && header[60..64] != PROVIDER_MODEL_VERSION.to_be_bytes()

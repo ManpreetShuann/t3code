@@ -205,23 +205,38 @@ def smoke(binary):
                 expect(request("POST", start, payload, cookie), 409)
                 expect(request("POST", decide, choice(recorded_challenges[thread], "allow_once"),
                                cookie), 404)
-            for thread in (stopped, expired):
-                _, status, decide, _ = routes(thread, payloads[thread]["commandId"])
-                expect(request("GET", status, headers=cookie), 404)
-                expect(request("POST", decide, choice(recorded_challenges[thread], "allow_once"),
-                               cookie), 404)
+            payload = payloads[expired]
+            _, status, decide, _ = routes(expired, payload["commandId"])
+            expect(request("GET", status, headers=cookie), 404)
+            expect(request("POST", decide, choice(recorded_challenges[expired], "allow_once"),
+                           cookie), 404)
 
-            # An uncommitted id can be reused on restart, but its approval
-            # challenge is newly issued; the old challenge is never honored.
+            # Stop persists only a terminal receipt, never its approval challenge.
             payload = payloads[stopped]
             start, status, decide, stop = routes(stopped, payload["commandId"])
-            check_snapshot(request("POST", start, payload, cookie))
+            stopped_receipt = {"phase": "stopped", "text": "", "turn": None}
+            assert check_snapshot(request("GET", status, headers=cookie)) == stopped_receipt
+            assert check_snapshot(request("POST", start, payload, cookie)) == stopped_receipt
+            assert check_snapshot(request("POST", stop, headers=cookie)) == stopped_receipt
+            expect(request("POST", start.split("?")[0], payload, cookie), 409)
+            expect(request("POST", decide, choice(recorded_challenges[stopped], "allow_once"),
+                           cookie), 404)
+            assert expect(request("GET", path(stopped), headers=cookie), 200) == EMPTY
+
+            # A fresh command on the same thread can ask again, but an old
+            # challenge never approves the new run.
+            fresh = send(payload["text"])
+            start, status, decide, stop = routes(stopped, fresh["commandId"])
+            check_snapshot(request("POST", start, fresh, cookie))
             challenge = wait_for_prompt(request, status, cookie)
-            assert challenge != recorded_challenges[stopped]
+            assert challenge not in recorded_challenges.values()
             expect(request("POST", decide, choice(recorded_challenges[stopped], "allow_once"),
                            cookie), 409)
+            assert wait_for_prompt(request, status, cookie) == challenge
             check_snapshot(request("POST", stop, headers=cookie))
-            poll(request, status, cookie, lambda value: value["phase"] == "stopped")
+            assert poll(request, status, cookie, lambda value: value["phase"] == "stopped") == (
+                stopped_receipt
+            )
             assert expect(request("GET", path(stopped), headers=cookie), 200) == EMPTY
 
 
