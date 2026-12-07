@@ -73,6 +73,8 @@ pub use appearance_preference::AppearancePreference;
 mod original_thread_projection;
 #[path = "native_project_store/provider_identity.rs"]
 mod provider_identity;
+#[path = "native_project_store/supervisor_catalog.rs"]
+mod supervisor_catalog;
 pub use chat::{ChatPage, ChatPreparation, ChatRequest, ChatTurn};
 pub use dates::{MetadataDates, SnapshotWithDates, ThreadMetadataDates};
 pub use original_thread_projection::{
@@ -84,6 +86,7 @@ pub use provider_identity::{
     AdmittedProviderModel, OpaqueProviderSessionKey, ProviderInstanceKey, ProviderInteractionMode,
     ProviderRuntimeMode, ProviderSessionScope,
 };
+pub use supervisor_catalog::{SelectedActiveCatalogThread, SupervisorDisposableCatalog};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoreError {

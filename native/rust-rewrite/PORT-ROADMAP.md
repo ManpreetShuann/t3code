@@ -103,6 +103,14 @@ original title-compatibility listener can also read titles and link
 metadata from the same persisted catalog for selected IDs, including
 archived threads. Neither path grants workspace or provider access.
 
+Before an existing selection can acquire an ACP owner, the isolated
+catalog can now prove which active project and thread were selected,
+including their persisted lifecycle generation. A private Rust transaction
+can project the original plain thread creation for that exact identity in
+the separate orchestration store and write its receipt atomically. This
+stage has no app route and does not make both databases atomic, acquire a
+provider, or allow an existing workspace to become a provider directory.
+
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,
 provision a disposable provider account/service and an isolated execution
