@@ -87,21 +87,82 @@ fn navigation_target(focus: BrowseFocus, key: Navigate, len: usize) -> Option<Br
     }
 }
 
+#[derive(Default)]
 enum State {
+    #[default]
     Idle,
-    Loading,
+    Waiting(Vec<RegistryAgent>),
+    Loading(Option<Vec<RegistryAgent>>),
     Rows(Vec<RegistryAgent>),
-    Error(&'static str),
+    Error(&'static str, Option<Vec<RegistryAgent>>),
 }
 
-fn selected_registry_id<'a>(state: &'a State, selected: Option<&str>, id: &str) -> Option<&'a str> {
-    let State::Rows(rows) = state else {
-        return None;
-    };
+impl State {
+    fn take_last_success(&mut self) -> Option<Vec<RegistryAgent>> {
+        match std::mem::take(self) {
+            Self::Idle => None,
+            Self::Waiting(rows) | Self::Rows(rows) => Some(rows),
+            Self::Loading(rows) | Self::Error(_, rows) => rows,
+        }
+    }
+
+    fn wait(&mut self) {
+        *self = self.take_last_success().map_or(Self::Idle, Self::Waiting);
+    }
+
+    fn begin(&mut self) {
+        *self = Self::Loading(self.take_last_success());
+    }
+
+    fn finish(&mut self, result: Result<RegistryResults, &'static str>) {
+        *self = match result {
+            Ok(RegistryResults::Available(rows)) => Self::Rows(rows),
+            Ok(RegistryResults::Disabled) => Self::Error(
+                "The bundled registry is unavailable in this preview.",
+                self.take_last_success(),
+            ),
+            Err(error) => Self::Error(error, self.take_last_success()),
+        };
+    }
+
+    fn prior_rows(&self) -> Option<&[RegistryAgent]> {
+        match self {
+            Self::Waiting(rows) | Self::Rows(rows) => Some(rows),
+            Self::Loading(rows) | Self::Error(_, rows) => rows.as_deref(),
+            Self::Idle => None,
+        }
+    }
+
+    fn waiting(&self) -> bool {
+        matches!(self, Self::Idle | Self::Waiting(_))
+    }
+
+    fn active_rows(
+        &self,
+        gate: &RequestGate,
+        generation: u64,
+        current: &str,
+        composing: bool,
+    ) -> Option<&[RegistryAgent]> {
+        match self {
+            Self::Rows(rows) if !composing && gate.accepts(generation, &gate.raw, current) => {
+                Some(rows)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn selected_registry_id<'a>(
+    rows: Option<&'a [RegistryAgent]>,
+    selected: Option<&str>,
+    id: &str,
+) -> Option<&'a str> {
     if selected != Some(id) {
         return None;
     }
-    rows.iter()
+    rows?
+        .iter()
         .find(|row| row.id == id)
         .map(|row| row.id.as_str())
 }
@@ -135,11 +196,12 @@ impl View {
         cx.observe(&input, |view: &mut Self, field, cx| {
             let input = field.read(cx);
             if let Some(generation) = view.gate.commit_edit(input.draft(), input.is_composing()) {
-                view.reset();
+                view.state.wait();
+                view.reset_interactions();
                 view.schedule_search(generation, cx);
             } else if view.gate.open
                 && !input.is_composing()
-                && matches!(view.state, State::Idle)
+                && view.state.waiting()
                 && view.debounce.is_none()
             {
                 // A timer may have expired during composition; resume only
@@ -174,6 +236,7 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         self.return_focus = Some(return_focus);
+        self.state = State::Idle;
         self.gate.shift(true, "");
         self.input.update(cx, |input, cx| input.set_draft("", cx));
         self.input.read(cx).focus(window);
@@ -184,12 +247,13 @@ impl View {
         self.gate.shift(false, "");
         self.return_focus = None;
         self.input.update(cx, |input, cx| input.set_draft("", cx));
-        self.reset();
+        self.debounce = None;
+        self.state = State::Idle;
+        self.reset_interactions();
         cx.notify();
     }
 
-    fn reset(&mut self) {
-        self.state = State::Idle;
+    fn reset_interactions(&mut self) {
         self.selected = None;
         self.copied = false;
         self.row_focus.clear();
@@ -228,14 +292,14 @@ impl View {
             return;
         }
         let raw = input.draft().to_owned();
-        if matches!(self.state, State::Loading) && self.gate.raw == raw {
+        if matches!(self.state, State::Loading(_)) && self.gate.raw == raw {
             return;
         }
         self.debounce = None;
         let generation = self.gate.shift(true, &raw);
-        self.reset();
+        self.reset_interactions();
         let query = raw.clone();
-        self.state = State::Loading;
+        self.state.begin();
         let session = self.session.clone();
         let request = cx
             .background_executor()
@@ -246,24 +310,19 @@ impl View {
                 let input = view.input.read(cx);
                 if !view.gate.accepts(generation, &raw, input.draft()) {
                     if view.gate.open && view.gate.generation == generation {
-                        view.reset();
+                        view.state.wait();
+                        view.reset_interactions();
                         cx.notify();
                     }
                     return;
                 }
-                view.state = match result {
-                    Ok(RegistryResults::Available(rows)) => {
-                        view.row_focus = rows
-                            .iter()
-                            .map(|row| (row.id.clone(), cx.focus_handle()))
-                            .collect();
-                        State::Rows(rows)
-                    }
-                    Ok(RegistryResults::Disabled) => {
-                        State::Error("The bundled registry is unavailable in this preview.")
-                    }
-                    Err(error) => State::Error(error),
-                };
+                view.state.finish(result);
+                if let State::Rows(rows) = &view.state {
+                    view.row_focus = rows
+                        .iter()
+                        .map(|row| (row.id.clone(), cx.focus_handle()))
+                        .collect();
+                }
                 cx.notify();
             });
         })
@@ -272,11 +331,11 @@ impl View {
     }
 
     fn select(&mut self, generation: u64, id: &str, cx: &mut Context<Self>) {
-        if self.input.read(cx).is_composing()
-            || !self
-                .gate
-                .accepts(generation, &self.gate.raw, self.input.read(cx).draft())
-            || !matches!(&self.state, State::Rows(rows) if rows.iter().any(|row| row.id == id))
+        let input = self.input.read(cx);
+        if !self
+            .state
+            .active_rows(&self.gate, generation, input.draft(), input.is_composing())
+            .is_some_and(|rows| rows.iter().any(|row| row.id == id))
         {
             return;
         }
@@ -291,11 +350,10 @@ impl View {
 
     fn copy_selected(&mut self, generation: u64, id: &str, cx: &mut Context<Self>) {
         let input = self.input.read(cx);
-        if input.is_composing() || !self.gate.accepts(generation, &self.gate.raw, input.draft()) {
-            return;
-        }
-        let Some(loaded_id) = selected_registry_id(&self.state, self.selected.as_deref(), id)
-        else {
+        let rows =
+            self.state
+                .active_rows(&self.gate, generation, input.draft(), input.is_composing());
+        let Some(loaded_id) = selected_registry_id(rows, self.selected.as_deref(), id) else {
             return;
         };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(loaded_id.to_owned()));
@@ -305,12 +363,14 @@ impl View {
 
     fn navigate(&mut self, key: Navigate, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let input = self.input.read(cx);
-        let State::Rows(rows) = &self.state else {
+        let Some(rows) = self.state.active_rows(
+            &self.gate,
+            self.gate.generation,
+            input.draft(),
+            input.is_composing(),
+        ) else {
             return false;
         };
-        if !self.gate.open || self.gate.raw != input.draft() || input.is_composing() {
-            return false;
-        }
         let current = if input.is_focused(window) {
             BrowseFocus::Query
         } else if let Some(index) = rows.iter().position(|row| {
@@ -429,9 +489,21 @@ impl Render for View {
         let input = self.input.read(cx);
         let same_input = self.gate.raw == input.draft();
         let show_clear = !input.draft().is_empty();
-        match (&self.state, same_input) {
-            (State::Loading, true) => results = results.child("Searching the bundled registry…"),
-            (State::Error(message), true) => {
+        let interactive = self
+            .state
+            .active_rows(
+                &self.gate,
+                self.gate.generation,
+                input.draft(),
+                input.is_composing(),
+            )
+            .is_some();
+        match (&self.state, interactive) {
+            (State::Loading(None), _) => results = results.child("Searching the bundled registry…"),
+            (State::Loading(Some(_)) | State::Waiting(_), _) => {
+                results = results.child("Refreshing bundled registry results…");
+            }
+            (State::Error(message, _), _) if same_input => {
                 results = results.child(div().text_color(rgb(palette.error)).child(*message));
             }
             (State::Rows(rows), true) => {
@@ -539,6 +611,34 @@ impl Render for View {
             }
             _ => results = results.child("Type to filter bundled agents, or search now."),
         }
+        if !interactive && let Some(prior) = self.state.prior_rows() {
+            // No focus handles, listeners, links, or copy/select controls
+            // exist on this presentation path.
+            results =
+                results
+                    .child(div().text_xs().text_color(rgb(palette.muted)).child(
+                        if prior.is_empty() {
+                            "The previous search had no bundled results."
+                        } else {
+                            "Showing previous results. New results are not available yet."
+                        },
+                    ))
+                    .children(prior.iter().map(|row| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .p_2()
+                            .rounded_md()
+                            .bg(rgb(palette.sidebar))
+                            .child(row.name.clone())
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(palette.muted))
+                                    .child(format!("{} · {}", row.id, row.version)),
+                            )
+                    }));
+        }
         div()
             .id("project-bundled-acp-registry")
             .size_full()
@@ -593,7 +693,7 @@ impl Render for View {
                     .items_center()
                     .child(div().flex_1().min_w_0().child(self.input.clone()))
                     .child(button(
-                        if matches!(&self.state, State::Error(_)) && same_input {
+                        if matches!(&self.state, State::Error(..)) && same_input {
                             "Retry search"
                         } else {
                             "Search"
@@ -634,25 +734,85 @@ mod tests {
             version: "2.0.0".into(),
             description: String::new(),
         };
-        let loaded = State::Rows(vec![row]);
+        let loaded = [row];
         assert_eq!(
-            selected_registry_id(&loaded, Some("example-acp.v2"), "example-acp.v2"),
+            selected_registry_id(Some(&loaded), Some("example-acp.v2"), "example-acp.v2"),
             Some("example-acp.v2")
         );
-        assert_eq!(selected_registry_id(&loaded, None, "example-acp.v2"), None);
         assert_eq!(
-            selected_registry_id(&loaded, Some("other"), "example-acp.v2"),
-            None
-        );
-        assert_eq!(selected_registry_id(&loaded, Some("stale"), "stale"), None);
-        assert_eq!(
-            selected_registry_id(&loaded, Some("example-acp.v2"), "Display Name"),
+            selected_registry_id(Some(&loaded), None, "example-acp.v2"),
             None
         );
         assert_eq!(
-            selected_registry_id(&State::Idle, Some("example-acp.v2"), "example-acp.v2"),
+            selected_registry_id(Some(&loaded), Some("other"), "example-acp.v2"),
             None
         );
+        assert_eq!(
+            selected_registry_id(Some(&loaded), Some("stale"), "stale"),
+            None
+        );
+        assert_eq!(
+            selected_registry_id(Some(&loaded), Some("example-acp.v2"), "Display Name"),
+            None
+        );
+        assert_eq!(
+            selected_registry_id(None, Some("example-acp.v2"), "example-acp.v2"),
+            None
+        );
+    }
+
+    #[test]
+    fn registry_refresh_keeps_last_results_inert_until_exact_fresh_response() {
+        use super::RegistryResults;
+
+        let agent = |id: &str| RegistryAgent {
+            id: id.into(),
+            name: id.into(),
+            version: "1".into(),
+            description: String::new(),
+        };
+        let mut gate = RequestGate::default();
+        let initial = gate.shift(true, "a");
+        let mut state = State::default();
+        state.begin();
+        assert!(matches!(state, State::Loading(None)));
+        state.finish(Ok(RegistryResults::Available(vec![agent("first")])));
+        assert!(state.active_rows(&gate, initial, "a", false).is_some());
+        assert!(state.active_rows(&gate, initial, "a", true).is_none());
+
+        let new = gate.commit_edit("b", false).unwrap();
+        state.wait();
+        assert_eq!(state.prior_rows().unwrap()[0].id, "first");
+        assert!(state.active_rows(&gate, new, "b", false).is_none());
+        assert!(!gate.accepts(initial, "a", "b"));
+        state.begin();
+        assert!(matches!(state, State::Loading(Some(_))));
+        assert!(state.active_rows(&gate, new, "b", false).is_none());
+        state.finish(Ok(RegistryResults::Disabled));
+        assert!(matches!(state, State::Error(..)));
+        assert_eq!(state.prior_rows().unwrap()[0].id, "first");
+        assert!(state.active_rows(&gate, new, "b", false).is_none());
+
+        let retry = gate.shift(true, "b");
+        state.begin();
+        assert!(!gate.accepts(new, "b", "b"));
+        assert_eq!(state.prior_rows().unwrap()[0].id, "first");
+        state.finish(Ok(RegistryResults::Available(Vec::new())));
+        assert!(
+            state
+                .active_rows(&gate, retry, "b", false)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(state.active_rows(&gate, initial, "b", false).is_none());
+
+        gate.shift(false, "");
+        state = State::Idle;
+        assert!(state.prior_rows().is_none());
+        assert!(state.active_rows(&gate, retry, "b", false).is_none());
+        gate.shift(true, "");
+        state.begin();
+        assert!(matches!(state, State::Loading(None)));
     }
 
     #[test]

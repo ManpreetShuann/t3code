@@ -44,6 +44,7 @@ const MCP_APP_OUTPUT_KEY: &str = "t3McpApp";
 const OPENCODE_CODE_MODE_TOOL_NAME: &str = "execute";
 
 /// What the caller asks of [`search_thread`].
+#[derive(Clone)]
 pub struct Request {
     pub thread_id: String,
     pub query: String,
@@ -80,8 +81,102 @@ struct Document {
     count: usize,
 }
 
-/// `searchThread`.
+/// Read-only frozen search input; no connection or live provider is held.
+pub(crate) struct ThreadFindSnapshot {
+    sequence: i64,
+    rows: Vec<SearchRow>,
+}
+
+struct SearchRow {
+    entry_id: String,
+    run_id: Option<String>,
+    text: String,
+    role: Role,
+    streaming: bool,
+    hidden: bool,
+}
+
+impl SearchRow {
+    fn count(&self, query_units: &[u16]) -> usize {
+        if self.hidden {
+            return 0;
+        }
+        find_text::searchable_segments(self.role, &self.text, self.streaming)
+            .iter()
+            .map(|segment| find_text::count_occurrences(&units(segment), query_units))
+            .sum()
+    }
+}
+
+impl ThreadFindSnapshot {
+    pub(crate) fn first(&self, request: &Request) -> Option<Value> {
+        if request.index.is_some() || request.offset.unwrap_or(0) != 0 {
+            return None;
+        }
+        let anchor = request
+            .start
+            .as_ref()
+            .and_then(|(entry_id, _)| self.rows.iter().position(|row| &row.entry_id == entry_id))
+            .unwrap_or(0);
+        let query = units(&request.query);
+        // The anchor may be eligible again after wrapping, at occurrence 0.
+        for step in 0..=self.rows.len() {
+            let Some(row) = self.rows.get((anchor + step) % self.rows.len().max(1)) else {
+                break;
+            };
+            let count = row.count(&query);
+            let occurrence = if step == 0 {
+                request
+                    .start
+                    .as_ref()
+                    .filter(|(entry_id, _)| entry_id.as_str() == row.entry_id.as_str())
+                    .map_or(0, |(_, occurrence)| (*occurrence).min(count))
+            } else {
+                0
+            };
+            if occurrence < count {
+                return Some(json!({
+                    "complete":false,
+                    "snapshotSequence":self.sequence,
+                    "totalMatches":1,
+                    "activeIndex":0,
+                    "match":{"entryId":row.entry_id,"runId":row.run_id,"occurrence":occurrence}
+                }));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn finish(&self, request: &Request) -> Value {
+        let query = units(&request.query);
+        let documents: Vec<Document> = self
+            .rows
+            .iter()
+            .map(|row| Document {
+                entry_id: row.entry_id.clone(),
+                run_id: row.run_id.clone(),
+                count: row.count(&query),
+            })
+            .collect();
+        result_for_selection(
+            &select_match(&documents, request),
+            &documents,
+            self.sequence,
+        )
+    }
+}
+
 pub fn search_thread(sql: &Connection, request: &Request) -> Stored<Found> {
+    Ok(match search_snapshot(sql, request)? {
+        Some(snapshot) => Found::Result(snapshot.finish(request)),
+        None => Found::NotFound,
+    })
+}
+
+pub(crate) fn search_snapshot(
+    sql: &Connection,
+    request: &Request,
+) -> Stored<Option<ThreadFindSnapshot>> {
     // `snapshot`'s own first read: the thread must be live, and its project too.
     let live: Option<i64> = sql
         .query_row(
@@ -94,7 +189,7 @@ pub fn search_thread(sql: &Connection, request: &Request) -> Stored<Found> {
         )
         .ok();
     if live.is_none() {
-        return Ok(Found::NotFound);
+        return Ok(None);
     }
 
     let sequence = read_revision(sql, &request.thread_id)?;
@@ -159,57 +254,37 @@ pub fn search_thread(sql: &Connection, request: &Request) -> Stored<Found> {
         })
         .collect();
 
-    let documents: Vec<Document> = rows
-        .iter()
-        .map(|item| Document {
-            entry_id: item.entry_id.clone(),
-            run_id: item.run_id.clone(),
-            count: count_in(item, &request.query, &embedded_result_runs),
+    let rows = rows
+        .into_iter()
+        .map(|item| {
+            let key = if item.item_type == "proposed_plan" {
+                "markdown"
+            } else {
+                "text"
+            };
+            let role = match item.item_type.as_str() {
+                "proposed_plan" => Role::Plan,
+                "user_message" => Role::User,
+                _ => Role::Assistant,
+            };
+            let assistant = item.item_type == "assistant_message";
+            let hidden = assistant
+                && item.empty_text
+                && item
+                    .run_id
+                    .as_deref()
+                    .is_some_and(|run_id| embedded_result_runs.contains(run_id));
+            SearchRow {
+                entry_id: item.entry_id.clone(),
+                run_id: item.run_id.clone(),
+                text: item.payload[key].as_str().unwrap_or_default().to_owned(),
+                role,
+                streaming: assistant && item.payload["streaming"].as_bool().unwrap_or(false),
+                hidden,
+            }
         })
         .collect();
-
-    let selected = select_match(&documents, request);
-    Ok(Found::Result(result_for_selection(
-        &selected, &documents, sequence,
-    )))
-}
-
-/// `countSegments` over the item's searchable segments.
-fn count_in(item: &Item, query: &str, embedded_result_runs: &HashSet<&str>) -> usize {
-    let query_units = units(query);
-    let text = match item.item_type.as_str() {
-        "proposed_plan" => item.payload.get("markdown"),
-        "user_message" | "assistant_message" => item.payload.get("text"),
-        _ => None,
-    }
-    .and_then(Value::as_str)
-    .unwrap_or("");
-    let role = match item.item_type.as_str() {
-        "proposed_plan" => Role::Plan,
-        "user_message" => Role::User,
-        _ => Role::Assistant,
-    };
-    // An empty reply whose run shows an embedded result has no fallback to
-    // find, so it has no segments either.
-    if item.item_type == "assistant_message"
-        && item.empty_text
-        && item
-            .run_id
-            .as_deref()
-            .is_some_and(|run_id| embedded_result_runs.contains(run_id))
-    {
-        return 0;
-    }
-    let streaming = item.item_type == "assistant_message"
-        && item
-            .payload
-            .get("streaming")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-    find_text::searchable_segments(role, text, streaming)
-        .iter()
-        .map(|segment| find_text::count_occurrences(&units(segment), &query_units))
-        .sum()
+    Ok(Some(ThreadFindSnapshot { sequence, rows }))
 }
 
 /// `htmlRenderFromToolItem(item) || mcpAppFromToolItem(item)`, read straight

@@ -31,7 +31,8 @@ const WORKSPACE_IDENTITY_VERSION: u32 = 11;
 const THREAD_PIN_VERSION: u32 = 12;
 const PROVIDER_MODEL_VERSION: u32 = 13;
 const PREVIEW_MODE_VERSION: u32 = 14;
-const VERSION: u32 = 15;
+const DORMANT_PROJECTION_VERSION: u32 = 15;
+const VERSION: u32 = 16;
 const MAX_PROJECTS: u64 = 32;
 const MAX_THREADS: u64 = 256;
 const MAX_COMMANDS: u64 = 4096;
@@ -58,6 +59,9 @@ pub use composer_draft::ComposerDraft;
 pub use composer_preferences::ComposerPreferences;
 #[path = "native_project_store/dates.rs"]
 mod dates;
+#[path = "native_project_store/project_pin.rs"]
+mod project_pin;
+pub use project_pin::{ProjectPinCommand, ProjectPinRow, ProjectPinSnapshot};
 #[path = "native_project_store/project_workspace.rs"]
 mod project_workspace;
 pub use appearance_preference::AppearancePreference;
@@ -340,13 +344,18 @@ impl ProjectStore {
             chat::migrate_mode(&tx)?;
             composer_preferences::migrate_mode(&tx)?;
             original_thread_projection::migrate(&tx)?;
+            project_pin::migrate(&tx)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else {
             let previous @ (_, version) = identity(&tx)?;
             match previous {
                 (
                     APPLICATION_ID,
-                    VERSION | PREVIEW_MODE_VERSION | PROVIDER_MODEL_VERSION | THREAD_PIN_VERSION,
+                    VERSION
+                    | DORMANT_PROJECTION_VERSION
+                    | PREVIEW_MODE_VERSION
+                    | PROVIDER_MODEL_VERSION
+                    | THREAD_PIN_VERSION,
                 ) => {}
                 (APPLICATION_ID, INITIAL_VERSION) => {
                     add_archive_column(&tx)?;
@@ -445,8 +454,11 @@ impl ProjectStore {
                 chat::migrate_mode(&tx)?;
                 composer_preferences::migrate_mode(&tx)?;
             }
-            if version < VERSION {
+            if version < DORMANT_PROJECTION_VERSION {
                 original_thread_projection::migrate(&tx)?;
+            }
+            if version < VERSION {
+                project_pin::migrate(&tx)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
             }
         }
@@ -730,6 +742,7 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
         || (header[60..64] != VERSION.to_be_bytes()
+            && header[60..64] != DORMANT_PROJECTION_VERSION.to_be_bytes()
             && header[60..64] != PREVIEW_MODE_VERSION.to_be_bytes()
             && header[60..64] != PROVIDER_MODEL_VERSION.to_be_bytes()
             && header[60..64] != THREAD_PIN_VERSION.to_be_bytes()

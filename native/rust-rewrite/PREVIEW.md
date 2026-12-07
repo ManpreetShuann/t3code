@@ -302,3 +302,14 @@ disabled local draft. Enter the complete new executable and literal
 arguments, review them, and confirm. The previous values are not shown.
 The ID, display name, accent and disabled state stay unchanged. Nothing
 is launched. If a revision conflict occurs, reload and review again.
+
+To verify the catalog lifecycle through the native desktop client without
+opening a window, use a fresh disposable metadata catalog:
+
+```sh
+bash tools/run_native_projects.sh --headless --catalog-lifecycle
+```
+
+This checks Unicode rename, reversible archive, restore, pin and unpin,
+and exact command replay. It refuses existing state directories and any
+chat, approved Files, Git or compatibility mode.

@@ -21,6 +21,11 @@ use crate::{
 
 use super::events::{MAX_OUTPUT_BYTES, TurnFrames};
 
+#[cfg(test)]
+mod progress;
+#[cfg(test)]
+use progress::{Progress, ProgressReader, ProvisionalText};
+
 const CONTROL_QUEUE: usize = 8;
 const EVENT_CAPACITY: usize = 32;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -39,6 +44,8 @@ pub(super) struct WorkerHandle {
     events: broadcast::Sender<AdapterEvent>,
     abort: AbortHandle,
     native_session: String,
+    #[cfg(test)]
+    progress: ProgressReader,
 }
 
 impl Drop for WorkerHandle {
@@ -56,6 +63,11 @@ impl WorkerHandle {
 
     pub(super) fn subscribe(&self) -> broadcast::Receiver<AdapterEvent> {
         self.events.subscribe()
+    }
+
+    #[cfg(test)]
+    fn provisional_text(&self) -> Option<ProvisionalText> {
+        self.progress.snapshot()
     }
 
     pub(super) async fn start_turn(&self, input: TurnInput) -> Adapted<()> {
@@ -100,12 +112,22 @@ where
     let native_session = session.native_session_id().to_owned();
     let (queue, receiver) = mpsc::channel(CONTROL_QUEUE);
     let (events, _) = broadcast::channel(EVENT_CAPACITY);
-    let task = tokio::spawn(own(session, receiver, events.clone()));
+    #[cfg(test)]
+    let (progress, progress_reader) = progress::channel();
+    let task = tokio::spawn(own(
+        session,
+        receiver,
+        events.clone(),
+        #[cfg(test)]
+        progress,
+    ));
     Ok(WorkerHandle {
         queue,
         events,
         abort: task.abort_handle(),
         native_session,
+        #[cfg(test)]
+        progress: progress_reader,
     })
 }
 
@@ -113,6 +135,7 @@ async fn own<R, W>(
     mut session: AcpTextSession<R, W>,
     mut commands: mpsc::Receiver<Command>,
     events: broadcast::Sender<AdapterEvent>,
+    #[cfg(test)] progress: Progress,
 ) where
     R: AsyncBufRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
@@ -181,7 +204,19 @@ async fn own<R, W>(
             // prompt, nor accept another command on the ambiguous stream.
             return;
         }
-        if !drive(&mut session, &mut commands, &events, &frames, prompt).await {
+        #[cfg(test)]
+        progress.start(frames.id(), input.provider_turn_ordinal);
+        if !drive(
+            &mut session,
+            &mut commands,
+            &events,
+            &frames,
+            prompt,
+            #[cfg(test)]
+            &progress,
+        )
+        .await
+        {
             return;
         }
     }
@@ -193,6 +228,7 @@ async fn drive<R, W>(
     events: &broadcast::Sender<AdapterEvent>,
     frames: &TurnFrames,
     prompt: &str,
+    #[cfg(test)] progress: &Progress,
 ) -> bool
 where
     R: AsyncBufRead + Unpin + Send,
@@ -214,9 +250,13 @@ where
             |chunk, _| {
                 if !oversized && chunk.len() <= MAX_OUTPUT_BYTES.saturating_sub(text.len()) {
                     text.push_str(chunk);
+                    #[cfg(test)]
+                    progress.append(frames.id(), chunk);
                 } else {
                     oversized = true;
                     text.clear();
+                    #[cfg(test)]
+                    progress.retire(frames.id());
                 }
             },
         );
@@ -237,6 +277,8 @@ where
                             if signal.send(()).is_err() {
                                 let _ = reply.send(Err(inactive()));
                             } else {
+                                #[cfg(test)]
+                                progress.retire(frames.id());
                                 stop = Some(reply);
                             }
                         } else {
@@ -249,6 +291,8 @@ where
             }
         }
     };
+    #[cfg(test)]
+    progress.retire(frames.id());
     let outcome = match outcome {
         Ok(Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))) if oversized => {
             Err(crate::acp_text_session::TextSessionError::AssistantMessageCorrelation)
@@ -310,4 +354,143 @@ fn inactive() -> AdapterError {
         "AcpWireInactive",
         "No matching active ACP turn can be interrupted.",
     )
+}
+
+#[cfg(test)]
+mod progress_observer_tests {
+    use super::*;
+    use crate::acp_transport::{AcpTransport, Frame};
+    use serde_json::{Value, json};
+    use tokio::io::{BufReader, duplex, split};
+
+    #[tokio::test]
+    async fn malformed_wire_terminal_clears_provisional_text_before_failed_event() {
+        let (client, peer) = duplex(4096);
+        let (release, ready) = oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let (read, write) = split(peer);
+            let mut peer = AcpTransport::new(BufReader::new(read), write);
+            for (name, result) in [
+                ("initialize", json!({"protocolVersion":1})),
+                ("session/new", json!({"sessionId":"in-memory"})),
+            ] {
+                let Some(Frame::Request { id, method, .. }) = peer.read_frame().await.unwrap()
+                else {
+                    panic!("fixture request missing");
+                };
+                assert_eq!(method, name);
+                peer.write_frame(&Frame::Success { id, result })
+                    .await
+                    .unwrap();
+            }
+            let Some(Frame::Request { id, method, .. }) = peer.read_frame().await.unwrap() else {
+                panic!("fixture prompt missing");
+            };
+            assert_eq!(method, "session/prompt");
+            peer.write_frame(&Frame::Notification {
+                method: "session/update".to_owned(),
+                params: Some(json!({
+                    "sessionId":"in-memory",
+                    "update":{
+                        "sessionUpdate":"agent_message_chunk",
+                        "content":{"type":"text","text":"provisional only"}
+                    }
+                })),
+            })
+            .await
+            .unwrap();
+            ready.await.unwrap();
+            peer.write_frame(&Frame::Success {
+                id,
+                result: json!({"stopReason":"not-an-acp-terminal"}),
+            })
+            .await
+            .unwrap();
+        });
+        let (read, write) = split(client);
+        let handle = launch(
+            BufReader::new(read),
+            write,
+            &ClientInfo {
+                name: "volatile-test".to_owned(),
+                version: "1".to_owned(),
+                title: None,
+            },
+            "/fixture-not-executed",
+            ProtocolGeneration::V1,
+        )
+        .await
+        .unwrap();
+        let mut events = handle.subscribe();
+        handle
+            .start_turn(TurnInput {
+                thread_id: "app-thread".into(),
+                run_id: "app-run".into(),
+                run_ordinal: 1,
+                provider_turn_ordinal: 1,
+                attempt_id: "app-attempt".into(),
+                root_node_id: "app-root".into(),
+                app_thread: Value::Null,
+                provider_thread: json!({
+                    "id":"provider-thread","appThreadId":"app-thread","driver":"acp",
+                    "nativeThreadRef":{"driver":"acp","nativeId":"in-memory","strength":"strong"},
+                }),
+                message: json!({"text":"fixture prompt"}),
+                model_selection: Default::default(),
+                runtime_policy: Default::default(),
+                rest: Default::default(),
+            })
+            .await
+            .unwrap();
+        let visible = timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(progress) = handle.provisional_text() {
+                    break progress;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(visible.turn.as_str(), "acp-text-turn:app-attempt:1");
+        assert_eq!(visible.prefix, "provisional only");
+        release.send(()).unwrap();
+        timeout(Duration::from_secs(2), async {
+            loop {
+                let frame = events.recv().await.unwrap();
+                assert_ne!(frame.kind.as_str(), "message.updated");
+                if frame.kind.as_str() == "turn.terminal" {
+                    assert_eq!(frame.str_field("status"), Some("failed"));
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(handle.provisional_text().is_none());
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn worker_reads_a_copy_and_observer_is_cleared_when_publisher_retires() {
+        let (progress, observed) = progress::channel();
+        let detached = tokio::spawn(std::future::pending::<()>());
+        let (queue, _) = mpsc::channel(CONTROL_QUEUE);
+        let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        let handle = WorkerHandle {
+            queue,
+            events,
+            abort: detached.abort_handle(),
+            native_session: "fixture".to_owned(),
+            progress: observed,
+        };
+        let turn = ProviderTurnId::new("active-turn");
+        progress.start(&turn, 1);
+        progress.append(&turn, "data");
+        let copy = handle.provisional_text().unwrap();
+        progress.retire(&turn);
+        assert!(handle.provisional_text().is_none());
+        assert_eq!(copy.turn, turn);
+        assert_eq!(copy.prefix, "data");
+    }
 }

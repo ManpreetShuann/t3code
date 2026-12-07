@@ -2,6 +2,8 @@
 //! literal matching, not a substitute for the pinned client's server search,
 //! phrase/token matching, DOM highlights, or full-history count.
 
+use std::ops::Range;
+
 const MAX_QUERY_BYTES: usize = 256;
 const MAX_ROWS: usize = 512;
 const MAX_ROW_BYTES: usize = 16 * 1024;
@@ -15,6 +17,13 @@ pub(crate) struct Hit {
     pub message_id: String,
     pub row_index: usize,
     pub occurrence: usize,
+    source_bytes: usize,
+}
+
+impl Hit {
+    fn position(&self) -> (&str, usize, usize) {
+        (&self.message_id, self.row_index, self.occurrence)
+    }
 }
 
 #[derive(Default, Eq, PartialEq)]
@@ -99,6 +108,7 @@ impl State {
                         message_id: message_id.to_owned(),
                         row_index,
                         occurrence,
+                        source_bytes: head.len(),
                     });
                 }
             }
@@ -106,11 +116,33 @@ impl State {
 
         // An edited query should navigate even when its first match is still
         // in the same row and has the same per-row occurrence ordinal.
-        previous.as_ref() != self.current() || (!same_query && self.has_matches())
+        // Source length guards highlighting, but changing the scan prefix
+        // without moving the active hit must not trigger scroll navigation.
+        previous.as_ref().map(Hit::position) != self.current().map(Hit::position)
+            || (!same_query && self.has_matches())
     }
 
     pub fn current(&self) -> Option<&Hit> {
         self.hits.get(self.active)
+    }
+
+    /// Resolve only the active occurrence against the displayed plain text.
+    /// Use the same match order/case folding as the bounded occurrence list;
+    /// do not retain a source offset from an older transcript page.
+    pub(crate) fn active_source_range(
+        &self,
+        message_id: &str,
+        source: &str,
+    ) -> Option<Range<usize>> {
+        let active = self.current().filter(|hit| hit.message_id == message_id)?;
+        let Query::Text(query) = &self.query else {
+            return None;
+        };
+        let source = source.get(..active.source_bytes)?;
+        let needle = query.to_lowercase();
+        let folded = source.to_lowercase();
+        let (start, found) = folded.match_indices(&needle).nth(active.occurrence)?;
+        source_range(source, start..start + found.len())
     }
 
     pub fn step(&mut self, backwards: bool) -> bool {
@@ -145,6 +177,28 @@ impl State {
     pub fn has_matches(&self) -> bool {
         !self.hits.is_empty()
     }
+}
+
+/// Map folded bytes to whole source scalars. Unicode lowercase can expand
+/// one source character (e.g. İ into i + combining dot), so folded offsets
+/// cannot be used directly as byte indices into the original message.
+fn source_range(source: &str, folded: Range<usize>) -> Option<Range<usize>> {
+    if folded.is_empty() {
+        return None;
+    }
+    let mut start = None;
+    let mut offset = 0;
+    for (raw_start, value) in source.char_indices() {
+        let next = offset + value.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if start.is_none() && folded.start < next {
+            start = Some(raw_start);
+        }
+        if folded.end <= next {
+            return start.map(|begin| begin..raw_start + value.len_utf8());
+        }
+        offset = next;
+    }
+    None
 }
 
 fn bounded_prefix(value: &str, max_bytes: usize) -> &str {
@@ -200,6 +254,45 @@ mod tests {
     }
 
     #[test]
+    fn active_source_range_distinguishes_occurrences_after_unicode_expansion() {
+        let mut state = State::default();
+        let user = "🦀 İ i 東京";
+        assert!(state.refresh("i", [("user", user)]));
+        assert_eq!(state.active_source_range("user", user), Some(5..7));
+        assert!(state.step(false));
+        let second = state.active_source_range("user", user).unwrap();
+        assert_eq!(second, 8..9);
+        assert_eq!(&user[second.clone()], "i");
+        assert_eq!(state.active_source_range("other", user), None);
+        assert_eq!(state.active_source_range("user", "İ"), None);
+        assert!(state.refresh("i", [("older", "i"), ("user", user)]));
+        assert_eq!(state.active_source_range("user", user), Some(second));
+        assert!(state.refresh("東京", [("user", user)]));
+        assert_eq!(
+            &user[state.active_source_range("user", user).unwrap()],
+            "東京"
+        );
+        let capped = format!("{}東京", "x".repeat(MAX_ROW_BYTES));
+        assert_eq!(state.active_source_range("user", &capped), None);
+    }
+
+    #[test]
+    fn active_source_range_honors_the_exact_aggregate_search_prefix() {
+        let padding = "x".repeat(MAX_ROW_BYTES);
+        let tail = "x".repeat(MAX_ROW_BYTES - 2);
+        let full_rows = (MAX_TEXT_BYTES / MAX_ROW_BYTES) - 1;
+        let mut state = State::default();
+        let rows = std::iter::repeat_n(("padding", padding.as_str()), full_rows)
+            .chain([("tail", tail.as_str()), ("user", "éÉ")]);
+        assert!(state.refresh("é", rows));
+        assert_eq!(state.label(), "1/1+ (capped)");
+        assert_eq!(state.active_source_range("user", "éÉ"), Some(0..2));
+        // A refreshed source whose new first scalar crosses that prefix has
+        // no safe active range until the occurrence list itself is refreshed.
+        assert_eq!(state.active_source_range("user", "東é"), None);
+    }
+
+    #[test]
     fn refresh_retains_occurrence_but_remaps_a_prepended_row() {
         let mut state = State::default();
         let original = [("a", "hi"), ("b", "hi HI")];
@@ -216,7 +309,8 @@ mod tests {
             &Hit {
                 message_id: "b".into(),
                 row_index: 2,
-                occurrence: 1
+                occurrence: 1,
+                source_bytes: 5,
             }
         );
 

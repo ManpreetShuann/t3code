@@ -9,6 +9,7 @@ mod project_app;
 mod project_chat_data;
 mod project_data;
 mod project_drafts_check;
+mod project_lifecycle_check;
 mod project_picker;
 mod project_run_check;
 mod provider_ui;
@@ -61,6 +62,9 @@ struct Args {
     /// Exercise two-turn Send, Stop and history against the separately enabled ACP wire peer.
     #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_native_project_run", "check_native_project_wire_run", "app", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_project_wire_two_run: bool,
+    /// Verify catalog mutations using only the launcher-owned disposable metadata server.
+    #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_native_project_run", "check_native_project_wire_run", "check_native_project_wire_two_run", "app", "appearance", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
+    check_native_project_lifecycle: bool,
     /// Check persisted synthetic history for an existing native thread without printing text.
     #[arg(long, value_name = "THREAD_ID", requires = "check_native_projects")]
     check_native_project_chat: Option<String>,
@@ -4276,10 +4280,23 @@ fn main() {
         || args.check_native_project_run
         || args.check_native_project_wire_run
         || args.check_native_project_wire_two_run
+        || args.check_native_project_lifecycle
     {
         let project_session = || {
             let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
                 .map_err(|_| "Native projects require a fresh bootstrap credential.")?;
+            if args.check_native_project_lifecycle {
+                let owned_launch = std::env::var("T3_NATIVE_CATALOG_LIFECYCLE")
+                    .is_ok_and(|lease| lease == nonce && nonce.len() == 64);
+                if !owned_launch {
+                    return Err("Use the disposable catalog lifecycle launcher for this check.");
+                }
+                let descriptor = read_environment(args.server)
+                    .map_err(|_| "Could not verify the isolated metadata server.")?;
+                if descriptor.label != "T3 native project metadata" {
+                    return Err("The catalog lifecycle check requires plain native metadata.");
+                }
+            }
             let session = thread::Session::login(args.server, &nonce)
                 .map_err(|_| "Could not sign in to the native projects server.")?;
             if !session.can_read_projects() {
@@ -4334,7 +4351,9 @@ fn main() {
                     .flatten();
                 project_wire_mode(isolated, descriptor.as_ref().map(|d| d.label.as_str()))
             };
-            if args.check_native_project_wire_run {
+            if args.check_native_project_lifecycle {
+                project_lifecycle_check::check(&session)?;
+            } else if args.check_native_project_wire_run {
                 if isolated_mode()? != project_app::WirePreview::OneTurn {
                     return Err(
                         "This check requires the isolated one-turn ACP wire project composer.",
@@ -4897,6 +4916,44 @@ fn main() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod catalog_lifecycle_cli_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_lifecycle_is_an_exclusive_headless_action() {
+        let lifecycle = "--check-native-project-lifecycle";
+        assert!(
+            Args::try_parse_from(["app", lifecycle])
+                .unwrap()
+                .check_native_project_lifecycle
+        );
+        for other in [
+            "--native-projects",
+            "--check-native-projects",
+            "--check-native-project-run",
+            "--check-native-project-wire-run",
+            "--check-native-project-wire-two-run",
+            "--local-workspace",
+            "--check-local-workspace",
+            "--test-thread",
+            "--app",
+        ] {
+            assert!(Args::try_parse_from(["app", lifecycle, other]).is_err());
+        }
+        assert!(
+            Args::try_parse_from([
+                "app",
+                lifecycle,
+                "--approved-files-server",
+                "http://127.0.0.1:43832",
+            ])
+            .is_err()
+        );
+        assert!(Args::try_parse_from(["app", lifecycle, "--appearance", "dark"]).is_err());
+    }
 }
 
 #[cfg(test)]

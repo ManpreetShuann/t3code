@@ -50,6 +50,25 @@ fn picker_highlight(title: String, query: &str, color: u32) -> gpui::StyledText 
     }
 }
 
+fn active_find_message(
+    source: &str,
+    range: Option<std::ops::Range<usize>>,
+    palette: Palette,
+) -> Div {
+    let Some(span) = range.filter(|span| !span.is_empty() && source.get(span.clone()).is_some())
+    else {
+        return div().child(source.to_owned());
+    };
+    div().child(gpui::StyledText::new(source.to_owned()).with_highlights([(
+        span,
+        gpui::HighlightStyle {
+            color: Some(rgb(palette.action_foreground).into()),
+            background_color: Some(rgb(palette.action).into()),
+            ..Default::default()
+        },
+    )]))
+}
+
 #[path = "project_draft_ui.rs"]
 mod project_draft_ui;
 #[path = "project_files.rs"]
@@ -3171,15 +3190,23 @@ impl ProjectView {
                 };
                 [MessageRole::User, MessageRole::Assistant].map(|role| {
                     let key = MessageKey::new(turn, role);
-                    let found = self
-                        .chat_find
-                        .matcher
-                        .current()
-                        .is_some_and(|hit| hit.message_id == key.feedback_id(thread_id));
+                    let found_row = self.chat_find.matcher.current().and_then(|hit| {
+                        let row_id = key.feedback_id(thread_id);
+                        (hit.message_id == row_id).then_some(row_id)
+                    });
+                    let found = found_row.is_some();
                     let selected =
                         saved_target.is_some_and(|target| target.shown && target.message == key);
                     let (label, body) = match role {
-                        MessageRole::User => ("You".to_owned(), div().child(turn.text.clone())),
+                        MessageRole::User => {
+                            let range = found_row.as_deref().and_then(|id| {
+                                self.chat_find.matcher.active_source_range(id, &turn.text)
+                            });
+                            (
+                                "You".to_owned(),
+                                active_find_message(&turn.text, range, palette),
+                            )
+                        }
                         MessageRole::Assistant => (
                             if choice == AcpChoice::default() {
                                 "Synthetic ACP".to_owned()
