@@ -149,6 +149,12 @@ It does not associate the directory with a catalog project or chat.
 Within a project, select a thread to archive it. Archived threads are
 shown separately under the same project. Select one to restore it.
 This metadata-only archive never deletes a thread or touches a workspace.
+In the ordinary native metadata preview, select a project and use
+**Pin project** or **Unpin project**. Pinned projects sort above the
+others. This changes only app-owned catalog metadata and is unavailable
+in the simulated chat previews. The disposable catalog is not retained
+unless you started the ordinary preview with a dedicated state directory.
+
 Select **Pin thread** to keep an active thread above the others in its
 project, or **Unpin thread** to return it to the regular list. Archiving
 preserves the pin, so restoring the thread brings it back to the pinned

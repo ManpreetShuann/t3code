@@ -9,6 +9,9 @@ mod service_lane;
 #[cfg(test)]
 #[path = "rpc/search_lane_state.rs"]
 mod search_lane_state;
+#[cfg(test)]
+#[path = "rpc/search_lane_fixture.rs"]
+mod search_lane_fixture;
 
 use axum::{
     Json, Router,

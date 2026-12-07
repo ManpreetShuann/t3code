@@ -178,6 +178,32 @@ fn selected_registry_id<'a>(
         .map(|row| row.id.as_str())
 }
 
+/// The bundled contract has no website or repository field. Keep the
+/// original registry's contextual About information in a local disclosure,
+/// without inventing a destination or turning fixture text into a link.
+#[derive(Debug, PartialEq, Eq)]
+struct AboutAgent<'a> {
+    heading: String,
+    registry_id: &'a str,
+    version: &'a str,
+    description: &'a str,
+}
+
+impl<'a> AboutAgent<'a> {
+    fn bundled(row: &'a RegistryAgent) -> Self {
+        Self {
+            heading: format!("About {}", row.name),
+            registry_id: &row.id,
+            version: &row.version,
+            description: if row.description.trim().is_empty() {
+                "No description is bundled."
+            } else {
+                &row.description
+            },
+        }
+    }
+}
+
 pub(super) struct View {
     session: Session,
     input: Entity<Composer>,
@@ -562,7 +588,7 @@ impl Render for View {
                         if self.gate.raw.trim().is_empty() {
                             "No bundled agents are available.".to_owned()
                         } else {
-                            "No bundled agents match this search.".to_owned()
+                            "No bundled agents match this search. Try a broader search.".to_owned()
                         }
                     } else {
                         match rows.len() {
@@ -632,16 +658,20 @@ impl Render for View {
                                         )),
                                 )
                                 .children(is_selected.then(|| {
+                                    let about = AboutAgent::bundled(row);
                                     div()
                                         .flex()
                                         .flex_col()
                                         .gap_1()
                                         .text_sm()
-                                        .child(if row.description.is_empty() {
-                                            "No description is bundled.".into()
-                                        } else {
-                                            row.description.clone()
-                                        })
+                                        .child(div().text_color(rgb(palette.muted)).child(about.heading))
+                                        .child(about.description.to_owned())
+                                        .child(div().text_xs().text_color(rgb(palette.muted)).child(
+                                            format!("Registry ID: {}", about.registry_id),
+                                        ))
+                                        .child(div().text_xs().text_color(rgb(palette.muted)).child(
+                                            format!("Bundled version: {}", about.version),
+                                        ))
                                         .child(div().text_xs().text_color(rgb(palette.muted)).child(
                                             "Bundled metadata. Installation and availability are not checked.",
                                         ))
@@ -784,9 +814,33 @@ impl Render for View {
 #[cfg(test)]
 mod tests {
     use super::{
-        BrowseFocus, Navigate, RegistryAgent, RequestGate, State, navigation_target,
+        AboutAgent, BrowseFocus, Navigate, RegistryAgent, RequestGate, State, navigation_target,
         selected_registry_id,
     };
+
+    #[test]
+    fn about_disclosure_labels_bundled_fields_without_rewriting_fixture_text() {
+        let mut row = RegistryAgent {
+            id: "example-acp.v2".into(),
+            name: "Café 東京".into(),
+            version: "2.0.0".into(),
+            description: "<a>literal</a> https://example.invalid".into(),
+        };
+        assert_eq!(
+            AboutAgent::bundled(&row),
+            AboutAgent {
+                heading: "About Café 東京".into(),
+                registry_id: "example-acp.v2",
+                version: "2.0.0",
+                description: "<a>literal</a> https://example.invalid",
+            }
+        );
+        row.description = "   ".into();
+        assert_eq!(
+            AboutAgent::bundled(&row).description,
+            "No description is bundled."
+        );
+    }
 
     #[test]
     fn project_registry_copy_targets_only_the_open_loaded_record() {

@@ -1,0 +1,169 @@
+//! Connect the bounded SQLite reader to finite RPC framing using an immutable
+//! synthetic fixture. This module mounts no route and accepts no caller paths.
+
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+
+use super::search_lane_state::{Reservation, SearchLaneState};
+use crate::services::{
+    orch_engine::search_stream::{FrozenThreadSearch, freeze},
+    orchestration::{db::Stored, thread_find::Request},
+};
+
+const PROJECT_ID: &str = "87c1288e-2465-44b8-b7a0-787c1f094249";
+const THREAD_ID: &str = "c1d54c86-b620-448d-99cb-8d77e088c147";
+const OTHER_THREAD_ID: &str = "b65a806e-d966-4993-be80-08763b681b31";
+const RUN_ID: &str = "010fc028-b374-4eea-993e-197df746c2ca";
+const FIRST_ENTRY: &str = "02cbf2ae-e85f-4bef-9490-6ce04ebd0008";
+const SECOND_ENTRY: &str = "f3a5ed18-6c93-4d5d-b4c8-d191808eef24";
+
+struct SearchFixture(Connection);
+
+impl SearchFixture {
+    fn new() -> Stored<Self> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE projection_projects(project_id TEXT, deleted_at TEXT);
+             CREATE TABLE orchestration_v2_projection_threads(
+                 thread_id TEXT, project_id TEXT, deleted_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_turn_items(
+                 thread_id TEXT, run_id TEXT, node_id TEXT, type TEXT, status TEXT,
+                 payload_json TEXT, turn_item_id TEXT, ordinal INTEGER);
+             CREATE TABLE orchestration_v2_projection_runs(
+                 thread_id TEXT, run_id TEXT, ordinal INTEGER, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_run_attempts(
+                 thread_id TEXT, run_id TEXT, root_node_id TEXT, attempt_ordinal INTEGER, payload_json TEXT);
+             CREATE TABLE orchestration_events(
+                 sequence INTEGER, aggregate_kind TEXT, stream_id TEXT, application_event_version INTEGER);",
+        )?;
+        db.execute(
+            "INSERT INTO projection_projects VALUES (?1,NULL)",
+            [PROJECT_ID],
+        )?;
+        for (thread, sequence) in [(THREAD_ID, 7), (OTHER_THREAD_ID, 12)] {
+            db.execute(
+                "INSERT INTO orchestration_v2_projection_threads VALUES (?1,?2,NULL,'{}')",
+                params![thread, PROJECT_ID],
+            )?;
+            db.execute(
+                "INSERT INTO orchestration_events VALUES (?1,'thread',?2,2)",
+                params![sequence, thread],
+            )?;
+        }
+        for (thread, id, ordinal, text) in [
+            (THREAD_ID, FIRST_ENTRY, 1, "find résumé"),
+            (THREAD_ID, SECOND_ENTRY, 2, "résumé and RÉSUMÉ"),
+            (
+                OTHER_THREAD_ID,
+                FIRST_ENTRY,
+                1,
+                "résumé outside the fixture grant",
+            ),
+        ] {
+            db.execute(
+                "INSERT INTO orchestration_v2_projection_turn_items
+                 VALUES (?1,?2,NULL,'user_message','completed',?3,?4,?5)",
+                params![
+                    thread,
+                    RUN_ID,
+                    json!({"messageId":id,"text":text}).to_string(),
+                    id,
+                    ordinal
+                ],
+            )?;
+        }
+        db.pragma_update(None, "query_only", true)?;
+        Ok(Self(db))
+    }
+
+    fn snapshot(&self, request: &Request) -> Stored<Option<FrozenThreadSearch>> {
+        if request.thread_id != THREAD_ID {
+            return Ok(None);
+        }
+        freeze(&self.0, request)
+    }
+}
+
+fn request() -> Request {
+    Request {
+        thread_id: THREAD_ID.into(),
+        query: "résumé".into(),
+        index: None,
+        offset: None,
+        start: Some((SECOND_ENTRY.into(), 1)),
+    }
+}
+
+fn emit(
+    state: &mut SearchLaneState,
+    reservation: Reservation,
+    snapshot: &FrozenThreadSearch,
+) -> Option<Value> {
+    state.ready(reservation, snapshot.provisional(), snapshot.complete())
+}
+
+#[test]
+fn framed_search_keeps_immutable_snapshot_and_the_anchored_occurrence() {
+    let fixture = SearchFixture::new().unwrap();
+    let snapshot = fixture.snapshot(&request()).unwrap().unwrap();
+    assert!(fixture.0.is_autocommit());
+    let id = json!(9);
+    let mut state = SearchLaneState::default();
+    let reservation = state.reserve(id.clone()).unwrap();
+    let provisional = emit(&mut state, reservation, &snapshot).unwrap();
+
+    assert_eq!(
+        provisional,
+        json!({
+            "_tag":"Chunk", "requestId":9, "values":[{
+                "complete":false,"snapshotSequence":7,"totalMatches":1,"activeIndex":0,
+                "match":{"entryId":SECOND_ENTRY,"runId":RUN_ID,"occurrence":1}
+            }]
+        })
+    );
+    assert!(state.ack(&json!("9")).is_none());
+    assert!(
+        fixture
+            .0
+            .execute("DELETE FROM orchestration_events", [])
+            .is_err()
+    );
+    let final_frame = state.ack(&id).unwrap();
+    assert_eq!(final_frame["values"], json!([snapshot.complete()]));
+    let done = &final_frame["values"][0];
+    assert_eq!(done["snapshotSequence"], 7);
+    assert_eq!(done["totalMatches"], 3);
+    assert_eq!(done["activeIndex"], 2);
+    assert_eq!(done["match"]["entryId"], SECOND_ENTRY);
+    assert_eq!(done["match"]["occurrence"], 1);
+    assert_eq!(state.ack(&id).unwrap()["exit"]["_tag"], "Success");
+    assert!(state.ack(&id).is_none());
+}
+
+#[test]
+fn scoped_search_rejects_seeded_sibling_and_interrupt_drops_late_frozen_result() {
+    let fixture = SearchFixture::new().unwrap();
+    let mut search = request();
+    search.thread_id = OTHER_THREAD_ID.into();
+    assert!(fixture.snapshot(&search).unwrap().is_none());
+    let matched = fixture.snapshot(&request()).unwrap().unwrap();
+
+    let id = json!("reuse");
+    let mut state = SearchLaneState::default();
+    let old = state.reserve(id.clone()).unwrap();
+    assert!(emit(&mut state, old, &matched).is_some());
+    let exit = state.interrupt(&id).unwrap();
+    assert_eq!(exit["exit"]["cause"][0]["_tag"], "Interrupt");
+    assert!(state.ack(&id).is_none());
+
+    let new = state.reserve(id.clone()).unwrap();
+    assert!(state.ack(&id).is_none(), "no pre-credit for reused request");
+    assert!(emit(&mut state, old, &matched).is_none());
+    let mut absent = request();
+    absent.query = "not in the fixture".into();
+    let empty = fixture.snapshot(&absent).unwrap().unwrap();
+    let final_only = emit(&mut state, new, &empty).unwrap();
+    assert_eq!(final_only["values"][0]["totalMatches"], 0);
+    assert_eq!(final_only["values"][0]["snapshotSequence"], 7);
+    assert_eq!(state.ack(&id).unwrap()["exit"]["_tag"], "Success");
+}

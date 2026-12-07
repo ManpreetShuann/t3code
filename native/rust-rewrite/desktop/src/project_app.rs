@@ -21,7 +21,10 @@ use crate::{
     },
     project_data::{self, Command, Snapshot},
     project_picker::{self, ResultRow, Target},
-    thread::{ComposerPreferences, LocalWorkspace, Session, TranscriptSearchRole},
+    thread::{
+        ComposerPreferences, LocalWorkspace, Session, TranscriptSearchRole,
+        project_pin_data::{ProjectPinCommand, ProjectPinSnapshot},
+    },
     thread_find,
     transcript_actions::CopyFeedback,
 };
@@ -644,6 +647,16 @@ impl SidebarRoute {
     }
 }
 
+fn exact_project_pins(catalog: &Snapshot, pins: &ProjectPinSnapshot) -> bool {
+    pins.sequence == catalog.sequence
+        && pins.pins.iter().all(|pin| {
+            catalog
+                .projects
+                .iter()
+                .any(|project| project.id == pin.project_id)
+        })
+}
+
 enum CatalogRow<'a> {
     Project(&'a project_data::Project),
     Heading(&'static str),
@@ -654,10 +667,13 @@ enum CatalogRow<'a> {
 fn catalog_rows<'a>(
     snapshot: &'a Snapshot,
     expanded: impl Fn(&str) -> bool,
+    project_pin_rank: impl Fn(&str) -> Option<usize>,
     pinned_groups: impl Fn(&str) -> project_thread_pins_ui::PinnedGroups<'a>,
 ) -> Vec<CatalogRow<'a>> {
     let mut rows = Vec::with_capacity(snapshot.projects.len() + snapshot.threads.len());
-    for project in &snapshot.projects {
+    let mut projects = snapshot.projects.iter().collect::<Vec<_>>();
+    projects.sort_by_key(|project| project_pin_rank(&project.id).unwrap_or(usize::MAX));
+    for project in projects {
         rows.push(CatalogRow::Project(project));
         if !expanded(&project.id) {
             continue;
@@ -882,6 +898,10 @@ struct ProjectView {
     thread_pins: project_thread_pins_ui::ThreadPinsView,
     thread_pin_focus: FocusHandle,
     thread_pin_reload_focus: FocusHandle,
+    project_pins: Option<ProjectPinSnapshot>,
+    project_pin_generation: u64,
+    project_pin_error: Option<&'static str>,
+    project_pin_focus: FocusHandle,
     project_id_focus: FocusHandle,
     copied_project_id: Option<String>,
     save_focus: FocusHandle,
@@ -953,7 +973,147 @@ impl ProjectView {
         if refresh_pins {
             self.read_thread_pins(cx);
         }
+        self.read_project_pins(cx);
         Ok(())
+    }
+
+    fn project_pins_allowed(&self) -> bool {
+        self.session.can_edit_project_pins()
+    }
+
+    fn project_pin_rank(&self, project: &str) -> Option<usize> {
+        (self.project_pins_allowed() && !self.stale).then_some(())?;
+        let catalog = self.snapshot.as_ref()?;
+        let pins = self
+            .project_pins
+            .as_ref()
+            .filter(|pins| pins.sequence == catalog.sequence)?;
+        pins.pins.iter().position(|pin| pin.project_id == project)
+    }
+
+    fn selected_project_pin(&self) -> Option<(String, bool)> {
+        if !self.project_pins_allowed()
+            || !self.can_edit()
+            || self.picker.open
+            || self.files_open
+            || self.providers_open
+            || self.git_index.target().is_some()
+        {
+            return None;
+        }
+        let Selection::Project(id) = self.selection.as_ref()? else {
+            return None;
+        };
+        let snapshot = self.snapshot.as_ref()?;
+        if !snapshot.projects.iter().any(|project| project.id == *id) {
+            return None;
+        }
+        let pins = self
+            .project_pins
+            .as_ref()
+            .filter(|pins| pins.sequence == snapshot.sequence)?;
+        Some((
+            id.clone(),
+            !pins.pins.iter().any(|pin| pin.project_id == *id),
+        ))
+    }
+
+    fn read_project_pins(&mut self, cx: &mut Context<Self>) {
+        self.project_pin_generation = self.project_pin_generation.wrapping_add(1);
+        self.project_pin_error = None;
+        if !self.project_pins_allowed() || self.stale {
+            self.project_pins = None;
+            return;
+        }
+        let Some(sequence) = self.snapshot.as_ref().map(|snapshot| snapshot.sequence) else {
+            self.project_pins = None;
+            return;
+        };
+        let generation = self.project_pin_generation;
+        let session = self.session.clone();
+        let request = cx
+            .background_executor()
+            .spawn(async move { session.project_pins() });
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.project_pin_generation != generation || view.stale {
+                    return;
+                }
+                match (view.snapshot.as_ref(), result) {
+                    (Some(catalog), Ok(pins))
+                        if catalog.sequence == sequence && exact_project_pins(catalog, &pins) =>
+                    {
+                        view.project_pins = Some(pins);
+                    }
+                    _ => {
+                        view.project_pins = None;
+                        view.project_pin_error =
+                            Some("Project pins could not be confirmed. Reload the catalog.");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn change_project_pin(
+        &mut self,
+        project: &str,
+        pinned: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .selected_project_pin()
+            .is_some_and(|(id, desired)| id == project && desired == pinned)
+            || self.input.read(cx).is_composing()
+            || self.chat_input.read(cx).is_composing()
+        {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        self.project_pin_generation = self.project_pin_generation.wrapping_add(1);
+        self.focus_catalog_selection(&self.reload_focus, window);
+        let command = ProjectPinCommand::Update {
+            command_id: new_id(),
+            project_id: project.to_owned(),
+            pinned,
+        };
+        let session = self.session.clone();
+        let request = cx.background_executor().spawn(async move {
+            let receipt = session.dispatch_project_pin(&command);
+            (receipt, session.project_snapshot())
+        });
+        cx.spawn(async move |view, cx| {
+            let (receipt, catalog) = request.await;
+            let _ = view.update(cx, |view, cx| {
+                view.busy = false;
+                let confirmed = receipt.is_ok_and(|receipt| {
+                    let advanced = receipt.sequence > view.min_sequence;
+                    view.min_sequence = view.min_sequence.max(receipt.sequence);
+                    advanced
+                });
+                let result = catalog.and_then(|snapshot| {
+                    view.apply_snapshot(snapshot, true, cx)?;
+                    if !confirmed {
+                        view.error =
+                            Some("Project pin change could not be confirmed. No retry was sent.");
+                    }
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    view.stale = true;
+                    view.project_pins = None;
+                    view.error = Some(error);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn read_thread_pins(&mut self, cx: &mut Context<Self>) {
@@ -3769,6 +3929,7 @@ impl ProjectView {
             catalog_rows(
                 snapshot,
                 |project| !visible_only || !self.collapsed_projects.contains(project),
+                |project| self.project_pin_rank(project),
                 |project| self.thread_pins.groups(snapshot, project),
             )
         })
@@ -3844,6 +4005,9 @@ impl ProjectView {
                 CatalogRow::Project(project) => {
                     let expanded = !self.collapsed_projects.contains(&project.id);
                     let id = project.id.clone();
+                    let pinned_title = self
+                        .project_pin_rank(&id)
+                        .map(|_| format!("{} (pinned)", project.title));
                     div()
                         .flex()
                         .items_center()
@@ -3865,7 +4029,7 @@ impl ProjectView {
                         )
                         .child(div().flex_1().min_w_0().child(self.row(
                             Selection::Project(project.id.clone()),
-                            &project.title,
+                            pinned_title.as_deref().unwrap_or(&project.title),
                             window,
                             cx,
                         )))
@@ -4662,6 +4826,7 @@ impl ProjectView {
         let is_thread = matches!(self.selection, Some(Selection::Thread(_)));
         let can_create_thread = can_edit && self.selected_project().is_some();
         let can_rename = can_edit && selected_title.is_some();
+        let project_pin_action = self.selected_project_pin();
         let pin_action = self.snapshot.as_ref().and_then(|snapshot| {
             self.selected_thread()
                 .and_then(|thread| self.thread_pins.action(snapshot, thread))
@@ -4781,6 +4946,10 @@ impl ProjectView {
                                 }
                             },
                         )))
+                        .children(project_pin_action.map(|(project, pinned)| control(
+                            palette, "native-catalog-project-pin", if pinned { "Pin project".into() } else { "Unpin project".into() },
+                            &self.project_pin_focus, window, cx, move |view, window, cx| view.change_project_pin(&project, pinned, window, cx),
+                        )))
                         .children(pin_action.filter(|_| can_edit).map(|expected| control(
                             palette, "native-catalog-thread-pin", expected.label().into(), &self.thread_pin_focus,
                             window, cx, move |view, window, cx| view.change_thread_pin(&expected, window, cx),
@@ -4790,6 +4959,7 @@ impl ProjectView {
                             window, cx, |view, window, cx| view.toggle_archive(window, cx),
                         ))))
             }))
+            .children(self.project_pin_error.map(|error| div().text_xs().text_color(rgb(palette.muted)).child(error)))
             .children(self.thread_pins.error().map(|error| {
                 div().flex().items_center().flex_wrap().gap_2().text_xs()
                     .text_color(rgb(palette.muted)).child(error)
@@ -5209,6 +5379,10 @@ pub fn run(
                         thread_pins: project_thread_pins_ui::ThreadPinsView::default(),
                         thread_pin_focus: cx.focus_handle(),
                         thread_pin_reload_focus: cx.focus_handle(),
+                        project_pins: None,
+                        project_pin_generation: 0,
+                        project_pin_error: None,
+                        project_pin_focus: cx.focus_handle(),
                         project_id_focus: cx.focus_handle(),
                         copied_project_id: None,
                         save_focus: cx.focus_handle(),
@@ -5426,6 +5600,7 @@ mod tests {
         let rows = catalog_rows(
             &snapshot,
             |_| true,
+            |_| None,
             |project| match project {
                 "a" => PinnedGroups {
                     active: vec![&snapshot.threads[1]],
@@ -5453,11 +5628,34 @@ mod tests {
         let collapsed = catalog_rows(
             &snapshot,
             |project| project != "a",
+            |_| None,
             |project| {
                 assert_eq!(project, "b", "collapsed group must not load children");
                 PinnedGroups::default()
             },
         );
+        let ranked = catalog_rows(
+            &snapshot,
+            |_| false,
+            |id| (id == "b").then_some(0),
+            |_| PinnedGroups::default(),
+        );
+        assert!(matches!(ranked[0], CatalogRow::Project(project) if project.id == "b"));
+        assert!(matches!(ranked[1], CatalogRow::Project(project) if project.id == "a"));
+        use crate::thread::project_pin_data::ProjectPinRow;
+        let mut pins = ProjectPinSnapshot {
+            sequence: snapshot.sequence,
+            pins: vec![ProjectPinRow {
+                project_id: "b".into(),
+                pinned_at: "2026-12-07T09:00:00Z".into(),
+            }],
+        };
+        assert!(exact_project_pins(&snapshot, &pins));
+        pins.sequence -= 1;
+        assert!(!exact_project_pins(&snapshot, &pins));
+        pins.sequence = snapshot.sequence;
+        pins.pins[0].project_id = "missing".into();
+        assert!(!exact_project_pins(&snapshot, &pins));
         assert_eq!(collapsed.len(), 3);
         assert!(matches!(collapsed[0], CatalogRow::Project(project) if project.id == "a"));
         assert!(matches!(collapsed[1], CatalogRow::Project(project) if project.id == "b"));

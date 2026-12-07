@@ -220,4 +220,64 @@ mod tests {
         progress.append(&turn, "valid but poisoned");
         assert!(reader.snapshot().is_none());
     }
+
+    #[test]
+    fn slow_consumer_holds_only_a_detached_copy_and_can_read_latest() {
+        let turn = ProviderTurnId::new("slow-reader");
+        let (progress, mut reader) = channel();
+        progress.start(&turn, 1);
+        progress.append(&turn, "first");
+        let early = reader.snapshot().unwrap();
+        let _ = reader.0.borrow_and_update();
+
+        let chunk = "é".repeat(COALESCE_BYTES / 2);
+        // Deliberately do not poll the receiver during this burst. A slow
+        // subscriber gets one latest, capped prefix, not a queue of deltas.
+        for _ in 0..MAX_PREFIX_BYTES {
+            progress.append(&turn, &chunk);
+        }
+        assert!(reader.0.has_changed().unwrap());
+        let latest = reader.snapshot().unwrap();
+        assert_eq!(latest.prefix.len(), MAX_PREFIX_BYTES - 1);
+        assert!(latest.prefix.starts_with("first"));
+        assert!(latest.prefix[5..].chars().all(|ch| ch == 'é'));
+        assert_eq!(latest.turn, turn);
+        assert_eq!(latest.ordinal, 1);
+        assert!(latest.revision > early.revision);
+        assert_eq!(early.prefix, "first");
+
+        assert_eq!(*reader.0.borrow_and_update(), Some(latest));
+        assert!(!reader.0.has_changed().unwrap());
+        progress.retire(&turn);
+        assert!(reader.0.has_changed().unwrap());
+        assert!(reader.snapshot().is_none());
+    }
+
+    #[test]
+    fn a_late_reader_gets_exact_current_turn_after_all_readers_leave() {
+        let first = ProviderTurnId::new("lost-reader");
+        let second = ProviderTurnId::new("new-reader");
+        let (progress, reader) = channel();
+        progress.start(&first, 1);
+        progress.append(&first, "old prefix");
+        let old_revision = reader.snapshot().unwrap().revision;
+        drop(reader);
+        assert_eq!(progress.source.receiver_count(), 0);
+
+        progress.start(&second, 2);
+        assert!(progress.source.borrow().is_none());
+        progress.start(&first, 1);
+        progress.append(&first, "not retained");
+        progress.append(&second, "fresh prefix");
+        progress.retire(&first);
+
+        let late = ProgressReader(progress.source.subscribe());
+        let current = late.snapshot().unwrap();
+        assert_eq!(current.turn, second);
+        assert_eq!(current.ordinal, 2);
+        assert_eq!(current.revision, old_revision + 1);
+        assert_eq!(current.prefix, "fresh prefix");
+        drop(progress);
+        assert!(late.snapshot().is_none());
+    }
 }
