@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, named_params, params};
+use serde::Deserialize;
 use tokio::sync::watch;
 
 use super::effect::{EffectKind, EffectRequest, EffectStatus, PendingEffect, kinds};
@@ -48,6 +49,16 @@ const REQUEUED: &str = "Requeued after the previous server process ended.";
 // Local changes wake waiters immediately. The bounded fallback also sees changes
 // committed by other SQLite connections without a shared in-memory signal bus.
 const EXTERNAL_CHANGE_POLL: Duration = Duration::from_millis(250);
+const MAX_SCOPED_START_PAYLOAD_BYTES: usize = 32 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScopedStartRequest<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: std::borrow::Cow<'a, str>,
+    #[serde(borrow, rename = "runId")]
+    run_id: std::borrow::Cow<'a, str>,
+}
 
 #[derive(Clone)]
 pub struct SqliteOutbox {
@@ -94,6 +105,120 @@ impl SqliteOutbox {
 
     pub fn notify_committed(&self) {
         self.changes.send_replace(());
+    }
+
+    /// Claim only the caller's exact ordinary start effect, while respecting
+    /// the usual same-thread queue and availability rules. A malformed exact
+    /// candidate rolls back this claim instead of quarantining or trying another.
+    /// Acquiring a lease does not validate or deliver the projected turn.
+    pub async fn claim_scoped_start(
+        &self,
+        request: &ClaimRequest,
+        effect_id: &EffectId,
+        command_id: &CommandId,
+        thread_id: &ThreadId,
+    ) -> Stored<Option<EffectRow>> {
+        let fail = || StoreError("outbox scoped start claim failed".into());
+        if ![
+            request.worker_id.as_str(),
+            effect_id.as_str(),
+            command_id.as_str(),
+            thread_id.as_str(),
+        ]
+        .into_iter()
+        .all(scoped_start_entity)
+        {
+            return Err(fail());
+        }
+        let request = request.clone();
+        let effect_id = effect_id.clone();
+        let command_id = command_id.clone();
+        let thread_id = thread_id.clone();
+        let now = stamp((self.clock)());
+        let answer = self
+            .sql("scoped start claim", move |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let changed = tx.execute(
+                    &format!(
+                        "UPDATE orchestration_v2_effect_outbox
+                         SET status='running',
+                             attempt_count=CASE WHEN typeof(attempt_count)='integer'
+                                 AND attempt_count BETWEEN 0 AND 4294967294
+                                 THEN attempt_count+1 END,
+                             lease_owner=:worker, lease_expires_at=NULL,
+                             updated_at=:now, last_error=NULL
+                         WHERE status='pending' AND effect_id=(
+                             SELECT candidate.effect_id
+                             FROM orchestration_v2_effect_outbox AS candidate
+                             WHERE candidate.effect_id=:effect
+                               AND candidate.command_id=:command
+                               AND candidate.thread_id=:thread
+                               AND candidate.effect_type='provider-turn.start'
+                               AND {CANDIDATE})"
+                    ),
+                    named_params! {
+                        ":worker": request.worker_id, ":now": now,
+                        ":effect": effect_id.as_str(), ":command": command_id.as_str(),
+                        ":thread": thread_id.as_str(),
+                        ":exclude": request.exclude_restart_continuations,
+                        ":titles": request.max_running_title_generations,
+                    },
+                )?;
+                let answer = if changed == 0 {
+                    None
+                } else {
+                    let row = tx.query_row(
+                        &format!(
+                            "SELECT {ROW_COLUMNS} FROM orchestration_v2_effect_outbox
+                             WHERE effect_id=?1 AND typeof(payload_json)='text'
+                               AND octet_length(payload_json)<=?2"
+                        ),
+                        params![effect_id.as_str(), MAX_SCOPED_START_PAYLOAD_BYTES],
+                        |row| {
+                            // EffectRequest::decode intentionally accepts
+                            // arbitrary arguments; the ordinary start fence
+                            // recognizes only this exact, duplicate-free shape.
+                            let raw = row
+                                .get_ref(4)?
+                                .as_str()
+                                .map_err(|_| invalid(4, "invalid ordinary start request"))?;
+                            let start: ScopedStartRequest<'_> = serde_json::from_str(raw)
+                                .map_err(|_| invalid(4, "invalid ordinary start request"))?;
+                            if start.kind != "provider-turn.start"
+                                || !scoped_start_entity(&start.run_id)
+                            {
+                                return Err(invalid(4, "invalid ordinary start request"));
+                            }
+                            decode(row)
+                        },
+                    )?;
+                    if row.id != effect_id
+                        || row.command_id != command_id
+                        || row.thread_id != thread_id
+                        || row.status != EffectStatus::Running
+                        || row.attempt_count == 0
+                        || row.lease_owner.as_deref() != Some(request.worker_id.as_str())
+                        || row.completed_at.is_some()
+                        || row.last_error.is_some()
+                    {
+                        return Err(invalid(5, "invalid ordinary start lease"));
+                    }
+                    parse_at(row.available_at.as_str())?;
+                    parse_at(row.created_at.as_str())?;
+                    parse_at(row.updated_at.as_str())?;
+                    Some(row)
+                };
+                tx.commit()?;
+                Ok(answer)
+            })
+            .await
+            .map_err(|_| fail())?;
+        if let Some(row) = &answer
+            && let Ok(mut ids) = self.cancelled.lock()
+        {
+            ids.insert(row.id.clone(), false);
+        }
+        Ok(answer)
     }
 
     /// Insert effects on the caller's transaction, but never notify before a commit.
@@ -210,6 +335,13 @@ impl SqliteOutbox {
 
 fn stamp(at: jiff::Timestamp) -> String {
     at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+fn scoped_start_entity(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 4096
+        && text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') == text
+        && !text.chars().any(char::is_control)
 }
 
 fn invalid(column: usize, detail: impl Into<String>) -> rusqlite::Error {

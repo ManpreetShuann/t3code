@@ -450,11 +450,16 @@ pub async fn start_fixture(extra_frames: Vec<AdapterEvent>) -> StartedFixture {
             .is_empty()
     );
     let claimed = start_outbox
-        .claim_next(&ClaimRequest {
-            worker_id: worker.into(),
-            exclude_restart_continuations: true,
-            ..Default::default()
-        })
+        .claim_scoped_start(
+            &ClaimRequest {
+                worker_id: worker.into(),
+                exclude_restart_continuations: true,
+                ..Default::default()
+            },
+            &start_effect,
+            send.command_id(),
+            &ids.thread,
+        )
         .await
         .unwrap()
         .unwrap();

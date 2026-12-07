@@ -1244,3 +1244,11 @@ performance, or live provider validation was performed.
 - This is a read building block for the native project composer. It neither
   registers a route nor writes a second copy into the legacy catalog. The
   normal composer, repeated sends and live ACP still need integration.
+
+### Claim the exact Rust start effect
+
+- The scripted runner claims only the start effect for its own command and
+  thread. The atomic SQLite claim keeps normal same-thread queue order
+  and cannot take an unrelated queued effect. It leaves malformed or
+  unavailable candidates unchanged and still requires the normal
+  pre-delivery checks before starting a turn.
