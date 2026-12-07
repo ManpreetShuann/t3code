@@ -1,11 +1,21 @@
 //! Exclusive scratch persistence for the explicitly owned ACP route.
 //!
-//! The project and thread are seeded once into a new database, not imported
-//! from the active catalog. No existing state or workspace path is accepted.
+//! The normal path seeds a fresh project and thread. The selected path
+//! consumes a private disposable catalog and creates its exact selected
+//! thread via a durable command. No existing workspace path is accepted.
 //! Filesystem privacy here is against other OS users, not a sandbox for a
 //! provider process running under the same UID.
 
 use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+use serde_json::json;
+
+use super::bound_acp_selected_enrollment::SelectedEnrollmentProof;
+#[cfg(unix)]
+use super::{
+    command::ServerCommand, project_selected_thread_create::commit_selected_thread_create,
+};
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -212,11 +222,18 @@ fn initial_thread_json(
     .map_err(|_| seal_error())
 }
 
+#[cfg(unix)]
+fn selected_error() -> StoreError {
+    StoreError("ACP selected scratch scope unavailable".into())
+}
+
 fn seal_error() -> StoreError {
     StoreError("ACP scratch model seal unavailable".into())
 }
 use crate::{
-    native_project_store::{Project, Snapshot, Thread},
+    native_project_store::{
+        Project, SelectedActiveCatalogThread, Snapshot, SupervisorDisposableCatalog, Thread,
+    },
     services::orchestration::db::{Store, StoreError, Stored},
 };
 
@@ -239,6 +256,8 @@ pub struct BoundAcpOwnedStore {
     created_at: Timestamp,
     cwd: PathBuf,
     retention: Option<Retention>,
+    selected_enrollment: Option<SelectedEnrollmentProof>,
+    _selected_catalog: Option<SupervisorDisposableCatalog>,
     // Keep the lifetime of the private root beyond both DB connections.
     _root: tempfile::TempDir,
 }
@@ -247,6 +266,38 @@ impl BoundAcpOwnedStore {
     /// Provision one fresh scratch project and pristine app thread. No
     /// provider session, effects or runs are created by this operation.
     pub fn new(instance: ProviderInstanceId, created_at: Timestamp) -> Stored<Self> {
+        Self::new_inner(instance, created_at, None)
+    }
+
+    /// Exact selected disposable catalog only. No provider acquisition,
+    /// existing orchestration state adoption, or retention capability.
+    pub(super) fn new_selected(
+        catalog: SupervisorDisposableCatalog,
+        selected: SelectedActiveCatalogThread,
+        instance: ProviderInstanceId,
+        model: &str,
+        created_at: Timestamp,
+    ) -> Stored<Self> {
+        Self::new_inner(instance, created_at, Some((catalog, selected, model)))
+    }
+
+    pub(super) fn selected_enrollment(&self) -> Option<&SelectedEnrollmentProof> {
+        self.selected_enrollment.as_ref()
+    }
+
+    pub(super) fn selected_enrollment_mut(&mut self) -> Option<&mut SelectedEnrollmentProof> {
+        self.selected_enrollment.as_mut()
+    }
+
+    fn new_inner(
+        instance: ProviderInstanceId,
+        created_at: Timestamp,
+        selected: Option<(
+            SupervisorDisposableCatalog,
+            SelectedActiveCatalogThread,
+            &str,
+        )>,
+    ) -> Stored<Self> {
         #[cfg(unix)]
         {
             use std::{
@@ -289,39 +340,84 @@ impl BoundAcpOwnedStore {
                 .filter(|value| value.len() <= 4096 && !value.chars().any(char::is_control))
                 .ok_or_else(|| StoreError("invalid private ACP scratch workspace path".into()))?;
 
-            let project = ProjectId::new(uuid::Uuid::new_v4().to_string());
-            let thread = ThreadId::new(uuid::Uuid::new_v4().to_string());
+            let (project, thread, project_title) = match selected.as_ref() {
+                Some((catalog, selection, _)) => {
+                    catalog
+                        .revalidate(selection)
+                        .map_err(|_| selected_error())?;
+                    (
+                        ProjectId::new(selection.project_id()),
+                        ThreadId::new(selection.thread_id()),
+                        selection.project_title(),
+                    )
+                }
+                None => (
+                    ProjectId::new(uuid::Uuid::new_v4().to_string()),
+                    ThreadId::new(uuid::Uuid::new_v4().to_string()),
+                    "ACP scratch project",
+                ),
+            };
             let store = Store::open(root.path())
                 .map_err(|_| StoreError("could not initialize ACP scratch state".into()))?;
-            // No persisted AppThread creation projector exists for this
-            // isolated path. Seed only the exact canonical projection rows
-            // read by the scoped binder, atomically, in a freshly migrated DB.
             let txn = store.connection().unchecked_transaction()?;
             txn.execute(
                 "INSERT INTO projection_projects
                      (project_id,title,workspace_root,scripts_json,created_at,updated_at)
-                 VALUES (?1,'ACP scratch project',?2,'[]',?3,?3)",
-                params![project.as_str(), workspace_root, created_at],
+                 VALUES (?1,?2,?3,'[]',?4,?4)",
+                params![project.as_str(), project_title, workspace_root, created_at],
             )?;
-            let thread_payload =
-                initial_thread_json(&project, &thread, &instance, created_at, None)?;
-            txn.execute(
-                "INSERT INTO orchestration_v2_projection_threads
-                     (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,
-                      created_at,updated_at,payload_json,provider_instance_id)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?7,?8,?4)",
-                params![
-                    thread.as_str(),
-                    project.as_str(),
-                    THREAD_TITLE,
-                    instance_id,
-                    RUNTIME,
-                    INTERACTION,
-                    created_at,
-                    thread_payload
-                ],
-            )?;
+            if selected.is_none() {
+                // Legacy scratch modes keep their known pristine seed. The
+                // selected path never seeds a thread projection directly.
+                let thread_payload =
+                    initial_thread_json(&project, &thread, &instance, created_at, None)?;
+                txn.execute(
+                    "INSERT INTO orchestration_v2_projection_threads
+                         (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,
+                          created_at,updated_at,payload_json,provider_instance_id)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?7,?8,?4)",
+                    params![
+                        thread.as_str(),
+                        project.as_str(),
+                        THREAD_TITLE,
+                        instance_id,
+                        RUNTIME,
+                        INTERACTION,
+                        created_at,
+                        thread_payload
+                    ],
+                )?;
+            }
             txn.commit()?;
+            let (selected_enrollment, selected_catalog) = match selected {
+                Some((mut catalog, selection, model)) => {
+                    let command = ServerCommand::decode_client(&json!({
+                        "type": "thread.create",
+                        "commandId": uuid::Uuid::new_v4().to_string(),
+                        "threadId": thread.as_str(),
+                        "projectId": project.as_str(),
+                        "title": selection.thread_title(),
+                        "createdBy": "user",
+                        "creationSource": "server",
+                        "modelSelection": {"instanceId": instance_id, "model": model},
+                        "runtimeMode": RUNTIME,
+                        "interactionMode": INTERACTION,
+                        "branch": null,
+                        "worktreePath": null,
+                    }))
+                    .map_err(|_| selected_error())?;
+                    let committed = commit_selected_thread_create(
+                        &store,
+                        &mut catalog,
+                        &selection,
+                        &command,
+                        &Timestamp::new(created_at),
+                    )?;
+                    let proof = SelectedEnrollmentProof::from_creation(&committed, &command)?;
+                    (Some(proof), Some(catalog))
+                }
+                None => (None, None),
+            };
             // Do not set CREATE: this must be the already seeded database.
             let outbox = Connection::open_with_flags(
                 root.path().join(DATABASE_FILE),
@@ -339,12 +435,14 @@ impl BoundAcpOwnedStore {
                 created_at: Timestamp::new(created_at),
                 cwd,
                 retention: None,
+                selected_enrollment,
+                _selected_catalog: selected_catalog,
                 _root: root,
             })
         }
         #[cfg(not(unix))]
         {
-            let _ = (instance, created_at);
+            let _ = (instance, created_at, selected);
             Err(StoreError(
                 "private ACP scratch storage is unavailable".into(),
             ))
@@ -379,7 +477,7 @@ impl BoundAcpOwnedStore {
                 os::unix::fs::{MetadataExt, PermissionsExt},
             };
 
-            if self.retention.is_some() {
+            if self.retention.is_some() || self.selected_enrollment.is_some() {
                 return Err(retention_error());
             }
             let root = self

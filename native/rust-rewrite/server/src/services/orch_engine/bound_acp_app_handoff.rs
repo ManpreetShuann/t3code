@@ -30,6 +30,7 @@ use super::{
 use crate::{
     acp_provider_adapter::AcpProviderAdapter,
     acp_transport::ProtocolGeneration,
+    native_project_store::{SelectedActiveCatalogThread, SupervisorDisposableCatalog},
     services::orchestration::db::{StoreError, Stored},
 };
 
@@ -42,12 +43,12 @@ enum ProvisionedOwner {
     Retained(RetainedOwnerTask),
 }
 
-#[derive(Clone, Copy)]
 enum ProvisionMode {
     Native,
     OriginalProjects,
     Retained,
     TwoSlot,
+    Selected(Box<(SupervisorDisposableCatalog, SelectedActiveCatalogThread)>),
 }
 
 /// Trusted host data; never populate it from HTTP headers or a request body.
@@ -91,6 +92,33 @@ where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (router, owner) = provision(host, peer, deliver, ProvisionMode::Native).await?;
+    let ProvisionedOwner::Temporary(owner) = owner else {
+        return Err(refused());
+    };
+    Ok((router, owner))
+}
+
+/// Trusted opt-in transfer of an already selected active thread from the
+/// supervisor's disposable native catalog. This owns precisely that private
+/// selection and the supplied peer; it does not open an ordinary catalog,
+/// expose original or two-slot routes, or permit retained operation.
+pub async fn provision_selected_bound_acp_app<T>(
+    host: BoundAcpAppHost,
+    catalog: SupervisorDisposableCatalog,
+    selected: SelectedActiveCatalogThread,
+    peer: T,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, OwnerTask)>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (router, owner) = provision(
+        host,
+        peer,
+        deliver,
+        ProvisionMode::Selected(Box::new((catalog, selected))),
+    )
+    .await?;
     let ProvisionedOwner::Temporary(owner) = owner else {
         return Err(refused());
     };
@@ -182,7 +210,23 @@ where
     let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
     let origin = format!("http://{}", host.bind);
 
-    let mut owned = BoundAcpOwnedStore::new(host.instance.clone(), Timestamp::now())?;
+    let created_at = Timestamp::now();
+    let mut owned = match mode {
+        ProvisionMode::Selected(selection) => {
+            let (catalog, selected) = *selection;
+            // The selected seed supplies its own thread.created projection.
+            // The exact host literal is just a request until startup below
+            // corroborates it over the held peer. Do not run any model seal.
+            BoundAcpOwnedStore::new_selected(
+                catalog,
+                selected,
+                host.instance.clone(),
+                &host.model,
+                created_at,
+            )?
+        }
+        _ => BoundAcpOwnedStore::new(host.instance.clone(), created_at)?,
+    };
     if retain {
         owned.begin_retention()?;
     }
@@ -268,6 +312,9 @@ where
         stop_command,
         intake: BoundAcpHttpIntake::new(thread.clone(), model),
     };
+    if let Some(enrollment) = owned.selected_enrollment_mut() {
+        enrollment.confirm_live(&binding, live.as_ref())?;
+    }
     let (router, actor) = if let Some(second) = &second_command {
         let (owner, task) = new_two_slot_bound_acp_owner(
             owned,

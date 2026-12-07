@@ -5,7 +5,10 @@ use std::{path::Path, time::Duration};
 use tokio::{sync::broadcast, time::timeout};
 
 use super::{
-    bound_acp_begin::{BoundAcpBeginRequest, begin_bound_acp_turn},
+    bound_acp_begin::{
+        BoundAcpBeginRequest, begin_bound_acp_turn, begin_bound_acp_turn_with_enrollment,
+    },
+    bound_acp_selected_enrollment::SelectedEnrollmentProof,
     bound_acp_start::BoundAcpStart,
     bound_acp_stop::BoundAcpStopRoute,
     ids::{
@@ -111,6 +114,28 @@ pub async fn dispatch_bound_acp_turn<'a>(
     request: BoundAcpBeginRequest<'_>,
     ids: &mut IdAllocator,
 ) -> Stored<BoundAcpRunning<'a>> {
+    dispatch_bound_acp_turn_with_enrollment(
+        store,
+        outbox,
+        binding,
+        adapter,
+        live,
+        request,
+        (ids, None),
+    )
+    .await
+}
+
+pub(super) async fn dispatch_bound_acp_turn_with_enrollment<'a>(
+    store: &Store,
+    outbox: &SqliteOutbox,
+    binding: &BoundAcpStart,
+    adapter: &AcpProviderAdapter,
+    live: &'a dyn ProviderSession,
+    request: BoundAcpBeginRequest<'_>,
+    context: (&mut IdAllocator, Option<&SelectedEnrollmentProof>),
+) -> Stored<BoundAcpRunning<'a>> {
+    let (ids, enrollment) = context;
     let owned_binding = BoundAcpStart::capture(
         binding.project(),
         binding.thread(),
@@ -131,10 +156,21 @@ pub async fn dispatch_bound_acp_turn<'a>(
     // Subscribe before staging the exact claim so there is no await between
     // the checked grant returned by begin and invoking the retained handle.
     let mut frames = live.subscribe();
-    let (delivery, lease) =
-        begin_bound_acp_turn(store, outbox, binding, adapter, live, request, ids)
-            .await?
-            .into_parts();
+    let prepared = if let Some(enrollment) = enrollment {
+        begin_bound_acp_turn_with_enrollment(
+            store,
+            outbox,
+            binding,
+            adapter,
+            live,
+            request,
+            (ids, Some(enrollment)),
+        )
+        .await?
+    } else {
+        begin_bound_acp_turn(store, outbox, binding, adapter, live, request, ids).await?
+    };
+    let (delivery, lease) = prepared.into_parts();
     let provider_turn = delivery.provider_turn().clone();
     let worker_id = lease.lease_owner.as_deref().ok_or_else(ambiguous)?;
     let running = timeout(FIRST_RUNNING_TIMEOUT, async {

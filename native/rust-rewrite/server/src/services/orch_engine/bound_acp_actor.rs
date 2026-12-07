@@ -13,7 +13,7 @@ use tokio::{
 use super::{
     bound_acp_begin::BoundAcpBeginRequest,
     bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
-    bound_acp_dispatch::dispatch_bound_acp_turn,
+    bound_acp_dispatch::{dispatch_bound_acp_turn, dispatch_bound_acp_turn_with_enrollment},
     bound_acp_finalize::{BoundAcpFinalizePoll, BoundAcpFinalizer},
     bound_acp_native_history::{
         BoundAcpNativeHistory, BoundAcpNativeHistoryScope, BoundAcpNativeTurn,
@@ -264,6 +264,7 @@ pub fn new_two_slot_bound_acp_owner(
     second_command: CommandId,
 ) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
     if owned.retention_enrolled()
+        || owned.selected_enrollment().is_some()
         || first_command == second_command
         || bound_project_command_id(first_command.as_str()).is_err()
         || bound_project_command_id(second_command.as_str()).is_err()
@@ -297,7 +298,11 @@ pub(super) fn new_retained_bound_acp_owner(
     BoundAcpOwner,
     impl Future<Output = Stored<BoundAcpRetainedArtifact>>,
 )> {
-    if !owned.retention_enrolled() || Arc::strong_count(&live) != 1 || Arc::weak_count(&live) != 0 {
+    if !owned.retention_enrolled()
+        || owned.selected_enrollment().is_some()
+        || Arc::strong_count(&live) != 1
+        || Arc::weak_count(&live) != 0
+    {
         return Err(refused());
     }
     let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
@@ -448,18 +453,30 @@ async fn run(
                 // owner never authorizes another Send or automatic repair.
                 saved = Some(send);
                 let Some(send) = &saved else { unreachable!() };
-                match dispatch_bound_acp_turn(
-                    owned.store(),
-                    owned.outbox(),
-                    binding,
-                    adapter,
-                    live,
-                    send.begin(),
-                    &mut ids,
-                )
-                .await
-                .and_then(BoundAcpFinalizer::new)
-                {
+                let dispatched = if let Some(enrollment) = owned.selected_enrollment() {
+                    dispatch_bound_acp_turn_with_enrollment(
+                        owned.store(),
+                        owned.outbox(),
+                        binding,
+                        adapter,
+                        live,
+                        send.begin(),
+                        (&mut ids, Some(enrollment)),
+                    )
+                    .await
+                } else {
+                    dispatch_bound_acp_turn(
+                        owned.store(),
+                        owned.outbox(),
+                        binding,
+                        adapter,
+                        live,
+                        send.begin(),
+                        &mut ids,
+                    )
+                    .await
+                };
+                match dispatched.and_then(BoundAcpFinalizer::new) {
                     Ok(pump) => {
                         active = Some(Active {
                             pump,
@@ -608,6 +625,10 @@ async fn run(
                 let _ = respond.send(answer);
             }
             Some(Request::OriginalHistory(respond)) => {
+                if owned.selected_enrollment().is_some() {
+                    let _ = respond.send(Err(refused()));
+                    continue;
+                }
                 if second.is_some() {
                     let _ = respond.send(Err(refused()));
                     continue;
@@ -629,6 +650,10 @@ async fn run(
                 let _ = respond.send(answer);
             }
             Some(Request::OriginalBounded(respond)) => {
+                if owned.selected_enrollment().is_some() {
+                    let _ = respond.send(Err(refused()));
+                    continue;
+                }
                 if second.is_some() {
                     let _ = respond.send(Err(refused()));
                     continue;

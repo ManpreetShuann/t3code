@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use super::super::orchestration::db::{Store, StoreError, Stored};
 use super::{
     bound_acp_retained_provenance::persist_retained_bound_acp_send_in,
+    bound_acp_selected_enrollment::SelectedEnrollmentProof,
     bound_acp_start::BoundAcpStart,
     command::ServerCommand,
     command_replay_sqlite::read_early_thread_replay,
@@ -42,7 +43,7 @@ pub fn persist_first_send(
     request: FirstSendRequest<'_>,
     event_ids: &mut IdAllocator,
 ) -> Stored<SqliteCommitted> {
-    persist_intake(store, None, None, command, request, event_ids)
+    persist_intake(store, None, None, None, command, request, event_ids)
 }
 
 /// Persist or recover an exact first send for an independently trusted
@@ -60,6 +61,7 @@ pub fn persist_scoped_first_send(
         store,
         Some(expected_project),
         None,
+        None,
         command,
         request,
         event_ids,
@@ -76,6 +78,26 @@ pub fn persist_scoped_bound_acp_first_send(
     command: &ServerCommand,
     request: FirstSendRequest<'_>,
     event_ids: &mut IdAllocator,
+) -> Stored<SqliteCommitted> {
+    persist_scoped_bound_acp_first_send_with_enrollment(
+        store,
+        expected_project,
+        bound,
+        command,
+        request,
+        event_ids,
+        None,
+    )
+}
+
+pub(super) fn persist_scoped_bound_acp_first_send_with_enrollment(
+    store: &Store,
+    expected_project: &ProjectId,
+    bound: &BoundAcpStart,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+    event_ids: &mut IdAllocator,
+    enrollment: Option<&SelectedEnrollmentProof>,
 ) -> Stored<SqliteCommitted> {
     let ready_at = bound.ready()["updatedAt"]
         .as_str()
@@ -100,6 +122,7 @@ pub fn persist_scoped_bound_acp_first_send(
         store,
         Some(expected_project),
         Some(bound),
+        enrollment,
         command,
         request,
         event_ids,
@@ -110,6 +133,7 @@ fn persist_intake(
     store: &Store,
     project: Option<&ProjectId>,
     bound: Option<&BoundAcpStart>,
+    enrollment: Option<&SelectedEnrollmentProof>,
     command: &ServerCommand,
     request: FirstSendRequest<'_>,
     event_ids: &mut IdAllocator,
@@ -119,6 +143,9 @@ fn persist_intake(
     if let Some(sequence) =
         check_intake_replay(store, project, bound, command, &dispatch, &request)?
     {
+        if enrollment.is_some() {
+            return Err(conflict());
+        }
         return Ok(SqliteCommitted {
             result: Committed {
                 committed: false,
@@ -177,6 +204,13 @@ fn persist_intake(
             if events.len() != 7 {
                 return Err(conflict());
             }
+            if let Some(enrollment) = enrollment {
+                enrollment.verify(
+                    tx,
+                    bound.ok_or_else(conflict)?,
+                    Some((command.command_id(), events)),
+                )?;
+            }
             let (root_events, prompt_events) = events.split_at(4);
             project_first_send_root(tx, request.thread, root_events)?;
             project_first_send_prompt_in_cwd(
@@ -195,8 +229,9 @@ fn persist_intake(
     )?;
 
     if !result.result.committed
-        && check_intake_replay(store, project, bound, command, &dispatch, &request)?
-            != Some(result.result.sequence)
+        && (enrollment.is_some()
+            || check_intake_replay(store, project, bound, command, &dispatch, &request)?
+                != Some(result.result.sequence))
     {
         return Err(conflict());
     }

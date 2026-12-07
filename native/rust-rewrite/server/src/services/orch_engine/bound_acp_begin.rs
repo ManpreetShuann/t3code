@@ -9,12 +9,18 @@ use serde_json::Map;
 use super::{
     bound_acp_delivery::{BoundAcpDelivery, PreparedBoundAcpStart, prepare_bound_acp_delivery},
     bound_acp_model_policy::{BoundAcpModelPreference, authorize_first_model},
-    bound_acp_session_sqlite::register_bound_acp_ready_session,
+    bound_acp_selected_enrollment::SelectedEnrollmentProof,
+    bound_acp_session_sqlite::{
+        register_bound_acp_ready_session, register_bound_acp_ready_session_with_enrollment,
+    },
     bound_acp_start::BoundAcpStart,
     command::ServerCommand,
     effect::EffectStatus,
     first_send::FirstSendIds,
-    first_send_sqlite::{FirstSendRequest, persist_scoped_bound_acp_first_send},
+    first_send_sqlite::{
+        FirstSendRequest, persist_scoped_bound_acp_first_send,
+        persist_scoped_bound_acp_first_send_with_enrollment,
+    },
     ids::{
         CheckpointScopeId, EffectId, IdAllocator, MessageId, NodeId, RunAttemptId, RunId, Timestamp,
     },
@@ -79,6 +85,28 @@ pub async fn begin_bound_acp_turn(
     input: BoundAcpBeginRequest<'_>,
     event_ids: &mut IdAllocator,
 ) -> Stored<BoundAcpPreparedTurn> {
+    begin_bound_acp_turn_with_enrollment(
+        store,
+        outbox,
+        binding,
+        adapter,
+        live,
+        input,
+        (event_ids, None),
+    )
+    .await
+}
+
+pub(super) async fn begin_bound_acp_turn_with_enrollment(
+    store: &Store,
+    outbox: &SqliteOutbox,
+    binding: &BoundAcpStart,
+    adapter: &AcpProviderAdapter,
+    live: &dyn ProviderSession,
+    input: BoundAcpBeginRequest<'_>,
+    context: (&mut IdAllocator, Option<&SelectedEnrollmentProof>),
+) -> Stored<BoundAcpPreparedTurn> {
+    let (event_ids, enrollment) = context;
     if adapter.driver() != "acp"
         || adapter.instance_id() != binding.instance()
         || live.provider_session() != binding.ready()
@@ -149,15 +177,28 @@ pub async fn begin_bound_acp_turn(
         model: input.model,
         accepted_at: &accepted_at,
     };
-    register_bound_acp_ready_session(store, binding)?;
-    let committed = persist_scoped_bound_acp_first_send(
-        store,
-        binding.project(),
-        binding,
-        input.command,
-        request(),
-        event_ids,
-    )?;
+    let committed = if let Some(enrollment) = enrollment {
+        register_bound_acp_ready_session_with_enrollment(store, binding, Some(enrollment))?;
+        persist_scoped_bound_acp_first_send_with_enrollment(
+            store,
+            binding.project(),
+            binding,
+            input.command,
+            request(),
+            event_ids,
+            Some(enrollment),
+        )?
+    } else {
+        register_bound_acp_ready_session(store, binding)?;
+        persist_scoped_bound_acp_first_send(
+            store,
+            binding.project(),
+            binding,
+            input.command,
+            request(),
+            event_ids,
+        )?
+    };
     if !committed.result.committed {
         return Err(conflict());
     }

@@ -62,6 +62,7 @@ pub mod bound_acp_retained_snapshot;
 pub mod bound_acp_route_status;
 pub mod bound_acp_run_outcome;
 pub mod bound_acp_second_owner;
+mod bound_acp_selected_enrollment;
 pub mod bound_acp_session_sqlite;
 pub mod bound_acp_start;
 pub mod bound_acp_stop;
@@ -105,8 +106,6 @@ pub mod project_provider_turn_sqlite;
 pub mod project_run_completion_sqlite;
 pub mod project_run_start_sqlite;
 pub mod project_running_provider_turn_sqlite;
-// Remains outside general dispatch until supervisor-bound enrollment is wired.
-#[allow(dead_code)]
 mod project_selected_thread_create;
 pub mod project_session_binding_sqlite;
 pub mod project_text_sqlite;

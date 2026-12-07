@@ -107,9 +107,15 @@ Before an existing selection can acquire an ACP owner, the isolated
 catalog can now prove which active project and thread were selected,
 including their persisted lifecycle generation. A private Rust transaction
 can project the original plain thread creation for that exact identity in
-the separate orchestration store and write its receipt atomically. This
-stage has no app route and does not make both databases atomic, acquire a
-provider, or allow an existing workspace to become a provider directory.
+the separate orchestration store and write its receipt atomically. The
+trusted supervisor can explicitly pass that exact selection to the private
+single-turn composer. The writer requires the original creation event to
+remain first. In a loopback test, the held synthetic peer got exactly one
+prompt and native status/history returned the actual completed pair for
+the chosen IDs. The private catalog does not show sibling records. This does not
+make both databases atomic, adopt an existing workspace, start a real
+provider, or enable selected-thread retention, a second Send, or the
+original bounded history route.
 
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,

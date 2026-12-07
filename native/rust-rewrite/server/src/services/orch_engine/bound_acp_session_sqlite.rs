@@ -5,7 +5,9 @@
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 
-use super::bound_acp_start::BoundAcpStart;
+use super::{
+    bound_acp_selected_enrollment::SelectedEnrollmentProof, bound_acp_start::BoundAcpStart,
+};
 use crate::services::orchestration::db::{Store, StoreError, Stored};
 
 const MAX_ROW_BYTES: i64 = 128 * 1024;
@@ -14,6 +16,14 @@ const MAX_ROW_BYTES: i64 = 128 * 1024;
 /// Returns `false` only for an identical previously inserted row while the
 /// same pristine scope still holds. Binding/dispatch is a separate fence.
 pub fn register_bound_acp_ready_session(store: &Store, start: &BoundAcpStart) -> Stored<bool> {
+    register_bound_acp_ready_session_with_enrollment(store, start, None)
+}
+
+pub(super) fn register_bound_acp_ready_session_with_enrollment(
+    store: &Store,
+    start: &BoundAcpStart,
+    enrollment: Option<&SelectedEnrollmentProof>,
+) -> Stored<bool> {
     let thread = start.thread().as_str();
     let project = start.project().as_str();
     let session = start.session().as_str();
@@ -27,6 +37,9 @@ pub fn register_bound_acp_ready_session(store: &Store, start: &BoundAcpStart) ->
     }
 
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    if let Some(enrollment) = enrollment {
+        enrollment.verify(&tx, start, None)?;
+    }
     let app: String = tx
         .query_row(
             "SELECT thread.payload_json
