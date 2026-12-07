@@ -41,14 +41,14 @@ pub struct CompletionReport {
     pub reply: String,
 }
 
-async fn next(frames: &mut broadcast::Receiver<AdapterEvent>) -> AdapterEvent {
+pub(super) async fn next(frames: &mut broadcast::Receiver<AdapterEvent>) -> AdapterEvent {
     timeout(Duration::from_secs(2), frames.recv())
         .await
         .expect("bounded adapter frame timeout")
         .expect("adapter frame must not be lost")
 }
 
-fn no_more(frames: &mut broadcast::Receiver<AdapterEvent>) {
+pub(super) fn no_more(frames: &mut broadcast::Receiver<AdapterEvent>) {
     assert!(matches!(
         frames.try_recv(),
         Err(broadcast::error::TryRecvError::Empty)
@@ -113,7 +113,7 @@ fn acknowledge(f: &StartedFixture, generation: u32, at: &Timestamp) -> usize {
         .unwrap()
 }
 
-fn record_running(f: &StartedFixture, frame: &AdapterEvent) -> StoredEvent {
+pub(super) fn record_running(f: &StartedFixture, frame: &AdapterEvent) -> StoredEvent {
     let ids = &f.ids;
     assert_eq!(frame.kind.as_str(), "provider_turn.updated");
     let provider = frame.field("providerTurn").unwrap();

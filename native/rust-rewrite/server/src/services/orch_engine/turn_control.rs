@@ -2,13 +2,15 @@
 //!
 //! ProviderTurnControlService.ts loads the execution target and forwards its
 //! providerThread/providerTurnId with requestRuntimeRestart=true. This
-//! helper only manufactures that envelope. Unlike the original full path, it
+//! standard helper only manufactures that envelope. Unlike the original full path, it
 //! refuses settled turns (which may still own background work), replacement
 //! sessions, and native subagent operations. The caller must resolve the
 //! current adapter and its exact live session, and fence the projection
-//! before delivering; the helper only reads adapter identity and never releases anything.
+//! before delivering; the helpers only read adapter identity and never release anything.
 
 use serde_json::{Map, Value};
+
+use crate::acp_provider_adapter::AcpProviderAdapter;
 
 use super::errors::{Decoded, Invalid};
 use super::ids::{
@@ -44,6 +46,32 @@ pub fn prepare_bound_interrupt(
     binding: BoundInterrupt<'_>,
     adapter: &dyn ProviderAdapter,
     records: InterruptRecords<'_>,
+) -> Decoded<InterruptInput> {
+    prepare_interrupt(binding, adapter, records, InterruptMode::NativeRestart)
+}
+
+/// Prepares an explicit no-restart cancellation for the injected text-only
+/// ACP adapter. ACP identifies the live session but does not supply a native
+/// turn ID; the adapter's live worker checks the exact app turn at delivery.
+/// This is not a fallback for providers that promise runtime restart.
+pub fn prepare_bound_acp_wire_interrupt(
+    binding: BoundInterrupt<'_>,
+    adapter: &AcpProviderAdapter,
+    records: InterruptRecords<'_>,
+) -> Decoded<InterruptInput> {
+    prepare_interrupt(binding, adapter, records, InterruptMode::AcpWireCancel)
+}
+
+enum InterruptMode {
+    NativeRestart,
+    AcpWireCancel,
+}
+
+fn prepare_interrupt(
+    binding: BoundInterrupt<'_>,
+    adapter: &dyn ProviderAdapter,
+    records: InterruptRecords<'_>,
+    mode: InterruptMode,
 ) -> Decoded<InterruptInput> {
     if ![
         binding.thread.as_str(),
@@ -118,19 +146,33 @@ pub fn prepare_bound_interrupt(
         .get("nativeThreadRef")
         .filter(|reference| strong_native_ref(reference, binding.driver))
         .ok_or_else(|| invalid("provider thread has no supported native reference"))?;
-    if turn
-        .get("nativeThreadRef")
-        .is_some_and(|recorded| recorded != native_thread)
-        || !turn
-            .get("nativeTurnRef")
-            .is_some_and(|reference| strong_native_ref(reference, binding.driver))
-    {
-        return Err(invalid("turn has no matching supported native reference"));
-    }
+    let rest = match mode {
+        InterruptMode::NativeRestart => {
+            if turn
+                .get("nativeThreadRef")
+                .is_some_and(|recorded| recorded != native_thread)
+                || !turn
+                    .get("nativeTurnRef")
+                    .is_some_and(|reference| strong_native_ref(reference, binding.driver))
+            {
+                return Err(invalid("turn has no matching supported native reference"));
+            }
+            Map::from_iter([("requestRuntimeRestart".into(), Value::Bool(true))])
+        }
+        InterruptMode::AcpWireCancel => {
+            if turn.get("nativeThreadRef") != Some(native_thread)
+                || !is_null(turn, "nativeTurnRef")
+                || !is_null(target, "ownerNodeId")
+            {
+                return Err(invalid("turn has no matching ACP wire binding"));
+            }
+            Map::new()
+        }
+    };
     Ok(InterruptInput {
         provider_thread: target.clone(),
         provider_turn_id: binding.provider_turn.clone(),
-        rest: Map::from_iter([("requestRuntimeRestart".into(), Value::Bool(true))]),
+        rest,
     })
 }
 
@@ -164,4 +206,121 @@ fn matches_field(value: &Value, key: &str, expected: &str) -> bool {
 
 fn invalid(message: &str) -> Invalid {
     Invalid(message.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tokio::io::DuplexStream;
+
+    use super::*;
+    use crate::acp_transport::ProtocolGeneration;
+
+    #[test]
+    fn wire_cancel_requires_explicit_null_and_matching_strong_thread_without_restart() {
+        let thread = ThreadId::new("app-thread");
+        let provider_thread = ProviderThreadId::new("provider-thread");
+        let provider_turn = ProviderTurnId::new("app-turn");
+        let session = ProviderSessionId::new("app-session");
+        let instance = ProviderInstanceId::new("isolated-acp");
+        let attempt = RunAttemptId::new("attempt");
+        let root = NodeId::new("root");
+        let adapter = AcpProviderAdapter::new(
+            instance.clone(),
+            "text",
+            ProtocolGeneration::V1,
+            || -> super::super::provider::Adapted<DuplexStream> {
+                panic!("preparing cancellation must not open an ACP stream")
+            },
+        )
+        .unwrap();
+        let binding = || BoundInterrupt {
+            thread: &thread,
+            provider_thread: &provider_thread,
+            provider_turn: &provider_turn,
+            session_id: &session,
+            instance: &instance,
+            driver: "acp",
+            attempt: &attempt,
+            root_node: &root,
+        };
+        let app = json!({
+            "id":"app-thread", "activeProviderThreadId":"provider-thread",
+            "providerInstanceId":"isolated-acp", "archivedAt":null, "deletedAt":null
+        });
+        let native_ref = json!({"driver":"acp","nativeId":"wire-session","strength":"strong"});
+        let target = json!({
+            "id":"provider-thread", "appThreadId":"app-thread",
+            "providerInstanceId":"isolated-acp", "driver":"acp",
+            "providerSessionId":"app-session", "status":"active", "ownerNodeId":null,
+            "pendingBackgroundTasks":[], "nativeThreadRef":native_ref
+        });
+        let live = json!({
+            "id":"app-session", "providerInstanceId":"isolated-acp","driver":"acp","status":"ready"
+        });
+        let wire_turn = json!({
+            "id":"app-turn","providerThreadId":"provider-thread","runAttemptId":"attempt",
+            "nodeId":"root","status":"running","startedAt":"2026-12-07T06:01:00.000Z",
+            "completedAt":null,"nativeTurnRef":null,"nativeThreadRef":native_ref
+        });
+        let wire_cancel = |turn: &Value| {
+            prepare_bound_acp_wire_interrupt(
+                binding(),
+                &adapter,
+                InterruptRecords {
+                    app_thread: &app,
+                    provider_thread: &target,
+                    provider_turn: turn,
+                    live_session: &live,
+                },
+            )
+        };
+        let standard_stop = |turn: &Value| {
+            prepare_bound_interrupt(
+                binding(),
+                &adapter,
+                InterruptRecords {
+                    app_thread: &app,
+                    provider_thread: &target,
+                    provider_turn: turn,
+                    live_session: &live,
+                },
+            )
+        };
+        let wire = wire_cancel(&wire_turn).unwrap();
+        assert_eq!(wire.provider_turn_id, provider_turn);
+        assert_eq!(wire.provider_thread, target);
+        assert!(wire.rest.is_empty());
+        assert!(standard_stop(&wire_turn).is_err());
+
+        let mut missing_turn = wire_turn.clone();
+        missing_turn
+            .as_object_mut()
+            .unwrap()
+            .remove("nativeTurnRef");
+        let mut missing_thread = wire_turn.clone();
+        missing_thread
+            .as_object_mut()
+            .unwrap()
+            .remove("nativeThreadRef");
+        let mut different_thread = wire_turn.clone();
+        different_thread["nativeThreadRef"]["nativeId"] = json!("other-session");
+        let mut different_attempt = wire_turn.clone();
+        different_attempt["runAttemptId"] = json!("other-attempt");
+        let mut native_turn = wire_turn;
+        native_turn["nativeTurnRef"] =
+            json!({"driver":"acp","nativeId":"wire-turn","strength":"strong"});
+        for rejected in [
+            missing_turn,
+            missing_thread,
+            different_thread,
+            different_attempt,
+            native_turn.clone(),
+        ] {
+            assert!(wire_cancel(&rejected).is_err());
+        }
+        let standard = standard_stop(&native_turn).unwrap();
+        assert_eq!(standard.rest.len(), 1);
+        assert_eq!(standard.rest["requestRuntimeRestart"], Value::Bool(true));
+    }
 }

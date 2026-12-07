@@ -10,6 +10,7 @@ use t3_native_server::{
 };
 use tokio::{
     io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex, split},
+    sync::oneshot,
     task::JoinHandle,
     time::timeout,
 };
@@ -61,7 +62,25 @@ async fn update(peer: &mut Transport, update: Value) {
     .unwrap();
 }
 
-async fn serve(stream: DuplexStream, generation: ProtocolGeneration, terminal: Terminal) {
+/// Lets the test observe the cancel notification without yet providing the
+/// correlated terminal evidence. In V2 the prompt ACK also precedes this gate.
+pub struct StopBarrier {
+    pub cancel_seen: oneshot::Receiver<()>,
+    pub release_terminal: oneshot::Sender<()>,
+}
+
+struct HeldStop {
+    confirmed: bool,
+    cancel_seen: oneshot::Sender<()>,
+    release_terminal: oneshot::Receiver<()>,
+}
+
+async fn serve(
+    stream: DuplexStream,
+    generation: ProtocolGeneration,
+    terminal: Terminal,
+    held_stop: Option<HeldStop>,
+) {
     let (read, write) = split(stream);
     let mut peer = AcpTransport::new(BufReader::new(read), write);
     let (initialize, params) = request(&mut peer, "initialize").await;
@@ -105,9 +124,29 @@ async fn serve(stream: DuplexStream, generation: ProtocolGeneration, terminal: T
     }
     update(&mut peer, chunk).await;
 
-    let reason = match terminal {
-        Terminal::Complete => "end_turn",
-        Terminal::Malformed => "fixture_invalid_stop_reason",
+    let reason = if let Some(stop) = held_stop {
+        match peer.read_frame().await.unwrap() {
+            Some(Frame::Notification {
+                method,
+                params: Some(params),
+            }) => {
+                assert_eq!(method, "session/cancel");
+                assert_eq!(params, json!({"sessionId": NATIVE_SESSION}));
+            }
+            _ => panic!("missing or unexpected ACP cancel notification"),
+        }
+        stop.cancel_seen.send(()).expect("test observes cancel");
+        stop.release_terminal.await.expect("test releases terminal");
+        if stop.confirmed {
+            "cancelled"
+        } else {
+            "end_turn"
+        }
+    } else {
+        match terminal {
+            Terminal::Complete => "end_turn",
+            Terminal::Malformed => "fixture_invalid_stop_reason",
+        }
     };
     match generation {
         ProtocolGeneration::V1 => reply(&mut peer, prompt, json!({"stopReason": reason})).await,
@@ -125,6 +164,39 @@ pub fn spawn_peer(
     generation: ProtocolGeneration,
     behavior: Terminal,
 ) -> (AcpProviderAdapter, JoinHandle<()>) {
+    spawn(generation, behavior, None)
+}
+
+pub fn spawn_held_stop_peer(
+    generation: ProtocolGeneration,
+    confirmed: bool,
+) -> (AcpProviderAdapter, JoinHandle<()>, StopBarrier) {
+    let (observed_tx, observed_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let (adapter, peer) = spawn(
+        generation,
+        Terminal::Complete,
+        Some(HeldStop {
+            confirmed,
+            cancel_seen: observed_tx,
+            release_terminal: release_rx,
+        }),
+    );
+    (
+        adapter,
+        peer,
+        StopBarrier {
+            cancel_seen: observed_rx,
+            release_terminal: release_tx,
+        },
+    )
+}
+
+fn spawn(
+    generation: ProtocolGeneration,
+    behavior: Terminal,
+    held_stop: Option<HeldStop>,
+) -> (AcpProviderAdapter, JoinHandle<()>) {
     let (client, peer) = duplex(4096);
     let client = Mutex::new(Some(client));
     let adapter = AcpProviderAdapter::new(
@@ -139,9 +211,12 @@ pub fn spawn_peer(
     )
     .unwrap();
     let peer = tokio::spawn(async move {
-        timeout(Duration::from_secs(8), serve(peer, generation, behavior))
-            .await
-            .expect("ACP peer did not complete its one scripted exchange");
+        timeout(
+            Duration::from_secs(8),
+            serve(peer, generation, behavior, held_stop),
+        )
+        .await
+        .expect("ACP peer did not complete its one scripted exchange");
     });
     (adapter, peer)
 }
