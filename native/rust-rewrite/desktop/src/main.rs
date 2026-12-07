@@ -79,6 +79,9 @@ struct Args {
     /// Exercise streaming, Stop, and fixture permissions on a fresh project server.
     #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_appearance", "local_workspace", "check_local_workspace", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_project_run: bool,
+    /// Read back the exact disposable native synthetic run fixture after a restart.
+    #[arg(long)]
+    check_native_project_run_reopen: bool,
     /// Exercise first-turn Send, Stop and history against the isolated ACP wire peer.
     #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_native_project_run", "app", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_project_wire_run: bool,
@@ -4355,6 +4358,45 @@ fn main() {
                 std::process::exit(1);
             }
             println!("{message}");
+        }
+        return;
+    }
+    if args.check_native_project_run_reopen {
+        if command.get_arguments().any(|argument| {
+            let id = argument.get_id().as_str();
+            !matches!(id, "check_native_project_run_reopen" | "server")
+                && arg_matches.value_source(id) == Some(ValueSource::CommandLine)
+        }) || arg_matches.value_source("server") != Some(ValueSource::CommandLine)
+            || !args.server.ip().is_loopback()
+            || args.server.port() == 0
+        {
+            eprintln!(
+                "Use --check-native-project-run-reopen with only an explicit loopback --server."
+            );
+            std::process::exit(2);
+        }
+        let result = (|| {
+            let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP").map_err(
+                |_| "The disposable reopen check requires a fresh bootstrap credential.",
+            )?;
+            if nonce.len() != 64
+                || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || !std::env::var("T3_NATIVE_REOPEN_LIFECYCLE").is_ok_and(|lease| lease == nonce)
+            {
+                return Err("Use the disposable native reopen smoke to start this check.");
+            }
+            if !read_environment(args.server)
+                .is_ok_and(|descriptor| descriptor.label == "T3 native project metadata")
+            {
+                return Err("The reopen check requires an isolated native metadata server.");
+            }
+            let session = thread::Session::login(args.server, &nonce)
+                .map_err(|_| "Could not sign in for the disposable native reopen check.")?;
+            project_run_check::check_reopened(&session)
+        })();
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
         }
         return;
     }

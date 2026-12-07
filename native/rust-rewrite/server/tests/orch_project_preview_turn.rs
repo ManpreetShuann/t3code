@@ -211,3 +211,136 @@ async fn deferred_turns_wait_for_an_independent_completion_or_stop_decision() {
         Some((command, FirstSendOutcome::Pending))
     );
 }
+
+#[tokio::test]
+async fn interleaved_continuations_reopen_with_only_their_own_completed_transcripts() {
+    let project = Uuid::new_v4();
+    let first_id = Uuid::new_v4();
+    let second_id = Uuid::new_v4();
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    // Even identically named commands are scoped to their exact thread.
+    let a_first = PreviewSend::new(project, a, first_id, "A stopped first").unwrap();
+    let b_first = PreviewSend::new(project, b, first_id, "B kept first").unwrap();
+    let a_next = PreviewSend::new(project, a, second_id, "A kept second").unwrap();
+    let b_next = PreviewSend::new(project, b, second_id, "B kept second").unwrap();
+
+    let mut store = PreviewStore::new().unwrap();
+    for first in [&a_first, &b_first] {
+        store.register(first).unwrap();
+        assert!(store.admit(first).unwrap());
+    }
+    let a_live = store.start_deferred_turn(&a_first).await.unwrap();
+    let b_live = store.start_deferred_turn(&b_first).await.unwrap();
+    let b_first_done = store
+        .settle_deferred_turn(&b_first, b_live, PreviewFinish::Complete)
+        .await
+        .unwrap();
+    assert!(matches!(&b_first_done, FirstSendOutcome::Completed { .. }));
+    assert_eq!(
+        store
+            .settle_deferred_turn(&a_first, a_live, PreviewFinish::Stop)
+            .await
+            .unwrap(),
+        FirstSendOutcome::Interrupted
+    );
+
+    for (first, next) in [(&a_first, &a_next), (&b_first, &b_next)] {
+        assert!(store.admit_generated_continuation(first, next).unwrap());
+    }
+    let a_live = store
+        .start_generated_continuation(&a_first, &a_next)
+        .await
+        .unwrap();
+    let b_live = store
+        .start_generated_continuation(&b_first, &b_next)
+        .await
+        .unwrap();
+    let b_initial = store
+        .generated_history(&b_first, Some(&b_next), None)
+        .unwrap();
+    assert_eq!(b_initial.turns.len(), 1);
+    assert_eq!(b_initial.turns[0].text, "B kept first");
+    assert!(
+        store
+            .generated_history(&a_first, Some(&a_next), None)
+            .unwrap()
+            .turns
+            .is_empty()
+    );
+    assert!(
+        store
+            .generated_history(&a_first, Some(&b_next), None)
+            .is_err()
+    );
+    assert!(
+        store
+            .generated_history(&b_first, Some(&a_next), None)
+            .is_err()
+    );
+
+    let a_done = store
+        .settle_generated_continuation(&a_first, &a_next, a_live, PreviewFinish::Complete)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .generated_history(&b_first, Some(&b_next), None)
+            .unwrap(),
+        b_initial
+    );
+    let b_done = store
+        .settle_generated_continuation(&b_first, &b_next, b_live, PreviewFinish::Complete)
+        .await
+        .unwrap();
+
+    store.reopen().unwrap();
+    assert_eq!(
+        store.outcome(&a_first).unwrap(),
+        Some(FirstSendOutcome::Interrupted)
+    );
+    assert_eq!(store.outcome(&b_first).unwrap(), Some(b_first_done));
+    for (first, next, done) in [(&a_first, &a_next, &a_done), (&b_first, &b_next, &b_done)] {
+        assert_eq!(
+            store.continuation_outcome(first, next).unwrap().as_ref(),
+            Some(done)
+        );
+        assert!(!store.admit_generated_continuation(first, next).unwrap());
+    }
+
+    let a_history = store
+        .generated_history(&a_first, Some(&a_next), None)
+        .unwrap();
+    let b_history = store
+        .generated_history(&b_first, Some(&b_next), None)
+        .unwrap();
+    assert_eq!(a_history.turns.len(), 1);
+    assert_eq!(b_history.turns.len(), 2);
+    assert_eq!(b_history.turns[0], b_initial.turns[0]);
+    for (row, ordinal, prompt, done) in [
+        (&a_history.turns[0], 1, "A kept second", &a_done),
+        (&b_history.turns[1], 2, "B kept second", &b_done),
+    ] {
+        let FirstSendOutcome::Completed { reply, .. } = done else {
+            panic!("fixture continuation did not complete");
+        };
+        assert!(!reply.is_empty());
+        assert_eq!(row.ordinal, ordinal);
+        assert_eq!(row.command_id, second_id.to_string());
+        assert_eq!(row.text, prompt);
+        assert_eq!(&row.reply, reply);
+    }
+    assert_eq!(
+        store
+            .generated_history(&b_first, Some(&b_next), Some(2))
+            .unwrap(),
+        b_initial
+    );
+    assert!(
+        store
+            .generated_history(&a_first, Some(&a_next), Some(1))
+            .unwrap()
+            .turns
+            .is_empty()
+    );
+}

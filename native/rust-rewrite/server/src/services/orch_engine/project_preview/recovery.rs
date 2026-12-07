@@ -320,4 +320,79 @@ mod tests {
                 .is_err()
         );
     }
+    #[tokio::test]
+    async fn reopened_terminal_run_requires_the_exact_first_receipt_sequence() {
+        use crate::services::orch_engine::{
+            first_send_sqlite::FirstSendOutcome, project_preview::PreviewFinish,
+        };
+
+        // Both variants use the in-process fixture and a fresh private SQLite store.
+        let project = Uuid::parse_str("530edd88-aca3-49cd-b67c-9beb65e018b0").unwrap();
+        let thread = Uuid::parse_str("be85d01f-ecc3-4884-9c64-2435ef43e9bf").unwrap();
+        let external = Uuid::parse_str("a56d27c6-a29d-4ed0-89d1-ba80822c2115").unwrap();
+        let send = PreviewSend::new(project, thread, external, "Recover this prompt").unwrap();
+        for finish in [PreviewFinish::Complete, PreviewFinish::Stop] {
+            let mut store = PreviewStore::new().unwrap();
+            store.register(&send).unwrap();
+            assert!(store.admit(&send).unwrap());
+            let active = store.start_generated_turn(&send, finish).await.unwrap();
+            let terminal = store.finish_generated_turn(&send, active).await.unwrap();
+            assert!(matches!(
+                (finish, &terminal),
+                (PreviewFinish::Complete, FirstSendOutcome::Completed { .. })
+                    | (PreviewFinish::Stop, FirstSendOutcome::Interrupted)
+            ));
+            let expected = (external, terminal);
+            let set_sequence = |store: &PreviewStore, value: i64| {
+                assert_eq!(
+                    store
+                        .db
+                        .connection()
+                        .execute(
+                            "UPDATE orchestration_command_receipts SET result_sequence=?1
+                             WHERE command_id=?2",
+                            params![value, send.command_id().as_str()],
+                        )
+                        .unwrap(),
+                    1
+                );
+            };
+            let canonical: i64 = store
+                .db
+                .connection()
+                .query_row(
+                    "SELECT result_sequence FROM orchestration_command_receipts WHERE command_id=?1",
+                    [send.command_id().as_str()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(canonical > 1);
+            store.reopen().unwrap();
+            assert_eq!(
+                store
+                    .recover_first_outcome(project, thread)
+                    .unwrap()
+                    .as_ref(),
+                Some(&expected)
+            );
+
+            // An accepted-looking receipt points at an earlier event of the
+            // same command, not its exact intake end. Neither terminal state
+            // makes that stale receipt equivalent.
+            set_sequence(&store, canonical - 1);
+            store.reopen().unwrap();
+            assert_eq!(
+                store.recover_first_outcome(project, thread),
+                Err(PreviewError::State)
+            );
+            assert!(store.db.connection().is_autocommit());
+
+            set_sequence(&store, canonical);
+            store.reopen().unwrap();
+            assert_eq!(
+                store.recover_first_outcome(project, thread).unwrap(),
+                Some(expected)
+            );
+        }
+    }
 }

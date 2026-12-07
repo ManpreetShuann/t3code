@@ -284,6 +284,10 @@ impl RunSnapshot {
         if !valid_id(command_id) || !valid_literal(&self.text, MAX_REPLY_BYTES) {
             return Err(INVALID_RUN);
         }
+        // A stopped or failed run has no authoritative assistant message.
+        if matches!(self.phase, RunPhase::Stopped | RunPhase::Failed) && !self.text.is_empty() {
+            return Err(INVALID_RUN);
+        }
         if self.permission.as_ref().is_some_and(|prompt| {
             self.phase != RunPhase::Running
                 || !valid_id(&prompt.challenge)
@@ -710,7 +714,25 @@ mod tests {
                 .is_err()
         );
 
-        for phase in ["running", "stopping", "committing", "stopped", "failed"] {
+        for phase in ["stopped", "failed"] {
+            let clean = json!({"phase":phase,"text":"","turn":null});
+            assert!(
+                serde_json::from_value::<RunSnapshot>(clean)
+                    .unwrap()
+                    .checked(COMMAND, None)
+                    .is_ok()
+            );
+            for stale in ["uncommitted prefix", " \n\t"] {
+                let wire = json!({"phase":phase,"text":stale,"turn":null});
+                assert_eq!(
+                    serde_json::from_value::<RunSnapshot>(wire)
+                        .unwrap()
+                        .checked(COMMAND, None),
+                    Err(INVALID_RUN)
+                );
+            }
+        }
+        for phase in ["running", "stopping", "committing"] {
             let wire = json!({"phase":phase,"text":" \n\t","turn":null});
             assert!(
                 serde_json::from_value::<RunSnapshot>(wire)

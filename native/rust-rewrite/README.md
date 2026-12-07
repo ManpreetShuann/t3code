@@ -162,6 +162,16 @@ For the disposable fixture only, `T3_NATIVE_TEST_KEYBINDINGS=1` alongside
 authenticated config response. It reads no shortcut config file and does not
 execute any shortcut.
 
+## Reopen a disposable native conversation
+
+Run `python3 tools/smoke_native_project_run_reopen.py /path/to/t3-native-server /path/to/t3-native-desktop`
+to send, Stop, and settle synthetic turns through the native client, then
+restart both binaries with a fresh session and read the same private scratch
+database. The second client checks exact completed history and confirms that
+the stopped reply stayed out. No command is resent during reopening.
+The isolated generated/wire composers still own ephemeral state. This
+diagnostic does not run a real provider or use an existing user database.
+
 ## Bundled terminal sample
 
 Open `--app --app-screen sample-terminal` to inspect and replay an

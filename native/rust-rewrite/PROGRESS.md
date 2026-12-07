@@ -3,6 +3,12 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+- **Native synthetic chat reopen:** The headless native client checks committed
+  replies and the absence of stopped text after a real Rust listener restart,
+  with a fresh bootstrap lease and private generated state. Read-back does
+  not resend any turn. Stopped receipts are not durable in this ordinary
+  synthetic mode; isolated wire runtimes and live provider resume are not
+  covered.
 - **Bundled attachment cards:** An offline GPUI screen renders the sample
   image/file names, type and size labels, and the different unavailable
   states. Its standalone headless check exercises bundled metadata only;

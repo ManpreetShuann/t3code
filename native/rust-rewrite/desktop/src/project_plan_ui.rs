@@ -1,5 +1,7 @@
 //! Inert task summary attached to one generated Preview attempt.
 
+use std::ops::Range;
+
 use gpui::{Context, Div, Window, div, prelude::*, px, rgb, rgba};
 
 use crate::{
@@ -77,9 +79,15 @@ impl State {
     }
 
     fn visible_steps(&self) -> &[PlanStep] {
-        let Some(plan) = &self.plan else { return &[] };
+        self.plan
+            .as_ref()
+            .map_or(&[], |plan| &plan.steps[self.visible_range()])
+    }
+
+    fn visible_range(&self) -> Range<usize> {
+        let Some(plan) = &self.plan else { return 0..0 };
         if self.expanded {
-            return &plan.steps;
+            return 0..plan.steps.len();
         }
         let current = plan
             .steps
@@ -90,7 +98,7 @@ impl State {
                     .iter()
                     .position(|step| step.status == PlanStepStatus::Pending)
             });
-        current.map_or(&[], |index| &plan.steps[index..=index])
+        current.map_or(0..0, |index| index..index + 1)
     }
 
     pub(super) fn render(
@@ -166,7 +174,7 @@ impl State {
                                 .text_color(rgb(palette.muted))
                                 .child("All done")
                         }))
-                        .children(steps.iter().map(|step| {
+                        .children(self.visible_range().zip(steps).map(|(position, step)| {
                             let (marker, label) = step_marker(step.status);
                             let (marker_color, text_color) = match step.status {
                                 PlanStepStatus::Pending => (palette.muted, palette.muted),
@@ -174,6 +182,8 @@ impl State {
                                 PlanStepStatus::Completed => (palette.positive, palette.muted),
                             };
                             div()
+                                // Fixture steps have no durable provider ID.
+                                .id(("project-chat-plan-step", position))
                                 .flex()
                                 .items_start()
                                 .gap_2()
@@ -210,6 +220,20 @@ impl State {
 mod tests {
     use super::*;
     use PlanStepStatus::{Completed, Pending, Running};
+
+    #[test]
+    fn step_positions_survive_collapse_and_revision() {
+        use PlanStepStatus::{Completed, Pending, Running};
+        let mut state = State::default();
+        state.observe(Some(&plan(1, &[Completed, Running, Pending])));
+        assert_eq!(state.visible_range(), 1..2);
+        state.toggle();
+        assert_eq!(state.visible_range(), 0..3);
+        state.observe(Some(&plan(2, &[Completed, Completed, Running])));
+        assert_eq!(state.visible_range(), 0..3);
+        state.toggle();
+        assert_eq!(state.visible_range(), 2..3);
+    }
 
     fn plan(revision: u64, stages: &[PlanStepStatus]) -> RunPlan {
         RunPlan {
