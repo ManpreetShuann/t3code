@@ -87,7 +87,7 @@ impl PreviewStore {
             return Ok(None);
         }
         self.outbox
-            .claim_scoped_start(
+            .claim_fresh_scoped_start(
                 &ClaimRequest {
                     worker_id: WORKER.to_owned(),
                     exclude_restart_continuations: true,
@@ -96,6 +96,7 @@ impl PreviewStore {
                 &next.effect_id(),
                 next.command_id(),
                 next.thread_id(),
+                next.target().run,
             )
             .await
             .map_err(|_| PreviewError::State)

@@ -388,6 +388,102 @@ async fn wire_claimed_second_start_reuses_session_after_confirmed_stop() {
     verify_same_session_start_delivery(PreviewFinish::Stop).await;
 }
 
+#[tokio::test]
+async fn reopened_attempted_wire_continuation_never_claims_or_delivers_again() {
+    use super::continuation_history::WireHistorySecond;
+    use crate::{
+        acp_transport::ProtocolGeneration,
+        preview_wire_peer::{SecondPromptCancel, open_preview_peer_with_held_second},
+        services::orch_engine::{effect::EffectStatus, outbox::Outbox},
+    };
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let first = PreviewSend::new_wire(project, thread, Uuid::new_v4(), "First prompt").unwrap();
+    let second = PreviewSend::new_wire(project, thread, Uuid::new_v4(), "Second prompt").unwrap();
+    let mut store = PreviewStore::new().unwrap();
+    let (adapter, mut held) = open_preview_peer_with_held_second(
+        first.target().instance.clone(),
+        PREVIEW_MODEL,
+        ProtocolGeneration::V2,
+        &first.wire_native_session_id(),
+        SecondPromptCancel::Confirm,
+    )
+    .unwrap();
+    let mut active = wire_start::start_with_adapter(&store, &first, adapter)
+        .await
+        .unwrap();
+    let settled = wire_finish::complete(&store, &first, &mut active)
+        .await
+        .unwrap();
+    assert!(matches!(&settled, FirstSendOutcome::Completed { .. }));
+    let history = store.wire_history(&first, None, None).unwrap();
+    assert_eq!(history.turns.len(), 1);
+
+    wire_continue_start::admit_next(&store, &first, &second, &active)
+        .await
+        .unwrap();
+    let prior_worker = "prior-test-continuation-worker";
+    let effect = second.effect_id();
+    let spent = store
+        .outbox
+        .claim_scoped_start(
+            &ClaimRequest {
+                worker_id: prior_worker.to_owned(),
+                exclude_restart_continuations: true,
+                ..Default::default()
+            },
+            &effect,
+            second.command_id(),
+            second.thread_id(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(spent.attempt_count, 1);
+    // Requeue the previously claimed row without delivering anything. A
+    // recovered pending status is not evidence the prior worker did likewise.
+    assert!(
+        store
+            .outbox
+            .retry(&effect, prior_worker, "previous delivery unconfirmed", 0)
+            .await
+            .unwrap()
+    );
+    store.reopen().unwrap();
+    wire_continue_start::require_reusable(&store, &first, &second, &active).unwrap();
+    let pending = store.outbox.get(&effect).await.unwrap().unwrap();
+    assert_eq!(pending.status, EffectStatus::Pending);
+    assert_eq!(pending.attempt_count, 1);
+    assert_eq!(pending.lease_owner, None);
+    assert_eq!(
+        wire_continue_finish::outcome(&store, &first, &second).unwrap(),
+        Some(FirstSendOutcome::Pending)
+    );
+    let before = counts(&store);
+    assert!(matches!(
+        wire_continue_start::deliver_admitted_next(&store, &first, &second, active).await,
+        Err(PreviewError::State)
+    ));
+    // The rejected delivery drops its retained transport. The fixture's
+    // watch closes without a second prompt, regardless of scheduler timing.
+    assert!(held.wait_started().await.is_err());
+
+    assert_eq!(store.outbox.get(&effect).await.unwrap(), Some(pending));
+    assert_eq!(counts(&store), before);
+    assert_eq!(store.outcome(&first).unwrap().as_ref(), Some(&settled));
+    assert_eq!(
+        wire_continue_finish::outcome(&store, &first, &second).unwrap(),
+        Some(FirstSendOutcome::Pending)
+    );
+    assert_eq!(
+        store
+            .wire_history(&first, Some(WireHistorySecond::Admitted(&second)), None)
+            .unwrap(),
+        history
+    );
+}
+
 fn assert_completed_reply_rows(
     store: &PreviewStore,
     first: &PreviewSend,

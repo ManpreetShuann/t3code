@@ -77,6 +77,20 @@ not full original composer or rollback parity. The Linux GPUI executable
 built, and all 345 selected desktop tests passed, including the visual-edge
 and bounded recall model tests. No graphical event replay was performed.
 
+## Verified on December 7, 2026: first-attempt fixture Start claim
+
+The first-attempt claim for an admitted process-bound fixture Start requires an
+exact typed effect ID, command, thread, and run. It atomically advances only
+a pristine pending row from attempt 0 to attempt 1, with no stale lease,
+completion, or error metadata. A pending retry that has already consumed an
+attempt is refused without changing its lease or claiming another row.
+The lease alone is not proof of provider delivery: the caller must still
+verify current ownership and, for wire continuation, the exact held session.
+This does not enable restart resume, live providers, or any new route.
+Disposable tests cover concurrent claiming, rollback on a wrong run, and a
+previously attempted second Start that leaves the reopened database and
+first-turn history unchanged without sending a second prompt.
+
 When updating this ledger, name the revision, exact workflow and environment,
 and separate source inventory, bounded fixture checks, unchanged-client checks,
 authorized real-provider runs, and paired visual/interaction reviews. A test

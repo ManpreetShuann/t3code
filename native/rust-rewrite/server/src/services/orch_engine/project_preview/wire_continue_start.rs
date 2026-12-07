@@ -143,9 +143,11 @@ async fn deliver(
     }
     let project = ProjectId::new(next.project.to_string());
     let model = model();
+    // A Pending projection can survive process loss. Lease only the exact
+    // never-attempted Start; an earlier attempt is not safe to deliver again.
     let lease = store
         .outbox
-        .claim_scoped_start(
+        .claim_fresh_scoped_start(
             &ClaimRequest {
                 worker_id: WORKER.to_owned(),
                 exclude_restart_continuations: true,
@@ -154,6 +156,7 @@ async fn deliver(
             &next.effect_id(),
             next.command_id(),
             next.thread_id(),
+            next.target().run,
         )
         .await
         .map_err(|_| PreviewError::State)?

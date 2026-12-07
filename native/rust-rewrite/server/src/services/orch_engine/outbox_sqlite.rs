@@ -14,7 +14,7 @@ use tokio::sync::watch;
 
 use super::effect::{EffectKind, EffectRequest, EffectStatus, PendingEffect, kinds};
 use super::errors::StoreError;
-use super::ids::{CommandId, EffectId, MessageId, ThreadId, Timestamp};
+use super::ids::{CommandId, EffectId, MessageId, RunId, ThreadId, Timestamp};
 use super::outbox::{
     ClaimRequest, EffectRow, Outbox, PRUNE_BATCH_SIZE, Reconciled, SETTLED_EFFECT_RETENTION_SECS,
 };
@@ -49,6 +49,15 @@ const REQUEUED: &str = "Requeued after the previous server process ended.";
 // Local changes wake waiters immediately. The bounded fallback also sees changes
 // committed by other SQLite connections without a shared in-memory signal bus.
 const EXTERNAL_CHANGE_POLL: Duration = Duration::from_millis(250);
+const FRESH_CANDIDATE: &str = "
+AND typeof(candidate.attempt_count) = 'integer'
+AND candidate.attempt_count = 0
+AND candidate.lease_owner IS NULL
+AND candidate.lease_expires_at IS NULL
+AND candidate.completed_at IS NULL
+AND candidate.last_error IS NULL
+AND candidate.updated_at = candidate.created_at";
+
 #[derive(Clone, Copy)]
 enum ScopedKind {
     Start,
@@ -183,8 +192,38 @@ impl SqliteOutbox {
         command_id: &CommandId,
         thread_id: &ThreadId,
     ) -> Stored<Option<EffectRow>> {
-        self.claim_scoped(request, effect_id, command_id, thread_id, ScopedKind::Start)
-            .await
+        self.claim_scoped(
+            request,
+            effect_id,
+            command_id,
+            thread_id,
+            ScopedKind::Start,
+            None,
+        )
+        .await
+    }
+
+    /// Acquire generation one for a process-bound Start that must never be
+    /// taken a second time, even if a prior attempt was requeued. The
+    /// caller must still prove current run and live-session ownership before
+    /// delivering the Start to its provider.
+    pub async fn claim_fresh_scoped_start(
+        &self,
+        request: &ClaimRequest,
+        effect_id: &EffectId,
+        command_id: &CommandId,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+    ) -> Stored<Option<EffectRow>> {
+        self.claim_scoped(
+            request,
+            effect_id,
+            command_id,
+            thread_id,
+            ScopedKind::Start,
+            Some(run_id),
+        )
+        .await
     }
 
     /// Claim only the specified ordinary Active Interrupt effect, using the
@@ -204,6 +243,7 @@ impl SqliteOutbox {
             command_id,
             thread_id,
             ScopedKind::Interrupt,
+            None,
         )
         .await
     }
@@ -215,6 +255,7 @@ impl SqliteOutbox {
         command_id: &CommandId,
         thread_id: &ThreadId,
         kind: ScopedKind,
+        fresh_run: Option<&RunId>,
     ) -> Stored<Option<EffectRow>> {
         let fail = || StoreError(format!("outbox {} failed", kind.operation()));
         if ![
@@ -225,6 +266,11 @@ impl SqliteOutbox {
         ]
         .into_iter()
         .all(scoped_entity)
+            || fresh_run.is_some_and(|run| {
+                !scoped_entity(run.as_str())
+                    || effect_id.as_str()
+                        != format!("effect:{command_id}:provider-turn.start:{run}")
+            })
         {
             return Err(fail());
         }
@@ -232,6 +278,14 @@ impl SqliteOutbox {
         let effect_id = effect_id.clone();
         let command_id = command_id.clone();
         let thread_id = thread_id.clone();
+        let fresh_run = fresh_run.cloned();
+        let fresh = fresh_run.is_some();
+        let candidate_guard = if fresh { FRESH_CANDIDATE } else { "" };
+        let leased_guard = if fresh {
+            "AND lease_expires_at IS NULL"
+        } else {
+            ""
+        };
         let now = stamp((self.clock)());
         let answer = self
             .sql(kind.operation(), move |db| {
@@ -252,7 +306,8 @@ impl SqliteOutbox {
                                AND candidate.command_id=:command
                                AND candidate.thread_id=:thread
                                AND candidate.effect_type=:kind
-                               AND {CANDIDATE})"
+                               AND {CANDIDATE}
+                               {candidate_guard})"
                     ),
                     named_params! {
                         ":worker": request.worker_id, ":now": now,
@@ -270,7 +325,7 @@ impl SqliteOutbox {
                         &format!(
                             "SELECT {ROW_COLUMNS} FROM orchestration_v2_effect_outbox
                              WHERE effect_id=?1 AND typeof(payload_json)='text'
-                               AND octet_length(payload_json)<=?2"
+                               AND octet_length(payload_json)<=?2 {leased_guard}"
                         ),
                         params![effect_id.as_str(), kind.payload_limit()],
                         |row| {
@@ -283,7 +338,18 @@ impl SqliteOutbox {
                             if !kind.validate_request(raw, &effect_id, &command_id) {
                                 return Err(invalid(4, "invalid scoped effect request"));
                             }
-                            decode(row)
+                            let effect = decode(row)?;
+                            if fresh_run.as_ref().is_some_and(|run| {
+                                effect
+                                    .request
+                                    .arguments
+                                    .get("runId")
+                                    .and_then(|id| id.as_str())
+                                    != Some(run.as_str())
+                            }) {
+                                return Err(invalid(4, "wrong scoped Start run"));
+                            }
+                            Ok(effect)
                         },
                     )?;
                     if row.id != effect_id
@@ -291,6 +357,7 @@ impl SqliteOutbox {
                         || row.thread_id != thread_id
                         || row.status != EffectStatus::Running
                         || row.attempt_count == 0
+                        || (fresh && (row.attempt_count != 1 || row.updated_at.as_str() != now))
                         || row.lease_owner.as_deref() != Some(request.worker_id.as_str())
                         || row.completed_at.is_some()
                         || row.last_error.is_some()
