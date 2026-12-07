@@ -49,7 +49,59 @@ const REQUEUED: &str = "Requeued after the previous server process ended.";
 // Local changes wake waiters immediately. The bounded fallback also sees changes
 // committed by other SQLite connections without a shared in-memory signal bus.
 const EXTERNAL_CHANGE_POLL: Duration = Duration::from_millis(250);
-const MAX_SCOPED_START_PAYLOAD_BYTES: usize = 32 * 1024;
+#[derive(Clone, Copy)]
+enum ScopedKind {
+    Start,
+    Interrupt,
+}
+
+impl ScopedKind {
+    const fn tag(self) -> &'static str {
+        match self {
+            Self::Start => "provider-turn.start",
+            Self::Interrupt => "provider-turn.interrupt",
+        }
+    }
+
+    const fn payload_limit(self) -> usize {
+        match self {
+            Self::Start => 32 * 1024,
+            Self::Interrupt => 80 * 1024,
+        }
+    }
+
+    const fn operation(self) -> &'static str {
+        match self {
+            Self::Start => "scoped start claim",
+            Self::Interrupt => "scoped interrupt claim",
+        }
+    }
+
+    fn validate_request(self, raw: &str, effect_id: &EffectId, command_id: &CommandId) -> bool {
+        match self {
+            Self::Start => serde_json::from_str::<ScopedStartRequest<'_>>(raw)
+                .is_ok_and(|start| start.kind == self.tag() && scoped_entity(&start.run_id)),
+            Self::Interrupt => {
+                serde_json::from_str::<ScopedInterruptRequest<'_>>(raw).is_ok_and(|stop| {
+                    stop.kind == self.tag()
+                        && [
+                            stop.provider_session_id.as_ref(),
+                            stop.provider_thread_id.as_ref(),
+                            stop.provider_turn_id.as_ref(),
+                        ]
+                        .into_iter()
+                        .all(scoped_entity)
+                        && effect_id.as_str()
+                            == format!(
+                                "effect:{}:provider-turn.interrupt:{}",
+                                command_id.as_str(),
+                                stop.provider_turn_id
+                            )
+                })
+            }
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +110,19 @@ struct ScopedStartRequest<'a> {
     kind: std::borrow::Cow<'a, str>,
     #[serde(borrow, rename = "runId")]
     run_id: std::borrow::Cow<'a, str>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScopedInterruptRequest<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    provider_session_id: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    provider_thread_id: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    provider_turn_id: std::borrow::Cow<'a, str>,
 }
 
 #[derive(Clone)]
@@ -118,7 +183,40 @@ impl SqliteOutbox {
         command_id: &CommandId,
         thread_id: &ThreadId,
     ) -> Stored<Option<EffectRow>> {
-        let fail = || StoreError("outbox scoped start claim failed".into());
+        self.claim_scoped(request, effect_id, command_id, thread_id, ScopedKind::Start)
+            .await
+    }
+
+    /// Claim only the specified ordinary Active Interrupt effect, using the
+    /// same queue ordering as an ordinary effect. This validates the kind and
+    /// effect identity, not ownership of the current live provider turn. The
+    /// caller must apply the separate claimed-interrupt delivery fence.
+    pub async fn claim_scoped_interrupt(
+        &self,
+        request: &ClaimRequest,
+        effect_id: &EffectId,
+        command_id: &CommandId,
+        thread_id: &ThreadId,
+    ) -> Stored<Option<EffectRow>> {
+        self.claim_scoped(
+            request,
+            effect_id,
+            command_id,
+            thread_id,
+            ScopedKind::Interrupt,
+        )
+        .await
+    }
+
+    async fn claim_scoped(
+        &self,
+        request: &ClaimRequest,
+        effect_id: &EffectId,
+        command_id: &CommandId,
+        thread_id: &ThreadId,
+        kind: ScopedKind,
+    ) -> Stored<Option<EffectRow>> {
+        let fail = || StoreError(format!("outbox {} failed", kind.operation()));
         if ![
             request.worker_id.as_str(),
             effect_id.as_str(),
@@ -126,7 +224,7 @@ impl SqliteOutbox {
             thread_id.as_str(),
         ]
         .into_iter()
-        .all(scoped_start_entity)
+        .all(scoped_entity)
         {
             return Err(fail());
         }
@@ -136,7 +234,7 @@ impl SqliteOutbox {
         let thread_id = thread_id.clone();
         let now = stamp((self.clock)());
         let answer = self
-            .sql("scoped start claim", move |db| {
+            .sql(kind.operation(), move |db| {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let changed = tx.execute(
                     &format!(
@@ -153,13 +251,14 @@ impl SqliteOutbox {
                              WHERE candidate.effect_id=:effect
                                AND candidate.command_id=:command
                                AND candidate.thread_id=:thread
-                               AND candidate.effect_type='provider-turn.start'
+                               AND candidate.effect_type=:kind
                                AND {CANDIDATE})"
                     ),
                     named_params! {
                         ":worker": request.worker_id, ":now": now,
                         ":effect": effect_id.as_str(), ":command": command_id.as_str(),
                         ":thread": thread_id.as_str(),
+                        ":kind": kind.tag(),
                         ":exclude": request.exclude_restart_continuations,
                         ":titles": request.max_running_title_generations,
                     },
@@ -173,21 +272,16 @@ impl SqliteOutbox {
                              WHERE effect_id=?1 AND typeof(payload_json)='text'
                                AND octet_length(payload_json)<=?2"
                         ),
-                        params![effect_id.as_str(), MAX_SCOPED_START_PAYLOAD_BYTES],
+                        params![effect_id.as_str(), kind.payload_limit()],
                         |row| {
-                            // EffectRequest::decode intentionally accepts
-                            // arbitrary arguments; the ordinary start fence
-                            // recognizes only this exact, duplicate-free shape.
+                            // The passive delivery fences recognize only
+                            // the exact duplicate-free request shapes.
                             let raw = row
                                 .get_ref(4)?
                                 .as_str()
-                                .map_err(|_| invalid(4, "invalid ordinary start request"))?;
-                            let start: ScopedStartRequest<'_> = serde_json::from_str(raw)
-                                .map_err(|_| invalid(4, "invalid ordinary start request"))?;
-                            if start.kind != "provider-turn.start"
-                                || !scoped_start_entity(&start.run_id)
-                            {
-                                return Err(invalid(4, "invalid ordinary start request"));
+                                .map_err(|_| invalid(4, "invalid scoped effect request"))?;
+                            if !kind.validate_request(raw, &effect_id, &command_id) {
+                                return Err(invalid(4, "invalid scoped effect request"));
                             }
                             decode(row)
                         },
@@ -201,7 +295,7 @@ impl SqliteOutbox {
                         || row.completed_at.is_some()
                         || row.last_error.is_some()
                     {
-                        return Err(invalid(5, "invalid ordinary start lease"));
+                        return Err(invalid(5, "invalid scoped effect lease"));
                     }
                     parse_at(row.available_at.as_str())?;
                     parse_at(row.created_at.as_str())?;
@@ -337,7 +431,7 @@ fn stamp(at: jiff::Timestamp) -> String {
     at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
-fn scoped_start_entity(text: &str) -> bool {
+fn scoped_entity(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 4096
         && text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') == text
@@ -704,5 +798,112 @@ impl Outbox for SqliteOutbox {
                 }
             }).await
         })
+    }
+}
+
+#[cfg(test)]
+mod scoped_interrupt_tests {
+    use super::*;
+    use crate::services::orchestration::db::{DATABASE_FILE, Store};
+    use serde_json::json;
+
+    fn interrupt(command: &str, thread: &str, turn: &str) -> PendingEffect {
+        PendingEffect {
+            id: EffectId::new(format!("effect:{command}:provider-turn.interrupt:{turn}")),
+            command_id: CommandId::new(command),
+            thread_id: ThreadId::new(thread),
+            request: EffectRequest::decode(&json!({
+                "type": "provider-turn.interrupt",
+                "providerSessionId": "provider-session",
+                "providerThreadId": "provider-thread",
+                "providerTurnId": turn
+            }))
+            .unwrap(),
+            available_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_interrupt_claim_refuses_corruption_without_falling_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let out = SqliteOutbox::new(Connection::open(dir.path().join(DATABASE_FILE)).unwrap());
+        let request = ClaimRequest {
+            worker_id: "scoped-worker".into(),
+            ..Default::default()
+        };
+        let target = interrupt("stop-target", "thread-target", "turn-target");
+        let unrelated = interrupt("stop-unrelated", "thread-unrelated", "turn-unrelated");
+        out.enqueue(&[unrelated.clone(), target.clone()])
+            .await
+            .unwrap();
+        assert!(
+            out.claim_scoped_interrupt(
+                &request,
+                &target.id,
+                &unrelated.command_id,
+                &target.thread_id,
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            out.claim_scoped_start(&request, &target.id, &target.command_id, &target.thread_id,)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        for invalid_payload in [
+            r#"{"type":"provider-turn.interrupt","providerSessionId":"provider-session","providerThreadId":"provider-thread","providerTurnId":"wrong-turn"}"#,
+            r#"{"type":"provider-turn.interrupt","providerSessionId":"provider-session","providerThreadId":"provider-thread","providerTurnId":"wrong-turn","providerTurnId":"turn-target"}"#,
+        ] {
+            store
+                .connection()
+                .execute(
+                    "UPDATE orchestration_v2_effect_outbox SET payload_json=?1 WHERE effect_id=?2",
+                    [invalid_payload, target.id.as_str()],
+                )
+                .unwrap();
+            assert!(
+                out.claim_scoped_interrupt(
+                    &request,
+                    &target.id,
+                    &target.command_id,
+                    &target.thread_id,
+                )
+                .await
+                .is_err()
+            );
+            for effect in [&target, &unrelated] {
+                let row = out.get(&effect.id).await.unwrap().unwrap();
+                assert_eq!(row.status, EffectStatus::Pending);
+                assert_eq!(row.attempt_count, 0);
+                assert_eq!(row.lease_owner, None);
+            }
+        }
+        store
+            .connection()
+            .execute(
+                "UPDATE orchestration_v2_effect_outbox SET payload_json=?1 WHERE effect_id=?2",
+                [
+                    target.request.to_wire().to_string().as_str(),
+                    target.id.as_str(),
+                ],
+            )
+            .unwrap();
+        let claimed = out
+            .claim_scoped_interrupt(&request, &target.id, &target.command_id, &target.thread_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.status, EffectStatus::Running);
+        assert_eq!(claimed.attempt_count, 1);
+        assert_eq!(claimed.id, target.id);
+        assert_eq!(
+            out.get(&unrelated.id).await.unwrap().unwrap().status,
+            EffectStatus::Pending
+        );
     }
 }

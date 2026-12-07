@@ -1267,3 +1267,15 @@ performance, or live provider validation was performed.
 - A scoped claim can also prepare the exact generated run through the
   existing startup writer. This records five startup events without any
   provider call and still reports Pending until terminal settlement.
+
+### Finish or stop the generated project turn in the Rust backend
+
+- The shared preview store now starts the exact queued turn on the
+  in-process fake adapter. It checks the persisted lease before opening
+  and again before delivery, then records a separate running observation.
+- One generated thread can settle its fixed reply while another stops its
+  own running turn in the same store. Stop uses an exact interrupt claim,
+  and acknowledgement alone never produces an Interrupted result.
+- Both terminal outcomes are read back after reopening the same SQLite
+  files. These are generated engine tests, not the normal project composer,
+  live ACP, or reopening a new server process. No checkpoint is executed.

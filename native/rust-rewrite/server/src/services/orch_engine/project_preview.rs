@@ -1,33 +1,60 @@
 //! Disposable first-send backend for a generated native project preview.
 //!
 //! A backend owns one private SQLite directory for multiple generated threads.
-//! Callers cannot supply a database path. This does not register HTTP, launch
-//! providers, execute effects, or write to the existing project catalog.
+//! Callers cannot supply a database path. Only the in-process fake adapter
+//! runs here: no HTTP, provider process, checkpoint or catalog writes.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::{
+    fake::FakeAdapter,
     first_send_sqlite::{
         FirstSendOutcome, FirstSendRequest, persist_first_send, read_first_send_outcome,
     },
-    ids::{IdAllocator, Timestamp},
+    ids::{CommandId, IdAllocator, ProviderTurnId, ThreadId, Timestamp},
     outbox::{ClaimRequest, EffectRow},
     outbox_sqlite::SqliteOutbox,
+    provider::{AdapterEvent, ProviderSession},
 };
 use crate::services::orchestration::db::{DATABASE_FILE, Store};
 
+mod complete;
+mod frames;
 mod identity;
 mod prepare;
 mod recovery;
 mod seed;
+mod start;
+mod stop;
 
 pub use identity::PreviewSend;
 
 const PREVIEW_INSTANCE: &str = "fixture-project-acp";
 const PREVIEW_MODEL: &str = "fixture-model";
+const GENERATED_TURN_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Two explicit generated scenarios. Neither represents a live provider.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreviewFinish {
+    Complete,
+    Stop,
+}
+
+/// One process-bound fake session. Only its originating store and exact
+/// admitted Send may settle it; dropping it does not claim terminal state.
+pub struct ActivePreviewTurn {
+    owner: Uuid,
+    thread: ThreadId,
+    command: CommandId,
+    started_at: Timestamp,
+    session: Arc<dyn ProviderSession>,
+    adapter: FakeAdapter,
+    frames: tokio::sync::broadcast::Receiver<AdapterEvent>,
+    mode: PreviewFinish,
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum PreviewError {
@@ -52,6 +79,7 @@ pub struct PreviewStore {
     db: Store,
     outbox: SqliteOutbox,
     directory: tempfile::TempDir,
+    owner: Uuid,
 }
 
 impl PreviewStore {
@@ -62,6 +90,7 @@ impl PreviewStore {
             db,
             outbox,
             directory,
+            owner: Uuid::new_v4(),
         })
     }
 
@@ -184,6 +213,62 @@ impl PreviewStore {
         }
         prepare::prepare_claimed_start(&self.db, send, lease)
     }
+
+    /// Drive a previously admitted first Send to its observed Running state.
+    /// A previously claimed or abandoned start is not automatically retried.
+    pub async fn start_generated_turn(
+        &mut self,
+        send: &PreviewSend,
+        mode: PreviewFinish,
+    ) -> Result<ActivePreviewTurn, PreviewError> {
+        let lease = self
+            .claim_start(send, "generated-project-start")
+            .await?
+            .ok_or(PreviewError::State)?;
+        self.prepare_claimed_start(send, &lease)?;
+        tokio::time::timeout(
+            GENERATED_TURN_TIMEOUT,
+            start::deliver(self, send, &lease, mode),
+        )
+        .await
+        .map_err(|_| PreviewError::State)?
+    }
+
+    /// Complete or stop the exact process-bound generated turn. Durable
+    /// terminal state, not adapter acknowledgement, is the outcome returned.
+    pub async fn finish_generated_turn(
+        &mut self,
+        send: &PreviewSend,
+        mut active: ActivePreviewTurn,
+    ) -> Result<FirstSendOutcome, PreviewError> {
+        if active.owner != self.owner
+            || &active.thread != send.thread_id()
+            || &active.command != send.command_id()
+            || self.outcome(send)? != Some(FirstSendOutcome::Pending)
+        {
+            return Err(PreviewError::State);
+        }
+        match active.mode {
+            PreviewFinish::Complete => complete::complete(self, send, &mut active)?,
+            PreviewFinish::Stop => {
+                tokio::time::timeout(GENERATED_TURN_TIMEOUT, stop::stop(self, send, &mut active))
+                    .await
+                    .map_err(|_| PreviewError::State)??;
+            }
+        }
+        match (active.mode, self.outcome(send)?) {
+            (PreviewFinish::Complete, Some(outcome @ FirstSendOutcome::Completed { .. }))
+            | (PreviewFinish::Stop, Some(outcome @ FirstSendOutcome::Interrupted)) => Ok(outcome),
+            _ => Err(PreviewError::State),
+        }
+    }
+}
+
+fn provider_turn_id(send: &PreviewSend) -> ProviderTurnId {
+    ProviderTurnId::new(format!(
+        "fixture-project:provider-turn:{}",
+        send.command_id()
+    ))
 }
 
 fn now() -> Timestamp {
