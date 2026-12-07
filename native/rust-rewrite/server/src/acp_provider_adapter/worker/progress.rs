@@ -47,6 +47,7 @@ struct ProgressState {
     ordinal: i64,
     revision: u64,
     current: Option<Current>,
+    held: Option<ProviderTurnId>,
 }
 
 #[derive(Clone)]
@@ -151,6 +152,7 @@ impl Progress {
             return;
         }
         state.ordinal = ordinal;
+        state.held = None;
         state.current = Some(Current {
             plan_revision: 0,
             plan_closed: false,
@@ -289,6 +291,16 @@ impl Progress {
     }
 
     pub(super) fn retire(&self, turn: &ProviderTurnId) {
+        self.finish(turn, false);
+    }
+
+    /// Retire mutable progress for one turn. Only an explicitly opted-in
+    /// fixture whose caller validated natural completion may keep the watch
+    /// values already published while the actor settles the durable result.
+    /// An exact reader can see that prefix only through the still-running
+    /// actor slot; this never flushes the coalesced tail or yields a terminal
+    /// outcome. The next accepted start and worker drop clear the watch values.
+    pub(super) fn finish(&self, turn: &ProviderTurnId, hold_natural: bool) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -298,6 +310,15 @@ impl Progress {
             .is_some_and(|current| &current.turn == turn)
         {
             state.current = None;
+            if self.exact_message && hold_natural {
+                state.held = Some(turn.clone());
+            } else {
+                self.clear_snapshot();
+            }
+        } else if !hold_natural && state.held.as_ref() == Some(turn) {
+            // If broadcasting the natural tail loses its consumer, a second
+            // exact retirement scrubs the provisional handoff immediately.
+            state.held = None;
             self.clear_snapshot();
         }
     }
@@ -353,6 +374,73 @@ mod tests {
         progress.start(&other, 2);
         progress.append_observed(&other, "no V2 ID", None);
         assert!(reader.snapshot(&other, 2, "exact-id").is_none());
+    }
+
+    #[test]
+    fn fixture_natural_finish_freezes_only_the_published_exact_prefix() {
+        let (progress, reader) = fixture_channel();
+        let first = ProviderTurnId::new("first");
+        let second = ProviderTurnId::new("second");
+        progress.start(&first, 1);
+        progress.append_observed(&first, "visible prefix", Some("first-message"));
+        progress.append_observed(&first, " coalesced tail", Some("first-message"));
+        progress.finish(&second, true);
+        progress.finish(&first, true);
+        progress.append_observed(
+            &first,
+            &"late".repeat(COALESCE_BYTES),
+            Some("first-message"),
+        );
+        assert_eq!(
+            reader.snapshot(&first, 1, "first-message").as_deref(),
+            Some("visible prefix")
+        );
+        assert!(reader.snapshot(&first, 2, "first-message").is_none());
+        assert!(reader.snapshot(&first, 1, "wrong-message").is_none());
+        assert!(reader.snapshot(&second, 1, "first-message").is_none());
+
+        progress.start(&first, 1);
+        assert_eq!(
+            reader.snapshot(&first, 1, "first-message").as_deref(),
+            Some("visible prefix")
+        );
+        progress.start(&second, 2);
+        progress.finish(&first, true);
+        assert!(reader.snapshot(&first, 1, "first-message").is_none());
+        progress.append_observed(&second, "new prefix", Some("second-message"));
+        assert_eq!(
+            reader.snapshot(&second, 2, "second-message").as_deref(),
+            Some("new prefix")
+        );
+        progress.finish(&second, false);
+        assert!(reader.snapshot(&second, 2, "second-message").is_none());
+    }
+
+    #[test]
+    fn natural_finish_requires_opt_in_and_drop_scrubs_held_fixture() {
+        let turn = ProviderTurnId::new("turn");
+        let (plain, plain_reader) = channel();
+        plain.start(&turn, 1);
+        plain.append(&turn, "plain");
+        plain.finish(&turn, true);
+        assert!(plain_reader.snapshot().is_none());
+
+        let (fixture, fixture_reader) = fixture_channel();
+        fixture.start(&turn, 1);
+        fixture.append_observed(&turn, "fixture", Some("message"));
+        fixture.finish(&turn, true);
+        assert!(fixture_reader.snapshot(&turn, 1, "message").is_some());
+        fixture.retire(&ProviderTurnId::new("sibling"));
+        assert!(fixture_reader.snapshot(&turn, 1, "message").is_some());
+        fixture.retire(&turn);
+        assert!(fixture_reader.snapshot(&turn, 1, "message").is_none());
+
+        fixture.start(&turn, 2);
+        fixture.append_observed(&turn, "fixture", Some("message"));
+        fixture.finish(&turn, true);
+        assert!(fixture_reader.snapshot(&turn, 2, "message").is_some());
+        drop(fixture);
+        assert!(fixture_reader.snapshot(&turn, 2, "message").is_none());
     }
 
     #[test]

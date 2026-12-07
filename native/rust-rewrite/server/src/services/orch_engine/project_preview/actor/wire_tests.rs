@@ -576,3 +576,133 @@ async fn failed_wire_settlement_never_closes_the_unproven_terminal_session() {
     assert!(worker.history(thread, None).unwrap().turns.is_empty());
     assert_eq!(wire_effect_counts(&worker, thread), (1, 1, 0, 0));
 }
+
+/// Wait for the same three frames that the actor must validate and settle,
+/// without consuming them or running the actor's deadline loop. The wire
+/// terminal is then buffered, but the SQLite outcome is still pending.
+async fn wait_for_buffered_wire_completion(worker: &Worker, thread: Uuid) {
+    let RunningPreview::Wire(active) = &worker.threads[&thread].running.as_ref().unwrap().active
+    else {
+        panic!("expected an exact live wire turn");
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while active.frames.len() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("fixture must buffer the complete terminal suffix");
+    assert_eq!(active.frames.len(), 3);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn buffered_natural_wire_terminal_keeps_running_prefix_until_durable_settlement() {
+    use crate::preview_wire_peer::{WIRE_PREVIEW_REPLY, WIRE_PREVIEW_STAGED_PREFIX};
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let sibling = Uuid::new_v4();
+    let command = Uuid::new_v4();
+    let mut worker = Worker::new(project, vec![thread, sibling], Mode::WireStream).unwrap();
+    assert_eq!(
+        worker.send(thread, command, "first").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+
+    wait_for_buffered_wire_completion(&worker, thread).await;
+    assert_eq!(
+        worker.status_with_provisional(thread, command).unwrap(),
+        (
+            PreviewActorStatus::Running,
+            Some(WIRE_PREVIEW_STAGED_PREFIX.to_owned()),
+            None,
+        )
+    );
+    assert!(
+        worker.history(thread, None).unwrap().turns.is_empty(),
+        "wire completion alone must not expose durable history"
+    );
+    assert_eq!(
+        worker.status_with_provisional(sibling, command).unwrap(),
+        (PreviewActorStatus::Missing, None, None)
+    );
+
+    worker
+        .threads
+        .get_mut(&thread)
+        .unwrap()
+        .running
+        .as_mut()
+        .unwrap()
+        .deadline = Some(Instant::now());
+    worker.complete_due(thread, command).await;
+    let (status, prefix, plan) = worker.status_with_provisional(thread, command).unwrap();
+    assert!(
+        matches!(&status, PreviewActorStatus::Completed { reply, .. } if reply == WIRE_PREVIEW_REPLY)
+    );
+    assert_eq!((prefix, plan), (None, None));
+    let page = worker.history(thread, None).unwrap();
+    assert_eq!(page.turns.len(), 1);
+    assert_eq!(page.turns[0].reply, WIRE_PREVIEW_REPLY);
+    worker.store.reopen().unwrap();
+    assert_eq!(
+        worker.status_with_provisional(thread, command).unwrap(),
+        (status, None, None)
+    );
+    assert_eq!(worker.history(thread, None).unwrap(), page);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn refused_durable_wire_settlement_hides_the_retained_prefix() {
+    use crate::preview_wire_peer::WIRE_PREVIEW_STAGED_PREFIX;
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let command = Uuid::new_v4();
+    let mut worker = Worker::new(project, vec![thread], Mode::WireStream).unwrap();
+    assert_eq!(
+        worker.send(thread, command, "first").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+    wait_for_buffered_wire_completion(&worker, thread).await;
+    assert_eq!(
+        worker.status_with_provisional(thread, command).unwrap(),
+        (
+            PreviewActorStatus::Running,
+            Some(WIRE_PREVIEW_STAGED_PREFIX.to_owned()),
+            None,
+        )
+    );
+
+    worker
+        .store
+        .db
+        .connection()
+        .execute_batch(
+            "CREATE TRIGGER deny_staged_terminal_run_update
+                BEFORE UPDATE ON orchestration_v2_projection_runs
+                WHEN NEW.status='completed'
+                BEGIN SELECT RAISE(ABORT, 'test refused final update'); END;",
+        )
+        .unwrap();
+    assert_eq!(
+        worker
+            .settle(thread, command, PreviewFinish::Complete)
+            .await
+            .unwrap(),
+        PreviewActorStatus::Failed
+    );
+    assert!(worker.threads[&thread].running.is_none());
+    assert!(worker.threads[&thread].wire_reusable.is_none());
+    assert_eq!(
+        worker.status_with_provisional(thread, command).unwrap(),
+        (PreviewActorStatus::Failed, None, None)
+    );
+    assert!(worker.history(thread, None).unwrap().turns.is_empty());
+    worker.store.reopen().unwrap();
+    assert_eq!(
+        worker.status_with_provisional(thread, command).unwrap(),
+        (PreviewActorStatus::Failed, None, None)
+    );
+    assert!(worker.history(thread, None).unwrap().turns.is_empty());
+}

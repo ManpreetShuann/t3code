@@ -613,7 +613,7 @@ fn staged_wire_exposes_prefix_then_stop_discards_it_and_natural_completion_recor
     let accepted = http
         .request("POST", &right, Some(send(&command, natural_text)))
         .json(200);
-    let observed = wait_for_prefix(&http, &right_status, &accepted);
+    let mut observed = wait_for_prefix(&http, &right_status, &accepted);
     assert_eq!(http.get(&turns(RIGHT)), empty);
     let row = completed_row(&command, natural_text, 1);
     let expected = completed(&row);
@@ -624,7 +624,14 @@ fn staged_wire_exposes_prefix_then_stop_discards_it_and_natural_completion_recor
             assert_eq!(snapshot, expected);
             break;
         }
-        assert!(assert_staged_running(&snapshot).starts_with(&observed));
+        let latest = assert_staged_running(&snapshot);
+        assert!(
+            latest.starts_with(&observed),
+            "Running must not lose an already visible staged prefix before durable completion"
+        );
+        if latest.len() > observed.len() {
+            observed = latest.to_owned();
+        }
         assert!(
             Instant::now() < deadline,
             "staged reply did not complete naturally"

@@ -44,6 +44,22 @@ composer's provider selection or the default server routes.
 The generated native client round trip exercised disabled, stale and missing
 against the Rust server; no graphical window or real provider was used.
 
+## Verified on December 7, 2026: staged ACP preview terminal handoff
+
+The opt-in staged preview could briefly report Running without text it had
+already streamed: the wire worker cleared progress as the provider finished,
+before the actor committed the terminal result. The natural-completion handoff freezes
+only the exact turn's previously validated and published progress after a
+validated natural completion. It neither publishes unseen text nor reports
+Completed early. The actor exposes the final reply as Completed only after
+durable settlement; once the active turn is retired, its provisional copy
+is no longer visible. Stop, transport or validation errors, and failed
+settlement do not leave the prefix visible as a completed reply. The change
+is limited to staged synthetic previews, not ordinary provider execution;
+it is not evidence of live provider behavior.
+The buffered terminal and forced SQLite failure cases were tested separately,
+and all four wire HTTP checks passed six additional parallel rounds.
+
 When updating this ledger, name the revision, exact workflow and environment,
 and separate source inventory, bounded fixture checks, unchanged-client checks,
 authorized real-provider runs, and paired visual/interaction reviews. A test

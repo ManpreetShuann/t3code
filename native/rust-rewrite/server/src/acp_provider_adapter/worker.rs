@@ -374,9 +374,6 @@ where
             }
         }
     };
-    if let Some(progress) = progress {
-        progress.retire(frames.id());
-    }
     let outcome = match outcome {
         Ok(Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))) if oversized => {
             Err(crate::acp_text_session::TextSessionError::AssistantMessageCorrelation)
@@ -389,6 +386,10 @@ where
         outcome,
         Ok(TextTurnOutcome::StopConfirmed | TextTurnOutcome::Finished(PromptStopReason::EndTurn))
     );
+    let natural = matches!(
+        outcome,
+        Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))
+    );
     let (published, terminal_success) = match frames.terminal(outcome, &text, &stamp()) {
         Ok(tail) => {
             let success = tail.last().is_some_and(|event| {
@@ -396,12 +397,24 @@ where
                     && event.field("status").and_then(serde_json::Value::as_str)
                         == Some(if stopped { "interrupted" } else { "completed" })
             });
-            (
-                tail.into_iter().all(|event| events.send(event).is_ok()),
-                success,
-            )
+            // Keep only already-visible staged progress across a successful
+            // natural completion. Failed and interrupted turns clear before
+            // any notification; the actor alone settles the durable result.
+            if let Some(progress) = progress {
+                progress.finish(frames.id(), natural && success && stop.is_none());
+            }
+            let published = tail.into_iter().all(|event| events.send(event).is_ok());
+            if !published && let Some(progress) = progress {
+                progress.retire(frames.id());
+            }
+            (published, success)
         }
-        Err(_) => (false, false),
+        Err(_) => {
+            if let Some(progress) = progress {
+                progress.retire(frames.id());
+            }
+            (false, false)
+        }
     };
     if let Some(reply) = stop {
         let result = if stopped && published && terminal_success {
@@ -682,6 +695,98 @@ mod progress_observer_tests {
             .await
             .expect("fixture close test stalled");
         }
+    }
+
+    #[tokio::test]
+    async fn staged_natural_terminal_holds_only_published_prefix_until_next_turn() {
+        let generation = ProtocolGeneration::V2;
+        let (client, peer) = duplex(4096);
+        let (finish_first, before_first_terminal) = oneshot::channel();
+        let (start_text, before_second_text) = oneshot::channel();
+        let (observed_second_prompt, second_prompt_ready) = oneshot::channel();
+        let (finish_second, before_second_terminal) = oneshot::channel();
+        let scripted = tokio::spawn(async move {
+            let mut peer = setup_peer(peer, generation).await;
+            let id = prompt(&mut peer).await;
+            peer.write_frame(&Frame::Success {
+                id,
+                result: json!({}),
+            })
+            .await
+            .unwrap();
+            chunk(&mut peer, "first staged prefix", Some("first-id")).await;
+            before_first_terminal.await.unwrap();
+            chunk(&mut peer, " coalesced tail", Some("first-id")).await;
+            update(
+                &mut peer,
+                json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+            )
+            .await;
+
+            let id = prompt(&mut peer).await;
+            peer.write_frame(&Frame::Success {
+                id,
+                result: json!({}),
+            })
+            .await
+            .unwrap();
+            observed_second_prompt.send(()).unwrap();
+            before_second_text.await.unwrap();
+            chunk(&mut peer, "second staged prefix", Some("second-id")).await;
+            before_second_terminal.await.unwrap();
+            update(
+                &mut peer,
+                json!({"sessionUpdate":"state_update","state":"idle","stopReason":"invalid"}),
+            )
+            .await;
+        });
+        let (read, write) = split(client);
+        let (progress, staged) = progress::fixture_channel();
+        let handle = launch_with_progress(
+            BufReader::new(read),
+            write,
+            &ClientInfo {
+                name: "staged-terminal-test".to_owned(),
+                version: "1".to_owned(),
+                title: None,
+            },
+            "/fixture-not-executed",
+            generation,
+            Some(progress),
+            false,
+        )
+        .await
+        .unwrap();
+        let mut events = handle.subscribe();
+        let first = ProviderTurnId::new("acp-text-turn:app-attempt-1:1");
+        let second = ProviderTurnId::new("acp-text-turn:app-attempt-2:2");
+
+        handle.start_turn(turn(1)).await.unwrap();
+        assert_eq!(visible(&handle).await.prefix, "first staged prefix");
+        finish_first.send(()).unwrap();
+        terminal(&mut events, Duration::from_secs(2), "completed", 1).await;
+        assert_eq!(
+            staged.snapshot(&first, 1, "first-id").as_deref(),
+            Some("first staged prefix")
+        );
+        assert!(staged.snapshot(&first, 1, "sibling-id").is_none());
+
+        handle.start_turn(turn(2)).await.unwrap();
+        assert_eq!(
+            events.recv().await.unwrap().kind.as_str(),
+            "provider_turn.updated"
+        );
+        timeout(Duration::from_secs(2), second_prompt_ready)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(staged.snapshot(&first, 1, "first-id").is_none());
+        start_text.send(()).unwrap();
+        assert_eq!(visible(&handle).await.prefix, "second staged prefix");
+        finish_second.send(()).unwrap();
+        terminal(&mut events, Duration::from_secs(2), "failed", 0).await;
+        assert!(staged.snapshot(&second, 2, "second-id").is_none());
+        scripted.await.unwrap();
     }
 
     #[tokio::test]
