@@ -30,6 +30,10 @@
 pub mod active_interrupt_ack_sqlite;
 pub mod active_interrupt_claim_sqlite;
 pub mod assistant_text_sqlite;
+pub mod bound_acp_delivery;
+pub mod bound_acp_session_sqlite;
+pub mod bound_acp_start;
+pub mod bound_acp_stop;
 pub mod checkpoint_intent;
 pub mod command;
 pub mod command_replay_sqlite;

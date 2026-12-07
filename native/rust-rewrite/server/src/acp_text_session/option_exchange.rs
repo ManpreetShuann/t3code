@@ -21,6 +21,7 @@ const MAX_OPTION_WRITES: u64 = 64;
 const MAX_OPTION_COUNT: usize = 128;
 const MAX_OPTION_CHOICES: usize = 2048;
 const MAX_MODE_ID_BYTES: usize = 256;
+const MAX_MODEL_ID_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextOptionOutcome {
@@ -45,6 +46,13 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
     pub fn option_snapshot(&self) -> Option<&SessionSetup> {
         self.transport.as_ref()?;
         self.setup.as_ref()
+    }
+
+    /// Read the model explicitly reported by the peer in the last retained
+    /// option snapshot. This sends nothing and does not establish that the
+    /// model has remained unchanged since that snapshot.
+    pub fn confirmed_advertised_model(&self) -> Result<Option<&str>, TextSessionError> {
+        self.option_snapshot().map_or(Ok(None), advertised_model)
     }
 
     /// Set one advertised value explicitly. This client did not advertise
@@ -168,6 +176,55 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
         self.transport = Some(transport);
         Ok(TextOptionOutcome::Revised)
     }
+}
+
+fn advertised_model(setup: &SessionSetup) -> Result<Option<&str>, TextSessionError> {
+    let invalid = TextSessionError::InvalidOptionSnapshot;
+    let mut model_options = setup
+        .config_options
+        .iter()
+        .filter(|option| option.category.as_deref() == Some("model"));
+    let Some(option) = model_options.next() else {
+        return Ok(None);
+    };
+    if model_options.next().is_some() {
+        return Err(invalid);
+    }
+    let SessionConfigValue::Select { current, choices } = &option.value else {
+        return Err(invalid);
+    };
+
+    let mut values = HashSet::new();
+    for choice in choices {
+        let items = match choice {
+            SelectChoice::Item(item) => std::slice::from_ref(item),
+            SelectChoice::Group { options, .. } => options.as_slice(),
+        };
+        for item in items {
+            let value = item.value.as_str();
+            if !valid_model_id(value) || !values.insert(value) {
+                return Err(invalid);
+            }
+        }
+    }
+    if !values.contains(current.as_str()) {
+        return Err(invalid);
+    }
+    Ok(Some(current.as_str()))
+}
+
+fn valid_model_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_MODEL_ID_BYTES
+        && value.trim() == value
+        && !value.chars().any(|ch| {
+            ch.is_control()
+                || matches!(
+                    ch,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}' | '\u{feff}'
+                )
+        })
 }
 
 async fn exchange<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
@@ -349,4 +406,57 @@ fn bounded_snapshot(setup: &SessionSetup) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advertised_model_requires_one_select_and_a_unique_listed_current_value() {
+        let choice = json!({"value":"wire-model","name":"Wire Model"});
+        let model = |current: &str, options: Value| {
+            json!({"configId":"engine","name":"Model","category":"model",
+                   "type":"select","currentValue":current,"options":options})
+        };
+        let selected = model("wire-model", json!([choice]));
+        let setup = |options: Value| {
+            session_setup(
+                json!({"sessionId":"wire","configOptions":options}),
+                ProtocolGeneration::V2,
+            )
+            .unwrap()
+        };
+        let mut mode = selected.clone();
+        mode["category"] = json!("mode");
+        assert_eq!(advertised_model(&setup(json!([mode]))), Ok(None));
+        assert_eq!(
+            advertised_model(&setup(json!([selected]))),
+            Ok(Some("wire-model"))
+        );
+        let grouped = model(
+            "wire-model",
+            json!([{"groupId":"group","name":"Group","options":[choice]}]),
+        );
+        assert_eq!(
+            advertised_model(&setup(json!([grouped]))),
+            Ok(Some("wire-model"))
+        );
+
+        let mut duplicate = selected.clone();
+        duplicate["configId"] = json!("second");
+        for config in [
+            json!([selected, duplicate]),
+            json!([model("unlisted", json!([choice]))]),
+            json!([model("", json!([{"value":"","name":"Empty"}]))]),
+            json!([model("wire-model", json!([choice, choice]))]),
+            json!([{"configId":"engine","name":"Model","category":"model",
+                    "type":"boolean","currentValue":true}]),
+        ] {
+            assert_eq!(
+                advertised_model(&setup(config)),
+                Err(TextSessionError::InvalidOptionSnapshot)
+            );
+        }
+    }
 }
