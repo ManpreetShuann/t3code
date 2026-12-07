@@ -18,10 +18,48 @@ const MAX_JSON_BYTES: i64 = 512 * 1024;
 const MAX_BATCH: usize = 64;
 const MAX_BATCH_JSON_BYTES: usize = 2 * 1024 * 1024;
 
+/// Only the bound ACP completion path stamps authoritative provider
+/// provenance. Generated and legacy records keep their original shape.
+#[derive(Clone, Copy)]
+pub(super) enum AssistantMessageProvenance {
+    Legacy,
+    BoundAcpProvider,
+}
+
+impl AssistantMessageProvenance {
+    pub(super) fn accepts(self, payload: &Value) -> bool {
+        let Some(fields) = payload.as_object() else {
+            return false;
+        };
+        match self {
+            Self::Legacy => fields.len() == 10,
+            Self::BoundAcpProvider => {
+                fields.len() == 12
+                    && payload["createdBy"] == "agent"
+                    && payload["creationSource"] == "provider"
+            }
+        }
+    }
+}
+
 pub fn project_plain_assistant_messages(
     tx: &Transaction<'_>,
     binding: &TextBinding<'_>,
     events: &[StoredEvent],
+) -> Stored<()> {
+    project_plain_assistant_messages_with_provenance(
+        tx,
+        binding,
+        events,
+        AssistantMessageProvenance::Legacy,
+    )
+}
+
+pub(super) fn project_plain_assistant_messages_with_provenance(
+    tx: &Transaction<'_>,
+    binding: &TextBinding<'_>,
+    events: &[StoredEvent],
+    provenance: AssistantMessageProvenance,
 ) -> Stored<()> {
     if events.is_empty()
         || events.len() > MAX_BATCH
@@ -59,7 +97,7 @@ pub fn project_plain_assistant_messages(
             return Err(unsupported());
         }
         previous = Some(occurred);
-        let message = prepare_message(&event.payload, binding)?;
+        let message = prepare_message(&event.payload, binding, provenance)?;
         bytes += message.payload_json.len();
         if bytes > MAX_BATCH_JSON_BYTES {
             return Err(unsupported());
@@ -70,7 +108,7 @@ pub fn project_plain_assistant_messages(
     let mut last_touch = None;
     let app_time = ensure_running_root(tx, binding)?;
     for (message, occurred) in &prepared {
-        if should_update(tx, binding, message)? {
+        if should_update(tx, binding, message, provenance)? {
             if *occurred < app_time {
                 return Err(conflict());
             }
@@ -181,9 +219,12 @@ struct TextRow {
     payload_json: String,
 }
 
-fn prepare_message(payload: &Value, binding: &TextBinding<'_>) -> Stored<TextRow> {
-    let fields = payload.as_object().ok_or_else(unsupported)?;
-    if fields.len() != 10
+fn prepare_message(
+    payload: &Value,
+    binding: &TextBinding<'_>,
+    provenance: AssistantMessageProvenance,
+) -> Stored<TextRow> {
+    if !provenance.accepts(payload)
         || payload["role"] != "assistant"
         || payload["threadId"] != binding.thread.as_str()
         || payload["runId"] != binding.run.as_str()
@@ -228,6 +269,7 @@ fn should_update(
     tx: &Transaction<'_>,
     binding: &TextBinding<'_>,
     message: &TextRow,
+    provenance: AssistantMessageProvenance,
 ) -> Stored<bool> {
     let prior = tx
         .query_row(
@@ -264,7 +306,7 @@ fn should_update(
     }
     let raw = raw.ok_or_else(conflict)?;
     let old = serde_json::from_str::<Value>(&raw).map_err(|_| conflict())?;
-    let old = prepare_message(&old, binding).map_err(|_| conflict())?;
+    let old = prepare_message(&old, binding, provenance).map_err(|_| conflict())?;
     if old.id != message.id
         || i64::from(old.streaming) != streaming
         || old.created != date(&created).map_err(|_| conflict())?

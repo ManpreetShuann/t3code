@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::services::orchestration::db::{Store, StoreError, Stored};
 
 use super::{
-    assistant_text_sqlite::persist_plain_assistant_text_in,
+    assistant_text_sqlite::persist_bound_acp_assistant_text_in,
     bound_acp_assistant_item::persist_bound_acp_assistant_item_in,
     bound_acp_start::BoundAcpStart,
     completion_snapshot_sqlite::load_ordinary_completion_snapshot,
@@ -125,7 +125,7 @@ pub fn settle_bound_acp_completion(
     {
         return Err(conflict());
     }
-    let reply = normalize_assistant_text(
+    let mut reply = normalize_assistant_text(
         binding(),
         scope.instance,
         frames.reply,
@@ -146,14 +146,16 @@ pub fn settle_bound_acp_completion(
         return Err(conflict());
     }
 
+    // The pinned ConversationMessage contract requires these creation
+    // fields. Stamp them only after the strict plain ACP normalization has
+    // rejected provider-supplied provenance and the final fact is bound.
+    let fields = reply.payload.as_object_mut().ok_or_else(conflict)?;
+    fields.insert("createdBy".into(), Value::from("agent"));
+    fields.insert("creationSource".into(), Value::from("provider"));
+
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
     require_bound_running(&tx, start, scope, &running.payload)?;
-    let mut events = persist_plain_assistant_text_in(
-        &tx,
-        &binding(),
-        scope.attempt,
-        std::slice::from_ref(&reply),
-    )?;
+    let mut events = persist_bound_acp_assistant_text_in(&tx, &binding(), scope.attempt, &reply)?;
     let item = persist_bound_acp_assistant_item_in(
         &tx,
         &binding(),

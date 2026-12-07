@@ -73,9 +73,31 @@ pub fn read_bound_acp_original_history(
     command: &ServerCommand,
     request: FirstSendRequest<'_>,
 ) -> Stored<BoundAcpOriginalHistory> {
+    let tx = store
+        .connection()
+        .unchecked_transaction()
+        .map_err(|_| conflict())?;
+    let result = read_bound_acp_original_history_in(store, &tx, scope, binding, command, request)?;
+    tx.commit().map_err(|_| conflict())?;
+    Ok(result)
+}
+
+/// Read the exact page and watermark inside a sibling reader's SQLite
+/// snapshot. The receipt and EventStore readers use the Store's connection,
+/// so reject a transaction from any other connection.
+pub(super) fn read_bound_acp_original_history_in(
+    store: &Store,
+    tx: &Transaction<'_>,
+    scope: BoundAcpNativeHistoryScope<'_>,
+    binding: &BoundAcpStart,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+) -> Stored<BoundAcpOriginalHistory> {
     let ids = request.target;
     let message = request.message;
-    if scope.project != binding.project()
+    if !std::ptr::eq(store.connection(), &**tx)
+        || tx.is_autocommit()
+        || scope.project != binding.project()
         || scope.thread != binding.thread()
         || scope.thread != request.thread
         || scope.thread != command.thread_id()
@@ -88,76 +110,73 @@ pub fn read_bound_acp_original_history(
     }
     let dispatch =
         bind_ordinary_text_dispatch(command, scope.thread, message).map_err(|_| conflict())?;
-    let tx = store
-        .connection()
-        .unchecked_transaction()
-        .map_err(|_| conflict())?;
-    require_local_root(&tx, &scope)?;
-    let result = match read_scoped_first_send_outcome(store, scope.project, command, request)
-        .map_err(|_| conflict())?
-    {
-        None => BoundAcpOriginalHistory::Absent,
-        Some(FirstSendOutcome::Pending) => BoundAcpOriginalHistory::Pending,
-        Some(FirstSendOutcome::Interrupted) => BoundAcpOriginalHistory::Interrupted,
-        Some(FirstSendOutcome::Completed {
-            reply,
-            completed_at,
-        }) => {
-            let (turn, reply_id, started) = completed_wire_turn(&tx, binding, ids, &completed_at)?;
-            let snapshot_sequence =
-                EventStore::new(store).latest_agent_sequence(Some(scope.thread.as_str()))?;
-            let snapshot_sequence = safe_positive(snapshot_sequence)?;
-            let group = LocalItems::read(&tx, scope.thread)?;
-            let user = group.user;
-            let authored = json!({
-                "id": user.id, "threadId":scope.thread, "runId":ids.run, "nodeId":ids.root,
-                "providerThreadId":ids.provider_thread, "providerTurnId":null, "nativeItemRef":null,
-                "parentItemId":null, "ordinal":user.ordinal, "status":"completed", "title":null,
-                "startedAt":user.updated_at, "completedAt":user.updated_at, "updatedAt":user.updated_at,
-                "type":"user_message", "messageId":message, "inputIntent":"turn_start",
-                "text":dispatch.text(), "attachments":[], "createdBy":"user",
-                "creationSource":dispatch.source().as_str()
-            });
-            let assistant = group.assistant;
-            let final_item = json!({
-                "id":assistant.id, "threadId":scope.thread, "runId":ids.run, "nodeId":ids.root,
-                "providerThreadId":ids.provider_thread, "providerTurnId":turn, "nativeItemRef":null,
-                "parentItemId":null, "ordinal":assistant.ordinal, "status":"completed", "title":null,
-                "startedAt":started, "completedAt":completed_at, "updatedAt":completed_at,
-                "type":"assistant_message", "phase":"final_answer", "messageId":reply_id,
-                "text":reply, "attachments":[], "streaming":false
-            });
-            if user.id != item_id_for_message(message.as_str())
-                || assistant.id != item_id_for_message(&reply_id)
-                || user.ordinal != 1
-                || assistant.ordinal <= user.ordinal
-                || !ordered_times(&[&user.updated_at, &started, &completed_at])
-                || assistant.updated_at != completed_at
-                || !user.matches_projection(ids, None, &authored)
-                || !assistant.matches_projection(ids, Some(&turn), &final_item)
-            {
-                return Err(conflict());
+    require_local_root(tx, &scope)?;
+    Ok(
+        match read_scoped_first_send_outcome(store, scope.project, command, request)
+            .map_err(|_| conflict())?
+        {
+            None => BoundAcpOriginalHistory::Absent,
+            Some(FirstSendOutcome::Pending) => BoundAcpOriginalHistory::Pending,
+            Some(FirstSendOutcome::Interrupted) => BoundAcpOriginalHistory::Interrupted,
+            Some(FirstSendOutcome::Completed {
+                reply,
+                completed_at,
+            }) => {
+                let (turn, reply_id, started) =
+                    completed_wire_turn(tx, binding, ids, &completed_at)?;
+                let snapshot_sequence =
+                    EventStore::new(store).latest_agent_sequence(Some(scope.thread.as_str()))?;
+                let snapshot_sequence = safe_positive(snapshot_sequence)?;
+                let group = LocalItems::read(tx, scope.thread)?;
+                let user = group.user;
+                let authored = json!({
+                    "id": user.id, "threadId":scope.thread, "runId":ids.run, "nodeId":ids.root,
+                    "providerThreadId":ids.provider_thread, "providerTurnId":null, "nativeItemRef":null,
+                    "parentItemId":null, "ordinal":user.ordinal, "status":"completed", "title":null,
+                    "startedAt":user.updated_at, "completedAt":user.updated_at, "updatedAt":user.updated_at,
+                    "type":"user_message", "messageId":message, "inputIntent":"turn_start",
+                    "text":dispatch.text(), "attachments":[], "createdBy":"user",
+                    "creationSource":dispatch.source().as_str()
+                });
+                let assistant = group.assistant;
+                let final_item = json!({
+                    "id":assistant.id, "threadId":scope.thread, "runId":ids.run, "nodeId":ids.root,
+                    "providerThreadId":ids.provider_thread, "providerTurnId":turn, "nativeItemRef":null,
+                    "parentItemId":null, "ordinal":assistant.ordinal, "status":"completed", "title":null,
+                    "startedAt":started, "completedAt":completed_at, "updatedAt":completed_at,
+                    "type":"assistant_message", "phase":"final_answer", "messageId":reply_id,
+                    "text":reply, "attachments":[], "streaming":false
+                });
+                if user.id != item_id_for_message(message.as_str())
+                    || assistant.id != item_id_for_message(&reply_id)
+                    || user.ordinal != 1
+                    || assistant.ordinal <= user.ordinal
+                    || !ordered_times(&[&user.updated_at, &started, &completed_at])
+                    || assistant.updated_at != completed_at
+                    || !user.matches_projection(ids, None, &authored)
+                    || !assistant.matches_projection(ids, Some(&turn), &final_item)
+                {
+                    return Err(conflict());
+                }
+                require_no_extra_positions(tx, scope.thread, &user, &assistant)?;
+                let user_sequence =
+                    user.require_event(tx, scope.thread, ids, Some(scope.command.as_str()))?;
+                let assistant_sequence = assistant.require_event(tx, scope.thread, ids, None)?;
+                if user_sequence >= assistant_sequence || assistant_sequence > snapshot_sequence {
+                    return Err(conflict());
+                }
+                BoundAcpOriginalHistory::Completed(Box::new(BoundAcpOriginalHistoryPage {
+                    snapshot_sequence,
+                    items: [
+                        user.into_original(scope.thread, 0),
+                        assistant.into_original(scope.thread, 1),
+                    ],
+                    next_cursor: None,
+                    has_more_history: false,
+                }))
             }
-            require_no_extra_positions(&tx, scope.thread, &user, &assistant)?;
-            let user_sequence =
-                user.require_event(&tx, scope.thread, ids, Some(scope.command.as_str()))?;
-            let assistant_sequence = assistant.require_event(&tx, scope.thread, ids, None)?;
-            if user_sequence >= assistant_sequence || assistant_sequence > snapshot_sequence {
-                return Err(conflict());
-            }
-            BoundAcpOriginalHistory::Completed(Box::new(BoundAcpOriginalHistoryPage {
-                snapshot_sequence,
-                items: [
-                    user.into_original(scope.thread, 0),
-                    assistant.into_original(scope.thread, 1),
-                ],
-                next_cursor: None,
-                has_more_history: false,
-            }))
-        }
-    };
-    tx.commit().map_err(|_| conflict())?;
-    Ok(result)
+        },
+    )
 }
 
 fn require_local_root(tx: &Transaction<'_>, scope: &BoundAcpNativeHistoryScope<'_>) -> Stored<()> {

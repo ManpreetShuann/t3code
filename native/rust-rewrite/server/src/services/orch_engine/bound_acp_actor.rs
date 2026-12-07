@@ -16,6 +16,7 @@ use super::{
     bound_acp_native_history::{
         BoundAcpNativeHistory, BoundAcpNativeHistoryScope, read_bound_acp_native_history,
     },
+    bound_acp_original_bounded::{BoundAcpOriginalBounded, read_bound_acp_original_bounded},
     bound_acp_original_history::{BoundAcpOriginalHistory, read_bound_acp_original_history},
     bound_acp_owned_store::BoundAcpOwnedStore,
     bound_acp_route_status::{
@@ -100,6 +101,7 @@ enum Request {
     Status(CommandId, Reply),
     History(CommandId, oneshot::Sender<Stored<BoundAcpNativeHistory>>),
     OriginalHistory(oneshot::Sender<Stored<BoundAcpOriginalHistory>>),
+    OriginalBounded(oneshot::Sender<Stored<BoundAcpOriginalBounded>>),
 }
 
 /// Clone the mailbox capability for local callers only. Neither the handle
@@ -166,6 +168,16 @@ impl BoundAcpOwner {
         let (respond, response) = oneshot::channel();
         self.tx
             .try_send(Request::OriginalHistory(respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    /// Read one original-contract bounded snapshot for the retained Send,
+    /// without accepting an alternate command, thread, or projection scope.
+    pub async fn original_bounded(&self) -> Stored<BoundAcpOriginalBounded> {
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalBounded(respond))
             .map_err(|_| refused())?;
         response.await.map_err(|_| unresolved())?
     }
@@ -387,6 +399,23 @@ async fn run(
                         send.status_request(&binding, &canonical_now()),
                     ),
                     None => Ok(BoundAcpOriginalHistory::Absent),
+                };
+                let _ = respond.send(answer);
+            }
+            Some(Request::OriginalBounded(respond)) => {
+                let answer = match &saved {
+                    Some(send) => read_bound_acp_original_bounded(
+                        owned.store(),
+                        BoundAcpNativeHistoryScope {
+                            project: binding.project(),
+                            thread: binding.thread(),
+                            command: send.command.command_id(),
+                        },
+                        &binding,
+                        &send.command,
+                        send.status_request(&binding, &canonical_now()),
+                    ),
+                    None => Ok(BoundAcpOriginalBounded::Absent),
                 };
                 let _ = respond.send(answer);
             }

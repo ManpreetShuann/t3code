@@ -7,10 +7,100 @@
 
 use std::path::{Path, PathBuf};
 
+use rusqlite::{Transaction, TransactionBehavior, params};
+use serde::Serialize;
+
 use super::{
+    bound_acp_model_policy::BoundAcpModelEligibility,
     ids::{ProjectId, ProviderInstanceId, ThreadId, Timestamp},
     outbox_sqlite::SqliteOutbox,
 };
+
+const THREAD_TITLE: &str = "ACP scratch thread";
+const RUNTIME: &str = "approval-required";
+const INTERACTION: &str = "default";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScratchThread<'a> {
+    id: &'a str,
+    project_id: &'a str,
+    provider_instance_id: &'a str,
+    title: &'static str,
+    created_by: &'static str,
+    creation_source: &'static str,
+    history_origin: &'static str,
+    lineage: RootLineage<'a>,
+    branch: Option<()>,
+    runtime_mode: &'static str,
+    interaction_mode: &'static str,
+    created_at: &'a str,
+    updated_at: &'a str,
+    archived_at: Option<()>,
+    deleted_at: Option<()>,
+    active_provider_thread_id: Option<()>,
+    forked_from: Option<()>,
+    worktree_path: Option<()>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_selection: Option<SealedModel<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RootLineage<'a> {
+    root_thread_id: &'a str,
+    parent_thread_id: Option<()>,
+    relationship_to_parent: Option<()>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SealedModel<'a> {
+    instance_id: &'a str,
+    model: &'a str,
+}
+
+fn initial_thread_json(
+    project: &ProjectId,
+    thread: &ThreadId,
+    instance: &ProviderInstanceId,
+    at: &str,
+    model: Option<&str>,
+) -> Stored<String> {
+    serde_json::to_string(&ScratchThread {
+        id: thread.as_str(),
+        project_id: project.as_str(),
+        provider_instance_id: instance.as_str(),
+        title: THREAD_TITLE,
+        created_by: "system",
+        creation_source: "server",
+        history_origin: "native",
+        lineage: RootLineage {
+            root_thread_id: thread.as_str(),
+            parent_thread_id: None,
+            relationship_to_parent: None,
+        },
+        branch: None,
+        runtime_mode: RUNTIME,
+        interaction_mode: INTERACTION,
+        created_at: at,
+        updated_at: at,
+        archived_at: None,
+        deleted_at: None,
+        active_provider_thread_id: None,
+        forked_from: None,
+        worktree_path: None,
+        model_selection: model.map(|model| SealedModel {
+            instance_id: instance.as_str(),
+            model,
+        }),
+    })
+    .map_err(|_| seal_error())
+}
+
+fn seal_error() -> StoreError {
+    StoreError("ACP scratch model seal unavailable".into())
+}
 use crate::{
     native_project_store::{Project, Snapshot, Thread},
     services::orchestration::db::{Store, StoreError, Stored},
@@ -32,6 +122,7 @@ pub struct BoundAcpOwnedStore {
     project: ProjectId,
     thread: ThreadId,
     instance: ProviderInstanceId,
+    created_at: Timestamp,
     cwd: PathBuf,
     // Keep the lifetime of the private root beyond both DB connections.
     _root: tempfile::TempDir,
@@ -48,8 +139,7 @@ impl BoundAcpOwnedStore {
                 os::unix::fs::{DirBuilderExt, PermissionsExt},
             };
 
-            use rusqlite::{Connection, OpenFlags, params};
-            use serde_json::json;
+            use rusqlite::{Connection, OpenFlags};
 
             use crate::services::orchestration::db::DATABASE_FILE;
 
@@ -98,17 +188,8 @@ impl BoundAcpOwnedStore {
                  VALUES (?1,'ACP scratch project',?2,'[]',?3,?3)",
                 params![project.as_str(), workspace_root, created_at],
             )?;
-            const TITLE: &str = "ACP scratch thread";
-            const RUNTIME: &str = "approval-required";
-            const INTERACTION: &str = "default";
-            let thread_payload = json!({
-                "id": thread.as_str(), "projectId": project.as_str(),
-                "providerInstanceId": instance_id, "title": TITLE,
-                "runtimeMode": RUNTIME, "interactionMode": INTERACTION,
-                "createdAt": created_at, "updatedAt": created_at,
-                "archivedAt": null, "deletedAt": null, "activeProviderThreadId": null,
-                "forkedFrom": null, "worktreePath": null
-            });
+            let thread_payload =
+                initial_thread_json(&project, &thread, &instance, created_at, None)?;
             txn.execute(
                 "INSERT INTO orchestration_v2_projection_threads
                      (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,
@@ -117,12 +198,12 @@ impl BoundAcpOwnedStore {
                 params![
                     thread.as_str(),
                     project.as_str(),
-                    TITLE,
+                    THREAD_TITLE,
                     instance_id,
                     RUNTIME,
                     INTERACTION,
                     created_at,
-                    thread_payload.to_string()
+                    thread_payload
                 ],
             )?;
             txn.commit()?;
@@ -140,6 +221,7 @@ impl BoundAcpOwnedStore {
                 project,
                 thread,
                 instance,
+                created_at: Timestamp::new(created_at),
                 cwd,
                 _root: root,
             })
@@ -167,6 +249,69 @@ impl BoundAcpOwnedStore {
 
     pub fn cwd(&self) -> &Path {
         &self.cwd
+    }
+
+    /// Seal only a peer-confirmed model onto this exact private, unactivated
+    /// thread. The caller must acquire eligibility from its bound live peer
+    /// before starting the owner or exposing a router. No provider call,
+    /// project-default mutation, or history event is performed here.
+    pub(super) fn seal_original_model(
+        &self,
+        eligibility: BoundAcpModelEligibility<'_>,
+    ) -> Stored<()> {
+        let model = eligibility.confirmed_model().ok_or_else(seal_error)?;
+        let cwd = self.cwd.to_str().ok_or_else(seal_error)?;
+        let at = self.created_at.as_str();
+        let unsealed = initial_thread_json(&self.project, &self.thread, &self.instance, at, None)?;
+        let sealed =
+            initial_thread_json(&self.project, &self.thread, &self.instance, at, Some(model))?;
+        let tx =
+            Transaction::new_unchecked(self.store.connection(), TransactionBehavior::Immediate)
+                .map_err(|_| seal_error())?;
+        let current: String = tx.query_row(
+            "SELECT t.payload_json FROM orchestration_v2_projection_threads AS t
+             JOIN projection_projects AS p ON p.project_id=t.project_id
+             WHERE t.thread_id=?1 AND t.project_id=?2 AND t.provider_instance_id=?3
+               AND t.default_provider=?3 AND p.workspace_root=?4 AND t.created_at=?5 AND t.updated_at=?5
+               AND t.title=?6 AND t.runtime_mode=?7 AND t.interaction_mode=?8
+               AND t.active_provider_thread_id IS NULL AND t.fork_run_ids_json IS NULL
+               AND t.archived_at IS NULL AND t.deleted_at IS NULL
+               AND p.archived_at IS NULL AND p.deleted_at IS NULL
+               AND (t.payload_json=?9 OR t.payload_json=?10)
+               AND NOT EXISTS (
+                 SELECT 1 FROM orchestration_v2_projection_provider_sessions WHERE thread_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_v2_projection_provider_session_bindings WHERE thread_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_v2_projection_provider_threads WHERE thread_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_v2_projection_provider_turns WHERE thread_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_v2_projection_run_attempts WHERE thread_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_v2_projection_nodes WHERE thread_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_v2_projection_messages WHERE thread_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE thread_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?1
+                 UNION ALL SELECT 1 FROM provider_session_runtime WHERE thread_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_command_receipts WHERE aggregate_kind='thread' AND aggregate_id=?1
+                 UNION ALL SELECT 1 FROM orchestration_v2_command_receipts WHERE thread_id=?1
+               )",
+            params![self.thread.as_str(), self.project.as_str(), self.instance.as_str(), cwd, at,
+                THREAD_TITLE, RUNTIME, INTERACTION, unsealed, sealed],
+            |row| row.get(0),
+        ).map_err(|_| seal_error())?;
+        if current != sealed
+            && tx
+                .execute(
+                    "UPDATE orchestration_v2_projection_threads SET payload_json=?1
+                     WHERE thread_id=?2 AND payload_json=?3",
+                    params![sealed, self.thread.as_str(), unsealed],
+                )
+                .map_err(|_| seal_error())?
+                != 1
+        {
+            return Err(seal_error());
+        }
+        tx.commit().map_err(|_| seal_error())
     }
 
     /// Take the initial catalog view from the same authoritative scratch DB.
@@ -220,6 +365,9 @@ impl BoundAcpOwnedStore {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::services::orch_engine::bound_acp_model_policy::{
+        BoundAcpModelPreference, authorize_first_model,
+    };
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -255,5 +403,69 @@ mod tests {
         drop(first);
         assert!(!cwd.exists());
         assert!(second.cwd().exists());
+    }
+
+    #[test]
+    fn seals_only_exact_confirmed_model_before_any_activation() {
+        let at = "2026-12-06T19:00:00.000Z";
+        let owner =
+            BoundAcpOwnedStore::new(ProviderInstanceId::new("acp-test"), Timestamp::new(at))
+                .unwrap();
+        let db = owner.store().connection();
+        let payload = || {
+            let json: String = db
+                .query_row(
+                    "SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id=?1",
+                    [owner.thread().as_str()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()
+        };
+        let initial = payload();
+        assert_eq!(initial["createdBy"], "system");
+        assert_eq!(initial["creationSource"], "server");
+        assert_eq!(initial["historyOrigin"], "native");
+        assert_eq!(initial["lineage"]["rootThreadId"], owner.thread().as_str());
+        assert!(initial["lineage"]["parentThreadId"].is_null());
+        assert!(initial["branch"].is_null());
+        assert!(initial.get("modelSelection").is_none());
+        let no_confirmed_model =
+            authorize_first_model(BoundAcpModelPreference::ProviderDefault, None, false).unwrap();
+        assert!(owner.seal_original_model(no_confirmed_model).is_err());
+        assert_eq!(payload(), initial);
+
+        let eligible = authorize_first_model(
+            BoundAcpModelPreference::Exact("peer-current"),
+            Some("peer-current"),
+            true,
+        )
+        .unwrap();
+        owner.seal_original_model(eligible).unwrap();
+        let sealed = payload();
+        let mut expected = initial;
+        expected["modelSelection"] =
+            serde_json::json!({"instanceId":"acp-test","model":"peer-current"});
+        assert_eq!(sealed, expected);
+        let changes = db.total_changes();
+        owner.seal_original_model(eligible).unwrap();
+        let incompatible = authorize_first_model(
+            BoundAcpModelPreference::Exact("other-model"),
+            Some("other-model"),
+            true,
+        )
+        .unwrap();
+        assert!(owner.seal_original_model(incompatible).is_err());
+        assert_eq!(db.total_changes(), changes);
+
+        db.execute(
+            "INSERT INTO orchestration_v2_command_receipts
+               (command_id,thread_id,command_type,accepted_at,result_sequence,status)
+             VALUES ('already-activated',?1,'message.dispatch',?2,0,'accepted')",
+            params![owner.thread().as_str(), at],
+        )
+        .unwrap();
+        assert!(owner.seal_original_model(eligible).is_err());
+        assert_eq!(payload(), sealed);
     }
 }

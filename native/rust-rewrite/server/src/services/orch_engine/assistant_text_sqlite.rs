@@ -10,7 +10,9 @@ use super::super::orchestration::{
 use super::event::{DomainEvent, StoredEvent};
 use super::ids::RunAttemptId;
 use super::ingest::TextBinding;
-use super::project_text_sqlite::project_plain_assistant_messages;
+use super::project_text_sqlite::{
+    AssistantMessageProvenance, project_plain_assistant_messages_with_provenance,
+};
 use super::run_fence_sqlite::require_current_running_attempt;
 use super::store_sqlite::agent_event;
 
@@ -40,6 +42,49 @@ pub(super) fn persist_plain_assistant_text_in(
     attempt: &RunAttemptId,
     events: &[DomainEvent],
 ) -> Stored<Vec<StoredEvent>> {
+    persist_assistant_text_with_provenance(
+        tx,
+        binding,
+        attempt,
+        events,
+        AssistantMessageProvenance::Legacy,
+    )
+}
+
+/// Accept only the exact bound first-turn final message after the trusted
+/// completion normalizer has stamped the original provider provenance.
+pub(super) fn persist_bound_acp_assistant_text_in(
+    tx: &Transaction<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    event: &DomainEvent,
+) -> Stored<Vec<StoredEvent>> {
+    let Some(turn) = binding.provider_turn else {
+        return Err(unsupported());
+    };
+    if binding.driver != "acp"
+        || turn.as_str() != format!("acp-text-turn:{attempt}:1")
+        || event.payload["id"] != format!("acp-text-reply:{turn}")
+        || event.payload["streaming"] != false
+    {
+        return Err(unsupported());
+    }
+    persist_assistant_text_with_provenance(
+        tx,
+        binding,
+        attempt,
+        std::slice::from_ref(event),
+        AssistantMessageProvenance::BoundAcpProvider,
+    )
+}
+
+fn persist_assistant_text_with_provenance(
+    tx: &Transaction<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    events: &[DomainEvent],
+    provenance: AssistantMessageProvenance,
+) -> Stored<Vec<StoredEvent>> {
     if !(1..=2).contains(&events.len())
         || !binding
             .provider_thread
@@ -54,7 +99,9 @@ pub(super) fn persist_plain_assistant_text_in(
         ]
         .into_iter()
         .all(entity)
-        || !events.iter().all(|event| bounded_fact(event, binding))
+        || !events
+            .iter()
+            .all(|event| bounded_fact(event, binding, provenance))
     {
         return Err(unsupported());
     }
@@ -86,13 +133,17 @@ pub(super) fn persist_plain_assistant_text_in(
             })
         })
         .collect::<Stored<Vec<_>>>()?;
-    project_plain_assistant_messages(tx, binding, &stored)?;
+    project_plain_assistant_messages_with_provenance(tx, binding, &stored, provenance)?;
     Ok(stored)
 }
 
 /// Bound the raw record before EventStore serializes it. The projector
 /// additionally verifies timestamp order, settled-state and row ownership.
-fn bounded_fact(event: &DomainEvent, binding: &TextBinding<'_>) -> bool {
+fn bounded_fact(
+    event: &DomainEvent,
+    binding: &TextBinding<'_>,
+    provenance: AssistantMessageProvenance,
+) -> bool {
     let base = &event.base;
     let fields = &event.payload;
     event.kind.as_str() == "message.updated"
@@ -107,7 +158,7 @@ fn bounded_fact(event: &DomainEvent, binding: &TextBinding<'_>) -> bool {
             .as_ref()
             .is_none_or(|id| entity(id.as_str()))
         && timestamp(base.occurred_at.as_str())
-        && fields.as_object().is_some_and(|object| object.len() == 10)
+        && provenance.accepts(fields)
         && fields["id"].as_str().is_some_and(entity)
         && fields["threadId"] == binding.thread.as_str()
         && fields["runId"] == binding.run.as_str()

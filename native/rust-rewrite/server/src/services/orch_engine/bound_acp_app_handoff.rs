@@ -169,6 +169,11 @@ where
     .await
     .map_err(|_| refused())??;
 
+    if original_projects {
+        let verified = authorize_first_model(preference, live.confirmed_startup_model(), true)
+            .map_err(|_| refused())?;
+        owned.seal_original_model(verified)?;
+    }
     let binding = BoundAcpStart::capture(
         &project,
         &thread,

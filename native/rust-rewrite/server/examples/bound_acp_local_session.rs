@@ -21,7 +21,7 @@ async fn main() -> std::process::ExitCode {
     match result {
         Ok(Ok(())) => {
             println!(
-                "Synthetic native ACP session passed: private catalogs, Send, original and native completed history, no replay."
+                "Synthetic native ACP session passed: private catalogs, Send, original bounded snapshot and history, no replay."
             );
             ExitCode::SUCCESS
         }
@@ -183,6 +183,15 @@ mod demo {
             return Err("original project snapshot differs from the private scope");
         }
         let original_history = format!("/api/orchestration/threads/{}/history", access.thread);
+        let bounded_path = format!("/api/orchestration/threads/{}/bounded", access.thread);
+        require_code(
+            http(bind, access, false, "GET", &bounded_path, None).await?,
+            403,
+        )?;
+        require_code(
+            http(bind, access, true, "GET", &bounded_path, None).await?,
+            404,
+        )?;
         let sibling_history = format!(
             "/api/orchestration/threads/{}/history",
             uuid::Uuid::new_v4()
@@ -241,6 +250,10 @@ mod demo {
             http(bind, access, true, "GET", &full_cursor, None).await?,
             409,
         )?;
+        require_code(
+            http(bind, access, true, "GET", &bounded_path, None).await?,
+            409,
+        )?;
         allow_reply.send(()).map_err(|_| "reply gate")?;
 
         let status = format!("/bound-acp/{}/status", access.command.as_str());
@@ -274,6 +287,25 @@ mod demo {
             200,
         )?;
         require_original_history(&original, access, turn)?;
+        let bounded = match http(bind, access, true, "GET", &bounded_path, None).await? {
+            (200, bytes) => serde_json::from_slice::<Value>(&bytes)
+                .map_err(|_| "original bounded JSON shape")?,
+            _ => return Err("original bounded completed scope"),
+        };
+        let projection = &bounded["projection"];
+        if bounded["snapshotSequence"] != original["snapshotSequence"]
+            || bounded["historyCursor"] != Value::Null
+            || bounded["hasMoreHistory"] != false
+            || bounded["latestLocalTurnOrdinal"] != 2
+            || projection["thread"]["id"] != access.thread.as_str()
+            || projection["thread"]["projectId"] != access.project.as_str()
+            || projection["thread"]["modelSelection"]["model"] != MODEL
+            || projection["messages"][1]["createdBy"] != "agent"
+            || projection["messages"][1]["creationSource"] != "provider"
+            || projection["visibleTurnItems"] != original["items"]
+        {
+            return Err("original bounded snapshot differs from durable local history");
+        }
         for (source, position, ordinal, items) in [
             (assistant_item.as_str(), 1, 2, json!([original["items"][0]])),
             (user_item.as_str(), 0, 1, json!([])),

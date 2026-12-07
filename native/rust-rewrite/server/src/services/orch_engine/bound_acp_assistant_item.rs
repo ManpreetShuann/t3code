@@ -51,6 +51,8 @@ pub(super) fn persist_bound_acp_assistant_item_in(
         || reply.payload["runId"] != binding.run.as_str()
         || reply.payload["nodeId"] != binding.node.as_str()
         || reply.payload["role"] != "assistant"
+        || reply.payload["createdBy"] != "agent"
+        || reply.payload["creationSource"] != "provider"
         || reply.payload["streaming"] != false
         || !reply.payload["attachments"]
             .as_array()

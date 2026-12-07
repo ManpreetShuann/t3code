@@ -20,6 +20,7 @@ use crate::services::orchestration::db::{StoreError, Stored};
 use super::{
     bound_acp_actor::BoundAcpOwner,
     bound_acp_http_intake::BoundAcpHttpIntake,
+    bound_acp_original_bounded::BoundAcpOriginalBounded,
     bound_acp_original_cursor::BoundAcpOriginalCursor,
     bound_acp_original_history::{BoundAcpOriginalHistory, BoundAcpOriginalHistoryPage},
     bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
@@ -134,6 +135,10 @@ fn build_router(
                 "/api/orchestration/threads/{threadId}/history",
                 get(original_history),
             )
+            .route(
+                "/api/orchestration/threads/{threadId}/bounded",
+                get(original_bounded),
+            )
     } else {
         router
     };
@@ -159,6 +164,36 @@ async fn original_project_snapshot(
     match state.original_projects.as_ref() {
         Some(projects) => private(Json(projects).into_response()),
         None => rejected(StatusCode::NOT_FOUND),
+    }
+}
+
+/// Exact original bounded snapshot for the opt-in, completed owned thread.
+/// This lane does not advertise compact fields or accept query options.
+async fn original_bounded(State(state): State<Arc<HttpState>>, request: Request) -> Response {
+    if !authorized(&state, &request) {
+        return rejected(StatusCode::FORBIDDEN);
+    }
+    if request.method() != Method::GET {
+        return private((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]).into_response());
+    }
+    if state.original_projects.is_none()
+        || request.uri().path()
+            != format!(
+                "/api/orchestration/threads/{}/bounded",
+                state.owner.thread().as_str()
+            )
+    {
+        return rejected(StatusCode::NOT_FOUND);
+    }
+    if let Err(response) = require_empty(request).await {
+        return response;
+    }
+    match state.owner.original_bounded().await {
+        Ok(BoundAcpOriginalBounded::Completed(snapshot)) => private(Json(snapshot).into_response()),
+        Ok(BoundAcpOriginalBounded::Absent) => rejected(StatusCode::NOT_FOUND),
+        Ok(BoundAcpOriginalBounded::Pending | BoundAcpOriginalBounded::Interrupted) | Err(_) => {
+            rejected(StatusCode::CONFLICT)
+        }
     }
 }
 

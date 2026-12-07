@@ -45,7 +45,11 @@ history reader can recover one verified completed local pair. Its original
 HTTP path is visible only with the same explicit opt-in. It requires a valid
 cursor tied to the exact completed local timeline, never advertises a cursor
 or fills in an unsupported history, and does not claim default, Stop, or
-older-page compatibility.
+older-page compatibility. The completed private thread can also be read
+through the original bounded snapshot path, with real server provenance
+and the peer-confirmed model. A synthetic loopback run verified all three
+reads with the pinned original schemas; this is not a verified unchanged
+client launch, a general catalog, or a live provider session.
 
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,
