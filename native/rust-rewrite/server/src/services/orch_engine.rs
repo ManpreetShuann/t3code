@@ -55,6 +55,7 @@ pub mod bound_acp_original_projects;
 pub mod bound_acp_owned_store;
 pub mod bound_acp_progress_view;
 pub mod bound_acp_project_wire;
+pub mod bound_acp_retained_http;
 mod bound_acp_retained_open;
 mod bound_acp_retained_provenance;
 pub mod bound_acp_retained_snapshot;

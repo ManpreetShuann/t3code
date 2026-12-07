@@ -18,6 +18,7 @@ use t3_native_server::{
     services::orch_engine::{
         bound_acp_app_handoff::{BoundAcpAppHost, provision_retained_bound_acp_app},
         bound_acp_owned_store::BoundAcpRetainedArtifact,
+        bound_acp_retained_http::provision_retained_bound_acp_readonly,
         bound_acp_retained_snapshot::read_retained_bound_acp_completed_snapshot,
         ids::{CommandId, ProviderInstanceId, ThreadId},
     },
@@ -48,6 +49,153 @@ async fn exact_retained_authored_search_uses_one_use_original_transport_ticket()
     )
     .await
     .expect("retained authored Find deadline");
+}
+
+#[tokio::test]
+async fn independent_retained_window_reads_the_actual_pair_without_any_writer() {
+    timeout(
+        Duration::from_secs(12),
+        LocalSet::new().run_until(exercise_retained_window()),
+    )
+    .await
+    .expect("retained window handoff deadline");
+}
+
+async fn exercise_retained_window() {
+    // The active router, writer and ACP peer are all closed before returning.
+    let (artifact, command, thread) = retain_fixture().await;
+    let original = read_retained_bound_acp_completed_snapshot(&artifact, &command).unwrap();
+    let items = original["projection"]["visibleTurnItems"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["item"]["text"], PROMPT);
+    assert_eq!(items[1]["item"]["text"], REPLY);
+    let expected = json!({
+        "projectId": original["projection"]["thread"]["projectId"],
+        "threadId": thread.as_str(), "commandId": command.as_str(),
+        "snapshotSequence": original["snapshotSequence"],
+        "turns":[
+            {"role":"user","messageId":items[0]["item"]["messageId"],"text":PROMPT},
+            {"role":"assistant","messageId":items[1]["item"]["messageId"],"text":REPLY}
+        ],
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut delivered = None;
+    let router =
+        provision_retained_bound_acp_readonly(address, artifact, command.clone(), |access| {
+            assert!(delivered.replace(access).is_none());
+            Ok(())
+        })
+        .unwrap();
+    let access = delivered.expect("trusted retained read-only handoff");
+    assert!(access.authorization().is_sensitive());
+    assert_eq!(
+        access.project.as_str(),
+        expected["projectId"].as_str().unwrap()
+    );
+    assert_eq!(access.thread, thread);
+    assert_eq!(access.command, command);
+    assert_eq!(access.origin, format!("http://{address}"));
+    let token = access.authorization().to_str().unwrap();
+    let path = format!("/api/private-retained-acp/{thread}");
+    let (stop, server) = serve(listener, router);
+
+    for (method, route, origin, auth, code) in [
+        ("GET", path.clone(), access.origin.as_str(), None, 403),
+        (
+            "GET",
+            path.clone(),
+            access.origin.as_str(),
+            Some("Bearer invalid"),
+            403,
+        ),
+        (
+            "GET",
+            format!("{path}?unused=1"),
+            access.origin.as_str(),
+            Some(token),
+            403,
+        ),
+        (
+            "GET",
+            path.clone(),
+            "http://elsewhere.invalid",
+            Some(token),
+            403,
+        ),
+        (
+            "GET",
+            format!("/api/private-retained-acp/{}", Uuid::new_v4()),
+            access.origin.as_str(),
+            Some(token),
+            404,
+        ),
+        (
+            "POST",
+            path.clone(),
+            access.origin.as_str(),
+            Some(token),
+            405,
+        ),
+        (
+            "POST",
+            "/bound-acp/send".to_owned(),
+            access.origin.as_str(),
+            Some(token),
+            404,
+        ),
+    ] {
+        let (status, _, bytes) = retained_http(address, method, &route, origin, auth).await;
+        assert_eq!(status, code);
+        assert!(!String::from_utf8_lossy(&bytes).contains(REPLY));
+    }
+    for _ in 0..2 {
+        // Separate socket: the preceding read is not a live or resumable session.
+        let (status, headers, bytes) =
+            retained_http(address, "GET", &path, &access.origin, Some(token)).await;
+        assert_eq!(status, 200);
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("cache-control: private, no-store")
+        );
+        assert!(!String::from_utf8_lossy(&bytes).contains(token));
+        let actual: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(actual, expected);
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+async fn retained_http(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    origin: &str,
+    authorization: Option<&str>,
+) -> (u16, String, Vec<u8>) {
+    let auth =
+        authorization.map_or_else(String::new, |value| format!("Authorization: {value}\r\n"));
+    let mut socket = TcpStream::connect(address).await.unwrap();
+    socket.write_all(format!(
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\n{auth}Connection: close\r\n\r\n"
+    ).as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    socket.take(HTTP_LIMIT).read_to_end(&mut raw).await.unwrap();
+    let end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap();
+    let headers = String::from_utf8(raw[..end].to_vec()).unwrap();
+    let status = headers
+        .split_ascii_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (status, headers, raw[end + 4..].to_vec())
 }
 
 async fn exercise() {

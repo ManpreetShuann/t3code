@@ -1,5 +1,5 @@
-//! Explicit headless application demo. Serves one ephemeral IPv4 loopback
-//! listener and talks only to a canned ACP V2 peer over in-memory duplex I/O.
+//! Explicit application demo. Serves ephemeral IPv4 loopback listeners and
+//! talks only to a canned ACP V2 peer over in-memory duplex I/O.
 //! No capability, workspace path, or request/response dump is printed.
 
 #[cfg(not(unix))]
@@ -14,30 +14,39 @@ async fn main() -> std::process::ExitCode {
     use std::{process::ExitCode, time::Duration};
 
     let mut args = std::env::args_os().skip(1);
-    let retained_readonly = match (args.next(), args.next()) {
-        (None, None) => false,
-        (Some(arg), None) if arg == "--retained-readonly" => true,
+    let mode = match (args.next(), args.next(), args.next()) {
+        (None, None, None) => demo::Mode::Headless,
+        (Some(arg), None, None) if arg == "--retained-readonly" => demo::Mode::RetainedReadonly,
+        #[cfg(target_os = "linux")]
+        (Some(arg), Some(path), None) if arg == "--retained-viewer" => {
+            let Ok(binary) = demo::trusted_viewer(&std::path::PathBuf::from(path)) else {
+                eprintln!(
+                    "Use the absolute canonical path to a trusted, locally built t3-native-desktop executable."
+                );
+                return ExitCode::FAILURE;
+            };
+            demo::Mode::RetainedViewer(binary)
+        }
         _ => {
+            #[cfg(target_os = "linux")]
+            eprintln!(
+                "Usage: bound_acp_local_session [--retained-readonly | --retained-viewer <absolute t3-native-desktop path>]"
+            );
+            #[cfg(not(target_os = "linux"))]
             eprintln!("Usage: bound_acp_local_session [--retained-readonly]");
             return ExitCode::FAILURE;
         }
     };
+    let deadline = if mode.viewer() { 115 } else { 15 };
+    let success = mode.success();
     let result = tokio::time::timeout(
-        Duration::from_secs(15),
-        tokio::task::LocalSet::new().run_until(demo::run(retained_readonly)),
+        Duration::from_secs(deadline),
+        tokio::task::LocalSet::new().run_until(demo::run(mode)),
     )
     .await;
     match result {
         Ok(Ok(())) => {
-            if retained_readonly {
-                println!(
-                    "Synthetic ACP session passed: after clean shutdown, a read-only reopen matched the completed snapshot and refused a wrong command."
-                );
-            } else {
-                println!(
-                    "Synthetic native ACP session passed: private catalogs, Send, original bounded snapshot and history, no replay."
-                );
-            }
+            println!("{success}");
             ExitCode::SUCCESS
         }
         Ok(Err(stage)) => {
@@ -54,10 +63,23 @@ async fn main() -> std::process::ExitCode {
 #[cfg(unix)]
 mod demo {
     use std::{future::Future, net::SocketAddr, time::Duration};
+    #[cfg(target_os = "linux")]
+    use std::{
+        os::unix::fs::PermissionsExt as _,
+        path::{Path, PathBuf},
+        process::Stdio,
+    };
 
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    #[cfg(target_os = "linux")]
+    use serde::Serialize;
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
+    #[cfg(target_os = "linux")]
+    use t3_native_server::services::orch_engine::{
+        bound_acp_owned_store::BoundAcpRetainedArtifact,
+        bound_acp_retained_http::provision_retained_bound_acp_readonly,
+    };
     use t3_native_server::{
         acp_transport::{AcpTransport, Frame, RequestId},
         services::orch_engine::{
@@ -89,7 +111,40 @@ mod demo {
     // attachment, Running provider turn, and final message/item/settlement.
     const COMPLETED_EVENT_WATERMARK: u64 = 7 + 6 + 1 + 7;
 
-    pub async fn run(retained_readonly: bool) -> Result<()> {
+    pub enum Mode {
+        Headless,
+        RetainedReadonly,
+        #[cfg(target_os = "linux")]
+        RetainedViewer(PathBuf),
+    }
+
+    impl Mode {
+        pub fn viewer(&self) -> bool {
+            match self {
+                #[cfg(target_os = "linux")]
+                Self::RetainedViewer(_) => true,
+                Self::Headless | Self::RetainedReadonly => false,
+            }
+        }
+
+        pub fn success(&self) -> &'static str {
+            match self {
+                Self::Headless => {
+                    "Synthetic native ACP session passed: private catalogs, Send, original bounded snapshot and history, no replay."
+                }
+                Self::RetainedReadonly => {
+                    "Synthetic ACP session passed: after clean shutdown, a read-only reopen matched the completed snapshot and refused a wrong command."
+                }
+                #[cfg(target_os = "linux")]
+                Self::RetainedViewer(_) => {
+                    "Synthetic ACP retired cleanly; the separately hosted read-only desktop viewer exited."
+                }
+            }
+        }
+    }
+
+    pub async fn run(mode: Mode) -> Result<()> {
+        let fixture_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|_| "loopback listen")?;
@@ -103,18 +158,29 @@ mod demo {
             model: MODEL.into(),
         };
         let mut access = None;
-        if retained_readonly {
-            let (router, actor) = provision_retained_bound_acp_app(host, wire, |scoped| {
-                access = Some(scoped);
-                Ok(())
-            })
+        if !matches!(mode, Mode::Headless) {
+            let (router, actor) = tokio::time::timeout_at(
+                fixture_deadline,
+                provision_retained_bound_acp_app(host, wire, |scoped| {
+                    access = Some(scoped);
+                    Ok(())
+                }),
+            )
             .await
+            .map_err(|_| "retained bound app provisioning deadline")?
             .map_err(|_| "retained bound app provisioning")?;
             let access = access.ok_or("app capability missing")?;
-            let (completed, artifact) =
-                exercise_server(listener, router, actor, &access, allow_reply).await?;
+            let (completed, artifact) = tokio::time::timeout_at(
+                fixture_deadline,
+                exercise_server(listener, router, actor, &access, allow_reply),
+            )
+            .await
+            .map_err(|_| "retained bound app shutdown deadline")??;
             let artifact = artifact.map_err(|_| "retained artifact unavailable after shutdown")?;
-            peer_job.await.map_err(|_| "synthetic peer task")??;
+            tokio::time::timeout_at(fixture_deadline, peer_job)
+                .await
+                .map_err(|_| "synthetic peer shutdown deadline")?
+                .map_err(|_| "synthetic peer task")??;
             // No listener, actor, or peer remains. This is a new read-only
             // SQLite connection after clean owner shutdown, not a crash or
             // process-restart test.
@@ -129,6 +195,10 @@ mod demo {
             {
                 return Err("retained read accepted another command");
             }
+            #[cfg(target_os = "linux")]
+            if let Mode::RetainedViewer(binary) = mode {
+                view_retained(binary, artifact, access.command).await?;
+            }
         } else {
             let (router, actor) =
                 provision_bound_acp_app_with_original_projects(host, wire, |scoped| {
@@ -142,6 +212,148 @@ mod demo {
             peer_job.await.map_err(|_| "synthetic peer task")??;
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn trusted_viewer(path: &Path) -> Result<PathBuf> {
+        if !path.is_absolute()
+            || path
+                .file_name()
+                .is_none_or(|name| name != "t3-native-desktop")
+        {
+            return Err("viewer binary scope");
+        }
+        // This is an explicit developer-supplied, trusted local build, not
+        // a sandbox or signature check. Never resolve it through PATH.
+        let canonical = path.canonicalize().map_err(|_| "viewer binary scope")?;
+        let metadata = canonical.metadata().map_err(|_| "viewer binary scope")?;
+        let mode = metadata.permissions().mode();
+        if canonical != path || !metadata.is_file() || mode & 0o111 == 0 || mode & 0o6000 != 0 {
+            return Err("viewer binary scope");
+        }
+        Ok(canonical)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn view_retained(
+        binary: PathBuf,
+        artifact: BoundAcpRetainedArtifact,
+        expected: CommandId,
+    ) -> Result<()> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| "retained viewer listen")?;
+        let bind = listener
+            .local_addr()
+            .map_err(|_| "retained viewer address")?;
+        let mut access = None;
+        let router = provision_retained_bound_acp_readonly(bind, artifact, expected, |scoped| {
+            access = Some(scoped);
+            Ok(())
+        })
+        .map_err(|_| "retained viewer provisioning")?;
+        let access = access.ok_or("retained viewer capability missing")?;
+        let token = access
+            .authorization()
+            .to_str()
+            .ok()
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .filter(|token| access.authorization().is_sensitive() && token.len() == 64)
+            .ok_or("retained viewer capability invalid")?;
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Handoff<'a> {
+            origin: &'a str,
+            token: &'a str,
+            project_id: &'a str,
+            thread_id: &'a str,
+            command_id: &'a str,
+        }
+        let mut handoff = serde_json::to_vec(&Handoff {
+            origin: &access.origin,
+            token,
+            project_id: access.project.as_str(),
+            thread_id: access.thread.as_str(),
+            command_id: access.command.as_str(),
+        })
+        .map_err(|_| "retained viewer handoff encoding")?;
+        drop(access);
+        // Do not give the viewer a provider directory, HOME, PATH or
+        // inherited terminal. Display gateway variables are the only input.
+        let cwd = tempfile::tempdir().map_err(|_| "retained viewer scratch")?;
+        let mut command = tokio::process::Command::new(trusted_viewer(&binary)?);
+        command
+            .arg("--retained-bound-acp-stdin")
+            .current_dir(cwd.path())
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        for key in [
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "XAUTHORITY",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+
+        let (shutdown, stop_server) = oneshot::channel::<()>();
+        let mut server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = stop_server.await;
+                })
+                .await
+        });
+        let result = run_viewer(&mut command, &handoff).await;
+        handoff.fill(0);
+        let _ = shutdown.send(());
+        match tokio::time::timeout(Duration::from_secs(3), &mut server).await {
+            Ok(Ok(Ok(()))) => result,
+            Ok(_) => Err("retained viewer listener failed"),
+            Err(_) => {
+                server.abort();
+                let _ = server.await;
+                Err("retained viewer listener shutdown")
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn run_viewer(command: &mut tokio::process::Command, handoff: &[u8]) -> Result<()> {
+        let mut child = command.spawn().map_err(|_| "retained viewer launch")?;
+        let result = tokio::time::timeout(Duration::from_secs(90), async {
+            let mut input = child.stdin.take().ok_or("retained viewer input")?;
+            input
+                .write_all(handoff)
+                .await
+                .map_err(|_| "retained viewer handoff write")?;
+            // EOF delimits this one JSON object. Never write it elsewhere.
+            drop(input);
+            let status = child.wait().await.map_err(|_| "retained viewer wait")?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err("retained viewer exited unsuccessfully; a working Linux display is required")
+            }
+        })
+        .await;
+        if matches!(result, Ok(Ok(()))) {
+            return Ok(());
+        }
+        // wait() already reaped an ordinary unsuccessful exit. Otherwise
+        // kill() sends termination and waits; kill_on_drop is a last resort.
+        if !child.try_wait().is_ok_and(|status| status.is_some()) {
+            tokio::time::timeout(Duration::from_secs(3), child.kill())
+                .await
+                .map_err(|_| "retained viewer reap deadline")?
+                .map_err(|_| "retained viewer reap")?;
+        }
+        result.unwrap_or(Err("retained viewer exceeded its deadline"))
     }
 
     async fn exercise_server<T: 'static>(

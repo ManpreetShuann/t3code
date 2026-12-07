@@ -26,6 +26,23 @@ cargo run --locked --manifest-path desktop/Cargo.toml
 
 The GPUI window reads the actual server descriptor and shows the connection state, platform and version. Its independent Cargo lockfile keeps GUI dependencies out of the server build. On Linux GPUI requires system graphics/font development libraries and a graphical session. No Electron or Node is needed for these two Rust binaries. The server remains usable on a headless system.
 
+## Reopen a saved synthetic ACP transcript
+
+On a Linux x86-64 or aarch64 graphical session, build the desktop and pass the
+absolute canonical path to your trusted build:
+
+```sh
+cargo build --locked --manifest-path desktop/Cargo.toml
+cargo run --locked -p t3-native-server --example bound_acp_local_session -- \
+  --retained-viewer "$(realpath desktop/target/debug/t3-native-desktop)"
+```
+
+The demo sends one local synthetic prompt, retires its ACP session, and starts a
+separate read-only native window for the same saved conversation. The listener
+and artifact exist only while that supervisor runs. The viewer does not send,
+stop, resume a provider, or open an ordinary workspace. The headless
+`--retained-readonly` mode does not open a window.
+
 ## Local auth slice
 
 Bootstrap is disabled by default. To exercise the one-time browser exchange, launch an

@@ -20,6 +20,8 @@ mod project_picker;
 mod project_run_check;
 mod provider_ui;
 mod quick_switch;
+mod retained_acp_client;
+mod retained_acp_window;
 mod rpc;
 mod sample_attachment_data;
 mod scripted_engine_fixture;
@@ -4254,6 +4256,23 @@ fn parse_scripted_engine_fixture(
 
 fn main() {
     let args = std::env::args_os().collect::<Vec<_>>();
+    match retained_acp_client::startup_selected(args.get(1..).unwrap_or_default()) {
+        Ok(true) => {
+            match retained_acp_client::RetainedHandoff::load_stdin() {
+                Ok(handoff) => retained_acp_window::run(handoff),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Ok(false) => {}
+        Err(()) => {
+            eprintln!("Use --retained-bound-acp-stdin by itself.");
+            std::process::exit(2);
+        }
+    }
     match parse_scripted_engine_fixture(args.get(1..).unwrap_or_default()) {
         Ok(Some(launch)) => {
             let status = match launch {

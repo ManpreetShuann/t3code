@@ -55,7 +55,11 @@ The local example also offers an explicit retained read-only check. The
 owned supervisor can hold this scratch artifact after a clean terminal
 shutdown, then reopen the completed snapshot without a provider. Ordinary
 scratch launches still remove their state, and this check is not a
-cross-process, crash-recovery, or existing workspace test.
+cross-process, crash-recovery, or existing workspace test. An explicit
+Linux demo can pass the same retired artifact to a separate native read-only
+window via anonymous stdin and a dedicated authenticated localhost read.
+The closed ACP owner is not resumed and the viewer cannot write. This is
+not normal catalog reopen or evidence that a window rendered in CI.
 
 The second-turn intake can stage one additional Send on the same
 nonretained bound peer after proving the first turn completed. It keeps the
