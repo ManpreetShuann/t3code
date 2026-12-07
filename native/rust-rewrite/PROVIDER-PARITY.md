@@ -85,6 +85,13 @@ Replay is bounded and is not emitted as new assistant output. V2
 duplicates can be rejected using known message IDs; V1 has no such IDs
 and relies on the ordered replay barrier. Tests use generated peers.
 
+The bound-session engine can stage the returned ACP session identity,
+dispatch one claimed prompt, and settle an exact completion or confirmed
+Stop in SQLite. Its owning reader keeps provisional text out of saved
+history. The current synthetic acceptance tests use a disposable project
+and fresh provider scope. This is not a normal app launch, a provider
+session restore, or evidence that a production provider has been run.
+
 The ACP option writer also handles an advertised empty select choice in
 both protocol generations, without mixing it up with the literal
 `_t3/empty` display choice from the pinned reference. This is a tested

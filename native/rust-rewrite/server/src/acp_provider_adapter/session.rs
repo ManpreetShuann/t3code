@@ -282,21 +282,6 @@ fn entity(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::record_timestamp;
-
-    #[test]
-    fn only_bound_transport_uses_durable_session_timestamp_format() {
-        let at: jiff::Timestamp = "2024-01-01T00:00:00.123456789Z".parse().unwrap();
-        assert_eq!(record_timestamp(at, true), "2024-01-01T00:00:00.123Z");
-        assert_eq!(
-            record_timestamp(at, false),
-            "2024-01-01T00:00:00.123456789Z"
-        );
-    }
-}
-
 fn supported_policy(policy: &Map<String, Value>) -> bool {
     policy.iter().all(|(key, value)| match key.as_str() {
         "runtimeMode" => value == "approval-required",
@@ -320,4 +305,19 @@ fn denied<T>() -> BoxFut<'static, Adapted<T>> {
             "This operation is not supported by the ACP text-only wire session.",
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::record_timestamp;
+
+    #[test]
+    fn only_bound_transport_uses_durable_session_timestamp_format() {
+        let at: jiff::Timestamp = "2024-01-01T00:00:00.123456789Z".parse().unwrap();
+        assert_eq!(record_timestamp(at, true), "2024-01-01T00:00:00.123Z");
+        assert_eq!(
+            record_timestamp(at, false),
+            "2024-01-01T00:00:00.123456789Z"
+        );
+    }
 }

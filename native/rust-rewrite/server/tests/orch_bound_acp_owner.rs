@@ -1,0 +1,360 @@
+//! One owned bound ACP Send and settlement over an in-memory transport.
+//! The only peer is an injected in-memory fixture; no process or network.
+
+#![cfg(unix)]
+
+use std::{fs::Permissions, os::unix::fs::PermissionsExt, path::Path, sync::Mutex, time::Duration};
+
+use rusqlite::params;
+use serde_json::{Map, Value, json};
+use t3_native_server::{
+    acp_provider_adapter::AcpProviderAdapter,
+    acp_transport::{AcpTransport, Frame, ProtocolGeneration, RequestId},
+    services::{
+        orch_engine::{
+            bound_acp_begin::BoundAcpBeginRequest,
+            bound_acp_dispatch::dispatch_bound_acp_turn,
+            bound_acp_finalize::{BoundAcpFinalizePoll, BoundAcpFinalizer},
+            bound_acp_route_status::{
+                BoundAcpRouteStatus, OwnedBoundAcpRouteStatus, read_bound_acp_route_status,
+            },
+            bound_acp_start::BoundAcpStart,
+            command::ServerCommand,
+            first_send::FirstSendIds,
+            first_send_sqlite::FirstSendRequest,
+            ids::{
+                CheckpointScopeId, IdAllocator, MessageId, NodeId, ProjectId, ProviderInstanceId,
+                ProviderSessionId, RunAttemptId, RunId, ThreadId, Timestamp,
+            },
+            outbox_sqlite::SqliteOutbox,
+            provider::{AdapterError, EnsureThreadInput, OpenSessionInput, ProviderAdapter},
+        },
+        orchestration::db::{DATABASE_FILE, Store},
+    },
+};
+use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex, split};
+use tokio::time::timeout;
+
+const PROJECT: &str = "bound-acp-test-project";
+const THREAD: &str = "bound-acp-test-thread";
+const INSTANCE: &str = "bound-acp-test-instance";
+const APP_SESSION: &str = "bound-acp-app-session";
+const PEER_SESSION: &str = "peer-selected-session-not-app-id";
+const MODEL: &str = "fixture-model";
+const PROMPT: &str = "A single scoped synthetic prompt";
+const SUFFIX: &str = "\nThe rest comes from two more chunks.";
+const PREFIX_UNIT: &str = "🦀";
+const CREATED: &str = "2026-12-06T19:00:00.000Z";
+
+type Peer = AcpTransport<BufReader<ReadHalf<DuplexStream>>, WriteHalf<DuplexStream>>;
+
+async fn receive(peer: &mut Peer, method: &str) -> (RequestId, Value) {
+    match peer.read_frame().await.unwrap() {
+        Some(Frame::Request {
+            id,
+            method: actual,
+            params: Some(params),
+        }) => {
+            assert_eq!(actual, method);
+            (id, params)
+        }
+        _ => panic!("missing fixture request: {method}"),
+    }
+}
+
+fn private_directory() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
+fn seed(store: &Store, cwd: &Path) {
+    let db = store.connection();
+    db.execute(
+        "INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+         VALUES (?1,'Fixture project',?2,'[]',?3,?3)",
+        params![PROJECT, cwd.to_str().unwrap(), CREATED],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO orchestration_v2_projection_threads
+         (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,
+          updated_at,payload_json,provider_instance_id)
+         VALUES (?1,?2,'Fixture thread',?3,'approval-required','default',?4,?4,?5,?3)",
+        params![
+            THREAD,
+            PROJECT,
+            INSTANCE,
+            CREATED,
+            json!({"id":THREAD,"projectId":PROJECT,"providerInstanceId":INSTANCE,
+                   "title":"Fixture thread","runtimeMode":"approval-required",
+                   "interactionMode":"default","createdAt":CREATED,"updatedAt":CREATED,
+                   "archivedAt":null,"deletedAt":null,"activeProviderThreadId":null,
+                   "forkedFrom":null,"worktreePath":null})
+            .to_string(),
+        ],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn owned_bound_turn_durably_saves_one_reply_but_not_the_ephemeral_hint() {
+    timeout(Duration::from_secs(8), async {
+        let scratch = private_directory();
+        let cwd = scratch.path().canonicalize().unwrap();
+        let db_dir = private_directory();
+        let store = Store::open(db_dir.path()).unwrap();
+        seed(&store, &cwd);
+
+        let (port, peer) = duplex(4096);
+        let port = Mutex::new(Some(port));
+        let wanted_cwd = cwd.to_str().unwrap().to_owned();
+        let (release, remaining) = tokio::sync::oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let mut remaining = Some(remaining);
+            let (reader, writer) = split(peer);
+            let mut peer = AcpTransport::new(BufReader::new(reader), writer);
+            let (id, init) = receive(&mut peer, "initialize").await;
+            assert_eq!(init["protocolVersion"], 2);
+            peer.write_frame(&Frame::Success {
+                id,
+                result: json!({"protocolVersion":2,"info":{"name":"fixture","version":"1"}}),
+            })
+            .await
+            .unwrap();
+            let (id, open) = receive(&mut peer, "session/new").await;
+            assert_eq!(open, json!({"cwd": wanted_cwd, "mcpServers": []}));
+            peer.write_frame(&Frame::Success {
+                id,
+                result: json!({
+                    "sessionId": PEER_SESSION,
+                    "configOptions": [{
+                        "configId": "model", "name": "Fixture model", "category": "model",
+                        "type": "select", "currentValue": MODEL,
+                        "options": [{"value": MODEL, "name":"Fixture model"}]
+                    }]
+                }),
+            })
+            .await
+            .unwrap();
+            let (id, prompt) = receive(&mut peer, "session/prompt").await;
+            assert_eq!(prompt["sessionId"], PEER_SESSION);
+            assert_eq!(prompt["prompt"], json!([{"type":"text","text":PROMPT}]));
+            peer.write_frame(&Frame::Success {
+                id,
+                result: json!({}),
+            })
+            .await
+            .unwrap();
+            let first_chunk = PREFIX_UNIT.repeat(150);
+            for (index, part) in [first_chunk.as_str(), "\nThe rest comes", " from two more chunks."].into_iter().enumerate() {
+                let update = json!({"sessionUpdate":"agent_message_chunk","messageId":"one-reply",
+                       "content":{"type":"text","text":part}});
+                peer.write_frame(&Frame::Notification {
+                    method: "session/update".into(),
+                    params: Some(json!({"sessionId": PEER_SESSION, "update":update})),
+                })
+                .await
+                .unwrap();
+                if index == 0 {
+                    // Prevent terminal from racing the observer's pending-state read.
+                    remaining.take().unwrap().await.unwrap();
+                }
+            }
+            peer.write_frame(&Frame::Notification {
+                method: "session/update".into(),
+                params: Some(json!({"sessionId": PEER_SESSION,
+                    "update":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}})),
+            })
+            .await
+            .unwrap();
+            assert!(
+                peer.read_frame().await.unwrap().is_none(),
+                "the exact Send must not replay"
+            );
+        });
+
+        let project = ProjectId::new(PROJECT);
+        let thread = ThreadId::new(THREAD);
+        let instance = ProviderInstanceId::new(INSTANCE);
+        let app_session = ProviderSessionId::new(APP_SESSION);
+        let model_selection = Map::from_iter([
+            ("instanceId".into(), json!(INSTANCE)),
+            ("model".into(), json!(MODEL)),
+        ]);
+        let adapter = AcpProviderAdapter::with_bound_transport(
+            instance.clone(),
+            MODEL,
+            ProtocolGeneration::V2,
+            &cwd,
+            move || {
+                port.lock().unwrap().take().ok_or_else(|| {
+                    AdapterError::new("FixtureTransportUsed", "The fixture wire is one-shot.")
+                })
+            },
+        )
+        .unwrap();
+        let session = adapter
+            .open_session(OpenSessionInput {
+                thread_id: thread.clone(),
+                provider_session_id: app_session.clone(),
+                model_selection: model_selection.clone(),
+                runtime_policy: Map::new(),
+                rest: Map::new(),
+            })
+            .await
+            .unwrap();
+        let ready = session.provider_session();
+        let idle = session
+            .ensure_thread(EnsureThreadInput {
+                thread_id: thread.clone(),
+                model_selection: model_selection.clone(),
+                runtime_policy: Map::new(),
+                rest: Map::new(),
+            })
+            .await
+            .unwrap();
+
+        let binding = BoundAcpStart::capture(
+            &project,
+            &thread,
+            &app_session,
+            &instance,
+            &cwd,
+            ready,
+            &idle,
+        )
+        .unwrap();
+        assert_eq!(binding.native_session(), PEER_SESSION);
+        let message = MessageId::new("bound-user-prompt");
+        let run = RunId::new("bound-app-run");
+        let attempt = RunAttemptId::new("bound-app-attempt");
+        let root = NodeId::new("bound-app-root");
+        let checkpoint_scope = CheckpointScopeId::new("bound-app-checkpoint");
+        let command = ServerCommand::decode_client(&json!({
+            "type":"message.dispatch","commandId":"bound-client-send","threadId":THREAD,
+            "messageId":message,"createdBy":"user","creationSource":"web","text":PROMPT,
+            "attachments":[],"dispatchMode":{"type":"start_immediately"}
+        }))
+        .unwrap();
+        let outbox = SqliteOutbox::new(
+            rusqlite::Connection::open(db_dir.path().join(DATABASE_FILE)).unwrap(),
+        );
+        let request = || BoundAcpBeginRequest {
+            command: &command,
+            message: &message,
+            run: &run,
+            attempt: &attempt,
+            root: &root,
+            checkpoint_scope: &checkpoint_scope,
+            model: &model_selection,
+            worker_id: "bound-test-owner",
+        };
+        let mut ids = IdAllocator::random();
+        let mut tap = session.subscribe();
+        let owned = dispatch_bound_acp_turn(
+            &store,
+            &outbox,
+            &binding,
+            &adapter,
+            session.as_ref(),
+            request(),
+            &mut ids,
+        )
+        .await
+        .unwrap();
+        let mut finalizer = BoundAcpFinalizer::new(owned).unwrap();
+        let _ = tap.recv().await.unwrap(); // Running, durably recorded by dispatch.
+        let hint = tap.recv().await.unwrap();
+        assert_eq!(hint.kind.as_str(), "bound_acp.preview_prefix");
+        assert!(matches!(finalizer.poll(&store, &mut ids).unwrap(), BoundAcpFinalizePoll::Pending));
+        let hint_text = PREFIX_UNIT.repeat(128);
+        assert_eq!(finalizer.preview_prefix(), Some(hint_text.as_str()));
+        assert_eq!(hint_text.len(), 512);
+        let accepted = Timestamp::new(
+            store.connection().query_row(
+                "SELECT accepted_at FROM orchestration_command_receipts WHERE command_id=?1",
+                [command.command_id().as_str()],
+                |row| row.get::<_, String>(0),
+            ).unwrap(),
+        );
+        let read_request = || FirstSendRequest {
+            thread: &thread,
+            message: &message,
+            target: FirstSendIds {
+                run: &run,
+                attempt: &attempt,
+                root: &root,
+                provider_thread: binding.provider_thread(),
+                checkpoint_scope: &checkpoint_scope,
+                instance: &instance,
+            },
+            provider_template: binding.idle(),
+            model: &model_selection,
+            accepted_at: &accepted,
+        };
+        assert_eq!(
+            read_bound_acp_route_status(&store, &binding, &command, read_request(), None).unwrap(),
+            BoundAcpRouteStatus::Unconfirmed,
+            "SQLite alone cannot prove that an ACP owner is still running"
+        );
+        let live = OwnedBoundAcpRouteStatus {
+            route: finalizer.running().stop_route(),
+            command: command.command_id(),
+            stopping: false,
+            prefix: Some(hint_text.as_str()),
+        };
+        assert_eq!(
+            read_bound_acp_route_status(&store, &binding, &command, read_request(), Some(live)).unwrap(),
+            BoundAcpRouteStatus::Running { prefix: Some(hint_text) }
+        );
+        assert_eq!(
+            store.connection().query_row(
+                "SELECT count(*) FROM orchestration_v2_projection_messages WHERE run_id=?1 AND role='assistant'",
+                [run.as_str()],
+                |row| row.get::<_, i64>(0),
+            ).unwrap(),
+            0,
+            "the running prefix is not a durable assistant message",
+        );
+        release.send(()).unwrap();
+
+        loop {
+            match finalizer.poll(&store, &mut ids).unwrap() {
+                BoundAcpFinalizePoll::Pending => tokio::task::yield_now().await,
+                BoundAcpFinalizePoll::Completed(events) => {
+                    assert!(!events.is_empty());
+                    break;
+                }
+                BoundAcpFinalizePoll::Interrupted(_) => panic!("peer sent an ordinary EndTurn"),
+            }
+        }
+        assert_eq!(finalizer.preview_prefix(), None);
+        drop(finalizer);
+        for _ in 0..3 {
+            let event = tap.recv().await.unwrap();
+            assert_ne!(event.kind.as_str(), "bound_acp.preview_prefix");
+        }
+        assert!(matches!(tap.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        assert!(
+            dispatch_bound_acp_turn(
+                &store, &outbox, &binding, &adapter, session.as_ref(), request(), &mut ids,
+            )
+            .await.is_err(),
+            "the completed command must not send another prompt",
+        );
+        drop(outbox);
+        drop(store);
+        let store = Store::open(db_dir.path()).unwrap();
+        let outcome =
+            read_bound_acp_route_status(&store, &binding, &command, read_request(), None).unwrap();
+        assert!(
+            matches!(outcome, BoundAcpRouteStatus::Completed { reply, .. }
+                if reply == format!("{}{SUFFIX}", PREFIX_UNIT.repeat(150)))
+        );
+        drop(session);
+        peer.await.unwrap();
+    })
+    .await
+    .expect("the fixed bound ACP exchange must finish within its deadline");
+}
