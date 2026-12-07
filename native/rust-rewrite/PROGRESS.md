@@ -3,6 +3,11 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+- **Native Quick Switch selection:** A keyboard highlight follows the exact
+  project or thread ID across catalog refreshes rather than following its
+  former slot. If that result disappears, Enter opens nothing until the user
+  chooses another result or changes the query. Enter and clicks validate the
+  visible result against the current loaded catalog, including filters.
 - **Native Copy thread ID:** The project header can copy only the exact
   persisted selected thread UUID as plain text, including archived rows.
   Titles, project selections, drafts and stale callbacks cannot substitute

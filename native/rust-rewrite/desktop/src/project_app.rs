@@ -20,7 +20,7 @@ use crate::{
         ProjectAcpMode, ProjectAcpModel, ProjectAcpProfile, RunPhase, RunSnapshot,
     },
     project_data::{self, Command, Snapshot},
-    project_picker::{self, ResultRow, Target},
+    project_picker::{self, Presentation, ResultRow, Target},
     thread::{
         ComposerPreferences, LocalWorkspace, Session, TranscriptSearchRole,
         project_pin_data::{ProjectPinCommand, ProjectPinSnapshot},
@@ -731,8 +731,9 @@ fn retained_history_prefix(loaded: &[ChatTurn], latest: &[ChatTurn]) -> Option<u
 struct CatalogPicker {
     open: bool,
     include_archived: bool,
-    position: usize,
+    explicit_target: Option<Target>,
     last_query: String,
+    presented: Option<Rc<Presentation>>,
     return_focus: Option<FocusHandle>,
     scroll: ScrollHandle,
 }
@@ -3777,7 +3778,7 @@ impl ProjectView {
 
     fn choose_picker(
         &mut self,
-        clicked: Option<&Target>,
+        clicked: Option<(&Rc<Presentation>, usize)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3795,13 +3796,24 @@ impl ProjectView {
         {
             return;
         }
-        let rows = self.picker_rows(cx);
-        let selected = if let Some(target) = clicked {
-            rows.iter().find(|row| &row.target == target)
-        } else {
-            rows.get(self.picker.position.min(rows.len().saturating_sub(1)))
+        let Some(presented) = &self.picker.presented else {
+            return;
         };
-        let Some(row) = selected else { return };
+        if clicked.is_some_and(|(frame, _)| !Rc::ptr_eq(presented, frame)) {
+            return;
+        }
+        let rows = self.picker_rows(cx);
+        let Some(row) = presented.resolve(
+            self.picker_input.read(cx).draft(),
+            self.picker.include_archived,
+            &rows,
+            self.picker.explicit_target.as_ref(),
+            clicked.map(|(_, index)| index),
+        ) else {
+            // A query, highlight or result changed before it was painted.
+            cx.notify();
+            return;
+        };
         let selection = match &row.target {
             Target::Project(id) => Selection::Project(id.clone()),
             Target::Thread(id) => Selection::Thread(id.clone()),
@@ -3848,10 +3860,17 @@ impl ProjectView {
             self.close_picker(window, cx);
             cx.stop_propagation();
         } else if unmodified && matches!(key, "up" | "down") {
-            let count = self.picker_rows(cx).len();
-            self.picker.position = picker_step(self.picker.position, count, key == "up");
-            if count > 0 {
-                self.picker.scroll.scroll_to_item(self.picker.position);
+            let rows = self.picker_rows(cx);
+            let up = key == "up";
+            let position =
+                project_picker::active_index(&rows, self.picker.explicit_target.as_ref())
+                    .map_or_else(
+                        || if up { rows.len().saturating_sub(1) } else { 0 },
+                        |current| picker_step(current, rows.len(), up),
+                    );
+            if let Some(row) = rows.get(position) {
+                self.picker.explicit_target = Some(row.target.clone());
+                self.picker.scroll.scroll_to_item(position);
             }
             self.picker_input.read(cx).focus(window);
             cx.stop_propagation();
@@ -3859,17 +3878,25 @@ impl ProjectView {
         }
     }
 
-    fn render_picker(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn render_picker(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let palette = appearance::current(cx);
         let query = self.picker_input.read(cx).draft().to_owned();
-        let rows = self.picker_rows(cx);
-        let empty = rows.is_empty();
-        let selected = self.picker.position.min(rows.len().saturating_sub(1));
-        let results = rows
-            .into_iter()
+        let presented = Rc::new(Presentation::new(
+            query.clone(),
+            self.picker.include_archived,
+            self.picker_rows(cx),
+            self.picker.explicit_target.as_ref(),
+        ));
+        self.picker.presented = Some(Rc::clone(&presented));
+        let empty = presented.rows().is_empty();
+        let selected = presented.active();
+        let results = presented
+            .rows()
+            .iter()
+            .cloned()
             .enumerate()
             .map(|(index, row)| {
-                let active = index == selected;
+                let active = Some(index) == selected;
                 let color = if active {
                     palette.action_foreground
                 } else {
@@ -3880,7 +3907,8 @@ impl ProjectView {
                 } else {
                     palette.muted
                 };
-                let target = row.target;
+                let is_project = matches!(row.target, Target::Project(_));
+                let frame = Rc::clone(&presented);
                 div()
                     .id(("catalog-picker-row", index))
                     .w_full()
@@ -3922,13 +3950,10 @@ impl ProjectView {
                                 row.current_thread
                                     .then(|| div().flex_shrink_0().child("Current thread")),
                             )
-                            .children(
-                                matches!(target, Target::Project(_))
-                                    .then(|| div().child("Project")),
-                            ),
+                            .children(is_project.then(|| div().child("Project"))),
                     )
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        view.choose_picker(Some(&target), window, cx)
+                        view.choose_picker(Some((&frame, index)), window, cx)
                     }))
             })
             .collect::<Vec<_>>();
@@ -4002,7 +4027,7 @@ impl ProjectView {
                                         return;
                                     }
                                     view.picker.include_archived = !view.picker.include_archived;
-                                    view.picker.position = 0;
+                                    view.picker.explicit_target = None;
                                     view.picker.scroll.scroll_to_item(0);
                                     view.picker_input.read(cx).focus(window);
                                     cx.notify();
@@ -5453,7 +5478,7 @@ pub fn run(
                             let text = input.read(cx).draft();
                             if text != view.picker.last_query {
                                 view.picker.last_query = text.to_owned();
-                                view.picker.position = 0;
+                                view.picker.explicit_target = None;
                                 view.picker.scroll.scroll_to_item(0);
                             }
                             cx.notify();

@@ -34,6 +34,69 @@ pub struct ResultRow {
     pub current_thread: bool,
 }
 
+/// The rows and highlight actually presented to the user. A key or stale
+/// element callback must not select a different row after a refresh.
+pub(crate) struct Presentation {
+    query: String,
+    include_archived: bool,
+    rows: Vec<ResultRow>,
+    active: Option<usize>,
+}
+
+impl Presentation {
+    pub(crate) fn new(
+        query: String,
+        include_archived: bool,
+        rows: Vec<ResultRow>,
+        explicit: Option<&Target>,
+    ) -> Self {
+        let active = active_index(&rows, explicit);
+        Self {
+            query,
+            include_archived,
+            rows,
+            active,
+        }
+    }
+
+    pub(crate) fn rows(&self) -> &[ResultRow] {
+        &self.rows
+    }
+
+    pub(crate) fn active(&self) -> Option<usize> {
+        self.active
+    }
+
+    pub(crate) fn resolve<'a>(
+        &self,
+        query: &str,
+        include_archived: bool,
+        current: &'a [ResultRow],
+        explicit: Option<&Target>,
+        clicked: Option<usize>,
+    ) -> Option<&'a ResultRow> {
+        if self.query != query || self.include_archived != include_archived {
+            return None;
+        }
+        let index = match clicked {
+            Some(index) => index,
+            None if active_index(current, explicit) == self.active => self.active?,
+            None => return None,
+        };
+        let shown = self.rows.get(index)?;
+        let row = current.get(index)?;
+        (shown == row).then_some(row)
+    }
+}
+
+pub(crate) fn active_index(rows: &[ResultRow], explicit: Option<&Target>) -> Option<usize> {
+    if let Some(target) = explicit {
+        rows.iter().position(|row| &row.target == target)
+    } else {
+        (!rows.is_empty()).then_some(0)
+    }
+}
+
 struct Ranked<'a> {
     kind: u8,
     id: &'a str,
@@ -194,6 +257,105 @@ mod tests {
 
     fn ids(rows: &[ResultRow]) -> Vec<&str> {
         rows.iter().map(|row| row.target.sort_key().1).collect()
+    }
+
+    #[test]
+    fn enter_never_opens_a_replacement_for_the_highlighted_duplicate_title() {
+        let mut snapshot = example();
+        let before = results(&snapshot, "Deploy", false, None);
+        let z = Target::Thread("z".into());
+        let p = Target::Thread("p".into());
+        let shown = Presentation::new("Deploy".into(), false, before.clone(), Some(&z));
+        assert_eq!(
+            shown
+                .resolve("Deploy", false, &before, Some(&z), None)
+                .map(|r| &r.target),
+            Some(&Target::Thread("z".into()))
+        );
+        // A fast key after an arrow press but before painting cannot activate
+        // a different destination than the painted highlight.
+        assert!(
+            shown
+                .resolve("Deploy", false, &before, Some(&p), None)
+                .is_none()
+        );
+        snapshot.threads.retain(|row| row.id != "a");
+        let shifted = results(&snapshot, "Deploy", false, None);
+        assert_eq!(ids(&shifted), ["z", "p", "s"]);
+        assert!(
+            shown
+                .resolve("Deploy", false, &shifted, Some(&z), None)
+                .is_none()
+        );
+        assert!(
+            shown
+                .resolve("Deploy", false, &shifted, Some(&z), Some(1))
+                .is_none()
+        );
+        let shifted_frame = Presentation::new("Deploy".into(), false, shifted.clone(), Some(&z));
+        assert_eq!(shifted_frame.active(), Some(0));
+        assert_eq!(
+            shifted_frame
+                .resolve("Deploy", false, &shifted, Some(&z), None)
+                .map(|r| &r.target),
+            Some(&z),
+        );
+
+        snapshot.threads.retain(|row| row.id != "z");
+        let removed = results(&snapshot, "Deploy", false, None);
+        let removed_frame = Presentation::new("Deploy".into(), false, removed.clone(), Some(&z));
+        assert_eq!(removed_frame.active(), None);
+        assert!(
+            removed_frame
+                .resolve("Deploy", false, &removed, Some(&z), None)
+                .is_none()
+        );
+        // Moving explicitly again can choose a remaining result.
+        let p_frame = Presentation::new("Deploy".into(), false, removed.clone(), Some(&p));
+        assert_eq!(
+            p_frame
+                .resolve("Deploy", false, &removed, Some(&p), None)
+                .map(|r| &r.target),
+            Some(&p),
+        );
+    }
+
+    #[test]
+    fn choice_requires_painted_query_and_filter_even_if_ids_match() {
+        let snapshot = example();
+        let rows = results(&snapshot, "Deploy", false, None);
+        let shown = Presentation::new("Deploy".into(), false, rows.clone(), None);
+        assert!(shown.resolve("deploy", false, &rows, None, None).is_none());
+        assert!(
+            shown
+                .resolve("Deploy", true, &rows, None, Some(0))
+                .is_none()
+        );
+        assert!(shown.resolve("Deploy", false, &[], None, None).is_none());
+        assert!(
+            shown
+                .resolve("Deploy", false, &rows, None, Some(99))
+                .is_none()
+        );
+        assert_eq!(
+            shown
+                .resolve("Deploy", false, &rows, None, Some(1))
+                .map(|r| &r.target),
+            Some(&Target::Thread("z".into()))
+        );
+        let mut refreshed = rows;
+        refreshed[0].archived = true;
+        assert!(
+            shown
+                .resolve("Deploy", false, &refreshed, None, None)
+                .is_none()
+        );
+        // An unrelated row changing does not invalidate a matching row.
+        assert!(
+            shown
+                .resolve("Deploy", false, &refreshed, None, Some(1))
+                .is_some()
+        );
     }
 
     #[test]
