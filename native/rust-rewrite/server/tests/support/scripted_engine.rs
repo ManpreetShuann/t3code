@@ -120,7 +120,7 @@ impl FixtureIds {
             driver: "acp",
         }
     }
-    fn completion_scope(&self) -> RootCompletionScope<'_> {
+    pub fn completion_scope(&self) -> RootCompletionScope<'_> {
         RootCompletionScope {
             thread: &self.thread,
             run: &self.run,

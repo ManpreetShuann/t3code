@@ -21,6 +21,30 @@ pub fn load_ordinary_completion_snapshot(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,
 ) -> Stored<ThreadState> {
+    load_ordinary_terminal_snapshot(tx, scope, TerminalPhase::Completed)
+}
+
+/// Reads a narrow ACP interruption settlement snapshot. An acknowledged
+/// interrupt effect is not sufficient: the indexed provider-turn row must
+/// already contain the independently observed interrupted status.
+pub fn load_ordinary_interrupted_snapshot(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+) -> Stored<ThreadState> {
+    load_ordinary_terminal_snapshot(tx, scope, TerminalPhase::Interrupted)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TerminalPhase {
+    Completed,
+    Interrupted,
+}
+
+fn load_ordinary_terminal_snapshot(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    phase: TerminalPhase,
+) -> Stored<ThreadState> {
     let thread = scope.thread.as_str();
     let run = scope.run.as_str();
     let attempt = scope.attempt.as_str();
@@ -30,6 +54,9 @@ pub fn load_ordinary_completion_snapshot(
     let checkpoint = scope.checkpoint_scope.as_str();
     let instance = scope.instance.as_str();
     let driver = scope.driver;
+    if phase == TerminalPhase::Interrupted && driver != "acp" {
+        return Err(refused());
+    }
     let args = params![
         thread,
         run,
@@ -252,8 +279,26 @@ pub fn load_ordinary_completion_snapshot(
     let terminal = reader.one(
         "orchestration_v2_projection_provider_turns", "provider_turn_id",
         "thread_id=?1 OR node_id=?4 OR run_attempt_id=?3 OR provider_thread_id=?5 OR provider_turn_id=?6",
-        "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
-         AND run_attempt_id=?3 AND status='completed' AND completed_at IS NOT NULL",
+        match phase {
+            TerminalPhase::Completed =>
+                "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
+                 AND run_attempt_id=?3 AND status='completed' AND completed_at IS NOT NULL",
+            TerminalPhase::Interrupted =>
+                "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
+                 AND run_attempt_id=?3 AND ordinal=1 AND status='interrupted' AND completed_at IS NOT NULL
+                 AND CASE WHEN json_valid(payload_json) THEN
+                     json_extract(payload_json,'$.status')=status
+                     AND NOT EXISTS (
+                         SELECT 1 FROM json_each(payload_json)
+                         WHERE key IN ('id','providerThreadId','nodeId','runAttemptId',
+                                       'ordinal','startedAt','completedAt','status')
+                         GROUP BY key HAVING COUNT(*)>1
+                     )
+                     AND json_extract(payload_json,'$.ordinal')=ordinal
+                     AND json_extract(payload_json,'$.startedAt')=started_at
+                     AND json_extract(payload_json,'$.completedAt')=completed_at
+                 ELSE 0 END",
+        },
     )?;
     fields(
         &terminal,
@@ -262,7 +307,13 @@ pub fn load_ordinary_completion_snapshot(
             ("providerThreadId", provider_thread),
             ("nodeId", node),
             ("runAttemptId", attempt),
-            ("status", "completed"),
+            (
+                "status",
+                match phase {
+                    TerminalPhase::Completed => "completed",
+                    TerminalPhase::Interrupted => "interrupted",
+                },
+            ),
         ],
     )?;
 
@@ -311,12 +362,33 @@ pub fn load_ordinary_completion_snapshot(
         "orchestration_v2_projection_turn_items",
         "turn_item_id",
         "thread_id=?1 OR run_id=?2 OR node_id=?4 OR provider_thread_id=?5 OR provider_turn_id=?6",
-        "thread_id=?1 AND run_id=?2 AND node_id=?4 AND status='completed'
-         AND type IN ('user_message','assistant_message') AND parent_item_id IS NULL
-         AND (provider_thread_id IS NULL OR provider_thread_id=?5)
-         AND (provider_turn_id IS NULL OR provider_turn_id=?6)",
+        match phase {
+            TerminalPhase::Completed => {
+                "thread_id=?1 AND run_id=?2 AND node_id=?4 AND status='completed'
+                 AND type IN ('user_message','assistant_message') AND parent_item_id IS NULL
+                 AND (provider_thread_id IS NULL OR provider_thread_id=?5)
+                 AND (provider_turn_id IS NULL OR provider_turn_id=?6)"
+            }
+            TerminalPhase::Interrupted => {
+                "thread_id=?1 AND run_id=?2 AND node_id=?4 AND status='completed'
+                 AND parent_item_id IS NULL
+                 AND ((type IN ('user_message','assistant_message')
+                       AND (provider_thread_id IS NULL OR provider_thread_id=?5)
+                       AND (provider_turn_id IS NULL OR provider_turn_id=?6))
+                   OR (type='run_interrupt_request'
+                       AND provider_thread_id=?5 AND provider_turn_id=?6))
+                 AND CASE WHEN json_valid(payload_json) THEN
+                     json_extract(payload_json,'$.type')=type
+                     AND json_extract(payload_json,'$.ordinal')=ordinal
+                     AND json_extract(payload_json,'$.updatedAt')=updated_at
+                     AND (type!='run_interrupt_request' OR
+                          (SELECT COUNT(*) FROM json_each(payload_json))=16)
+                 ELSE 0 END"
+            }
+        },
         HISTORY_ROWS,
     )?;
+    let mut requests = 0;
     for item in &turn_items {
         fields(
             item,
@@ -327,15 +399,23 @@ pub fn load_ordinary_completion_snapshot(
                 ("status", "completed"),
             ],
         )?;
-        if !matches!(
-            str_field(item, "type"),
-            Some("user_message" | "assistant_message")
-        ) || item["ordinal"]
+        match str_field(item, "type") {
+            Some("user_message" | "assistant_message") => {}
+            Some("run_interrupt_request") if phase == TerminalPhase::Interrupted => {
+                requests += 1;
+                validate_interrupt_request(item, run, provider_thread, turn, &terminal)?;
+            }
+            _ => return Err(refused()),
+        }
+        if item["ordinal"]
             .as_u64()
             .is_none_or(|n| n > 9_007_199_254_740_991)
         {
             return Err(refused());
         }
+    }
+    if phase == TerminalPhase::Interrupted && requests != 1 {
+        return Err(refused());
     }
     turn_items.sort_by_key(|value| value["ordinal"].as_u64());
     if turn_items
@@ -359,6 +439,67 @@ pub fn load_ordinary_completion_snapshot(
         updated_at,
         ..ThreadState::default()
     })
+}
+
+fn validate_interrupt_request(
+    item: &Value,
+    run: &str,
+    provider_thread: &str,
+    turn: &str,
+    terminal: &Value,
+) -> Stored<()> {
+    const MAX_REASON_BYTES: usize = 64 * 1024;
+    let id = interrupt_request_id(run);
+    let at = str_field(item, "updatedAt").ok_or_else(refused)?;
+    let time = |value: &Value, key: &str| {
+        str_field(value, key)
+            .filter(|time| time.ends_with('Z'))
+            .and_then(|time| time.parse::<jiff::Timestamp>().ok())
+            .ok_or_else(refused)
+    };
+    fields(
+        item,
+        &[
+            ("id", &id),
+            ("providerThreadId", provider_thread),
+            ("providerTurnId", turn),
+            ("title", "Interrupt requested"),
+            ("startedAt", at),
+            ("completedAt", at),
+        ],
+    )?;
+    let request_time = time(item, "updatedAt")?;
+    if !item.as_object().is_some_and(|fields| fields.len() == 16)
+        || !["nativeItemRef", "parentItemId"]
+            .into_iter()
+            .all(|key| null(item, key))
+        || !item["ordinal"].as_u64().is_some_and(|ordinal| ordinal > 0)
+        || !str_field(item, "message").is_some_and(|message| {
+            message.len() <= MAX_REASON_BYTES
+                && !message
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        })
+        || request_time < time(terminal, "startedAt")?
+        || request_time > time(terminal, "completedAt")?
+    {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+fn interrupt_request_id(run: &str) -> String {
+    use std::fmt::Write;
+    let mut encoded = String::from("turn-item:run:");
+    for byte in run.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            write!(&mut encoded, "%{byte:02X}").expect("writing to String cannot fail");
+        }
+    }
+    encoded.push_str(":signal:interrupt-request");
+    encoded
 }
 
 struct Reader<'a, 'b, 'c> {

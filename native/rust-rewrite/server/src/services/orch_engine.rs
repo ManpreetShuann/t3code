@@ -52,6 +52,7 @@ pub mod plan;
 pub mod project_active_interrupt_sqlite;
 mod project_first_send_prompt_sqlite;
 mod project_first_send_root_sqlite;
+pub mod project_interrupt_result_sqlite;
 pub mod project_provider_turn_sqlite;
 pub mod project_run_completion_sqlite;
 pub mod project_run_start_sqlite;

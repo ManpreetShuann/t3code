@@ -1,4 +1,4 @@
-//! UPDATE-only projection for the ordinary root-completion batch.
+//! UPDATE-only projection for ordinary completed or interrupted root runs.
 //!
 //! The original ProjectionStore upserts these four rows and touches app-thread
 //! activity. This path requires them to exist and refuses any other changes,
@@ -20,10 +20,44 @@ const PROTECTED: [&str; 4] = [
     "output",
 ];
 
+#[derive(Clone, Copy)]
+enum RootTerminalStatus {
+    Completed,
+    Interrupted,
+}
+
+impl RootTerminalStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
 pub fn project_completed_root_run(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,
     events: &[StoredEvent],
+) -> Stored<()> {
+    project_terminal_root_run(tx, scope, events, RootTerminalStatus::Completed)
+}
+
+/// Project only the attempt, run, root node, and reusable provider thread,
+/// in that order. The caller owns interruption-result and checkpoint policy.
+pub fn project_interrupted_root_run(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    events: &[StoredEvent],
+) -> Stored<()> {
+    project_terminal_root_run(tx, scope, events, RootTerminalStatus::Interrupted)
+}
+
+fn project_terminal_root_run(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    events: &[StoredEvent],
+    terminal: RootTerminalStatus,
 ) -> Stored<()> {
     let [attempt, run, node, provider] = events else {
         return Err(invalid());
@@ -99,7 +133,7 @@ pub fn project_completed_root_run(
             ("providerThreadId", native),
             ("activeAttemptId", attempt_id),
             ("providerInstanceId", instance),
-            ("status", "completed"),
+            ("status", terminal.as_str()),
             ("completedAt", now),
         ],
     )?;
@@ -112,7 +146,7 @@ pub fn project_completed_root_run(
             ("providerThreadId", native),
             ("providerInstanceId", instance),
             ("reason", "initial"),
-            ("status", "completed"),
+            ("status", terminal.as_str()),
             ("completedAt", now),
         ],
     )?;
@@ -126,7 +160,7 @@ pub fn project_completed_root_run(
             ("providerThreadId", native),
             ("kind", "root_turn"),
             ("checkpointScopeId", checkpoint),
-            ("status", "completed"),
+            ("status", terminal.as_str()),
             ("completedAt", now),
         ],
     )?;
@@ -157,10 +191,10 @@ pub fn project_completed_root_run(
     }
     // Fresh starts can legitimately leave either backreference null. The
     // actual owned provider-turn row, not a preexisting reverse link, proves
-    // the completed turn. Never add, clear, or replace either backreference.
+    // the terminal turn. Never add, clear, or replace either backreference.
     let attempt_turn = provider_turn_link(attempt_next, turn)?;
     let node_turn = provider_turn_link(node_next, turn)?;
-    require_completed_provider_turn(tx, scope, time)?;
+    require_terminal_provider_turn(tx, scope, time, terminal)?;
 
     let owner = match provider_next.get("ownerNodeId") {
         Some(Value::Null) => None,
@@ -299,7 +333,7 @@ pub fn project_completed_root_run(
         if old["status"] != "running" || old.get("completedAt") != Some(&Value::Null) {
             return Err(conflict());
         }
-        old["status"] = json!("completed");
+        old["status"] = json!(terminal.as_str());
         old["completedAt"] = json!(now);
     }
     old_node["checkpointScopeId"] = json!(checkpoint);
@@ -335,20 +369,20 @@ pub fn project_completed_root_run(
     let projected_provider = encode(provider_next)?;
     update_one(
         tx,
-        "UPDATE orchestration_v2_projection_run_attempts SET status='completed', payload_json=?1 WHERE attempt_id=?2",
-        params![projected_attempt, attempt_id],
+        "UPDATE orchestration_v2_projection_run_attempts SET status=?1, payload_json=?2 WHERE attempt_id=?3",
+        params![terminal.as_str(), projected_attempt, attempt_id],
     )?;
     update_one(
         tx,
-        "UPDATE orchestration_v2_projection_runs SET status='completed', completed_at=?1, payload_json=?2 WHERE run_id=?3",
-        params![now, projected_run, run_id],
+        "UPDATE orchestration_v2_projection_runs SET status=?1, completed_at=?2, payload_json=?3 WHERE run_id=?4",
+        params![terminal.as_str(), now, projected_run, run_id],
     )?;
     // ProjectionStore's node upsert does not overwrite checkpoint_scope_id;
     // the ordinary completion only changes that value in the full JSON.
     update_one(
         tx,
-        "UPDATE orchestration_v2_projection_nodes SET status='completed', completed_at=?1, payload_json=?2 WHERE node_id=?3",
-        params![now, projected_node, root],
+        "UPDATE orchestration_v2_projection_nodes SET status=?1, completed_at=?2, payload_json=?3 WHERE node_id=?4",
+        params![terminal.as_str(), now, projected_node, root],
     )?;
     update_one(
         tx,
@@ -371,10 +405,11 @@ fn provider_turn_link<'a>(value: &Value, bound_turn: &'a str) -> Stored<Option<&
     }
 }
 
-fn require_completed_provider_turn(
+fn require_terminal_provider_turn(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,
-    completed: jiff::Timestamp,
+    settled_at: jiff::Timestamp,
+    terminal: RootTerminalStatus,
 ) -> Stored<()> {
     let turn = scope.provider_turn.as_str();
     let provider_thread = scope.provider_thread.as_str();
@@ -385,15 +420,16 @@ fn require_completed_provider_turn(
             "SELECT started_at,completed_at,ordinal,payload_json
          FROM orchestration_v2_projection_provider_turns
          WHERE provider_turn_id=?1 AND thread_id=?2 AND provider_thread_id=?3
-           AND node_id=?4 AND run_attempt_id=?5 AND status='completed'
+           AND node_id=?4 AND run_attempt_id=?5 AND status=?6
            AND started_at IS NOT NULL AND completed_at IS NOT NULL
-           AND typeof(payload_json)='text' AND octet_length(payload_json)<=?6",
+           AND typeof(payload_json)='text' AND octet_length(payload_json)<=?7",
             params![
                 turn,
                 scope.thread.as_str(),
                 provider_thread,
                 node,
                 attempt,
+                terminal.as_str(),
                 MAX_PAYLOAD
             ],
             |row| {
@@ -420,7 +456,7 @@ fn require_completed_provider_turn(
             ("providerThreadId", provider_thread),
             ("nodeId", node),
             ("runAttemptId", attempt),
-            ("status", "completed"),
+            ("status", terminal.as_str()),
         ],
     )
     .is_err()
@@ -436,7 +472,7 @@ fn require_completed_provider_turn(
                     == Some(expected)
             })
         || started > stopped
-        || stopped > completed
+        || stopped > settled_at
     {
         return Err(conflict());
     }

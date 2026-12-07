@@ -9,7 +9,7 @@ use services::orch_engine::{
     },
     outbox::Outbox,
     outbox_sqlite::SqliteOutbox,
-    project_run_completion_sqlite::project_completed_root_run,
+    project_run_completion_sqlite::{project_completed_root_run, project_interrupted_root_run},
     provider::AdapterEvent,
     run_completion::{CompletedRootRunPlan, RootCompletionScope, plan_completed_root_run},
     run_completion_sqlite::persist_ordinary_root_completion,
@@ -180,8 +180,13 @@ fn seed(tx: &Transaction<'_>, state: &ThreadState) {
           (provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,
            ordinal,status,started_at,completed_at,payload_json)
          VALUES ('provider-turn-1','thread-1','provider-thread-1','node-1','attempt-1',
-                 1,'completed',?1,?2,?3)",
-        params![START, END, state.provider_turns[0].to_string()],
+                 1,?1,?2,?3,?4)",
+        params![
+            state.provider_turns[0]["status"].as_str().unwrap(),
+            START,
+            END,
+            state.provider_turns[0].to_string()
+        ],
     )
     .unwrap();
 }
@@ -462,4 +467,92 @@ fn rejects_link_changes_missing_values_and_retargeted_completed_turn_rows() {
         read_payload(&tx, "orchestration_v2_projection_runs")["status"],
         "running"
     );
+}
+
+fn interruption_events(fixture: &ThreadState) -> Vec<StoredEvent> {
+    let mut batch = events(fixture);
+    for event in &mut batch[..3] {
+        event.event.payload["status"] = json!("interrupted");
+    }
+    batch
+}
+
+#[test]
+fn exact_interrupted_turn_projects_four_rows_without_rewriting_optional_links_or_other_scopes() {
+    let db = Store::open_memory().unwrap();
+    let tx = db.connection().unchecked_transaction().unwrap();
+    let mut state = snapshot();
+    state.attempts[0]["providerTurnId"] = Value::Null;
+    let batch = interruption_events(&state);
+    state.provider_turns[0]["status"] = json!("interrupted");
+    seed(&tx, &state);
+    assert!(with_scope(|scope| project_completed_root_run(&tx, scope, &batch)).is_err());
+    let mut out_of_order = batch.clone();
+    out_of_order.swap(0, 1);
+    assert!(with_scope(|scope| project_interrupted_root_run(&tx, scope, &out_of_order)).is_err());
+    with_scope(|scope| project_interrupted_root_run(&tx, scope, &batch)).unwrap();
+
+    for (table, event) in [
+        "orchestration_v2_projection_run_attempts",
+        "orchestration_v2_projection_runs",
+        "orchestration_v2_projection_nodes",
+        "orchestration_v2_projection_provider_threads",
+    ]
+    .into_iter()
+    .zip(&batch)
+    {
+        let status: String = tx
+            .query_row(&format!("SELECT status FROM {table}"), [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(status, event.event.payload["status"]);
+        assert_eq!(read_payload(&tx, table), event.event.payload);
+    }
+    let link: Option<String> = tx
+        .query_row(
+            "SELECT provider_turn_id FROM orchestration_v2_projection_run_attempts",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(link, None);
+    assert_eq!(
+        read_payload(&tx, "orchestration_v2_projection_provider_turns"),
+        state.provider_turns[0]
+    );
+    let empty: bool = tx
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox)
+           AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_checkpoints)
+           AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(empty);
+    assert!(with_scope(|scope| project_interrupted_root_run(&tx, scope, &batch)).is_err());
+}
+
+#[test]
+fn rejects_interruption_without_matching_indexed_terminal_turn_and_json() {
+    let mut state = snapshot();
+    let batch = interruption_events(&state);
+    state.provider_turns[0]["status"] = json!("interrupted");
+    for change in [
+        "UPDATE orchestration_v2_projection_provider_turns SET status='completed'",
+        "UPDATE orchestration_v2_projection_provider_turns SET payload_json=json_set(payload_json,'$.status','completed')",
+        "UPDATE orchestration_v2_projection_provider_turns SET run_attempt_id='foreign'",
+        "UPDATE orchestration_v2_projection_provider_turns SET completed_at='2026-12-06T19:00:02.000Z'",
+        "UPDATE orchestration_v2_projection_run_attempts SET provider_turn_id=NULL",
+    ] {
+        let db = Store::open_memory().unwrap();
+        let tx = db.connection().unchecked_transaction().unwrap();
+        seed(&tx, &state);
+        tx.execute(change, []).unwrap();
+        let before = tx.total_changes();
+        assert!(
+            with_scope(|scope| project_interrupted_root_run(&tx, scope, &batch)).is_err(),
+            "{change}"
+        );
+        assert_eq!(tx.total_changes(), before);
+    }
 }

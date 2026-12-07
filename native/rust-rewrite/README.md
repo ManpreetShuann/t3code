@@ -265,8 +265,9 @@ To verify Stop delivery to the same fake turn that was started by Send:
 cargo test --locked -p t3-native-server --test orch_scripted_complete scripted_stop_delivers_to_the_same_started_turn_and_reopens
 ```
 
-This checks the interrupt request, delivery and durable acknowledgement.
-It intentionally does not settle the run as stopped without a terminal event.
+This verifies interrupt delivery and durable acknowledgement. It then supplies
+a separate generated terminal event and checks the settled run after closing
+and reopening SQLite. Acknowledgement alone still does not settle the run.
 
 ## Verification
 

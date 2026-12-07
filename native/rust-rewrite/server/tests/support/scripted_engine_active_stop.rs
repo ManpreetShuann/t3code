@@ -1,6 +1,6 @@
 //! A generated Stop request against the exact provider turn opened by Send.
 //! An acknowledged interrupt effect is not a terminal provider observation;
-//! the fixture separately feeds generated observations and leaves app settlement out.
+//! the fixture feeds generated observations before checking app settlement.
 
 use serde_json::{Value, json};
 use t3_native_server::services::{
@@ -13,8 +13,8 @@ use t3_native_server::services::{
         decider::{DecideInput, RuntimePolicy},
         effect::EffectStatus,
         ids::{
-            EventId, IdAllocator, ProviderSessionId, ProviderThreadId, ProviderTurnId, RawEventId,
-            Timestamp,
+            CommandId, EffectId, EventId, IdAllocator, ProviderSessionId, ProviderThreadId,
+            ProviderTurnId, RawEventId, Timestamp,
         },
         ingest::{
             PendingNativeInputCounts, ProviderTurnEventStamp, ProviderTurnUpdateScope,
@@ -25,6 +25,7 @@ use t3_native_server::services::{
         project_active_interrupt_sqlite::project_active_interrupt_request,
         provider::{AdapterEvent, ProviderAdapter},
         provider_turn_sqlite::persist_interrupted_provider_turn,
+        run_completion_sqlite::settle_ordinary_root_interruption,
         store::CommitInput,
         store_read_sqlite::{decode_stored_event, read_command_events},
         store_sqlite::commit_single_thread,
@@ -36,10 +37,11 @@ use t3_native_server::services::{
     },
 };
 
-use crate::scripted_engine::start_fixture;
+use crate::scripted_engine::{FixtureIds, start_fixture};
 
 const STOP_TIME: &str = "2026-12-06T19:00:02.000Z";
 const OBSERVATION_TIME: &str = "2026-12-06T19:00:03.000Z";
+const SETTLEMENT_TIME: &str = "2026-12-06T19:00:04.000Z";
 const WORKER: &str = "fixture-stop-worker";
 
 fn outbox(path: &std::path::Path) -> SqliteOutbox {
@@ -62,7 +64,18 @@ fn statuses(db: &Store, thread_id: &str, run_id: &str, turn_id: &str) -> (String
         .unwrap()
 }
 
-pub async fn run() {
+pub(crate) struct ObservedStop {
+    pub(crate) db: Store,
+    pub(crate) ids: FixtureIds,
+    pub(crate) terminal: AdapterEvent,
+    dir: tempfile::TempDir,
+    provider_sequence: u64,
+    request_id: String,
+    request_reason: String,
+    calls: t3_native_server::services::orch_engine::fake::CallLog,
+}
+
+pub(crate) async fn prepare_interrupted_stop() -> ObservedStop {
     let mut fixture = start_fixture(vec![]).await;
     let ids = &fixture.ids;
     let state = fixture.active_state();
@@ -446,6 +459,7 @@ pub async fn run() {
         .map(decode_stored_event)
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
+    let provider_sequence = provider_stored.sequence;
     assert_eq!(post_stop, [provider_stored]);
     assert_eq!(
         statuses(
@@ -491,6 +505,224 @@ pub async fn run() {
         )
         .unwrap();
     assert_eq!((checkpoints, checkpoint_effects), (0, 0));
+    assert_eq!(
+        calls.names(),
+        ["open_session", "start_turn", "interrupt_turn"]
+    );
+    ObservedStop {
+        db: reopened,
+        ids,
+        terminal,
+        dir,
+        provider_sequence,
+        request_id: item["id"].as_str().unwrap().into(),
+        request_reason: item["message"].as_str().unwrap().into(),
+        calls,
+    }
+}
+
+pub async fn run() {
+    let ObservedStop {
+        db,
+        ids,
+        terminal,
+        dir,
+        provider_sequence,
+        request_id,
+        request_reason,
+        calls,
+    } = prepare_interrupted_stop().await;
+    let completed_at = Timestamp::new(SETTLEMENT_TIME);
+    let mut event_ids = IdAllocator::seeded([
+        "fixture-stopped-run",
+        "fixture-stopped-root",
+        "fixture-idle-provider-thread",
+        "fixture-stopped-attempt",
+        "fixture-stop-result",
+    ]);
+    let rows = settle_ordinary_root_interruption(
+        &db,
+        &ids.completion_scope(),
+        &ids.provider,
+        &terminal,
+        &completed_at,
+        &mut event_ids,
+    )
+    .unwrap();
+    assert_eq!(event_ids.issued(), 5);
+    let [attempt, result, run, node, provider] = rows.as_slice() else {
+        panic!("ordinary Stop must commit five result events");
+    };
+    assert_eq!(
+        [
+            attempt.event.kind.as_str(),
+            result.event.kind.as_str(),
+            run.event.kind.as_str(),
+            node.event.kind.as_str(),
+            provider.event.kind.as_str(),
+        ],
+        [
+            "run-attempt.updated",
+            "turn-item.updated",
+            "run.updated",
+            "node.updated",
+            "provider-thread.updated",
+        ]
+    );
+    assert!(attempt.sequence > provider_sequence);
+    assert!(
+        rows.windows(2)
+            .all(|pair| pair[0].sequence < pair[1].sequence)
+    );
+    assert!(rows.iter().all(|row| row.command_id.is_none()));
+    assert_eq!(result.event.payload["type"], "run_interrupt_result");
+    assert_eq!(result.event.payload["status"], "interrupted");
+    assert_eq!(result.event.payload["parentItemId"], request_id);
+    assert_eq!(result.event.payload["message"], request_reason);
+    assert_eq!(result.event.payload["ordinal"], 198);
+    assert_eq!(
+        result.event.payload.get("providerTurnId"),
+        Some(&Value::Null)
+    );
+
+    drop(db);
+    let reopened = Store::open(dir.path()).unwrap();
+    let replay = EventStore::new(&reopened)
+        .read_agent_events(&ReadQuery {
+            after_sequence: i64::try_from(provider_sequence).unwrap(),
+            thread_id: Some(ids.thread.as_str().into()),
+            limit: Some(6),
+            ..ReadQuery::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(decode_stored_event)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(replay, rows);
+    for (table, id_column, id, status, attributed) in [
+        (
+            "orchestration_v2_projection_run_attempts",
+            "attempt_id",
+            ids.attempt.as_str(),
+            "interrupted",
+            attempt,
+        ),
+        (
+            "orchestration_v2_projection_runs",
+            "run_id",
+            ids.run.as_str(),
+            "interrupted",
+            run,
+        ),
+        (
+            "orchestration_v2_projection_nodes",
+            "node_id",
+            ids.root.as_str(),
+            "interrupted",
+            node,
+        ),
+        (
+            "orchestration_v2_projection_provider_threads",
+            "provider_thread_id",
+            ids.provider_thread.as_str(),
+            "idle",
+            provider,
+        ),
+    ] {
+        let (indexed, payload): (String, String) = reopened
+            .connection()
+            .query_row(
+                &format!(
+                    "SELECT status, payload_json FROM {table} WHERE thread_id=?1 AND {id_column}=?2"
+                ),
+                (ids.thread.as_str(), id),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(indexed, status);
+        assert_eq!(
+            serde_json::from_str::<Value>(&payload).unwrap(),
+            attributed.event.payload
+        );
+    }
+    let item_payload: String = reopened
+        .connection()
+        .query_row(
+            "SELECT payload_json FROM orchestration_v2_projection_turn_items
+         WHERE thread_id=?1 AND turn_item_id=?2 AND parent_item_id=?3
+           AND provider_turn_id IS NULL AND ordinal=198 AND status='interrupted'
+           AND type='run_interrupt_result'",
+            (
+                ids.thread.as_str(),
+                result.event.payload["id"].as_str().unwrap(),
+                request_id.as_str(),
+            ),
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&item_payload).unwrap(),
+        result.event.payload
+    );
+    assert_eq!(
+        statuses(
+            &reopened,
+            ids.thread.as_str(),
+            ids.run.as_str(),
+            ids.provider_turn.as_str()
+        ),
+        ("interrupted".into(), "interrupted".into()),
+    );
+
+    let mut retry_ids = IdAllocator::seeded(["not-allocated"]);
+    let duplicate = settle_ordinary_root_interruption(
+        &reopened,
+        &ids.completion_scope(),
+        &ids.provider,
+        &terminal,
+        &completed_at,
+        &mut retry_ids,
+    );
+    assert!(matches!(duplicate, Err(error) if error.0 == "run finalization fence conflict"));
+    assert_eq!(retry_ids.issued(), 0);
+    assert_eq!(
+        EventStore::new(&reopened)
+            .latest_agent_sequence(Some(ids.thread.as_str()))
+            .unwrap() as u64,
+        provider.sequence
+    );
+
+    let captured: i64 = reopened
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM orchestration_v2_projection_checkpoints WHERE thread_id=?1",
+            [ids.thread.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(captured, 0);
+    let queue = outbox(dir.path());
+    let pending = queue
+        .list_by_command_id(&CommandId::new(format!(
+            "command:effect:checkpoint.capture:{}",
+            ids.run
+        )))
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0].id,
+        EffectId::new(format!("effect:checkpoint.capture:{}", ids.run))
+    );
+    assert_eq!(pending[0].thread_id, ids.thread);
+    assert_eq!(pending[0].status, EffectStatus::Pending);
+    assert_eq!(pending[0].attempt_count, 0);
+    assert!(pending[0].completed_at.is_none());
+    assert_eq!(
+        pending[0].request.to_wire(),
+        json!({"type":"checkpoint.capture","runId":ids.run,"scopeId":ids.checkpoint_scope}),
+    );
     assert_eq!(
         calls.names(),
         ["open_session", "start_turn", "interrupt_turn"]

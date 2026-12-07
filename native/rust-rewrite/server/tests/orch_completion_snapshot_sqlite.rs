@@ -1,7 +1,9 @@
 use rusqlite::{Transaction, params};
 use serde_json::json;
 use services::orch_engine::{
-    completion_snapshot_sqlite::load_ordinary_completion_snapshot,
+    completion_snapshot_sqlite::{
+        load_ordinary_completion_snapshot, load_ordinary_interrupted_snapshot,
+    },
     ids::{
         CheckpointScopeId, IdAllocator, NodeId, ProviderInstanceId, ProviderThreadId,
         ProviderTurnId, RunAttemptId, RunId, ThreadId, Timestamp,
@@ -422,4 +424,79 @@ async fn persisted_root_snapshot_settles_without_reconstructed_state_when_side_w
         .unwrap();
     assert_eq!(pending.status, EffectStatus::Pending);
     assert_eq!(pending.attempt_count, 0);
+}
+
+fn seed_interrupted(tx: &Transaction<'_>) -> serde_json::Value {
+    seed(tx, &snapshot());
+    tx.execute(
+        "UPDATE orchestration_v2_projection_provider_turns
+         SET status='interrupted', payload_json=json_set(payload_json,'$.status','interrupted')",
+        [],
+    )
+    .unwrap();
+    let request = json!({
+        "id":"turn-item:run:run-1:signal:interrupt-request",
+        "threadId":"thread-1","runId":"run-1","nodeId":"node-1",
+        "providerThreadId":"provider-thread-1","providerTurnId":"provider-turn-1",
+        "nativeItemRef":null,"parentItemId":null,"ordinal":2,"status":"completed",
+        "title":"Interrupt requested","startedAt":START,"completedAt":START,"updatedAt":START,
+        "type":"run_interrupt_request","message":"Stopped by user"
+    });
+    tx.execute(
+        "INSERT INTO orchestration_v2_projection_turn_items
+           (turn_item_id,thread_id,run_id,node_id,provider_thread_id,provider_turn_id,ordinal,type,
+            status,updated_at,payload_json)
+         VALUES (?1,'thread-1','run-1','node-1','provider-thread-1','provider-turn-1',2,
+                 'run_interrupt_request','completed',?2,?3)",
+        params![request["id"].as_str(), START, request.to_string()],
+    )
+    .unwrap();
+    request
+}
+
+#[test]
+fn interruption_snapshot_admits_the_observed_turn_and_its_only_projected_stop() {
+    let db = Store::open_memory().unwrap();
+    let tx = db.connection().unchecked_transaction().unwrap();
+    let request = seed_interrupted(&tx);
+    let loaded = with_scope(|scope| load_ordinary_interrupted_snapshot(&tx, scope)).unwrap();
+    assert_eq!(loaded.runs[0]["status"], "running");
+    assert_eq!(loaded.nodes[0]["status"], "running");
+    assert_eq!(loaded.provider_turns[0]["status"], "interrupted");
+    assert_eq!(loaded.turn_items, vec![request]);
+    assert!(with_scope(|scope| load_ordinary_completion_snapshot(&tx, scope)).is_err());
+}
+
+#[test]
+fn interrupted_snapshot_requires_exact_terminal_and_unpaired_stop_scope() {
+    for update in [
+        "DELETE FROM orchestration_v2_projection_turn_items",
+        "UPDATE orchestration_v2_projection_provider_turns SET status='running'",
+        "UPDATE orchestration_v2_projection_provider_turns SET completed_at='2026-12-06T19:00:02.000Z'",
+        "UPDATE orchestration_v2_projection_turn_items SET provider_turn_id='foreign'",
+        "UPDATE orchestration_v2_projection_turn_items SET payload_json=json_set(payload_json,'$.providerTurnId','foreign')",
+        "UPDATE orchestration_v2_projection_turn_items SET status='pending'",
+        "UPDATE orchestration_v2_projection_turn_items SET ordinal=3",
+        r#"UPDATE orchestration_v2_projection_provider_turns
+           SET payload_json='{"status":"interrupted",' || substr(payload_json,2)"#,
+        r#"UPDATE orchestration_v2_projection_turn_items
+           SET payload_json='{"message":"Stopped by user",' || substr(payload_json,2)"#,
+        "UPDATE orchestration_v2_projection_turn_items
+         SET type='run_interrupt_result', payload_json=json_set(payload_json,'$.type','run_interrupt_result')",
+        "INSERT INTO orchestration_v2_projection_turn_items
+           (turn_item_id,thread_id,run_id,node_id,provider_thread_id,provider_turn_id,ordinal,type,
+            status,updated_at,payload_json)
+         SELECT 'foreign',thread_id,run_id,node_id,provider_thread_id,provider_turn_id,3,type,
+                status,updated_at,json_set(payload_json,'$.id','foreign','$.ordinal',3)
+         FROM orchestration_v2_projection_turn_items",
+    ] {
+        let db = Store::open_memory().unwrap();
+        let tx = db.connection().unchecked_transaction().unwrap();
+        seed_interrupted(&tx);
+        tx.execute(update, []).unwrap();
+        assert!(
+            with_scope(|scope| load_ordinary_interrupted_snapshot(&tx, scope)).is_err(),
+            "unexpectedly accepted snapshot after {update}"
+        );
+    }
 }

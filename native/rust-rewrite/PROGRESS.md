@@ -1212,3 +1212,14 @@ performance, or live provider validation was performed.
   not yet driven root settlement, checkpoint intent, or a desktop Stop state.
   A separate planner can prepare the linked interrupt-result item from an
   accepted Stop request and the observed interrupted turn; it writes nothing.
+
+### Settle a scripted Stop only after its terminal observation
+
+- A reusable ACP root interruption now commits the run, attempt and root
+  as interrupted, the provider thread as idle, and the linked Stop result
+  in one transaction. It records a pending checkpoint intent without running it.
+- The same-turn test verifies that delivery acknowledgement alone does not
+  change run status. A separate explicit terminal observation permits
+  settlement, which survives reopening without redelivery.
+- This is limited to the disposable scripted path; the native preview does
+  not yet expose a Stop control, and no real provider or checkpoint runs.

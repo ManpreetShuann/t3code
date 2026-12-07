@@ -1,4 +1,4 @@
-//! Pure fixture planner for the ordinary successful root-turn settlement.
+//! Pure fixture planners for ordinary completion and interruption settlement.
 //!
 //! The pinned RunExecutionService commits this after provider ingestion, using
 //! a current-attempt/running compare-and-swap. This planner never appends,
@@ -14,7 +14,9 @@ use crate::services::orch_engine::ids::{
 };
 use crate::services::orch_engine::ingest::{
     PendingNativeInputCounts, TextBinding, normalize_completed_root_terminal,
+    normalize_interrupted_root_terminal,
 };
+use crate::services::orch_engine::interrupt_result::{InterruptResultInput, plan_interrupt_result};
 use crate::services::orch_engine::provider::AdapterEvent;
 use crate::services::orch_engine::state::{ThreadState, field, record_id};
 
@@ -34,6 +36,13 @@ pub struct RootCompletionScope<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompletedRootRunPlan {
     pub events: [DomainEvent; 4],
+    /// Evidence of what the original queues, not an executable outbox type.
+    pub checkpoint: CheckpointCaptureIntent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterruptedRootRunPlan {
+    pub events: [DomainEvent; 5],
     /// Evidence of what the original queues, not an executable outbox type.
     pub checkpoint: CheckpointCaptureIntent,
 }
@@ -59,6 +68,91 @@ pub fn plan_completed_root_run(
     completed_at: &Timestamp,
     ids: &mut IdAllocator,
 ) -> Decoded<CompletedRootRunPlan> {
+    let plan = plan_root_run(
+        snapshot,
+        scope,
+        source,
+        terminal,
+        completed_at,
+        ids,
+        Outcome::Completed,
+    )?;
+    Ok(CompletedRootRunPlan {
+        events: [plan.attempt, plan.run, plan.node, plan.provider_thread],
+        checkpoint: plan.checkpoint,
+    })
+}
+
+/// Plan the first ordinary interrupted ACP root only after observing the
+/// interrupted provider turn and terminal, and the committed Stop item.
+pub fn plan_interrupted_root_run(
+    snapshot: &ThreadState,
+    scope: RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Decoded<InterruptedRootRunPlan> {
+    let plan = plan_root_run(
+        snapshot,
+        scope,
+        source,
+        terminal,
+        completed_at,
+        ids,
+        Outcome::Interrupted,
+    )?;
+    let result = plan
+        .result
+        .ok_or_else(|| invalid("missing root interrupt result"))?;
+    Ok(InterruptedRootRunPlan {
+        // RunExecutionService appends the Stop result just after the attempt.
+        events: [
+            plan.attempt,
+            result,
+            plan.run,
+            plan.node,
+            plan.provider_thread,
+        ],
+        checkpoint: plan.checkpoint,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Outcome {
+    Completed,
+    Interrupted,
+}
+
+impl Outcome {
+    fn status(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+struct RootRunPlan {
+    attempt: DomainEvent,
+    result: Option<DomainEvent>,
+    run: DomainEvent,
+    node: DomainEvent,
+    provider_thread: DomainEvent,
+    checkpoint: CheckpointCaptureIntent,
+}
+
+fn plan_root_run(
+    snapshot: &ThreadState,
+    scope: RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+    outcome: Outcome,
+) -> Decoded<RootRunPlan> {
+    let interrupted = matches!(outcome, Outcome::Interrupted);
+    let status = outcome.status();
     let Some(thread) = snapshot.thread.as_ref() else {
         return Err(invalid("missing root completion thread"));
     };
@@ -82,7 +176,10 @@ pub fn plan_completed_root_run(
         || !snapshot.runtime_requests.is_empty()
         || !snapshot.context_handoffs.is_empty()
         || !snapshot.context_transfers.is_empty()
-        || terminal.body.contains_key("reason")
+        || (!interrupted && terminal.body.contains_key("reason"))
+        || (interrupted
+            && (scope.driver != "acp"
+                || terminal.str_field("threadDisposition") != Some("reusable")))
     {
         return Err(invalid(
             "thread or terminal is outside ordinary root completion",
@@ -90,6 +187,9 @@ pub fn plan_completed_root_run(
     }
     let run = unique(&snapshot.runs, run_id)?;
     let ordinal = number(run, "ordinal").ok_or_else(|| invalid("invalid root run ordinal"))?;
+    if interrupted && ordinal != 1 {
+        return Err(invalid("interrupted root is outside the first-run fixture"));
+    }
     let attempt = unique(&snapshot.attempts, attempt_id)?;
     let node = unique(&snapshot.nodes, node_id)?;
     let provider_thread = unique(&snapshot.provider_threads, provider_thread_id)?;
@@ -229,7 +329,7 @@ pub fn plan_completed_root_run(
                 ("providerThreadId", provider_thread_id),
                 ("nodeId", node_id),
                 ("runAttemptId", attempt_id),
-                ("status", "completed"),
+                ("status", status),
             ],
         )
         || !required_fields(provider_turn, &["nativeTurnRef"])
@@ -238,9 +338,12 @@ pub fn plan_completed_root_run(
         || !field(provider_turn, "startedAt").is_some_and(timestamp)
         || !field(provider_turn, "completedAt").is_some_and(timestamp)
     {
-        return Err(invalid(
-            "provider thread or already completed provider turn is not bound",
-        ));
+        return Err(invalid(match outcome {
+            Outcome::Completed => "provider thread or already completed provider turn is not bound",
+            Outcome::Interrupted => {
+                "provider thread or already interrupted provider turn is not bound"
+            }
+        }));
     }
 
     if !matches_fields(
@@ -267,18 +370,33 @@ pub fn plan_completed_root_run(
         || snapshot.turn_items.iter().any(|item| {
             field(item, "runId") == Some(run_id)
                 && (!matches_fields(item, &[("threadId", thread_id), ("status", "completed")])
-                    || !matches!(
-                        field(item, "type"),
-                        Some("user_message" | "assistant_message")
-                    ))
+                    || match field(item, "type") {
+                        Some("user_message" | "assistant_message") => false,
+                        Some("run_interrupt_request") if interrupted => false,
+                        _ => true,
+                    })
         })
+        || (interrupted
+            && snapshot
+                .turn_items
+                .iter()
+                .filter(|item| {
+                    field(item, "runId") == Some(run_id)
+                        && field(item, "type") == Some("run_interrupt_request")
+                })
+                .count()
+                != 1)
     {
         return Err(invalid(
             "checkpoint scope or dependent work is outside ordinary completion",
         ));
     }
 
-    let no_ingest_events = normalize_completed_root_terminal(
+    let normalize = match outcome {
+        Outcome::Completed => normalize_completed_root_terminal,
+        Outcome::Interrupted => normalize_interrupted_root_terminal,
+    };
+    let no_ingest_events = normalize(
         TextBinding {
             thread: scope.thread,
             run: scope.run,
@@ -301,18 +419,32 @@ pub fn plan_completed_root_run(
         return Err(invalid("root terminal still has ingestion events"));
     }
 
+    // Validate the result before consuming event IDs. Its temporary ID is
+    // replaced below using the pinned allocator order.
+    let mut result = match outcome {
+        Outcome::Completed => None,
+        Outcome::Interrupted => Some(plan_interrupt_result(InterruptResultInput {
+            snapshot,
+            scope,
+            source,
+            terminal,
+            completed_at,
+            event_id: EventId::new("interrupt-result-validation"),
+        })?),
+    };
+
     let mut finalized_run = run.clone();
     finalized_run
         .as_object_mut()
         .ok_or_else(|| invalid("invalid root run record"))?
         .remove("delegatedCompletion");
-    finalized_run["status"] = json!("completed");
+    finalized_run["status"] = json!(status);
     finalized_run["completedAt"] = json!(completed_at);
     let mut finalized_attempt = attempt.clone();
-    finalized_attempt["status"] = json!("completed");
+    finalized_attempt["status"] = json!(status);
     finalized_attempt["completedAt"] = json!(completed_at);
     let mut finalized_node = node.clone();
-    finalized_node["status"] = json!("completed");
+    finalized_node["status"] = json!(status);
     finalized_node["completedAt"] = json!(completed_at);
     finalized_node["checkpointScopeId"] = json!(scope.checkpoint_scope);
     let mut finalized_provider_thread = provider_thread.clone();
@@ -340,6 +472,9 @@ pub fn plan_completed_root_run(
     let node_event_id = ids.next_event_id();
     let provider_thread_event_id = ids.next_event_id();
     let attempt_event_id = ids.next_event_id();
+    if let Some(result) = &mut result {
+        result.base.id = ids.next_event_id();
+    }
     let base = |id: EventId| {
         let mut base = EventBase::server(id, scope.thread.clone(), completed_at.clone());
         base.provider_instance_id = Some(scope.instance.clone());
@@ -350,17 +485,16 @@ pub fn plan_completed_root_run(
             .with_run(scope.run.clone())
             .with_node(scope.root_node.clone())
     };
-    Ok(CompletedRootRunPlan {
-        events: [
-            DomainEvent::new(scoped(attempt_event_id), attempt_kind, finalized_attempt),
-            DomainEvent::new(scoped(run_event_id), run_kind, finalized_run),
-            DomainEvent::new(scoped(node_event_id), node_kind, finalized_node),
-            DomainEvent::new(
-                base(provider_thread_event_id),
-                provider_thread_kind,
-                finalized_provider_thread,
-            ),
-        ],
+    Ok(RootRunPlan {
+        attempt: DomainEvent::new(scoped(attempt_event_id), attempt_kind, finalized_attempt),
+        result,
+        run: DomainEvent::new(scoped(run_event_id), run_kind, finalized_run),
+        node: DomainEvent::new(scoped(node_event_id), node_kind, finalized_node),
+        provider_thread: DomainEvent::new(
+            base(provider_thread_event_id),
+            provider_thread_kind,
+            finalized_provider_thread,
+        ),
         checkpoint: CheckpointCaptureIntent {
             id: EffectId::new(format!("effect:checkpoint.capture:{run_id}")),
             command_id: CommandId::new(format!("command:effect:checkpoint.capture:{run_id}")),

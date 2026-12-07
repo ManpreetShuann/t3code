@@ -6,7 +6,10 @@ use services::orch_engine::{
     },
     projector,
     provider::AdapterEvent,
-    run_completion::{CompletedRootRunPlan, RootCompletionScope, plan_completed_root_run},
+    run_completion::{
+        CompletedRootRunPlan, InterruptedRootRunPlan, RootCompletionScope, plan_completed_root_run,
+        plan_interrupted_root_run,
+    },
     state::ThreadState,
 };
 use t3_native_server::services;
@@ -271,4 +274,138 @@ fn permits_explicit_unowned_provider_thread_but_not_missing_owner() {
     let mut ids = IdAllocator::seeded(["unused"]);
     assert!(plan(&current, &terminal(), "acp-fixture", &mut ids).is_err());
     assert_eq!(ids.issued(), 0);
+}
+
+fn interrupted_plan(
+    snapshot: &ThreadState,
+    terminal: &Value,
+    ids: &mut IdAllocator,
+) -> Result<InterruptedRootRunPlan, String> {
+    let terminal = AdapterEvent::decode(terminal).map_err(|error| error.0)?;
+    plan_interrupted_root_run(
+        snapshot,
+        RootCompletionScope {
+            thread: &ThreadId::new("thread-1"),
+            run: &RunId::new("run-1"),
+            attempt: &RunAttemptId::new("attempt-1"),
+            root_node: &NodeId::new("node-1"),
+            provider_thread: &ProviderThreadId::new("provider-thread-1"),
+            provider_turn: &ProviderTurnId::new("provider-turn-1"),
+            checkpoint_scope: &CheckpointScopeId::new("scope-1"),
+            instance: &ProviderInstanceId::new("acp-fixture"),
+            driver: "acp",
+        },
+        &"acp-fixture".into(),
+        &terminal,
+        &Timestamp::new(END),
+        ids,
+    )
+    .map_err(|error| error.0)
+}
+
+fn interrupted_snapshot() -> ThreadState {
+    let mut state = snapshot();
+    state.attempts[0]["providerTurnId"] = Value::Null;
+    state.nodes[0]["providerTurnId"] = Value::Null;
+    state.provider_threads[0]["ownerNodeId"] = Value::Null;
+    state.provider_turns[0]["status"] = json!("interrupted");
+    state.turn_items.push(json!({
+        "id":"turn-item:run:run-1:signal:interrupt-request",
+        "threadId":"thread-1","runId":"run-1","nodeId":"node-1",
+        "providerThreadId":"provider-thread-1","providerTurnId":"provider-turn-1",
+        "nativeItemRef":null,"parentItemId":null,"ordinal":2,"status":"completed",
+        "title":"Interrupt requested","startedAt":START,"completedAt":START,"updatedAt":START,
+        "type":"run_interrupt_request","message":"Stopped by user"
+    }));
+    state
+}
+
+#[test]
+fn interrupted_root_pins_event_order_result_and_checkpoint_without_assistant_text() {
+    let before = interrupted_snapshot();
+    let mut terminal = terminal();
+    terminal["status"] = json!("interrupted");
+    terminal["reason"] = json!("Provider saw Stop");
+    let mut ids = IdAllocator::seeded(["run", "node", "provider", "attempt", "result"]);
+    let plan = interrupted_plan(&before, &terminal, &mut ids).unwrap();
+    let [attempt, result, run, node, provider] = plan.events;
+    assert_eq!(ids.issued(), 5);
+    assert_eq!(
+        [&attempt, &result, &run, &node, &provider].map(|event| event.kind.as_str()),
+        [
+            "run-attempt.updated",
+            "turn-item.updated",
+            "run.updated",
+            "node.updated",
+            "provider-thread.updated",
+        ]
+    );
+    assert_eq!(
+        [&attempt, &result, &run, &node, &provider].map(|event| event.base.id.as_str()),
+        ["attempt", "result", "run", "node", "provider"]
+    );
+    for event in [&attempt, &run, &node] {
+        assert_eq!(event.payload["status"], "interrupted");
+        assert_eq!(event.payload["completedAt"], END);
+    }
+    assert_eq!(attempt.payload["providerTurnId"], Value::Null);
+    assert_eq!(node.payload["providerTurnId"], Value::Null);
+    assert_eq!(result.payload["providerTurnId"], Value::Null);
+    assert_eq!(result.payload["parentItemId"], before.turn_items[0]["id"]);
+    assert_eq!(result.payload["message"], "Stopped by user");
+    assert_eq!(result.payload["ordinal"], 198);
+    assert_eq!(node.payload["checkpointScopeId"], "scope-1");
+    assert_eq!(provider.payload["status"], "idle");
+    assert_eq!(provider.base.run_id, None);
+    assert_eq!(provider.base.node_id, None);
+    assert_eq!(
+        plan.checkpoint.request,
+        json!({"type":"checkpoint.capture","runId":"run-1","scopeId":"scope-1"})
+    );
+    assert_eq!(before, interrupted_snapshot());
+}
+
+#[test]
+fn refuses_ack_only_foreign_or_unsupported_stop_before_allocating_ids() {
+    let before = interrupted_snapshot();
+    let mut terminal = terminal();
+    terminal["status"] = json!("interrupted");
+    for (key, value) in [
+        ("status", json!("cancelled")),
+        ("status", json!("completed")),
+        ("providerTurnId", json!("foreign-turn")),
+        ("threadDisposition", json!("broken")),
+    ] {
+        let mut wire = terminal.clone();
+        wire[key] = value;
+        let mut ids = IdAllocator::seeded(["unused"]);
+        assert!(interrupted_plan(&before, &wire, &mut ids).is_err(), "{key}");
+        assert_eq!(ids.issued(), 0);
+    }
+    let mut ack_only = before.clone();
+    ack_only.provider_turns[0]["status"] = json!("running");
+    ack_only.provider_turns[0]["completedAt"] = Value::Null;
+    let mut missing_request = before.clone();
+    missing_request.turn_items.clear();
+    let mut duplicate_request = before.clone();
+    let mut another = before.turn_items[0].clone();
+    another["id"] = json!("different-interrupt-item");
+    duplicate_request.turn_items.push(another);
+    let mut stale_request = before.clone();
+    stale_request.turn_items[0]["providerTurnId"] = json!("foreign-turn");
+    let mut too_late = before.clone();
+    for name in ["startedAt", "updatedAt", "completedAt"] {
+        too_late.turn_items[0][name] = json!("2026-12-06T19:00:02.000Z");
+    }
+    for state in [
+        ack_only,
+        missing_request,
+        duplicate_request,
+        stale_request,
+        too_late,
+    ] {
+        let mut ids = IdAllocator::seeded(["unused"]);
+        assert!(interrupted_plan(&state, &terminal, &mut ids).is_err());
+        assert_eq!(ids.issued(), 0);
+    }
 }

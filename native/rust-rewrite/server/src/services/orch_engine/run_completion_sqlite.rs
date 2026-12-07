@@ -8,15 +8,22 @@ use super::super::orchestration::{
     events::EventStore,
 };
 use super::checkpoint_intent::checkpoint_capture_effect;
-use super::completion_snapshot_sqlite::load_ordinary_completion_snapshot;
+use super::completion_snapshot_sqlite::{
+    load_ordinary_completion_snapshot, load_ordinary_interrupted_snapshot,
+};
 use super::event::StoredEvent;
 use super::ids::{
     CheckpointScopeId, IdAllocator, ProviderInstanceId, RunAttemptId, RunId, ThreadId, Timestamp,
 };
 use super::outbox_sqlite::SqliteOutbox;
-use super::project_run_completion_sqlite::project_completed_root_run;
+use super::project_interrupt_result_sqlite::project_interrupt_result;
+use super::project_run_completion_sqlite::{
+    project_completed_root_run, project_interrupted_root_run,
+};
 use super::provider::AdapterEvent;
-use super::run_completion::{CompletedRootRunPlan, RootCompletionScope, plan_completed_root_run};
+use super::run_completion::{
+    CompletedRootRunPlan, RootCompletionScope, plan_completed_root_run, plan_interrupted_root_run,
+};
 use super::run_fence_sqlite::require_current_running_attempt;
 use super::store_sqlite::agent_event;
 
@@ -164,20 +171,24 @@ fn write_ordinary_root_completion_in(
         })
         .collect::<Stored<Vec<_>>>()?;
     apply_projection(tx, &stored)?;
-    require_completed_attempt(tx, &target)?;
+    require_settled_attempt(tx, &target, "completed")?;
     SqliteOutbox::enqueue_in(tx, &[effect], now)?;
     Ok(stored)
 }
 
-fn require_completed_attempt(tx: &Transaction<'_>, target: &CompletionTarget<'_>) -> Stored<()> {
+fn require_settled_attempt(
+    tx: &Transaction<'_>,
+    target: &CompletionTarget<'_>,
+    status: &str,
+) -> Stored<()> {
     let matches: bool = tx.query_row(
         "SELECT EXISTS(
             SELECT 1 FROM orchestration_v2_projection_runs
-            WHERE run_id = ?1 AND thread_id = ?2 AND status = 'completed'
+            WHERE run_id = ?1 AND thread_id = ?2 AND status = ?4
               AND CASE WHEN typeof(payload_json) = 'text'
                             AND length(CAST(payload_json AS BLOB)) <= 524288
                             AND json_valid(payload_json)
-                       THEN json_extract(payload_json, '$.status') = 'completed'
+                       THEN json_extract(payload_json, '$.status') = ?4
                             AND json_extract(payload_json, '$.activeAttemptId') = ?3
                             AND json_extract(payload_json, '$.id') = ?1
                             AND json_extract(payload_json, '$.threadId') = ?2
@@ -187,6 +198,7 @@ fn require_completed_attempt(tx: &Transaction<'_>, target: &CompletionTarget<'_>
             target.run.as_str(),
             target.thread.as_str(),
             target.attempt.as_str(),
+            status,
         ),
         |row| row.get(0),
     )?;
@@ -196,4 +208,94 @@ fn require_completed_attempt(tx: &Transaction<'_>, target: &CompletionTarget<'_>
         ));
     }
     Ok(())
+}
+
+/// Settle one verified reusable ACP root interruption and project the linked
+/// Stop result in the same transaction as the terminal facts and checkpoint
+/// intent. No Stop acknowledgement alone can enter this path. The supplied
+/// event is from a trusted adapter binding, never a user command.
+pub fn settle_ordinary_root_interruption(
+    store: &Store,
+    scope: &RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    require_current_running_attempt(&tx, scope.thread, scope.run, scope.attempt)?;
+    let snapshot = load_ordinary_interrupted_snapshot(&tx, scope)?;
+    let plan = plan_interrupted_root_run(&snapshot, *scope, source, terminal, completed_at, ids)
+        .map_err(|_| {
+            StoreError("ordinary root interruption is outside the supported settlement".into())
+        })?;
+    // Preserve original append order; the four-row writer takes the same
+    // order as its completed sibling, with the result projected separately.
+    if plan.events.each_ref().map(|event| event.kind.as_str())
+        != [
+            "run-attempt.updated",
+            "turn-item.updated",
+            "run.updated",
+            "node.updated",
+            "provider-thread.updated",
+        ]
+        || !plan
+            .events
+            .iter()
+            .all(|event| event.thread_id() == scope.thread)
+    {
+        return Err(StoreError("invalid ordinary root interruption plan".into()));
+    }
+    let effect = checkpoint_capture_effect(
+        &plan.checkpoint,
+        scope.thread,
+        scope.run,
+        scope.checkpoint_scope,
+    )
+    .map_err(|_| StoreError("invalid root interruption checkpoint intent".into()))?;
+    let now = completed_at
+        .as_str()
+        .parse::<jiff::Timestamp>()
+        .map_err(|_| StoreError("invalid root interruption timestamp".into()))?;
+    let agent_events = plan.events.iter().map(agent_event).collect::<Vec<_>>();
+    let rows = EventStore::append_in_transaction(&tx, None, &agent_events)?;
+    if rows.len() != plan.events.len() {
+        return Err(StoreError("incomplete root interruption append".into()));
+    }
+    let stored = rows
+        .iter()
+        .zip(&plan.events)
+        .map(|(row, event)| {
+            let sequence = u64::try_from(row.sequence)
+                .ok()
+                .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+                .ok_or_else(|| StoreError("invalid root interruption sequence".into()))?;
+            Ok(StoredEvent {
+                sequence,
+                command_id: None,
+                event: event.clone(),
+            })
+        })
+        .collect::<Stored<Vec<_>>>()?;
+    let core = [
+        stored[0].clone(),
+        stored[2].clone(),
+        stored[3].clone(),
+        stored[4].clone(),
+    ];
+    project_interrupted_root_run(&tx, scope, &core)?;
+    project_interrupt_result(&tx, scope, &stored[1])?;
+    require_settled_attempt(
+        &tx,
+        &CompletionTarget {
+            thread: scope.thread,
+            run: scope.run,
+            attempt: scope.attempt,
+            checkpoint_scope: scope.checkpoint_scope,
+        },
+        "interrupted",
+    )?;
+    SqliteOutbox::enqueue_in(&tx, &[effect], now)?;
+    tx.commit()?;
+    Ok(stored)
 }
