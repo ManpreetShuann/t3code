@@ -5069,7 +5069,7 @@ pub fn run(
                     });
                     let providers = session.can_manage_project_drafts().then(|| {
                         let providers =
-                            cx.new(|cx| project_providers::View::new(session.clone(), cx));
+                            cx.new(|cx| project_providers::View::new(session.clone(), window, cx));
                         cx.subscribe_in(
                             &providers,
                             window,

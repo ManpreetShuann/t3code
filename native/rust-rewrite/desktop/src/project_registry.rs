@@ -14,6 +14,7 @@ use crate::{
 };
 
 pub(super) struct Dismiss;
+pub(super) struct LocalDraftRequested(u64);
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 
@@ -41,6 +42,16 @@ impl RequestGate {
     fn accepts(&self, generation: u64, raw: &str, current: &str) -> bool {
         self.open && self.generation == generation && self.raw == raw && raw == current
     }
+}
+
+fn local_draft_requested(
+    allowed: bool,
+    gate: &RequestGate,
+    request: &LocalDraftRequested,
+    current: &str,
+    composing: bool,
+) -> bool {
+    allowed && !composing && gate.accepts(request.0, &gate.raw, current)
 }
 
 #[derive(Clone, Copy)]
@@ -179,12 +190,15 @@ pub(super) struct View {
     row_focus: BTreeMap<String, FocusHandle>,
     results_scroll: ScrollHandle,
     search_focus: FocusHandle,
+    local_draft_focus: FocusHandle,
+    local_draft_allowed: bool,
     clear_focus: FocusHandle,
     back_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
 }
 
 impl EventEmitter<Dismiss> for View {}
+impl EventEmitter<LocalDraftRequested> for View {}
 
 impl View {
     pub(super) fn new(session: Session, cx: &mut Context<Self>) -> Self {
@@ -223,6 +237,8 @@ impl View {
             row_focus: BTreeMap::new(),
             results_scroll: ScrollHandle::new(),
             search_focus: cx.focus_handle(),
+            local_draft_focus: cx.focus_handle(),
+            local_draft_allowed: false,
             clear_focus: cx.focus_handle(),
             back_focus: cx.focus_handle(),
             return_focus: None,
@@ -232,10 +248,12 @@ impl View {
     pub(super) fn open(
         &mut self,
         return_focus: FocusHandle,
+        local_draft_allowed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.return_focus = Some(return_focus);
+        self.local_draft_allowed = local_draft_allowed;
         self.state = State::Idle;
         self.gate.shift(true, "");
         self.input.update(cx, |input, cx| input.set_draft("", cx));
@@ -246,11 +264,41 @@ impl View {
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         self.gate.shift(false, "");
         self.return_focus = None;
+        self.local_draft_allowed = false;
         self.input.update(cx, |input, cx| input.set_draft("", cx));
         self.debounce = None;
         self.state = State::Idle;
         self.reset_interactions();
         cx.notify();
+    }
+
+    pub(super) fn set_local_draft_allowed(&mut self, allowed: bool, cx: &mut Context<Self>) {
+        if self.local_draft_allowed != allowed {
+            self.local_draft_allowed = allowed;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn accepts_local_draft(
+        &self,
+        request: &LocalDraftRequested,
+        cx: &gpui::App,
+    ) -> bool {
+        let input = self.input.read(cx);
+        local_draft_requested(
+            self.local_draft_allowed,
+            &self.gate,
+            request,
+            input.draft(),
+            input.is_composing(),
+        )
+    }
+
+    fn request_local_draft(&self, generation: u64, cx: &mut Context<Self>) {
+        let request = LocalDraftRequested(generation);
+        if self.accepts_local_draft(&request, cx) {
+            cx.emit(request);
+        }
     }
 
     fn reset_interactions(&mut self) {
@@ -704,6 +752,20 @@ impl Render for View {
                         cx,
                         |view, _, cx| view.search(cx),
                     ))
+                    .children(
+                        self.accepts_local_draft(&LocalDraftRequested(self.gate.generation), cx)
+                            .then(|| {
+                                let generation = self.gate.generation;
+                                button(
+                                    "Local ACP command",
+                                    "project-registry-local-draft",
+                                    &self.local_draft_focus,
+                                    window,
+                                    cx,
+                                    move |view, _, cx| view.request_local_draft(generation, cx),
+                                )
+                            }),
+                    )
                     .children(show_clear.then(|| {
                         button(
                             "Clear search",
@@ -813,6 +875,71 @@ mod tests {
         gate.shift(true, "");
         state.begin();
         assert!(matches!(state, State::Loading(None)));
+    }
+
+    #[test]
+    fn local_draft_fallback_requires_current_visit_and_draft_availability() {
+        use super::{LocalDraftRequested, local_draft_requested};
+
+        let mut gate = RequestGate::default();
+        let closed = LocalDraftRequested(gate.generation);
+        assert!(!local_draft_requested(true, &gate, &closed, "", false));
+        let open = LocalDraftRequested(gate.shift(true, ""));
+        assert!(!local_draft_requested(false, &gate, &open, "", false));
+        assert!(!local_draft_requested(true, &gate, &open, "", true));
+        assert!(local_draft_requested(true, &gate, &open, "", false));
+
+        let changed = LocalDraftRequested(gate.shift(true, "unchanged by results"));
+        assert!(!local_draft_requested(
+            true,
+            &gate,
+            &open,
+            "unchanged by results",
+            false
+        ));
+        assert!(!local_draft_requested(
+            true, &gate, &changed, "edited", false
+        ));
+        let mut state = State::default();
+        state.begin();
+        assert!(matches!(state, State::Loading(None)));
+        // Search loading/error/fresh-empty do not control this route to the
+        // already-available local form, and cannot prefill it.
+        assert!(local_draft_requested(
+            true,
+            &gate,
+            &changed,
+            "unchanged by results",
+            false
+        ));
+        state.finish(Err("offline"));
+        assert!(matches!(state, State::Error("offline", None)));
+        assert!(local_draft_requested(
+            true,
+            &gate,
+            &changed,
+            "unchanged by results",
+            false
+        ));
+        state.finish(Ok(super::RegistryResults::Available(Vec::new())));
+        assert!(matches!(&state, State::Rows(rows) if rows.is_empty()));
+        assert!(local_draft_requested(
+            true,
+            &gate,
+            &changed,
+            "unchanged by results",
+            false
+        ));
+
+        gate.shift(false, "");
+        gate.shift(true, "unchanged by results");
+        assert!(!local_draft_requested(
+            true,
+            &gate,
+            &changed,
+            "unchanged by results",
+            false
+        ));
     }
 
     #[test]

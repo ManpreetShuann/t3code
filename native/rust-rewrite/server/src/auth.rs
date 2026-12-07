@@ -631,7 +631,9 @@ pub fn routes(state: BrowserAuth) -> Router {
             .merge(acp_fixture::routes())
             .merge(acp_chat::routes())
             .merge(workspace_fixture::routes())
-            .merge(project_metadata::routes())
+            .merge(project_metadata::routes(
+                state.project_metadata.is_some() && !state.synthetic_project_chat,
+            ))
             .merge(project_acp_drafts::routes())
     };
     router

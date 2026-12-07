@@ -6,7 +6,7 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--catalog-lifecycle] [--synthetic-chat | --generated-composer | --wire-composer | --wire-two-composer] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-pin-compat] [--rpc-shell-compat] [--git-index] [--git-head] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
+Usage: bash tools/run_native_projects.sh [--headless] [--catalog-lifecycle | --draft-lifecycle] [--synthetic-chat | --generated-composer | --wire-composer | --wire-two-composer] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-pin-compat] [--rpc-shell-compat] [--git-index] [--git-head] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 Metadata never opens project directories or providers. --synthetic-chat
@@ -49,6 +49,9 @@ history and exact retries using that same isolated ACP transport.
 --headless --catalog-lifecycle checks native rename, archive, restore,
 pin, unpin, and replay in a fresh disposable metadata directory. It
 cannot be combined with persisted state, Files, Git, or chat.
+--headless --draft-lifecycle verifies exact saved unsent draft revisions,
+archive/restore and clear in disposable synthetic metadata. It never
+sends a prompt and cannot be combined with persisted state or other modes.
 With --state-dir, headless remains read-only.
 HELP
 }
@@ -64,6 +67,7 @@ cargo_extra=()
 server_args=()
 synthetic_chat=0
 catalog_lifecycle=0
+draft_lifecycle=0
 generated_composer=0
 wire_composer=0
 wire_two_composer=0
@@ -88,6 +92,7 @@ while (($#)); do
     case "$1" in
         --headless) mode=--check-native-projects ;;
         --catalog-lifecycle) catalog_lifecycle=1 ;;
+        --draft-lifecycle) draft_lifecycle=1 ;;
         --synthetic-chat) synthetic_chat=1 ;;
         --generated-composer) generated_composer=1 ;;
         --wire-composer) wire_composer=1 ;;
@@ -134,15 +139,21 @@ while (($#)); do
     shift
 done
 
-if ((catalog_lifecycle)); then
+if ((catalog_lifecycle || draft_lifecycle)); then
     if [[ $mode != --check-native-projects || -n $state || -n $project || -n $workspace_binding ]] ||
         ((synthetic_chat || generated_composer || wire_composer || wire_two_composer ||
           acp_drafts || rpc_title_compat || rpc_archive_compat || rpc_pin_compat ||
-          rpc_shell_compat || git_index || git_head || workspace_git_compare || appearance_selected)); then
+          rpc_shell_compat || git_index || git_head || workspace_git_compare || appearance_selected ||
+          (catalog_lifecycle && draft_lifecycle))); then
         echo 'Catalog lifecycle requires --headless with disposable plain metadata and no extra features.' >&2
         exit 2
     fi
-    mode=--check-native-project-lifecycle
+    if ((draft_lifecycle)); then
+        mode=--check-native-project-draft-lifecycle
+        synthetic_chat=1
+    else
+        mode=--check-native-project-lifecycle
+    fi
 fi
 
 if ((generated_composer || wire_composer || wire_two_composer)); then
@@ -238,7 +249,7 @@ esac
 unset T3_NATIVE_DESKTOP_BOOTSTRAP T3_NATIVE_DESKTOP_READINESS_SECRET \
     T3_NATIVE_WORKSPACE_TOKEN T3_NATIVE_TEST_KEYBINDINGS \
     T3_NATIVE_TEST_ACP_CHAT T3_NATIVE_TEST_PROVIDER_CATALOG \
-    T3_NATIVE_CATALOG_LIFECYCLE nonce workspace_bearer
+    T3_NATIVE_CATALOG_LIFECYCLE T3_NATIVE_DRAFT_LIFECYCLE nonce workspace_bearer
 server_target="${CARGO_TARGET_DIR:-"$root/target"}"
 desktop_target="${T3_DESKTOP_TARGET_DIR:-"$root/desktop/target"}"
 if [[ "$server_target" != /* || "$desktop_target" != /* ]]; then
@@ -364,6 +375,10 @@ if [[ -n $workspace_pid ]]; then
         ${workspace_git_desktop_args[@]+"${workspace_git_desktop_args[@]}"} \
         ${git_index_args[@]+"${git_index_args[@]}"} \
         ${appearance_args[@]+"${appearance_args[@]}"} >"$scratch/desktop.log" 2>&1 &
+elif ((draft_lifecycle)); then
+    TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
+    T3_NATIVE_DRAFT_LIFECYCLE="$nonce" \
+        "$desktop" --server "$addr" "$mode" &
 elif ((catalog_lifecycle)); then
     TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
     T3_NATIVE_CATALOG_LIFECYCLE="$nonce" \

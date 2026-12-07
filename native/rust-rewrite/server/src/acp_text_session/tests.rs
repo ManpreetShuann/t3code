@@ -307,11 +307,14 @@ async fn rejects_callbacks_and_poisons_after_unsupported_requests_or_stale_ids()
                 session.run_text("first", pending(), |_, _| {}).await,
                 Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))
             );
+            let mut invalidations = 0;
             let result = session
-                .run_text("second", pending(), |_, _| {
-                    panic!("unexpected text was forwarded")
+                .run_text_with_observations("second", pending(), |observation| match observation {
+                    TextObservation::Invalidated => invalidations += 1,
+                    TextObservation::Chunk(..) => panic!("unexpected text was forwarded"),
                 })
                 .await;
+            assert_eq!(invalidations, usize::from(stale));
             assert_eq!(
                 result,
                 Err(if stale {
@@ -335,6 +338,22 @@ async fn rejects_callbacks_and_poisons_after_unsupported_requests_or_stale_ids()
             begin_prompt(&mut read, 3, "second").await;
             if stale {
                 chunk(&mut write, generation, SESSION, "previous-message", "late").await;
+                chunk(
+                    &mut write,
+                    generation,
+                    SESSION,
+                    "previous-message",
+                    "still late",
+                )
+                .await;
+                chunk(
+                    &mut write,
+                    generation,
+                    SESSION,
+                    "fresh-message",
+                    "not forwarded",
+                )
+                .await;
                 terminal(&mut write, generation, 3, "end_turn").await;
             } else {
                 send(

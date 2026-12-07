@@ -17,6 +17,9 @@ mod project_git_head;
 #[path = "project_git_index.rs"]
 mod project_git_index;
 
+#[path = "project_pins.rs"]
+mod project_pins;
+
 #[path = "project_runs.rs"]
 mod project_runs;
 
@@ -64,8 +67,8 @@ const MAX_CHAT_BODY: usize = 2048;
 const MAX_ACTIVE_REQUESTS: usize = 4;
 const MAX_BODY_TIME: Duration = Duration::from_secs(3);
 
-pub(super) fn routes() -> Router<BrowserAuth> {
-    Router::new()
+pub(super) fn routes(enabled_project_pins: bool) -> Router<BrowserAuth> {
+    let router = Router::new()
         .route(SNAPSHOT_PATH, get(snapshot))
         .route(DISPATCH_PATH, post(dispatch))
         .route(TURNS_PATH, get(history).post(send_turn))
@@ -76,7 +79,13 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .merge(project_composer_preferences::routes())
         .merge(project_composer_draft::routes())
         .merge(project_transcript_search::routes())
-        .merge(project_thread_pins::routes())
+        .merge(project_thread_pins::routes());
+    let router = if enabled_project_pins {
+        router.merge(project_pins::routes())
+    } else {
+        router
+    };
+    router
         .layer(Extension(Arc::new(project_runs::Runs::new())))
         .layer(Extension(Arc::new(ActiveThreads::default())))
         .layer(Extension(Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS))))

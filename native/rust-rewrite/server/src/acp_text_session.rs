@@ -32,6 +32,13 @@ pub const MAX_SESSION_TURNS: u64 = 256;
 const MAX_ASSISTANT_MESSAGES: usize = 1024;
 const MAX_ASSISTANT_ID_BYTES: usize = 64 * 1024;
 
+/// Correlated, provisional text facts. Kept separate from terminal output.
+pub(crate) enum TextObservation<'a> {
+    Chunk(&'a str, Option<&'a str>),
+    #[cfg(test)]
+    Invalidated,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextSessionError {
     StartupCancelled,
@@ -316,9 +323,30 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
         &mut self,
         text: &str,
         cancel: impl Future<Output = ()>,
-        on_chunk: impl FnMut(&str, Option<&str>),
+        mut on_chunk: impl FnMut(&str, Option<&str>),
     ) -> Result<TextTurnOutcome, TextSessionError> {
-        self.run_text_observing(text, cancel, on_chunk, None).await
+        self.run_text_observing(
+            text,
+            cancel,
+            |observation| match observation {
+                TextObservation::Chunk(text, id) => on_chunk(text, id),
+                #[cfg(test)]
+                TextObservation::Invalidated => {}
+            },
+            None,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn run_text_with_observations(
+        &mut self,
+        text: &str,
+        cancel: impl Future<Output = ()>,
+        on_observation: impl FnMut(TextObservation<'_>),
+    ) -> Result<TextTurnOutcome, TextSessionError> {
+        self.run_text_observing(text, cancel, on_observation, None)
+            .await
     }
 
     /// Observe bounded snapshots from the active prompt in wire order,
@@ -329,18 +357,27 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
         &mut self,
         text: &str,
         cancel: impl Future<Output = ()>,
-        on_chunk: impl FnMut(&str, Option<&str>),
+        mut on_chunk: impl FnMut(&str, Option<&str>),
         mut on_plan: impl FnMut(PlanUpdate) + Send,
     ) -> Result<TextTurnOutcome, TextSessionError> {
-        self.run_text_observing(text, cancel, on_chunk, Some(&mut on_plan))
-            .await
+        self.run_text_observing(
+            text,
+            cancel,
+            |observation| match observation {
+                TextObservation::Chunk(text, id) => on_chunk(text, id),
+                #[cfg(test)]
+                TextObservation::Invalidated => {}
+            },
+            Some(&mut on_plan),
+        )
+        .await
     }
 
     async fn run_text_observing(
         &mut self,
         text: &str,
         cancel: impl Future<Output = ()>,
-        mut on_chunk: impl FnMut(&str, Option<&str>),
+        mut on_observation: impl FnMut(TextObservation<'_>),
         mut on_plan: Option<PlanObserver<'_>>,
     ) -> Result<TextTurnOutcome, TextSessionError> {
         if self.transport.is_none() {
@@ -401,12 +438,14 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
                                 >= MAX_ASSISTANT_MESSAGES;
                         if exceeds_budget || self.previous_ids.contains(id) {
                             invalid_message.store(true, std::sync::atomic::Ordering::Relaxed);
+                            #[cfg(test)]
+                            on_observation(TextObservation::Invalidated);
                             return;
                         }
                         id_bytes += id.len();
                         current_ids.insert(id.to_owned());
                     }
-                    on_chunk(chunk, id);
+                    on_observation(TextObservation::Chunk(chunk, id));
                 },
                 plan_observer,
             )

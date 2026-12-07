@@ -313,3 +313,13 @@ bash tools/run_native_projects.sh --headless --catalog-lifecycle
 This checks Unicode rename, reversible archive, restore, pin and unpin,
 and exact command replay. It refuses existing state directories and any
 chat, approved Files, Git or compatibility mode.
+
+To verify saving and editing an unsent draft through the native client:
+
+```sh
+bash tools/run_native_projects.sh --headless --draft-lifecycle
+```
+
+This check uses a fresh disposable catalog. It covers revision conflicts,
+archive and restore, clearing, and isolation from other threads, without
+sending a chat message or connecting a real provider.

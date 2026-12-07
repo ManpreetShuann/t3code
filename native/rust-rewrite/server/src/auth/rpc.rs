@@ -6,6 +6,9 @@ pub(super) mod native_metadata;
 pub(super) mod native_shell;
 #[path = "rpc/service_lane.rs"]
 mod service_lane;
+#[cfg(test)]
+#[path = "rpc/search_lane_state.rs"]
+mod search_lane_state;
 
 use axum::{
     Json, Router,

@@ -728,6 +728,33 @@ fn code_payload(lines: &[&str]) -> String {
     lines.join("\n")
 }
 
+/// Build an explicit pointer action. A rendered row does not write to the
+/// clipboard, and a press/release across different controls must not copy.
+fn clipboard_button(payload: String, label: &'static str, palette: Palette) -> impl IntoElement {
+    let pressed = Rc::new(Cell::new(false));
+    let down = pressed.clone();
+    let pointer = pressed.clone();
+    div()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .text_xs()
+        .text_color(rgb(palette.foreground))
+        .cursor_pointer()
+        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+            down.set(true);
+            cx.stop_propagation();
+        })
+        .on_mouse_up_out(gpui::MouseButton::Left, move |_, _, _| pressed.set(false))
+        .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
+            if pointer.replace(false) {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(payload.clone()));
+                cx.stop_propagation();
+            }
+        })
+        .child(label)
+}
+
 fn code_block(
     language: Option<&str>,
     title: Option<&str>,
@@ -736,31 +763,8 @@ fn code_block(
 ) -> AnyElement {
     let payload = code_payload(lines);
     let label = title.or(language).unwrap_or("Code");
-    let pressed = Rc::new(Cell::new(false));
-    let copy = (!payload.is_empty()).then(|| {
-        let click_payload = payload.clone();
-        let pointer = pressed.clone();
-        let down = pressed.clone();
-        div()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .text_xs()
-            .text_color(rgb(palette.foreground))
-            .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-                down.set(true);
-                cx.stop_propagation();
-            })
-            .on_mouse_up_out(gpui::MouseButton::Left, move |_, _, _| pressed.set(false))
-            .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
-                if pointer.replace(false) {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(click_payload.clone()));
-                    cx.stop_propagation();
-                }
-            })
-            .child("Copy code")
-    });
+    let copy =
+        (!payload.is_empty()).then(|| clipboard_button(payload.clone(), "Copy code", palette));
 
     div()
         .min_w_0()
@@ -833,6 +837,73 @@ fn table_row(
         )
 }
 
+/// Export the already-rendered table shape as bounded plain-text Markdown.
+fn table_payload(header: &[&str], alignments: &[Alignment], rows: &[Vec<&str>]) -> Option<String> {
+    let width = header.len();
+    if !(1..=MAX_TABLE_COLUMNS).contains(&width)
+        || alignments.len() != width
+        || rows.len() > MAX_MARKUP_LINES.saturating_sub(2)
+    {
+        return None;
+    }
+    let delimiter = alignments.iter().map(|alignment| match alignment {
+        Alignment::Left => "---",
+        Alignment::Center => ":---:",
+        Alignment::Right => "---:",
+    });
+    let mut payload = String::new();
+    append_table_line(&mut payload, header)?;
+    append_table_line(&mut payload, &delimiter.collect::<Vec<_>>())?;
+    for row in rows {
+        if row.len() != width {
+            return None;
+        }
+        append_table_line(&mut payload, row)?;
+    }
+    Some(payload)
+}
+
+fn append_table_line(payload: &mut String, cells: &[&str]) -> Option<()> {
+    if !payload.is_empty() {
+        payload.push('\n');
+    }
+    payload.push('|');
+    for cell in cells {
+        if cell.len() > MAX_MARKUP_BYTES
+            || cell.contains(['\n', '\r', '\0'])
+            || cell
+                .bytes()
+                .enumerate()
+                .any(|(i, byte)| byte == b'|' && !escaped(cell, i))
+        {
+            return None;
+        }
+        payload.push(' ');
+        if cell.contains('<') {
+            // The native renderer displays a raw tag as text. Keep it inert
+            // when pasted into a Markdown renderer that accepts raw HTML.
+            for ch in cell.chars() {
+                match ch {
+                    '&' => payload.push_str("&amp;"),
+                    '<' => payload.push_str("&lt;"),
+                    '>' => payload.push_str("&gt;"),
+                    _ => payload.push(ch),
+                }
+                if payload.len() > MAX_MARKUP_BYTES {
+                    return None;
+                }
+            }
+        } else {
+            payload.push_str(cell);
+        }
+        payload.push_str(" |");
+        if payload.len() > MAX_MARKUP_BYTES {
+            return None;
+        }
+    }
+    Some(())
+}
+
 fn table(
     header: &[&str],
     alignments: &[Alignment],
@@ -849,6 +920,14 @@ fn table(
         .border_1()
         .border_color(rgba(palette.border_rgba))
         .text_sm()
+        .children(table_payload(header, alignments, rows).map(|payload| {
+            div()
+                .flex()
+                .justify_end()
+                .px_2()
+                .py_1()
+                .child(clipboard_button(payload, "Copy as Markdown", palette))
+        }))
         .child(table_row(header, alignments, true, palette))
         .children(
             rows.iter()
@@ -857,7 +936,7 @@ fn table(
         .into_any_element()
 }
 
-/// Display a bounded subset of assistant transcript markup without side effects.
+/// Display a bounded subset of assistant transcript markup, with explicit copy actions.
 pub(crate) fn render(input: &str, palette: Palette) -> AnyElement {
     div()
         .min_w_0()
@@ -1470,6 +1549,59 @@ mod tests {
                 Block::Text("markdown [link](https://example.invalid)"),
             ],
         );
+    }
+
+    #[test]
+    fn table_copy_is_exact_scoped_markdown_for_the_rendered_shape() {
+        let source = concat!(
+            "Before\n",
+            "| Name | **Middle** | End |\n",
+            "| --- | :---: | ---: |\n",
+            "| é \\| 東 | `👩‍💻` |\n",
+            "1 | 2 | 3 | ignored\n",
+            "After\n",
+        );
+        let parsed = parse(source);
+        let [
+            Block::Text("Before"),
+            table @ Block::Table {
+                header,
+                alignments,
+                rows,
+            },
+            Block::Text("After"),
+        ] = parsed.as_slice()
+        else {
+            panic!("Expected surrounding prose and one table: {parsed:?}");
+        };
+        let payload = table_payload(header, alignments, rows).unwrap();
+        assert_eq!(
+            payload,
+            concat!(
+                "| Name | **Middle** | End |\n",
+                "| --- | :---: | ---: |\n",
+                "| é \\| 東 | `👩‍💻` |  |\n",
+                "| 1 | 2 | 3 |",
+            )
+        );
+        assert_eq!(parse(&payload).as_slice(), std::slice::from_ref(table));
+    }
+
+    #[test]
+    fn table_copy_keeps_html_literal_and_rejects_invalid_export_shapes() {
+        assert_eq!(
+            table_payload(&["<b>é & 東</b>"], &[Alignment::Left], &[]).as_deref(),
+            Some("| &lt;b&gt;é &amp; 東&lt;/b&gt; |\n| --- |"),
+        );
+        assert_eq!(table_payload(&["a|b"], &[Alignment::Left], &[]), None);
+        assert_eq!(table_payload(&["a\nb"], &[Alignment::Left], &[]), None);
+        assert_eq!(table_payload(&["a\0b"], &[Alignment::Left], &[]), None);
+        assert_eq!(table_payload(&["a"], &[], &[]), None);
+        assert_eq!(table_payload(&["a"], &[Alignment::Left], &[vec![]]), None);
+        let too_long = "字".repeat(MAX_MARKUP_BYTES / 3);
+        assert_eq!(table_payload(&[&too_long], &[Alignment::Left], &[]), None);
+        let too_tall = vec![vec![""]; MAX_MARKUP_LINES - 1];
+        assert_eq!(table_payload(&["a"], &[Alignment::Left], &too_tall), None);
     }
 
     #[test]

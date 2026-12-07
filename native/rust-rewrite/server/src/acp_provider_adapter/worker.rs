@@ -24,6 +24,8 @@ use super::events::{MAX_OUTPUT_BYTES, TurnFrames};
 #[cfg(test)]
 mod progress;
 #[cfg(test)]
+use crate::acp_text_session::TextObservation;
+#[cfg(test)]
 use progress::{Progress, ProgressReader, ProvisionalText};
 
 const CONTROL_QUEUE: usize = 8;
@@ -239,15 +241,14 @@ where
     let mut stop: Option<Reply> = None;
     let mut text = String::new();
     let mut oversized = false;
-    let outcome = {
-        let wire = session.run_text(
-            prompt,
-            async {
+    let outcome =
+        {
+            let stop_signal = async {
                 if cancellation.await.is_err() {
                     pending::<()>().await;
                 }
-            },
-            |chunk, _| {
+            };
+            let mut on_chunk = |chunk: &str| {
                 if !oversized && chunk.len() <= MAX_OUTPUT_BYTES.saturating_sub(text.len()) {
                     text.push_str(chunk);
                     #[cfg(test)]
@@ -258,39 +259,47 @@ where
                     #[cfg(test)]
                     progress.retire(frames.id());
                 }
-            },
-        );
-        let wire = timeout(PROMPT_TIMEOUT, wire);
-        tokio::pin!(wire);
-        loop {
-            tokio::select! {
-                biased;
-                result = &mut wire => break result,
-                command = commands.recv() => match command {
-                    Some(Command::Start(_, reply)) => {
-                        let _ = reply.send(Err(unavailable()));
-                    }
-                    Some(Command::Interrupt(id, reply)) if !reply.is_closed() => {
-                        if frames.id() != &id || stop.is_some() {
-                            let _ = reply.send(Err(inactive()));
-                        } else if let Some(signal) = cancel.take() {
-                            if signal.send(()).is_err() {
-                                let _ = reply.send(Err(inactive()));
-                            } else {
-                                #[cfg(test)]
-                                progress.retire(frames.id());
-                                stop = Some(reply);
-                            }
-                        } else {
-                            let _ = reply.send(Err(inactive()));
+            };
+            #[cfg(not(test))]
+            let wire = session.run_text(prompt, stop_signal, |chunk, _| on_chunk(chunk));
+            #[cfg(test)]
+            let wire = session.run_text_with_observations(prompt, stop_signal, |observation| {
+                match observation {
+                    TextObservation::Chunk(chunk, _) => on_chunk(chunk),
+                    TextObservation::Invalidated => progress.retire(frames.id()),
+                }
+            });
+            let wire = timeout(PROMPT_TIMEOUT, wire);
+            tokio::pin!(wire);
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut wire => break result,
+                    command = commands.recv() => match command {
+                        Some(Command::Start(_, reply)) => {
+                            let _ = reply.send(Err(unavailable()));
                         }
+                        Some(Command::Interrupt(id, reply)) if !reply.is_closed() => {
+                            if frames.id() != &id || stop.is_some() {
+                                let _ = reply.send(Err(inactive()));
+                            } else if let Some(signal) = cancel.take() {
+                                if signal.send(()).is_err() {
+                                    let _ = reply.send(Err(inactive()));
+                                } else {
+                                    #[cfg(test)]
+                                    progress.retire(frames.id());
+                                    stop = Some(reply);
+                                }
+                            } else {
+                                let _ = reply.send(Err(inactive()));
+                            }
+                        }
+                        Some(Command::Interrupt(..)) => {}
+                        None => return false,
                     }
-                    Some(Command::Interrupt(..)) => {}
-                    None => return false,
                 }
             }
-        }
-    };
+        };
     #[cfg(test)]
     progress.retire(frames.id());
     let outcome = match outcome {
@@ -359,9 +368,245 @@ fn inactive() -> AdapterError {
 #[cfg(test)]
 mod progress_observer_tests {
     use super::*;
-    use crate::acp_transport::{AcpTransport, Frame};
+    use crate::acp_transport::{AcpTransport, Frame, RequestId};
     use serde_json::{Value, json};
-    use tokio::io::{BufReader, duplex, split};
+    use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex, split};
+
+    type ScriptPeer = AcpTransport<BufReader<ReadHalf<DuplexStream>>, WriteHalf<DuplexStream>>;
+
+    async fn setup_peer(peer: DuplexStream, generation: ProtocolGeneration) -> ScriptPeer {
+        let hello = match generation {
+            ProtocolGeneration::V1 => json!({"protocolVersion":1}),
+            ProtocolGeneration::V2 => json!({
+                "protocolVersion":2,"info":{"name":"volatile-fixture","version":"1"},
+            }),
+        };
+        let (read, write) = split(peer);
+        let mut peer = AcpTransport::new(BufReader::new(read), write);
+        for (name, result) in [
+            ("initialize", hello),
+            ("session/new", json!({"sessionId":"in-memory"})),
+        ] {
+            let Some(Frame::Request { id, method, .. }) = peer.read_frame().await.unwrap() else {
+                panic!("fixture request missing");
+            };
+            assert_eq!(method, name);
+            peer.write_frame(&Frame::Success { id, result })
+                .await
+                .unwrap();
+        }
+        peer
+    }
+
+    async fn launch_worker(stream: DuplexStream, generation: ProtocolGeneration) -> WorkerHandle {
+        let (read, write) = split(stream);
+        launch(
+            BufReader::new(read),
+            write,
+            &ClientInfo {
+                name: "volatile-test".to_owned(),
+                version: "1".to_owned(),
+                title: None,
+            },
+            "/fixture-not-executed",
+            generation,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn prompt(peer: &mut ScriptPeer) -> RequestId {
+        let Some(Frame::Request { id, method, .. }) = peer.read_frame().await.unwrap() else {
+            panic!("fixture prompt missing");
+        };
+        assert_eq!(method, "session/prompt");
+        id
+    }
+
+    async fn update(peer: &mut ScriptPeer, update: Value) {
+        peer.write_frame(&Frame::Notification {
+            method: "session/update".to_owned(),
+            params: Some(json!({"sessionId":"in-memory","update":update})),
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn chunk(peer: &mut ScriptPeer, text: &str, id: Option<&str>) {
+        let mut data = json!({
+            "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text},
+        });
+        if let Some(id) = id {
+            data["messageId"] = json!(id);
+        }
+        update(peer, data).await;
+    }
+
+    fn turn(ordinal: i64) -> TurnInput {
+        TurnInput {
+            thread_id: "app-thread".into(),
+            run_id: format!("app-run-{ordinal}").into(),
+            run_ordinal: ordinal,
+            provider_turn_ordinal: ordinal,
+            attempt_id: format!("app-attempt-{ordinal}").into(),
+            root_node_id: format!("app-root-{ordinal}").into(),
+            app_thread: Value::Null,
+            provider_thread: json!({
+                "id":"provider-thread","appThreadId":"app-thread","driver":"acp",
+                "nativeThreadRef":{"driver":"acp","nativeId":"in-memory","strength":"strong"},
+            }),
+            message: json!({"text":"fixture prompt"}),
+            model_selection: Default::default(),
+            runtime_policy: Default::default(),
+            rest: Default::default(),
+        }
+    }
+
+    async fn visible(handle: &WorkerHandle) -> ProvisionalText {
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(progress) = handle.provisional_text() {
+                    break progress;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn terminal(
+        events: &mut broadcast::Receiver<AdapterEvent>,
+        bounded: Duration,
+        status: &str,
+        final_messages: usize,
+    ) {
+        timeout(bounded, async {
+            let mut messages = 0;
+            loop {
+                let frame = events.recv().await.unwrap();
+                match frame.kind.as_str() {
+                    "turn.terminal" => {
+                        assert_eq!(frame.str_field("status"), Some(status));
+                        assert_eq!(messages, final_messages);
+                        break;
+                    }
+                    "message.updated" => messages += 1,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stale_v2_correlation_clears_provisional_text_before_peer_releases_terminal() {
+        let generation = ProtocolGeneration::V2;
+        let (client, peer) = duplex(4096);
+        let (invalidate, prefix_seen) = oneshot::channel();
+        let (finish, cleared) = oneshot::channel();
+        let scripted = tokio::spawn(async move {
+            let mut peer = setup_peer(peer, generation).await;
+            let id = prompt(&mut peer).await;
+            peer.write_frame(&Frame::Success {
+                id,
+                result: json!({}),
+            })
+            .await
+            .unwrap();
+            chunk(&mut peer, "first reply", Some("previous-id")).await;
+            update(
+                &mut peer,
+                json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+            )
+            .await;
+            let id = prompt(&mut peer).await;
+            peer.write_frame(&Frame::Success {
+                id,
+                result: json!({}),
+            })
+            .await
+            .unwrap();
+            chunk(&mut peer, "second provisional", Some("candidate-id")).await;
+            prefix_seen.await.unwrap();
+            chunk(
+                &mut peer,
+                "do not publish old material",
+                Some("previous-id"),
+            )
+            .await;
+            chunk(
+                &mut peer,
+                "nor resume with the new ID",
+                Some("candidate-id"),
+            )
+            .await;
+            cleared.await.unwrap();
+            update(
+                &mut peer,
+                json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+            )
+            .await;
+        });
+        let handle = launch_worker(client, generation).await;
+        let mut events = handle.subscribe();
+        handle.start_turn(turn(1)).await.unwrap();
+        terminal(&mut events, Duration::from_secs(2), "completed", 1).await;
+        assert!(handle.provisional_text().is_none());
+        handle.start_turn(turn(2)).await.unwrap();
+        assert_eq!(
+            events.recv().await.unwrap().kind.as_str(),
+            "provider_turn.updated"
+        );
+        let progress = visible(&handle).await;
+        assert_eq!(progress.turn.as_str(), "acp-text-turn:app-attempt-2:2");
+        assert_eq!(progress.prefix, "second provisional");
+        invalidate.send(()).unwrap();
+        timeout(Duration::from_secs(2), async {
+            while handle.provisional_text().is_some() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            events.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+        finish.send(()).unwrap();
+        terminal(&mut events, Duration::from_secs(2), "failed", 0).await;
+        assert!(handle.provisional_text().is_none());
+        scripted.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wire_prompt_timeout_clears_provisional_text_before_failed_event() {
+        let generation = ProtocolGeneration::V1;
+        let (client, peer) = duplex(4096);
+        let (release, waiting) = oneshot::channel();
+        let scripted = tokio::spawn(async move {
+            let mut peer = setup_peer(peer, generation).await;
+            let _id = prompt(&mut peer).await;
+            chunk(&mut peer, "never completed", None).await;
+            // Keep the pipe open rather than accidentally testing EOF.
+            waiting.await.unwrap();
+        });
+        let handle = launch_worker(client, generation).await;
+        let mut events = handle.subscribe();
+        handle.start_turn(turn(1)).await.unwrap();
+        assert_eq!(visible(&handle).await.prefix, "never completed");
+        terminal(
+            &mut events,
+            PROMPT_TIMEOUT + Duration::from_secs(2),
+            "failed",
+            0,
+        )
+        .await;
+        assert!(handle.provisional_text().is_none());
+        release.send(()).unwrap();
+        scripted.await.unwrap();
+    }
 
     #[tokio::test]
     async fn malformed_wire_terminal_clears_provisional_text_before_failed_event() {

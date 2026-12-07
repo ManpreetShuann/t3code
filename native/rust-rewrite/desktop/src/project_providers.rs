@@ -170,11 +170,26 @@ pub(super) struct View {
 impl EventEmitter<Dismiss> for View {}
 
 impl View {
-    pub(super) fn new(session: Session, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(session: Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let registry = cx.new(|cx| registry::View::new(session.clone(), cx));
         cx.subscribe(
             &registry,
             |view: &mut Self, _, _: &registry::Dismiss, cx| view.close_registry(cx),
+        )
+        .detach();
+        cx.subscribe_in(
+            &registry,
+            window,
+            |view: &mut Self, registry, request: &registry::LocalDraftRequested, window, cx| {
+                if view.registry_open
+                    && view.can_begin_local_draft()
+                    && registry.read(cx).accepts_local_draft(request, cx)
+                {
+                    view.close_registry(cx);
+                    view.clear_edit(cx);
+                    view.begin(Edit::Create, window, cx);
+                }
+            },
         )
         .detach();
         let label = cx.new(|cx| Composer::with_placeholder("Optional name", true, cx));
@@ -248,8 +263,10 @@ impl View {
         }
         self.registry_open = true;
         let return_focus = self.registry_focus.clone();
-        self.registry
-            .update(cx, |registry, cx| registry.open(return_focus, window, cx));
+        let allowed = self.can_begin_local_draft();
+        self.registry.update(cx, |registry, cx| {
+            registry.open(return_focus, allowed, window, cx);
+        });
         cx.notify();
     }
 
@@ -260,6 +277,10 @@ impl View {
         self.registry_open = false;
         self.registry.update(cx, |registry, cx| registry.close(cx));
         cx.notify();
+    }
+
+    fn can_begin_local_draft(&self) -> bool {
+        self.open && !self.reading && !self.writing && self.edit.is_none() && self.rows.is_some()
     }
 
     fn clear_edit(&mut self, cx: &mut Context<Self>) {
@@ -316,6 +337,12 @@ impl View {
                         Some("Could not reload the saved list. Use Reload before making changes.");
                 }
             }
+        }
+        if self.registry_open {
+            let allowed = self.can_begin_local_draft();
+            self.registry.update(cx, |registry, cx| {
+                registry.set_local_draft_allowed(allowed, cx);
+            });
         }
     }
 
@@ -1201,7 +1228,7 @@ impl Render for View {
             .child(
                 div().id("project-provider-form-and-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap_2()
                     .children(self.edit.as_ref().map(|edit| self.render_editor(edit, window, cx)))
-                    .children((controls_enabled && self.rows.is_some()).then(|| control(
+                    .children(self.can_begin_local_draft().then(|| control(
                         palette, "project-draft-add", "New local ACP draft", &self.start_focus, window, cx,
                         |view, window, cx| view.begin(Edit::Create, window, cx),
                     )))
