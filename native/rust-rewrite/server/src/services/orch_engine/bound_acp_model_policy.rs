@@ -63,7 +63,7 @@ pub fn authorize_first_model<'a>(
     Ok(BoundAcpModelEligibility { confirmed })
 }
 
-fn valid(value: &str) -> bool {
+pub(super) fn valid(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_MODEL_ID_BYTES
         && value.trim() == value

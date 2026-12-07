@@ -33,6 +33,14 @@ pub enum ThreadPinCommand {
         command_id: String,
         thread_id: String,
     },
+    #[serde(rename = "native.thread.pin.move")]
+    Move {
+        command_id: String,
+        project_id: String,
+        thread_id: String,
+        neighbor_thread_id: String,
+        expected_sequence: u64,
+    },
 }
 
 impl fmt::Debug for ThreadPinCommand {
@@ -102,6 +110,22 @@ impl ThreadPinCommand {
                 command_id,
                 thread_id,
             } => (command_id, thread_id, None),
+            Self::Move {
+                command_id,
+                project_id,
+                thread_id,
+                neighbor_thread_id,
+                expected_sequence,
+            } => {
+                if !valid_uuid(project_id)
+                    || !valid_uuid(neighbor_thread_id)
+                    || neighbor_thread_id == thread_id
+                    || !(1..MAX_SEQUENCE).contains(expected_sequence)
+                {
+                    return Err("The native thread pin move target is invalid.");
+                }
+                (command_id, thread_id, None)
+            }
         };
         if !valid_uuid(command) || !valid_uuid(thread) {
             return Err("The native thread pin command contains an invalid ID.");
@@ -311,6 +335,27 @@ mod tests {
             .encoded()
             .is_err()
         );
+    }
+
+    #[test]
+    fn move_wire_requires_distinct_thread_ids_and_nonterminal_sequence() {
+        const PROJECT: &str = "3a70db81-4494-43ba-bfd1-af1682976264";
+        const NEIGHBOR: &str = "3a70db81-4494-43ba-bfd1-af1682976265";
+        let command = |neighbor: &str, sequence| ThreadPinCommand::Move {
+            command_id: COMMAND.into(),
+            project_id: PROJECT.into(),
+            thread_id: THREAD.into(),
+            neighbor_thread_id: neighbor.into(),
+            expected_sequence: sequence,
+        };
+        assert_eq!(
+            serde_json::from_slice::<Value>(&command(NEIGHBOR, 8).encoded().unwrap()).unwrap(),
+            json!({"type":"native.thread.pin.move", "commandId":COMMAND, "projectId":PROJECT,
+                   "threadId":THREAD, "neighborThreadId":NEIGHBOR, "expectedSequence":8}),
+        );
+        assert!(command(THREAD, 8).encoded().is_err());
+        assert!(command(NEIGHBOR, 0).encoded().is_err());
+        assert!(command(NEIGHBOR, MAX_SEQUENCE).encoded().is_err());
     }
 
     #[test]

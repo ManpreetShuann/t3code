@@ -5,7 +5,14 @@
 //! authorization of the recipient, or secure delivery channel. This creates
 //! neither a process nor a listener and is not the regular project catalog.
 
-use std::{future::Future, net::SocketAddr, pin::Pin, sync::Mutex, time::Duration};
+use std::{
+    future::Future,
+    net::SocketAddr,
+    path::Path,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use axum::{Router, http::HeaderValue};
 use serde_json::{Map, json};
@@ -21,7 +28,9 @@ use super::{
         bound_acp_two_slot_http_router_with_catalog,
     },
     bound_acp_http_intake::BoundAcpHttpIntake,
-    bound_acp_model_policy::{BoundAcpModelPreference, authorize_first_model},
+    bound_acp_model_policy::{
+        BoundAcpModelPreference, authorize_first_model, valid as valid_model_literal,
+    },
     bound_acp_original_projects::read_bound_acp_original_projects,
     bound_acp_owned_store::{
         BoundAcpOwnedStore, BoundAcpRetainedArtifact, SelectedRetiredArtifact,
@@ -31,6 +40,10 @@ use super::{
     provider::{AdapterError, EnsureThreadInput, OpenSessionInput, ProviderAdapter},
 };
 use crate::{
+    acp_launch_contract::{
+        ArtifactDigests, DisposableLaunchRequirements, GeneratedWorkspace, RequirementsError,
+        ResourceCeilings,
+    },
     acp_provider_adapter::AcpProviderAdapter,
     acp_transport::ProtocolGeneration,
     native_project_store::{SelectedActiveCatalogThread, SupervisorDisposableCatalog},
@@ -41,7 +54,6 @@ const STARTUP_LIMIT: Duration = Duration::from_secs(25);
 type OwnerTask = Pin<Box<dyn Future<Output = ()>>>;
 type RetainedOwnerTask = Pin<Box<dyn Future<Output = Stored<BoundAcpRetainedArtifact>>>>;
 type SelectedRetainedOwnerTask = Pin<Box<dyn Future<Output = Stored<SelectedRetiredArtifact>>>>;
-type SelectedScope = Box<(SupervisorDisposableCatalog, SelectedActiveCatalogThread)>;
 
 enum ProvisionedOwner {
     Temporary(OwnerTask),
@@ -54,8 +66,8 @@ enum ProvisionMode {
     OriginalProjects,
     Retained,
     TwoSlot,
-    Selected(SelectedScope),
-    SelectedRetained(SelectedScope),
+    Selected(Box<BoundAcpOwnedStore>),
+    SelectedRetained(Box<BoundAcpOwnedStore>),
 }
 
 /// Trusted host data; never populate it from HTTP headers or a request body.
@@ -64,6 +76,109 @@ pub struct BoundAcpAppHost {
     pub bind: SocketAddr,
     pub instance: ProviderInstanceId,
     pub model: String,
+}
+
+/// Linear ownership of a prepared disposable scope. The private cwd and
+/// generation are supervisor facts, not proof of OS isolation or permission
+/// to run a provider, open a user workspace, or grant listener access.
+pub struct PreparedSelectedAcp {
+    host: BoundAcpAppHost,
+    owned: Box<BoundAcpOwnedStore>,
+    project_namespace: uuid::Uuid,
+    generation: Arc<uuid::Uuid>,
+    witness_issued: bool,
+}
+
+/// One in-process witness for activation of a prepared scope. Not serializable
+/// and not a provider or OS capability.
+pub struct SelectedAcpActivationWitness(Arc<uuid::Uuid>);
+
+impl PreparedSelectedAcp {
+    pub fn project(&self) -> &ProjectId {
+        self.owned.project()
+    }
+    pub fn thread(&self) -> &ThreadId {
+        self.owned.thread()
+    }
+    pub fn instance(&self) -> &ProviderInstanceId {
+        self.owned.instance()
+    }
+    pub fn model(&self) -> &str {
+        &self.host.model
+    }
+    pub fn cwd(&self) -> &Path {
+        self.owned.cwd()
+    }
+    pub fn generation(&self) -> uuid::Uuid {
+        *self.generation
+    }
+
+    /// Bind the inert readiness request to this actual prepared scope,
+    /// not to reusable catalog IDs. This exports no host path, attestation,
+    /// provider access, or authority to activate.
+    pub fn disposable_launch_requirements(
+        &self,
+        artifacts: ArtifactDigests,
+        limits: ResourceCeilings,
+    ) -> Result<DisposableLaunchRequirements, RequirementsError> {
+        DisposableLaunchRequirements::new(
+            artifacts,
+            GeneratedWorkspace {
+                project_instance: *self.project_namespace.as_bytes(),
+                workdir_instance: *self.generation.as_bytes(),
+            },
+            limits,
+        )
+    }
+
+    pub fn activation_witness(&mut self) -> Stored<SelectedAcpActivationWitness> {
+        if self.witness_issued {
+            return Err(refused());
+        }
+        self.witness_issued = true;
+        Ok(SelectedAcpActivationWitness(Arc::clone(&self.generation)))
+    }
+
+    fn into_parts(
+        self,
+        witness: SelectedAcpActivationWitness,
+    ) -> Stored<(BoundAcpAppHost, Box<BoundAcpOwnedStore>)> {
+        if !self.witness_issued || !Arc::ptr_eq(&self.generation, &witness.0) {
+            return Err(refused());
+        }
+        Ok((self.host, self.owned))
+    }
+}
+
+/// Allocate and verify the exact selected local scope before the trusted
+/// supervisor connects any peer. No process, token, or router is created.
+pub fn prepare_selected_bound_acp_app(
+    host: BoundAcpAppHost,
+    catalog: SupervisorDisposableCatalog,
+    selected: SelectedActiveCatalogThread,
+) -> Stored<PreparedSelectedAcp> {
+    if !host.bind.ip().is_loopback() || host.bind.port() == 0 || !valid_model_literal(&host.model) {
+        return Err(refused());
+    }
+    let owned = BoundAcpOwnedStore::new_selected(
+        catalog,
+        selected,
+        host.instance.clone(),
+        &host.model,
+        Timestamp::now(),
+    )?;
+    let project_namespace = uuid::Uuid::new_v4();
+    let generation = uuid::Uuid::new_v4();
+    if project_namespace == generation {
+        return Err(refused());
+    }
+    Ok(PreparedSelectedAcp {
+        host,
+        owned: Box::new(owned),
+        project_namespace,
+        generation: Arc::new(generation),
+        witness_issued: false,
+    })
 }
 
 /// Scoped capability for the independently authorized local client. Do not
@@ -119,13 +234,24 @@ pub async fn provision_selected_bound_acp_app<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (router, owner) = provision(
-        host,
-        peer,
-        deliver,
-        ProvisionMode::Selected(Box::new((catalog, selected))),
-    )
-    .await?;
+    let mut prepared = prepare_selected_bound_acp_app(host, catalog, selected)?;
+    let witness = prepared.activation_witness()?;
+    activate_selected_bound_acp_app(prepared, witness, peer, deliver).await
+}
+
+/// Bind exactly one supplied peer after preparation. The trusted caller
+/// still owns the actual process and its independent authorization.
+pub async fn activate_selected_bound_acp_app<T>(
+    prepared: PreparedSelectedAcp,
+    witness: SelectedAcpActivationWitness,
+    peer: T,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, OwnerTask)>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (host, owned) = prepared.into_parts(witness)?;
+    let (router, owner) = provision(host, peer, deliver, ProvisionMode::Selected(owned)).await?;
     let ProvisionedOwner::Temporary(owner) = owner else {
         return Err(refused());
     };
@@ -146,13 +272,25 @@ pub async fn provision_selected_retained_bound_acp_app<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (router, owner) = provision(
-        host,
-        peer,
-        deliver,
-        ProvisionMode::SelectedRetained(Box::new((catalog, selected))),
-    )
-    .await?;
+    let mut prepared = prepare_selected_bound_acp_app(host, catalog, selected)?;
+    let witness = prepared.activation_witness()?;
+    activate_selected_retained_bound_acp_app(prepared, witness, peer, deliver).await
+}
+
+/// Bind exactly one supplied peer after preparation. The trusted caller
+/// still owns the actual process and its independent authorization.
+pub async fn activate_selected_retained_bound_acp_app<T>(
+    prepared: PreparedSelectedAcp,
+    witness: SelectedAcpActivationWitness,
+    peer: T,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, SelectedRetainedOwnerTask)>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (host, owned) = prepared.into_parts(witness)?;
+    let (router, owner) =
+        provision(host, peer, deliver, ProvisionMode::SelectedRetained(owned)).await?;
     let ProvisionedOwner::SelectedRetained(owner) = owner else {
         return Err(refused());
     };
@@ -245,22 +383,9 @@ where
     let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
     let origin = format!("http://{}", host.bind);
 
-    let created_at = Timestamp::now();
     let mut owned = match mode {
-        ProvisionMode::Selected(selection) | ProvisionMode::SelectedRetained(selection) => {
-            let (catalog, selected) = *selection;
-            // The selected seed supplies its own thread.created projection.
-            // The exact host literal is just a request until startup below
-            // corroborates it over the held peer. Do not run any model seal.
-            BoundAcpOwnedStore::new_selected(
-                catalog,
-                selected,
-                host.instance.clone(),
-                &host.model,
-                created_at,
-            )?
-        }
-        _ => BoundAcpOwnedStore::new(host.instance.clone(), created_at)?,
+        ProvisionMode::Selected(owned) | ProvisionMode::SelectedRetained(owned) => *owned,
+        _ => BoundAcpOwnedStore::new(host.instance.clone(), Timestamp::now())?,
     };
     if retain {
         owned.begin_retention()?;

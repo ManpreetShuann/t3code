@@ -101,7 +101,11 @@ for a new thread and open the normal title editor. Picking and canceling
 do not write; saving uses the existing metadata transaction. The explicit
 original title-compatibility listener can also read titles and link
 metadata from the same persisted catalog for selected IDs, including
-archived threads. Neither path grants workspace or provider access.
+archived threads. Neither path grants workspace or provider access. In
+the private editable catalog, a pinned thread can move one step up or
+down among active pinned threads in its project. The move checks the last
+observed catalog sequence and displays only the confirmed saved order.
+It does not change pin timestamps, archived pins, or another project.
 
 Before an existing selection can acquire an ACP owner, the isolated
 catalog can now prove which active project and thread were selected,
@@ -115,9 +119,12 @@ prompt and native status/history returned the actual completed pair for
 the chosen IDs. The private catalog does not show sibling records. This does not
 make both databases atomic, adopt an existing workspace, start a real
 provider, or enable a second selected Send or the original bounded
-history route. The explicit selected-retained supervisor path can reopen
-one naturally completed pair after the exact peer and both writers are
-gone. Its native-only artifact rechecks the same catalog selection,
+history route. The supervisor may now prepare the exact disposable scope
+and working directory before connecting a peer. Activation consumes one
+matching in-process witness; crossed preparations fail before any ACP
+handshake. This witness is not process-isolation proof. The explicit
+selected-retained supervisor path can reopen one naturally completed
+pair after the exact peer and both writers are gone. Its native-only artifact rechecks the same catalog selection,
 immutable creation receipt, and real stored message IDs in a fresh
 read-only snapshot. The ordinary retained viewer and original routes do
 not accept this artifact. There is no cross-supervisor recovery.

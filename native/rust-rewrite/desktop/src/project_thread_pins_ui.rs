@@ -37,15 +37,38 @@ pub(super) struct PinAction {
     project_id: String,
     catalog_sequence: u64,
     observed_pin_sequence: u64,
-    should_pin: bool,
+    change: Change,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MoveDirection {
+    Up,
+    Down,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Change {
+    Set(bool),
+    Move {
+        direction: MoveDirection,
+        neighbor: String,
+        expected_order: Vec<String>,
+    },
 }
 
 impl PinAction {
     pub(super) fn label(&self) -> &'static str {
-        if self.should_pin {
-            "Pin thread"
-        } else {
-            "Unpin thread"
+        match &self.change {
+            Change::Set(true) => "Pin thread",
+            Change::Set(false) => "Unpin thread",
+            Change::Move {
+                direction: MoveDirection::Up,
+                ..
+            } => "Move up",
+            Change::Move {
+                direction: MoveDirection::Down,
+                ..
+            } => "Move down",
         }
     }
 }
@@ -59,17 +82,23 @@ pub(super) struct PinMutation {
 
 impl PinMutation {
     pub(super) fn command(&self) -> ThreadPinCommand {
-        if self.action.should_pin {
-            ThreadPinCommand::Pin {
+        match &self.action.change {
+            Change::Set(true) => ThreadPinCommand::Pin {
                 command_id: self.command_id.clone(),
                 thread_id: self.action.thread_id.clone(),
                 order_key: None,
-            }
-        } else {
-            ThreadPinCommand::Unpin {
+            },
+            Change::Set(false) => ThreadPinCommand::Unpin {
                 command_id: self.command_id.clone(),
                 thread_id: self.action.thread_id.clone(),
-            }
+            },
+            Change::Move { neighbor, .. } => ThreadPinCommand::Move {
+                command_id: self.command_id.clone(),
+                project_id: self.action.project_id.clone(),
+                thread_id: self.action.thread_id.clone(),
+                neighbor_thread_id: neighbor.clone(),
+                expected_sequence: self.action.observed_pin_sequence,
+            },
         }
     }
 }
@@ -198,8 +227,37 @@ impl ThreadPinsView {
             project_id: thread.project_id.clone(),
             catalog_sequence: catalog.sequence,
             observed_pin_sequence: confirmed.sequence,
-            should_pin: !confirmed.pins.iter().any(|row| row.thread_id == thread.id),
+            change: Change::Set(!confirmed.pins.iter().any(|row| row.thread_id == thread.id)),
         })
+    }
+
+    /// Only one proved adjacent active sibling in the exact same project can
+    /// move. The full expected resulting order is local readback evidence.
+    pub(super) fn move_action(
+        &self,
+        catalog: &Snapshot,
+        thread: &Thread,
+        direction: MoveDirection,
+    ) -> Option<PinAction> {
+        let mut action = self.action(catalog, thread)?;
+        if action.observed_pin_sequence != catalog.sequence {
+            return None;
+        }
+        let groups = self.groups(catalog, &thread.project_id);
+        let mut expected_order: Vec<_> = groups.active.iter().map(|row| row.id.clone()).collect();
+        let index = expected_order.iter().position(|id| id == &thread.id)?;
+        let adjacent = match direction {
+            MoveDirection::Up => index.checked_sub(1)?,
+            MoveDirection::Down => index.checked_add(1)?,
+        };
+        let neighbor = expected_order.get(adjacent)?.clone();
+        expected_order.swap(index, adjacent);
+        action.change = Change::Move {
+            direction,
+            neighbor,
+            expected_order,
+        };
+        Some(action)
     }
 
     pub(super) fn begin_mutation(
@@ -211,7 +269,11 @@ impl ThreadPinsView {
         let selected = catalog.threads.iter().find(|thread| {
             thread.id == expected.thread_id && thread.project_id == expected.project_id
         })?;
-        if self.action(catalog, selected).as_ref() != Some(expected) {
+        let action = match &expected.change {
+            Change::Set(_) => self.action(catalog, selected),
+            Change::Move { direction, .. } => self.move_action(catalog, selected, *direction),
+        };
+        if action.as_ref() != Some(expected) {
             return None;
         }
         let mutation = PinMutation {
@@ -249,14 +311,42 @@ impl ThreadPinsView {
                 .then_some(pins)
                 .ok_or(STALE)
         });
+        if let Change::Move { expected_order, .. } = &request.action.change {
+            match outcome {
+                Ok(receipt) => {
+                    self.highest_sequence = self.highest_sequence.max(receipt.sequence);
+                    let exact = request.action.observed_pin_sequence.checked_add(1)
+                        == Some(receipt.sequence)
+                        && catalog.sequence == receipt.sequence
+                        && read.as_ref().is_ok_and(|pins| {
+                            ordered_pins(catalog, pins, &request.action.project_id)
+                                .active
+                                .iter()
+                                .map(|row| row.id.as_str())
+                                .eq(expected_order.iter().map(String::as_str))
+                        });
+                    if !exact || !self.install(catalog, read) {
+                        self.confirmed = None;
+                        self.error = Some(UNCONFIRMED);
+                    }
+                }
+                Err(error) => {
+                    self.confirmed = None;
+                    self.error = Some(error);
+                }
+            }
+            return true;
+        }
+        let Change::Set(should_pin) = &request.action.change else {
+            unreachable!("move reconciliation returned")
+        };
         match outcome {
             Ok(receipt)
                 if receipt.sequence > request.action.observed_pin_sequence
                     && catalog.sequence >= receipt.sequence =>
             {
                 if self.install(catalog, read)
-                    && self.is_pinned(catalog, &request.action.thread_id)
-                        != Some(request.action.should_pin)
+                    && self.is_pinned(catalog, &request.action.thread_id) != Some(*should_pin)
                 {
                     self.error = Some(UNCONFIRMED);
                 }
@@ -418,6 +508,103 @@ mod tests {
                 .active
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn move_uses_a_confirmed_active_adjacent_sibling_and_exact_swap_readback() {
+        let initial = catalog(10);
+        let mut view = ThreadPinsView::default();
+        view.catalog_changed(10);
+        let rows = [
+            ("a", Some("a"), false),
+            ("z", Some("b"), false), // another project, not a neighbor
+            ("b", Some("c"), false),
+            ("c", Some("d"), false),
+            ("x", Some("e"), true),
+        ];
+        let read = view.begin_read(10).unwrap();
+        assert!(view.finish_read(&read, &initial, Ok(saved(10, &rows))));
+        let b = &initial.threads[0];
+        let x = &initial.threads[1];
+        let a = &initial.threads[2];
+        let c = &initial.threads[3];
+        assert!(view.move_action(&initial, a, MoveDirection::Up).is_none());
+        assert!(view.move_action(&initial, c, MoveDirection::Down).is_none());
+        assert!(view.move_action(&initial, x, MoveDirection::Down).is_none());
+        let move_up = view.move_action(&initial, b, MoveDirection::Up).unwrap();
+        let attempt = view
+            .begin_mutation(&initial, &move_up, "move".into())
+            .unwrap();
+        assert_eq!(
+            attempt.command(),
+            ThreadPinCommand::Move {
+                command_id: "move".into(),
+                project_id: "project".into(),
+                thread_id: "b".into(),
+                neighbor_thread_id: "a".into(),
+                expected_sequence: 10,
+            }
+        );
+        assert_eq!(view.groups(&initial, "project").active, [a, b, c]);
+        assert!(view.move_action(&initial, b, MoveDirection::Down).is_none());
+        let fresh = catalog(11);
+        assert!(view.finish_mutation(
+            &attempt,
+            &fresh,
+            Ok(Receipt { sequence: 11 }),
+            Ok(saved(
+                11,
+                &[
+                    ("b", Some("a"), false),
+                    ("z", Some("b"), false),
+                    ("a", Some("c"), false),
+                    ("c", Some("d"), false),
+                    ("x", Some("e"), true),
+                ]
+            ))
+        ));
+        let group = view.groups(&fresh, "project");
+        assert_eq!(
+            group
+                .active
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "a", "c"]
+        );
+        assert!(
+            view.begin_mutation(&fresh, &move_up, "stale".into())
+                .is_none()
+        );
+        assert!(view.error().is_none());
+    }
+
+    #[test]
+    fn move_neither_guesses_a_stale_sequence_nor_accepts_unswapped_readback() {
+        let initial = catalog(10);
+        let fresh = catalog(11);
+        let b = &initial.threads[0];
+        let mut view = ThreadPinsView::default();
+        view.catalog_changed(10);
+        let rows = [("a", None, false), ("b", None, false)];
+        let read = view.begin_read(10).unwrap();
+        assert!(view.finish_read(&read, &initial, Ok(saved(11, &rows))));
+        assert!(view.move_action(&initial, b, MoveDirection::Up).is_none());
+        let read = view.begin_read(11);
+        assert!(read.is_none());
+        view.catalog_changed(11);
+        let action = view.move_action(&fresh, b, MoveDirection::Up).unwrap();
+        let attempt = view.begin_mutation(&fresh, &action, "move".into()).unwrap();
+        let after = catalog(12);
+        assert!(view.finish_mutation(
+            &attempt,
+            &after,
+            Ok(Receipt { sequence: 12 }),
+            Ok(saved(12, &rows)),
+        ));
+        assert_eq!(view.error(), Some(UNCONFIRMED));
+        assert!(view.groups(&after, "project").active.is_empty());
+        assert!(view.move_action(&after, b, MoveDirection::Up).is_none());
     }
 
     #[test]

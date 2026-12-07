@@ -9,6 +9,7 @@ use axum::{
     response::Response,
     routing::get,
 };
+use serde::Deserialize;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -20,6 +21,26 @@ use crate::native_project_store::{ProjectStore, StoreError, ThreadPinCommand};
 
 const PATH: &str = "/api/native-projects/thread-pins";
 const BODY_LIMIT: usize = 1024;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PrivatePinCommand {
+    Ordinary(ThreadPinCommand),
+    Move(NativePinMove),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase", deny_unknown_fields)]
+enum NativePinMove {
+    #[serde(rename = "native.thread.pin.move")]
+    Move {
+        command_id: String,
+        project_id: String,
+        thread_id: String,
+        neighbor_thread_id: String,
+        expected_sequence: u64,
+    },
+}
 
 pub(super) fn routes() -> Router<BrowserAuth> {
     Router::new().route(PATH, get(read).head(refuse_head).post(dispatch))
@@ -88,7 +109,7 @@ async fn dispatch(
     DefaultBodyLimit::max(BODY_LIMIT).apply(&mut request);
     let command = match tokio::time::timeout_at(
         deadline,
-        Json::<ThreadPinCommand>::from_request(request, &()),
+        Json::<PrivatePinCommand>::from_request(request, &()),
     )
     .await
     {
@@ -109,7 +130,22 @@ async fn dispatch(
         if tokio::time::Instant::now() >= deadline {
             return Err(StoreError::Storage);
         }
-        store.dispatch_thread_pin(command)
+        match command {
+            PrivatePinCommand::Ordinary(command) => store.dispatch_thread_pin(command),
+            PrivatePinCommand::Move(NativePinMove::Move {
+                command_id,
+                project_id,
+                thread_id,
+                neighbor_thread_id,
+                expected_sequence,
+            }) => store.move_thread_pin(
+                &command_id,
+                &project_id,
+                &thread_id,
+                &neighbor_thread_id,
+                expected_sequence,
+            ),
+        }
     });
     // A timed-out wait never promises to cancel a SQLite transaction that
     // already began. The identical command ID can recover its durable receipt.
@@ -128,12 +164,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn raw_commands_accept_only_pin_or_unpin_with_expected_fields() {
+    fn raw_private_commands_accept_bounded_pin_operations_only() {
         let pin = r#"{"type":"thread.pin","commandId":"cmd","threadId":"thread","orderKey":"010"}"#;
-        assert!(serde_json::from_str::<ThreadPinCommand>(pin).is_ok());
+        assert!(serde_json::from_str::<PrivatePinCommand>(pin).is_ok());
         let unpin = r#"{"type":"thread.unpin","commandId":"cmd","threadId":"thread"}"#;
-        assert!(serde_json::from_str::<ThreadPinCommand>(unpin).is_ok());
+        assert!(serde_json::from_str::<PrivatePinCommand>(unpin).is_ok());
+        let movement = r#"{"type":"native.thread.pin.move","commandId":"cmd","projectId":"project","threadId":"source","neighborThreadId":"adjacent","expectedSequence":7}"#;
+        assert!(matches!(
+            serde_json::from_str::<PrivatePinCommand>(movement),
+            Ok(PrivatePinCommand::Move(_))
+        ));
+        assert!(serde_json::from_str::<ThreadPinCommand>(movement).is_err());
         for malformed in [
+            movement.replace(":7", ":null"),
+            movement.replace(":7", r#":7,"expectedSequence":7"#),
+            movement.replace(":7", r#":7,"unexpected":9"#),
             pin.replace(r#""010""#, "null"),
             pin.replace(
                 r#""orderKey":"010""#,
@@ -143,7 +188,7 @@ mod tests {
             pin.replace("thread.pin", "thread.delete"),
             unpin.replace(r#""commandId":"cmd""#, r#""commandId":"cmd","branch":null"#),
         ] {
-            assert!(serde_json::from_str::<ThreadPinCommand>(&malformed).is_err());
+            assert!(serde_json::from_str::<PrivatePinCommand>(&malformed).is_err());
         }
     }
 }

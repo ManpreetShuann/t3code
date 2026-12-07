@@ -160,9 +160,86 @@ impl ProjectStore {
         Ok(Receipt { sequence })
     }
 
+    pub(crate) fn move_thread_pin(
+        &self,
+        command_id: &str,
+        project_id: &str,
+        thread_id: &str,
+        neighbor_thread_id: &str,
+        expected_sequence: u64,
+    ) -> Result<Receipt, StoreError> {
+        if ![command_id, project_id, thread_id, neighbor_thread_id]
+            .into_iter()
+            .all(valid_id)
+            || thread_id == neighbor_thread_id
+        {
+            return Err(StoreError::Invalid);
+        }
+        let normalized = serde_json::to_vec(&serde_json::json!({
+            "type": "native.thread.pin.move",
+            "commandId": command_id,
+            "projectId": project_id,
+            "threadId": thread_id,
+            "neighborThreadId": neighbor_thread_id,
+            "expectedSequence": expected_sequence,
+        }))
+        .map_err(|_| StoreError::Invalid)?;
+        let mut conn = self.connect(true)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sequence = match reserve_receipt(&tx, command_id, &normalized)? {
+            ReceiptSlot::Replay(receipt) => return Ok(receipt),
+            ReceiptSlot::New(sequence) => sequence,
+        };
+        // Replay precedes CAS. Any rejected new move rolls back its receipt.
+        if sequence.checked_sub(1) != Some(expected_sequence) {
+            return Err(StoreError::Conflict);
+        }
+        let mut pins = {
+            let mut query = tx.prepare(
+                "SELECT p.thread_id
+                 FROM native_thread_pins p JOIN threads t ON t.id=p.thread_id
+                 WHERE t.project_id=?1 AND t.archived_sequence IS NULL
+                 ORDER BY p.order_key IS NULL, p.order_key COLLATE BINARY, p.pin_sequence DESC, p.thread_id
+                 LIMIT ?2",
+            )?;
+            query
+                .query_map(params![project_id, MAX_THREADS + 1], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        if pins.len() as u64 > MAX_THREADS {
+            return Err(StoreError::Limit);
+        }
+        let source = pins
+            .iter()
+            .position(|id| id == thread_id)
+            .ok_or(StoreError::Conflict)?;
+        let neighbor = pins
+            .iter()
+            .position(|id| id == neighbor_thread_id)
+            .ok_or(StoreError::Conflict)?;
+        if source.abs_diff(neighbor) != 1 {
+            return Err(StoreError::Conflict);
+        }
+        pins.swap(source, neighbor);
+        // Fixed-width binary ranks also work for equal or NULL prior keys.
+        // Do not change original pin time, archive state, or other projects.
+        let mut update =
+            tx.prepare("UPDATE native_thread_pins SET order_key=?2 WHERE thread_id=?1")?;
+        for (index, id) in pins.iter().enumerate() {
+            if update.execute(params![id, format!("native-rank:{index:016x}")])? != 1 {
+                return Err(StoreError::Storage);
+            }
+        }
+        drop(update);
+        tx.commit()?;
+        Ok(Receipt { sequence })
+    }
+
     /// One atomic sequence and pin list, separate from the existing metadata
     /// response. The client may hide dormant archived rows without destroying
-    /// their stored pin. No pin-reorder operation is supported.
+    /// their stored pin.
     pub fn thread_pins(&self) -> Result<ThreadPinSnapshot, StoreError> {
         let mut conn = self.connect(true)?;
         let tx = conn.transaction()?;
@@ -457,5 +534,96 @@ mod tests {
             Err(StoreError::NotFound)
         );
         assert_eq!(store.thread_pins().unwrap().sequence, 2);
+    }
+
+    #[test]
+    fn private_move_is_scoped_adjacent_cas_and_durable_for_keyless_pins() {
+        let state = tempfile::tempdir().unwrap();
+        let store = ProjectStore::open(state.path()).unwrap();
+        let project = id();
+        let a = id();
+        let b = id();
+        let c = id();
+        let dormant = id();
+        let other = add_thread(&store);
+        store
+            .dispatch(Command::ProjectCreate {
+                command_id: id(),
+                project_id: project.clone(),
+                title: "Generated project".into(),
+            })
+            .unwrap();
+        for thread in [&a, &b, &c, &dormant] {
+            store
+                .dispatch(Command::ThreadCreate {
+                    command_id: id(),
+                    thread_id: thread.clone(),
+                    project_id: project.clone(),
+                    title: "Generated thread".into(),
+                })
+                .unwrap();
+            store.dispatch_thread_pin(pin(&id(), thread, None)).unwrap();
+        }
+        store
+            .dispatch_thread_pin(pin(&id(), &other, Some("external")))
+            .unwrap();
+        store
+            .dispatch(Command::ThreadArchive {
+                command_id: id(),
+                thread_id: dormant.clone(),
+            })
+            .unwrap();
+        let before = store.thread_pins().unwrap();
+        let sequence = before.sequence;
+        for (source, neighbor, expected) in [
+            (&c, &a, sequence),
+            (&c, &other, sequence),
+            (&c, &dormant, sequence),
+            (&c, &b, sequence - 1),
+        ] {
+            assert_eq!(
+                store.move_thread_pin(&id(), &project, source, neighbor, expected),
+                Err(StoreError::Conflict)
+            );
+        }
+        assert_eq!(store.thread_pins().unwrap(), before);
+        let command = id();
+        let moved = Ok(Receipt {
+            sequence: sequence + 1,
+        });
+        assert_eq!(
+            store.move_thread_pin(&command, &project, &c, &b, sequence),
+            moved
+        );
+        drop(store);
+        let store = ProjectStore::open(state.path()).unwrap();
+        let after = store.thread_pins().unwrap();
+        let observed: Vec<_> = after
+            .pins
+            .iter()
+            .filter(|row| row.thread_id != other && !row.archived)
+            .map(|row| row.thread_id.as_str())
+            .collect();
+        assert_eq!(observed, [b.as_str(), c.as_str(), a.as_str()]);
+        for row in &after.pins {
+            let prior = before
+                .pins
+                .iter()
+                .find(|prior| prior.thread_id == row.thread_id)
+                .unwrap();
+            assert_eq!(row.pinned_at, prior.pinned_at);
+            if row.archived || row.thread_id == other {
+                assert_eq!(row, prior);
+            }
+        }
+        assert_eq!(
+            store.move_thread_pin(&command, &project, &c, &b, sequence),
+            moved
+        );
+        assert_eq!(
+            store.move_thread_pin(&command, &project, &b, &c, sequence + 1),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(store.thread_pins().unwrap(), after);
     }
 }

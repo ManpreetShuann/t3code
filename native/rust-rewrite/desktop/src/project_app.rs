@@ -1065,6 +1065,7 @@ struct ProjectView {
     archive_focus: FocusHandle,
     thread_pins: project_thread_pins_ui::ThreadPinsView,
     thread_pin_focus: FocusHandle,
+    thread_pin_move_focus: [FocusHandle; 2],
     thread_pin_reload_focus: FocusHandle,
     project_pins: Option<ProjectPinSnapshot>,
     project_pin_generation: u64,
@@ -1336,6 +1337,7 @@ impl ProjectView {
         cx: &mut Context<Self>,
     ) {
         if !self.can_edit()
+            || self.picker.open
             || self
                 .selected_thread()
                 .is_none_or(|thread| thread.id != expected.thread_id)
@@ -5422,6 +5424,24 @@ impl ProjectView {
             self.selected_thread()
                 .and_then(|thread| self.thread_pins.action(snapshot, thread))
         });
+        let pin_moves = self
+            .snapshot
+            .as_ref()
+            .filter(|_| can_edit)
+            .zip(self.selected_thread())
+            .map(|(snapshot, thread)| {
+                use project_thread_pins_ui::MoveDirection::{Down, Up};
+                [Up, Down]
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(index, direction)| {
+                        self.thread_pins
+                            .move_action(snapshot, thread, direction)
+                            .map(|action| (index, action))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         let archive_label = self.selected_thread().map(|thread| {
             if thread.archived_sequence.is_some() {
                 "Restore thread"
@@ -5562,6 +5582,14 @@ impl ProjectView {
                         .children(pin_action.filter(|_| can_edit).map(|expected| control(
                             palette, "native-catalog-thread-pin", expected.label().into(), &self.thread_pin_focus,
                             window, cx, move |view, window, cx| view.change_thread_pin(&expected, window, cx),
+                        )))
+                        .children(pin_moves.into_iter().map(|(index, expected)| control(
+                            palette,
+                            if index == 0 { "native-catalog-thread-pin-up" } else { "native-catalog-thread-pin-down" },
+                            expected.label().into(),
+                            &self.thread_pin_move_focus[index],
+                            window, cx,
+                            move |view, window, cx| view.change_thread_pin(&expected, window, cx),
                         )))
                         .children(archive_label.filter(|_| can_edit).map(|label| control(
                             palette, "native-catalog-archive", label.into(), &self.archive_focus,
@@ -6076,6 +6104,7 @@ pub fn run(
                         archive_focus: cx.focus_handle(),
                         thread_pins: project_thread_pins_ui::ThreadPinsView::default(),
                         thread_pin_focus: cx.focus_handle(),
+                        thread_pin_move_focus: std::array::from_fn(|_| cx.focus_handle()),
                         thread_pin_reload_focus: cx.focus_handle(),
                         project_pins: None,
                         project_pin_generation: 0,

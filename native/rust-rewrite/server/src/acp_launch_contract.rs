@@ -76,6 +76,11 @@ pub struct DisposableLaunchRequirements {
 }
 
 impl DisposableLaunchRequirements {
+    /// Opaque requested workspace identity, not a host path or proof.
+    pub const fn workspace(&self) -> GeneratedWorkspace {
+        self.workspace
+    }
+
     pub fn new(
         artifacts: ArtifactDigests,
         workspace: GeneratedWorkspace,
@@ -517,5 +522,85 @@ mod tests {
             ),
             Err(RequirementsError::MissingWorkspaceIdentity),
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepared_scopes_with_equal_catalog_ids_do_not_share_launch_evidence() {
+        use crate::{
+            native_project_store::{Command, SupervisorDisposableCatalog},
+            services::orch_engine::{
+                bound_acp_app_handoff::{BoundAcpAppHost, prepare_selected_bound_acp_app},
+                ids::ProviderInstanceId,
+            },
+        };
+        let id = || uuid::Uuid::new_v4().to_string();
+        let project = id();
+        let thread = id();
+        let prepare = || {
+            let catalog = SupervisorDisposableCatalog::new().unwrap();
+            catalog
+                .apply(Command::ProjectCreate {
+                    command_id: id(),
+                    project_id: project.clone(),
+                    title: "Generated project".into(),
+                })
+                .unwrap();
+            catalog
+                .apply(Command::ThreadCreate {
+                    command_id: id(),
+                    project_id: project.clone(),
+                    thread_id: thread.clone(),
+                    title: "Generated thread".into(),
+                })
+                .unwrap();
+            let selected = catalog.select(&project, &thread).unwrap();
+            prepare_selected_bound_acp_app(
+                BoundAcpAppHost {
+                    bind: "127.0.0.1:40001".parse().unwrap(),
+                    instance: ProviderInstanceId::new("probe-acp"),
+                    model: "probe-model".into(),
+                },
+                catalog,
+                selected,
+            )
+            .unwrap()
+        };
+        let a = prepare();
+        let b = prepare();
+        let assets = ArtifactDigests {
+            provider: [1; 32],
+            runtime: [2; 32],
+        };
+        let ra = a
+            .disposable_launch_requirements(assets, ResourceCeilings::MAX)
+            .unwrap();
+        let rb = b
+            .disposable_launch_requirements(assets, ResourceCeilings::MAX)
+            .unwrap();
+        assert_eq!(a.project(), b.project());
+        assert_eq!(a.thread(), b.thread());
+        assert_eq!(ra.workspace().workdir_instance, *a.generation().as_bytes());
+        assert_eq!(rb.workspace().workdir_instance, *b.generation().as_bytes());
+        assert_ne!(
+            ra.workspace().project_instance,
+            rb.workspace().project_instance
+        );
+        assert_ne!(
+            ra.workspace().workdir_instance,
+            rb.workspace().workdir_instance
+        );
+        assert!(assess(&ra, Some(&mock_proof(&ra))).is_ok());
+        assert_eq!(
+            assess(&rb, Some(&mock_proof(&ra))).unwrap_err(),
+            LaunchRefusal::MissingGates(vec![
+                ReadinessGate::IsolatedProject,
+                ReadinessGate::GeneratedWorkdir
+            ])
+        );
+        assert_eq!(
+            assess_current_host(&rb).unwrap_err(),
+            LaunchRefusal::UnsupportedHost
+        );
     }
 }

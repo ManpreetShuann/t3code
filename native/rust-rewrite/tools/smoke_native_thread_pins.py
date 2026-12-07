@@ -167,11 +167,60 @@ def check(binary, desktop, root):
 
 
 
+def check_move(binary, root):
+    state = root / "generated reorder catalog"
+    state.mkdir(mode=0o700)
+    project, other, one, two, three, sibling = (str(uuid4()) for _ in range(6))
+    with server(binary, root, state, True) as (request, nonce, _):
+        cookie = sign_in(request, nonce, True)
+        for pid in (project, other):
+            expect(request("POST", DISPATCH, command(
+                "project.create", projectId=pid, title="Generated reorder group",
+            ), cookie), 200)
+        for tid, pid in ((one, project), (two, project), (three, project), (sibling, other)):
+            expect(request("POST", DISPATCH, command(
+                "thread.create", projectId=pid, threadId=tid, title="Generated reorder item",
+            ), cookie), 200)
+        for sequence, tid in enumerate((one, two, three, sibling), start=7):
+            mutate(request, cookie, command(PIN, threadId=tid), sequence)
+        before = pins(request, cookie, 10)
+        assert [tid for tid in before if tid != sibling] == [three, two, one]
+        move = command("native.thread.pin.move", projectId=project, threadId=two,
+                       neighborThreadId=three, expectedSequence=10)
+        for changed in (
+            {**move, "expectedSequence": 9},
+            {**move, "neighborThreadId": sibling},
+            {**move, "threadId": one},
+        ):
+            expect(request("POST", PINS, changed, cookie), 409)
+            assert pins(request, cookie, 10) == before
+        mutate(request, cookie, move, 11)
+        after = pins(request, cookie, 11)
+        assert [tid for tid in after if tid != sibling] == [two, three, one]
+        assert after[sibling] == before[sibling]
+        assert all(after[tid]["pinnedAt"] == before[tid]["pinnedAt"] for tid in before)
+        mutate(request, cookie, move, 11)
+        assert pins(request, cookie, 11) == after
+        assert expect(request("POST", DISPATCH, command("thread.archive", threadId=three),
+                      cookie), 200) == {"sequence": 12}
+        expect(request("POST", PINS, command("native.thread.pin.move", projectId=project,
+                       threadId=two, neighborThreadId=three, expectedSequence=12), cookie), 409)
+    with server(binary, root, state, True) as (request, nonce, _):
+        cookie = sign_in(request, nonce, True)
+        reopened = pins(request, cookie, 12)
+        assert [tid for tid, pin in reopened.items() if tid != sibling and not pin["archived"]] == [two, one]
+        assert reopened[three] == {**after[three], "archived": True}
+        assert reopened[sibling] == before[sibling]
+        no_collateral_state(state)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
     parser.add_argument("--desktop", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="t3-native-thread-pins-smoke-") as temp:
-        check(args.server.resolve(), args.desktop.resolve() if args.desktop else None, Path(temp).resolve())
+        root = Path(temp).resolve()
+        check(args.server.resolve(), args.desktop.resolve() if args.desktop else None, root)
+        check_move(args.server.resolve(), root)
     print("Native thread pins verified for exact replay, dormant archive state and restart.")

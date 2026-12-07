@@ -3,7 +3,7 @@
 
 #![cfg(unix)]
 
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 use axum::{
     Router,
@@ -17,7 +17,8 @@ use t3_native_server::{
     native_project_store::{Command, SupervisorDisposableCatalog},
     services::orch_engine::{
         bound_acp_app_handoff::{
-            BoundAcpAppAccess, BoundAcpAppHost, provision_selected_bound_acp_app,
+            BoundAcpAppAccess, BoundAcpAppHost, activate_selected_bound_acp_app,
+            prepare_selected_bound_acp_app, provision_selected_bound_acp_app,
             provision_selected_retained_bound_acp_app,
         },
         bound_acp_retained_http::{BoundAcpRetainedAccess, provision_selected_retained_readonly},
@@ -61,18 +62,34 @@ async fn exercise_selected() {
     // private Axum router in-process; no CLI, socket peer or provider binary.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let mut prepared = prepare_selected_bound_acp_app(host(address), catalog, selected).unwrap();
+    assert_eq!(prepared.project().as_str(), project);
+    assert_eq!(prepared.thread().as_str(), thread);
+    assert_eq!(prepared.instance().as_str(), "selected-fixture-acp");
+    assert_eq!(prepared.model(), MODEL);
+    let generation = prepared.generation();
+    assert!(!generation.is_nil());
+    let expected_cwd = prepared.cwd().to_path_buf();
+    assert!(expected_cwd.is_absolute() && expected_cwd.read_dir().unwrap().next().is_none());
+    let witness = prepared.activation_witness().unwrap();
+    assert_eq!(prepared.generation(), generation);
+    assert!(prepared.activation_witness().is_err());
     let (wire, peer) = duplex(4096);
     let (allow_reply, gate) = oneshot::channel();
     let (observed, prompt_seen) = oneshot::channel();
-    let peer = tokio::spawn(synthetic_peer(peer, observed, Finish::Natural(gate)));
+    let peer = tokio::spawn(synthetic_peer(
+        peer,
+        observed,
+        Finish::Natural(gate),
+        Some(expected_cwd),
+    ));
     let mut handed = None;
-    let (router, owner) =
-        provision_selected_bound_acp_app(host(address), catalog, selected, wire, |access| {
-            assert!(handed.replace(access).is_none());
-            Ok(())
-        })
-        .await
-        .expect("authorized selected scratch handoff");
+    let (router, owner) = activate_selected_bound_acp_app(prepared, witness, wire, |access| {
+        assert!(handed.replace(access).is_none());
+        Ok(())
+    })
+    .await
+    .expect("authorized selected scratch handoff");
     let access = handed.expect("explicit selected capability");
     assert_eq!(access.project.as_str(), project);
     assert_eq!(access.thread.as_str(), thread);
@@ -221,6 +238,69 @@ async fn exercise_selected() {
 }
 
 #[tokio::test]
+async fn crossed_preparation_witness_is_refused_before_peer_input_or_handoff() {
+    timeout(
+        TEST_LIMIT,
+        LocalSet::new().run_until(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let project = identifier();
+            let thread = identifier();
+            let prepare = || {
+                // Distinct fresh custody, deliberately identical public
+                // catalog IDs and labels: labels/IDs alone are not a witness.
+                let catalog = SupervisorDisposableCatalog::new().unwrap();
+                catalog
+                    .apply(Command::ProjectCreate {
+                        command_id: identifier(),
+                        project_id: project.clone(),
+                        title: PROJECT_TITLE.to_owned(),
+                    })
+                    .unwrap();
+                catalog
+                    .apply(Command::ThreadCreate {
+                        command_id: identifier(),
+                        project_id: project.clone(),
+                        thread_id: thread.clone(),
+                        title: THREAD_TITLE.to_owned(),
+                    })
+                    .unwrap();
+                let selected = catalog.select(&project, &thread).unwrap();
+                prepare_selected_bound_acp_app(host(address), catalog, selected).unwrap()
+            };
+            let mut first = prepare();
+            let second = prepare();
+            assert_eq!(first.project(), second.project());
+            assert_eq!(first.thread(), second.thread());
+            assert_eq!(first.instance(), second.instance());
+            assert_eq!(first.model(), second.model());
+            assert_ne!(first.generation(), second.generation());
+            assert!(first.cwd() != second.cwd());
+            let first_witness = first.activation_witness().unwrap();
+            let (wire, peer) = duplex(4096);
+            let peer = tokio::spawn(async move {
+                let (reader, writer) = split(peer);
+                let mut peer = AcpTransport::new(BufReader::new(reader), writer);
+                assert!(
+                    peer.read_frame().await.unwrap().is_none(),
+                    "crossed witness reached ACP negotiation"
+                );
+            });
+            assert!(
+                activate_selected_bound_acp_app(second, first_witness, wire, |_| {
+                    panic!("crossed witness produced private access")
+                })
+                .await
+                .is_err()
+            );
+            peer.await.unwrap();
+        }),
+    )
+    .await
+    .expect("selected preparation witness rejection deadline");
+}
+
+#[tokio::test]
 async fn selected_retained_completion_reopens_exact_authored_pair_after_shutdown() {
     timeout(
         TEST_LIMIT,
@@ -239,7 +319,7 @@ async fn exercise_selected_retained() {
     let (wire, peer) = duplex(4096);
     let (allow_reply, gate) = oneshot::channel();
     let (observed, prompt_seen) = oneshot::channel();
-    let peer = tokio::spawn(synthetic_peer(peer, observed, Finish::Natural(gate)));
+    let peer = tokio::spawn(synthetic_peer(peer, observed, Finish::Natural(gate), None));
     let mut handed = None;
     let (router, actor) = provision_selected_retained_bound_acp_app(
         host(address),
@@ -512,6 +592,7 @@ async fn exercise_selected_stop() {
             cancel_observed,
             terminal_gate,
         },
+        None,
     ));
     let mut handed = None;
     let (router, owner) =
@@ -760,7 +841,12 @@ enum Finish {
     },
 }
 
-async fn synthetic_peer(stream: DuplexStream, observed: oneshot::Sender<()>, finish: Finish) {
+async fn synthetic_peer(
+    stream: DuplexStream,
+    observed: oneshot::Sender<()>,
+    finish: Finish,
+    expected_cwd: Option<PathBuf>,
+) {
     let (read, write) = split(stream);
     let mut peer = AcpTransport::new(BufReader::new(read), write);
     for (want, result) in [
@@ -791,6 +877,12 @@ async fn synthetic_peer(stream: DuplexStream, observed: oneshot::Sender<()>, fin
         } else if want == "session/new" {
             let cwd = std::path::Path::new(params["cwd"].as_str().unwrap());
             assert!(cwd.is_absolute() && cwd.read_dir().unwrap().next().is_none());
+            if let Some(expected) = &expected_cwd {
+                assert!(
+                    cwd == expected.as_path(),
+                    "negotiation did not receive the prepared cwd"
+                );
+            }
             assert_eq!(params["mcpServers"], json!([]));
         } else {
             assert_eq!(
