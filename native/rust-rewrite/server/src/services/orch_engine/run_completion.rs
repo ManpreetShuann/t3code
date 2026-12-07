@@ -16,7 +16,9 @@ use crate::services::orch_engine::ingest::{
     PendingNativeInputCounts, TextBinding, normalize_completed_root_terminal,
     normalize_interrupted_root_terminal,
 };
-use crate::services::orch_engine::interrupt_result::{InterruptResultInput, plan_interrupt_result};
+use crate::services::orch_engine::interrupt_result::{
+    InterruptResultInput, plan_generated_second_interrupt_result, plan_interrupt_result,
+};
 use crate::services::orch_engine::provider::AdapterEvent;
 use crate::services::orch_engine::state::{ThreadState, field, record_id};
 
@@ -93,6 +95,49 @@ pub fn plan_interrupted_root_run(
     completed_at: &Timestamp,
     ids: &mut IdAllocator,
 ) -> Decoded<InterruptedRootRunPlan> {
+    plan_interruption(
+        snapshot,
+        scope,
+        source,
+        terminal,
+        completed_at,
+        ids,
+        Outcome::Interrupted {
+            generated_second: false,
+        },
+    )
+}
+
+pub(super) fn plan_generated_second_interrupted_root_run(
+    snapshot: &ThreadState,
+    scope: RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Decoded<InterruptedRootRunPlan> {
+    plan_interruption(
+        snapshot,
+        scope,
+        source,
+        terminal,
+        completed_at,
+        ids,
+        Outcome::Interrupted {
+            generated_second: true,
+        },
+    )
+}
+
+fn plan_interruption(
+    snapshot: &ThreadState,
+    scope: RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+    outcome: Outcome,
+) -> Decoded<InterruptedRootRunPlan> {
     let plan = plan_root_run(
         snapshot,
         scope,
@@ -100,7 +145,7 @@ pub fn plan_interrupted_root_run(
         terminal,
         completed_at,
         ids,
-        Outcome::Interrupted,
+        outcome,
     )?;
     let result = plan
         .result
@@ -121,14 +166,14 @@ pub fn plan_interrupted_root_run(
 #[derive(Clone, Copy)]
 enum Outcome {
     Completed,
-    Interrupted,
+    Interrupted { generated_second: bool },
 }
 
 impl Outcome {
     fn status(self) -> &'static str {
         match self {
             Self::Completed => "completed",
-            Self::Interrupted => "interrupted",
+            Self::Interrupted { .. } => "interrupted",
         }
     }
 }
@@ -151,7 +196,7 @@ fn plan_root_run(
     ids: &mut IdAllocator,
     outcome: Outcome,
 ) -> Decoded<RootRunPlan> {
-    let interrupted = matches!(outcome, Outcome::Interrupted);
+    let interrupted = matches!(outcome, Outcome::Interrupted { .. });
     let status = outcome.status();
     let Some(thread) = snapshot.thread.as_ref() else {
         return Err(invalid("missing root completion thread"));
@@ -187,8 +232,18 @@ fn plan_root_run(
     }
     let run = unique(&snapshot.runs, run_id)?;
     let ordinal = number(run, "ordinal").ok_or_else(|| invalid("invalid root run ordinal"))?;
-    if interrupted && ordinal != 1 {
-        return Err(invalid("interrupted root is outside the first-run fixture"));
+    if let Outcome::Interrupted { generated_second } = outcome {
+        let expected = if generated_second { 2 } else { 1 };
+        if ordinal != expected
+            || (generated_second
+                && instance != crate::services::orch_engine::project_preview::PREVIEW_INSTANCE)
+        {
+            return Err(invalid(if generated_second {
+                "interrupted root is outside the generated second fixture"
+            } else {
+                "interrupted root is outside the first-run fixture"
+            }));
+        }
     }
     let attempt = unique(&snapshot.attempts, attempt_id)?;
     let node = unique(&snapshot.nodes, node_id)?;
@@ -340,7 +395,7 @@ fn plan_root_run(
     {
         return Err(invalid(match outcome {
             Outcome::Completed => "provider thread or already completed provider turn is not bound",
-            Outcome::Interrupted => {
+            Outcome::Interrupted { .. } => {
                 "provider thread or already interrupted provider turn is not bound"
             }
         }));
@@ -394,7 +449,7 @@ fn plan_root_run(
 
     let normalize = match outcome {
         Outcome::Completed => normalize_completed_root_terminal,
-        Outcome::Interrupted => normalize_interrupted_root_terminal,
+        Outcome::Interrupted { .. } => normalize_interrupted_root_terminal,
     };
     let no_ingest_events = normalize(
         TextBinding {
@@ -423,14 +478,21 @@ fn plan_root_run(
     // replaced below using the pinned allocator order.
     let mut result = match outcome {
         Outcome::Completed => None,
-        Outcome::Interrupted => Some(plan_interrupt_result(InterruptResultInput {
-            snapshot,
-            scope,
-            source,
-            terminal,
-            completed_at,
-            event_id: EventId::new("interrupt-result-validation"),
-        })?),
+        Outcome::Interrupted { generated_second } => {
+            let input = InterruptResultInput {
+                snapshot,
+                scope,
+                source,
+                terminal,
+                completed_at,
+                event_id: EventId::new("interrupt-result-validation"),
+            };
+            Some(if generated_second {
+                plan_generated_second_interrupt_result(input)?
+            } else {
+                plan_interrupt_result(input)?
+            })
+        }
     };
 
     let mut finalized_run = run.clone();

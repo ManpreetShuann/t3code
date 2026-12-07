@@ -30,6 +30,19 @@ pub struct InterruptResultInput<'a> {
 /// ingestion and before run settlement. This does not establish a durable
 /// receipt, lease, or compare-and-swap, and never writes the result.
 pub fn plan_interrupt_result(input: InterruptResultInput<'_>) -> Decoded<DomainEvent> {
+    plan_interrupt_result_for(input, false)
+}
+
+pub(super) fn plan_generated_second_interrupt_result(
+    input: InterruptResultInput<'_>,
+) -> Decoded<DomainEvent> {
+    plan_interrupt_result_for(input, true)
+}
+
+fn plan_interrupt_result_for(
+    input: InterruptResultInput<'_>,
+    generated_second: bool,
+) -> Decoded<DomainEvent> {
     let InterruptResultInput {
         snapshot,
         scope,
@@ -87,6 +100,15 @@ pub fn plan_interrupt_result(input: InterruptResultInput<'_>) -> Decoded<DomainE
         provider_thread: Some(scope.provider_thread),
         provider_turn: Some(scope.provider_turn),
     };
+    if generated_second
+        && (run_ordinal != 2
+            || !super::active_interrupt_claim_sqlite::exact_generated_interrupt_binding(
+                &binding,
+                scope.attempt,
+            ))
+    {
+        return Err(conflict());
+    }
     normalize_interrupted_root_terminal(
         binding,
         source,
@@ -175,7 +197,7 @@ pub fn plan_interrupt_result(input: InterruptResultInput<'_>) -> Decoded<DomainE
                 ("status", "interrupted"),
             ],
         )
-        || number(provider_turn, "ordinal") != Some(1)
+        || number(provider_turn, "ordinal") != Some(if generated_second { 2 } else { 1 })
     {
         return Err(conflict());
     }

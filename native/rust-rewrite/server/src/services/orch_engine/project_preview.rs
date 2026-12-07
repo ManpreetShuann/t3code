@@ -24,8 +24,12 @@ use crate::services::orchestration::db::{DATABASE_FILE, Store};
 mod actor;
 mod complete;
 mod continuation;
+mod continuation_history;
 #[cfg(test)]
 mod continuation_start_tests;
+mod continuation_stop;
+#[cfg(test)]
+mod continuation_terminal_tests;
 #[cfg(test)]
 mod continuation_tests;
 mod frames;
@@ -57,6 +61,7 @@ pub struct ActivePreviewTurn {
     thread: ThreadId,
     command: CommandId,
     started_at: Timestamp,
+    ordinal: u8,
     session: Arc<dyn ProviderSession>,
     adapter: FakeAdapter,
     frames: tokio::sync::broadcast::Receiver<AdapterEvent>,
@@ -285,7 +290,8 @@ impl PreviewStore {
         mut active: ActivePreviewTurn,
         mode: PreviewFinish,
     ) -> Result<FirstSendOutcome, PreviewError> {
-        if active.owner != self.owner
+        if active.ordinal != 1
+            || active.owner != self.owner
             || &active.thread != send.thread_id()
             || &active.command != send.command_id()
             || active.default_finish.is_some_and(|preset| preset != mode)

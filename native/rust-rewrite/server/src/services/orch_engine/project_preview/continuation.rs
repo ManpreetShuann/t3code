@@ -26,8 +26,9 @@ use super::super::{
     turn_start::{BoundTextTurn, TextTurnRequest, prepare_bound_generated_continuation_turn},
 };
 use super::{
-    ActivePreviewTurn, GENERATED_TURN_TIMEOUT, PREVIEW_INSTANCE, PreviewError, PreviewSend,
-    PreviewStore, frames, model, now, provider_turn_id, start::acknowledge_start,
+    ActivePreviewTurn, GENERATED_TURN_TIMEOUT, PREVIEW_INSTANCE, PreviewError, PreviewFinish,
+    PreviewSend, PreviewStore, complete, continuation_stop, frames, model, now, provider_turn_id,
+    start::acknowledge_start,
 };
 
 const WORKER: &str = "generated-continuation-start";
@@ -121,7 +122,7 @@ impl PreviewStore {
 
     /// Starts only an admitted second turn and records the Running frame
     /// produced by the in-process adapter. No real provider is reachable.
-    /// This internal fixture boundary does not yet support terminal actions.
+    /// Normal desktop or HTTP routes do not call this fixture.
     pub async fn start_generated_continuation(
         &self,
         prior: &PreviewSend,
@@ -135,6 +136,51 @@ impl PreviewStore {
         tokio::time::timeout(GENERATED_TURN_TIMEOUT, deliver(self, prior, next, &lease))
             .await
             .map_err(|_| PreviewError::State)?
+    }
+
+    /// Settle the exact second turn on the adapter handle that started it.
+    /// This does not enable multi-turn in the normal composer.
+    pub async fn settle_generated_continuation(
+        &mut self,
+        prior: &PreviewSend,
+        next: &PreviewSend,
+        mut active: ActivePreviewTurn,
+        mode: PreviewFinish,
+    ) -> Result<FirstSendOutcome, PreviewError> {
+        ensure_pair(prior, next)?;
+        if active.ordinal != 2
+            || active.owner != self.owner
+            || &active.thread != next.thread_id()
+            || &active.command != next.command_id()
+            || active.default_finish.is_some()
+            || self.continuation_outcome(prior, next)? != Some(FirstSendOutcome::Pending)
+        {
+            return Err(PreviewError::State);
+        }
+        match mode {
+            PreviewFinish::Complete => {
+                let project = ProjectId::new(next.project.to_string());
+                complete::complete_continuation(
+                    self,
+                    next,
+                    &mut active,
+                    &scope(prior, next, &project),
+                )?;
+            }
+            PreviewFinish::Stop => {
+                tokio::time::timeout(
+                    GENERATED_TURN_TIMEOUT,
+                    continuation_stop::stop(self, prior, next, &mut active),
+                )
+                .await
+                .map_err(|_| PreviewError::State)??;
+            }
+        }
+        match (mode, self.continuation_outcome(prior, next)?) {
+            (PreviewFinish::Complete, Some(outcome @ FirstSendOutcome::Completed { .. }))
+            | (PreviewFinish::Stop, Some(outcome @ FirstSendOutcome::Interrupted)) => Ok(outcome),
+            _ => Err(PreviewError::State),
+        }
     }
 }
 
@@ -168,7 +214,7 @@ fn request<'a>(
     }
 }
 
-fn scope<'a>(
+pub(super) fn scope<'a>(
     prior: &'a PreviewSend,
     next: &'a PreviewSend,
     project: &'a ProjectId,
@@ -322,6 +368,7 @@ async fn deliver(
         thread: scope.target.thread.clone(),
         command: send.command_id().clone(),
         started_at: started_at.clone(),
+        ordinal: 2,
         adapter,
         session,
         frames: received,

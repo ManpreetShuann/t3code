@@ -4,14 +4,18 @@
 //! pending item, handoff, or another run is not dropped to make the fixture fit.
 //! This is not a general projection loader, current-attempt claim, or RPC.
 
-use rusqlite::{ToSql, Transaction, params};
+use rusqlite::{ToSql, Transaction, params, params_from_iter};
 use serde_json::Value;
 
+use super::{
+    continuation_start_snapshot_sqlite::ContinuationStartScope,
+    continuation_terminal_scope_sqlite::{ProvedHistory, prove_second_terminal},
+};
 use crate::services::orch_engine::{
     ids::Timestamp, run_completion::RootCompletionScope,
     run_fence_sqlite::require_current_running_attempt, state::ThreadState,
 };
-use crate::services::orchestration::db::{StoreError, Stored};
+use crate::services::orchestration::db::{Store, StoreError, Stored};
 
 const ROW_BYTES: i64 = 128 * 1024;
 const SNAPSHOT_BYTES: usize = 1024 * 1024;
@@ -21,7 +25,7 @@ pub fn load_ordinary_completion_snapshot(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,
 ) -> Stored<ThreadState> {
-    load_ordinary_terminal_snapshot(tx, scope, TerminalPhase::Completed)
+    load_ordinary_terminal_snapshot(tx, scope, TerminalPhase::Completed, None)
 }
 
 /// Reads a narrow ACP interruption settlement snapshot. An acknowledged
@@ -31,7 +35,27 @@ pub fn load_ordinary_interrupted_snapshot(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,
 ) -> Stored<ThreadState> {
-    load_ordinary_terminal_snapshot(tx, scope, TerminalPhase::Interrupted)
+    load_ordinary_terminal_snapshot(tx, scope, TerminalPhase::Interrupted, None)
+}
+
+pub(super) fn load_generated_second_completion_snapshot(
+    store: &Store,
+    tx: &Transaction<'_>,
+    current: &ContinuationStartScope<'_>,
+    scope: &RootCompletionScope<'_>,
+) -> Stored<ThreadState> {
+    let history = prove_second_terminal(store, tx, current, scope)?;
+    load_ordinary_terminal_snapshot(tx, scope, TerminalPhase::Completed, Some(&history))
+}
+
+pub(super) fn load_generated_second_interrupted_snapshot(
+    store: &Store,
+    tx: &Transaction<'_>,
+    current: &ContinuationStartScope<'_>,
+    scope: &RootCompletionScope<'_>,
+) -> Stored<ThreadState> {
+    let history = prove_second_terminal(store, tx, current, scope)?;
+    load_ordinary_terminal_snapshot(tx, scope, TerminalPhase::Interrupted, Some(&history))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,6 +68,7 @@ fn load_ordinary_terminal_snapshot(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,
     phase: TerminalPhase,
+    history: Option<&ProvedHistory>,
 ) -> Stored<ThreadState> {
     let thread = scope.thread.as_str();
     let run = scope.run.as_str();
@@ -117,6 +142,7 @@ fn load_ordinary_terminal_snapshot(
         tx,
         args,
         read_bytes: 0,
+        history,
     };
     let app = reader.one(
         "orchestration_v2_projection_threads",
@@ -276,15 +302,7 @@ fn load_ordinary_terminal_snapshot(
         )?;
     }
 
-    let terminal = reader.one(
-        "orchestration_v2_projection_provider_turns", "provider_turn_id",
-        "thread_id=?1 OR node_id=?4 OR run_attempt_id=?3 OR provider_thread_id=?5 OR provider_turn_id=?6",
-        match phase {
-            TerminalPhase::Completed =>
-                "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
-                 AND run_attempt_id=?3 AND status='completed' AND completed_at IS NOT NULL",
-            TerminalPhase::Interrupted =>
-                "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
+    let interrupted_predicate = "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
                  AND run_attempt_id=?3 AND ordinal=1 AND status='interrupted' AND completed_at IS NOT NULL
                  AND CASE WHEN json_valid(payload_json) THEN
                      json_extract(payload_json,'$.status')=status
@@ -297,7 +315,22 @@ fn load_ordinary_terminal_snapshot(
                      AND json_extract(payload_json,'$.ordinal')=ordinal
                      AND json_extract(payload_json,'$.startedAt')=started_at
                      AND json_extract(payload_json,'$.completedAt')=completed_at
-                 ELSE 0 END",
+                 ELSE 0 END";
+    let second_interrupted;
+    let interrupted_predicate = if history.is_some() {
+        second_interrupted = interrupted_predicate.replacen("ordinal=1", "ordinal=2", 1);
+        second_interrupted.as_str()
+    } else {
+        interrupted_predicate
+    };
+    let terminal = reader.one(
+        "orchestration_v2_projection_provider_turns", "provider_turn_id",
+        "thread_id=?1 OR node_id=?4 OR run_attempt_id=?3 OR provider_thread_id=?5 OR provider_turn_id=?6",
+        match phase {
+            TerminalPhase::Completed =>
+                "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
+                 AND run_attempt_id=?3 AND status='completed' AND completed_at IS NOT NULL",
+            TerminalPhase::Interrupted => interrupted_predicate,
         },
     )?;
     fields(
@@ -316,6 +349,26 @@ fn load_ordinary_terminal_snapshot(
             ),
         ],
     )?;
+
+    if history.is_some()
+        && (root_run["ordinal"] != 2
+            || terminal["ordinal"] != 2
+            || !null(&app, "worktreePath")
+            || terminal["nativeTurnRef"]
+                != serde_json::json!({"driver":"acp","nativeId":turn,"strength":"strong"})
+            || terminal["nativeThreadRef"]
+                != serde_json::json!({"driver":"acp","nativeId":thread,"strength":"strong"})
+            || native["firstRunOrdinal"] != 1
+            || native["lastRunOrdinal"] != 2
+            || native["nativeThreadRef"]
+                != serde_json::json!({"driver":"acp","nativeId":thread,"strength":"strong"})
+            || session_id != format!("fixture-project:provider-session:{thread}")
+            || provider_sessions.len() != 1
+            || provider_sessions[0]["status"] != "ready"
+            || provider_sessions[0]["cwd"] != "/fixture-not-executed")
+    {
+        return Err(refused());
+    }
 
     let capture_scope = reader.one(
         "orchestration_v2_projection_checkpoint_scopes",
@@ -337,6 +390,9 @@ fn load_ordinary_terminal_snapshot(
     )?;
     if !null(&capture_scope, "parentScopeId")
         || capture_scope["advancesAppRunCount"].as_bool() != Some(true)
+        || (history.is_some()
+            && (capture_scope["cwd"] != "/fixture-not-executed"
+                || capture_scope["ordinalWithinParent"] != 0))
     {
         return Err(refused());
     }
@@ -506,6 +562,7 @@ struct Reader<'a, 'b, 'c> {
     tx: &'a Transaction<'b>,
     args: &'c [&'c dyn ToSql],
     read_bytes: usize,
+    history: Option<&'a ProvedHistory>,
 }
 
 impl Reader<'_, '_, '_> {
@@ -526,14 +583,33 @@ impl Reader<'_, '_, '_> {
         exact: &str,
         limit: usize,
     ) -> Stored<Vec<Value>> {
+        let omitted = self
+            .history
+            .map_or(&[][..], |history| history.omitted(table));
+        // The historical row identities were proved on this same transaction.
+        // All other related rows are still surfaced, even malformed siblings.
+        let exclusion = if omitted.is_empty() {
+            String::new()
+        } else {
+            let placeholders = (11..11 + omitted.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(" AND {key} NOT IN ({placeholders})")
+        };
         let sql = format!(
             "SELECT {key}, CASE WHEN typeof(payload_json)='text'
                  AND octet_length(payload_json)<=?10 AND ({exact}) THEN payload_json END
-             FROM {table} WHERE {related} LIMIT {}",
+             FROM {table} WHERE ({related}){exclusion} LIMIT {}",
             limit + 1
         );
         let mut statement = self.tx.prepare(&sql)?;
-        let mut rows = statement.query(self.args)?;
+        let mut rows = statement.query(params_from_iter(
+            self.args
+                .iter()
+                .copied()
+                .chain(omitted.iter().map(|id| id as &dyn ToSql)),
+        ))?;
         let mut output = Vec::new();
         while let Some(row) = rows.next()? {
             if output.len() == limit {

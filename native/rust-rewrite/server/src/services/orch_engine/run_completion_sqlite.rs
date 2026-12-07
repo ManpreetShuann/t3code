@@ -9,20 +9,25 @@ use super::super::orchestration::{
 };
 use super::checkpoint_intent::checkpoint_capture_effect;
 use super::completion_snapshot_sqlite::{
+    load_generated_second_completion_snapshot, load_generated_second_interrupted_snapshot,
     load_ordinary_completion_snapshot, load_ordinary_interrupted_snapshot,
 };
+use super::continuation_start_snapshot_sqlite::ContinuationStartScope;
 use super::event::StoredEvent;
 use super::ids::{
     CheckpointScopeId, IdAllocator, ProviderInstanceId, RunAttemptId, RunId, ThreadId, Timestamp,
 };
 use super::outbox_sqlite::SqliteOutbox;
-use super::project_interrupt_result_sqlite::project_interrupt_result;
+use super::project_interrupt_result_sqlite::{
+    project_generated_second_interrupt_result, project_interrupt_result,
+};
 use super::project_run_completion_sqlite::{
     project_completed_root_run, project_interrupted_root_run,
 };
 use super::provider::AdapterEvent;
 use super::run_completion::{
-    CompletedRootRunPlan, RootCompletionScope, plan_completed_root_run, plan_interrupted_root_run,
+    CompletedRootRunPlan, RootCompletionScope, plan_completed_root_run,
+    plan_generated_second_interrupted_root_run, plan_interrupted_root_run,
 };
 use super::run_fence_sqlite::require_current_running_attempt;
 use super::store_sqlite::agent_event;
@@ -47,9 +52,47 @@ pub fn settle_ordinary_root_completion(
     completed_at: &Timestamp,
     ids: &mut IdAllocator,
 ) -> Stored<Vec<StoredEvent>> {
+    settle_root_completion(store, None, scope, source, terminal, completed_at, ids)
+}
+
+/// The second generated turn uses an exact history- and receipt-bound
+/// snapshot. In particular, prior terminal rows do not weaken the original
+/// ordinary-root scope or permit projecting someone else's terminal event.
+pub(super) fn settle_generated_second_root_completion(
+    store: &Store,
+    continuation: &ContinuationStartScope<'_>,
+    scope: &RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
+    settle_root_completion(
+        store,
+        Some(continuation),
+        scope,
+        source,
+        terminal,
+        completed_at,
+        ids,
+    )
+}
+
+fn settle_root_completion(
+    store: &Store,
+    continuation: Option<&ContinuationStartScope<'_>>,
+    scope: &RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
     require_current_running_attempt(&tx, scope.thread, scope.run, scope.attempt)?;
-    let snapshot = load_ordinary_completion_snapshot(&tx, scope)?;
+    let snapshot = match continuation {
+        Some(current) => load_generated_second_completion_snapshot(store, &tx, current, scope)?,
+        None => load_ordinary_completion_snapshot(&tx, scope)?,
+    };
     let plan = plan_completed_root_run(&snapshot, *scope, source, terminal, completed_at, ids)
         .map_err(|_| {
             StoreError("ordinary root completion is outside the supported settlement".into())
@@ -222,13 +265,54 @@ pub fn settle_ordinary_root_interruption(
     completed_at: &Timestamp,
     ids: &mut IdAllocator,
 ) -> Stored<Vec<StoredEvent>> {
+    settle_root_interruption(store, None, scope, source, terminal, completed_at, ids)
+}
+
+/// Settle only the receipt-bound second generated interruption. The
+/// terminal observation, not the adapter's Stop acknowledgement, settles it.
+pub(super) fn settle_generated_second_root_interruption(
+    store: &Store,
+    continuation: &ContinuationStartScope<'_>,
+    scope: &RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
+    settle_root_interruption(
+        store,
+        Some(continuation),
+        scope,
+        source,
+        terminal,
+        completed_at,
+        ids,
+    )
+}
+
+fn settle_root_interruption(
+    store: &Store,
+    continuation: Option<&ContinuationStartScope<'_>>,
+    scope: &RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
     require_current_running_attempt(&tx, scope.thread, scope.run, scope.attempt)?;
-    let snapshot = load_ordinary_interrupted_snapshot(&tx, scope)?;
-    let plan = plan_interrupted_root_run(&snapshot, *scope, source, terminal, completed_at, ids)
-        .map_err(|_| {
-            StoreError("ordinary root interruption is outside the supported settlement".into())
-        })?;
+    let snapshot = match continuation {
+        Some(current) => load_generated_second_interrupted_snapshot(store, &tx, current, scope)?,
+        None => load_ordinary_interrupted_snapshot(&tx, scope)?,
+    };
+    let planner = if continuation.is_some() {
+        plan_generated_second_interrupted_root_run
+    } else {
+        plan_interrupted_root_run
+    };
+    let plan = planner(&snapshot, *scope, source, terminal, completed_at, ids).map_err(|_| {
+        StoreError("ordinary root interruption is outside the supported settlement".into())
+    })?;
     // Preserve original append order; the four-row writer takes the same
     // order as its completed sibling, with the result projected separately.
     if plan.events.each_ref().map(|event| event.kind.as_str())
@@ -284,7 +368,11 @@ pub fn settle_ordinary_root_interruption(
         stored[4].clone(),
     ];
     project_interrupted_root_run(&tx, scope, &core)?;
-    project_interrupt_result(&tx, scope, &stored[1])?;
+    if continuation.is_some() {
+        project_generated_second_interrupt_result(&tx, scope, &stored[1])?;
+    } else {
+        project_interrupt_result(&tx, scope, &stored[1])?;
+    }
     require_settled_attempt(
         &tx,
         &CompletionTarget {

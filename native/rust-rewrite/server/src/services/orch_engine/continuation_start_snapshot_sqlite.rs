@@ -484,7 +484,7 @@ fn require_narrow_scope(
     Ok(())
 }
 
-fn load_terminal_predecessor(
+pub(super) fn load_terminal_predecessor(
     tx: &Transaction<'_>,
     scope: &ContinuationStartScope<'_>,
     prior: &str,

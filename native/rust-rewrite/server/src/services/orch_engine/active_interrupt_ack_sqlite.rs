@@ -4,7 +4,10 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 
 use super::super::orchestration::db::{Store, StoreError, Stored};
 use super::{
-    active_interrupt_claim_sqlite::{InterruptDeliveryClaim, require_claimed_active_interrupt},
+    active_interrupt_claim_sqlite::{
+        InterruptDeliveryClaim, require_claimed_active_interrupt,
+        require_claimed_generated_second_interrupt,
+    },
     ids::{ProviderSessionId, RunAttemptId, Timestamp},
     ingest::TextBinding,
 };
@@ -20,9 +23,52 @@ pub fn acknowledge_claimed_active_interrupt(
     session: &ProviderSessionId,
     acknowledged_at: &Timestamp,
 ) -> Stored<()> {
+    acknowledge_interrupt(
+        store,
+        claim,
+        binding,
+        attempt,
+        session,
+        acknowledged_at,
+        false,
+    )
+}
+
+pub(super) fn acknowledge_claimed_generated_second_interrupt(
+    store: &Store,
+    claim: &InterruptDeliveryClaim<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    session: &ProviderSessionId,
+    acknowledged_at: &Timestamp,
+) -> Stored<()> {
+    acknowledge_interrupt(
+        store,
+        claim,
+        binding,
+        attempt,
+        session,
+        acknowledged_at,
+        true,
+    )
+}
+
+fn acknowledge_interrupt(
+    store: &Store,
+    claim: &InterruptDeliveryClaim<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    session: &ProviderSessionId,
+    acknowledged_at: &Timestamp,
+    generated_second: bool,
+) -> Stored<()> {
     let acknowledged = timestamp(acknowledged_at.as_str()).ok_or_else(conflict)?;
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
-    require_claimed_active_interrupt(&tx, claim, binding, attempt, session)?;
+    if generated_second {
+        require_claimed_generated_second_interrupt(&tx, claim, binding, attempt, session)?;
+    } else {
+        require_claimed_active_interrupt(&tx, claim, binding, attempt, session)?;
+    }
 
     let claimed_at: String = tx
         .query_row(

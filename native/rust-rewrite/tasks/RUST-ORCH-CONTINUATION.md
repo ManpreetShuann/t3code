@@ -1,8 +1,8 @@
 # Ordinary generated turn continuation
 
-This is a dormant write-side slice. The existing native projects preview still
-admits one generated turn per thread. There is no new route, provider call,
-release mode, or change to the first-send admission rules.
+The internal Rust fixture can run two generated turns. The native projects
+preview still admits one generated turn per thread. This slice adds no route,
+real provider call, or change to the first-send admission rules.
 
 ## Ledger
 
@@ -31,8 +31,7 @@ Reference: pinned `Orchestrator.ts` (ordinary dispatch and
 Generated completion and Stop both queue a checkpoint intent. The dormant
 writer can enqueue behind a matching untouched checkpoint, but does not run,
 acknowledge or skip it. Ordinary outbox ordering still blocks delivery until
-the preceding work is resolved. A future generated-only delivery policy must
-make that decision explicitly without changing general checkpoint semantics.
+the preceding work is resolved.
 
 The internal second-turn fixture has an explicit no-file admission policy.
 Within the admission transaction it records the exact predecessor checkpoint
@@ -40,5 +39,10 @@ as cancelled, not completed; it does not change ordinary outbox priority.
 The normal composer still uses the original one-turn provider path. The
 fixture's second-turn proof binds the command, native thread, ready session,
 prior terminal, and current Start lease before preparing or delivering.
-The second fake adapter can report Running; second-turn Complete, Stop,
-multi-turn history, and desktop activation remain separate acceptance steps.
+
+The isolated fixture now exercises Complete and Stop on the second turn.
+Terminal reads account for the exact proven first-turn records rather than
+letting an unrelated or active predecessor disappear from the snapshot.
+History reads reuse the durable outcomes; completed rows get dense ordinals,
+so a stopped first turn does not create an empty position before the second.
+Normal desktop and HTTP routes still run one generated turn per thread.

@@ -177,6 +177,7 @@ pub(super) async fn deliver(
         thread: scope.thread.clone(),
         command: send.command_id().clone(),
         started_at: snapshot.started_at,
+        ordinal: 1,
         adapter,
         session,
         frames: received,

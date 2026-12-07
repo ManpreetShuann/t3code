@@ -23,6 +23,40 @@ pub fn project_interrupt_result(
     scope: &RootCompletionScope<'_>,
     event: &StoredEvent,
 ) -> Stored<()> {
+    project_interrupt_result_for(tx, scope, event, false)
+}
+
+pub(super) fn project_generated_second_interrupt_result(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    event: &StoredEvent,
+) -> Stored<()> {
+    project_interrupt_result_for(tx, scope, event, true)
+}
+
+fn project_interrupt_result_for(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    event: &StoredEvent,
+    generated_second: bool,
+) -> Stored<()> {
+    let turn_ordinal: u64 = if generated_second { 2 } else { 1 };
+    if generated_second
+        && !super::active_interrupt_claim_sqlite::exact_generated_interrupt_binding(
+            &super::ingest::TextBinding {
+                thread: scope.thread,
+                run: scope.run,
+                node: scope.root_node,
+                driver: scope.driver,
+                instance: scope.instance,
+                provider_thread: Some(scope.provider_thread),
+                provider_turn: Some(scope.provider_turn),
+            },
+            scope.attempt,
+        )
+    {
+        return Err(conflict());
+    }
     let (thread, run, attempt, root, provider_thread, turn, instance) = (
         scope.thread.as_str(),
         scope.run.as_str(),
@@ -123,7 +157,8 @@ pub fn project_interrupt_result(
                AND (n.checkpoint_scope_id IS NULL OR n.checkpoint_scope_id=?10)
                AND p.provider_instance_id=?8 AND p.driver='acp' AND p.owner_node_id IS NULL
                AND p.status='idle'
-               AND t.node_id=?4 AND t.run_attempt_id=?3 AND t.ordinal=1 AND t.status='interrupted'
+               AND t.node_id=?4 AND t.run_attempt_id=?3 AND t.ordinal=?12 AND t.status='interrupted'
+               AND (?12=1 OR r.ordinal=2)
                AND q.node_id=?4 AND q.provider_thread_id=?5 AND q.provider_turn_id=?6
                AND q.parent_item_id IS NULL AND q.type='run_interrupt_request' AND q.status='completed'
                AND typeof(q.updated_at)='text' AND octet_length(q.updated_at)<=35
@@ -137,7 +172,7 @@ pub fn project_interrupt_result(
                AND typeof(q.payload_json)='text' AND octet_length(q.payload_json)<=?11",
             params![
                 thread, run, attempt, root, provider_thread, turn, request_id, instance,
-                completed_at, scope.checkpoint_scope.as_str(), MAX_PROJECTION_BYTES
+                completed_at, scope.checkpoint_scope.as_str(), MAX_PROJECTION_BYTES, turn_ordinal
             ],
             |row| {
                 Ok(IndexedRecords {
@@ -260,7 +295,7 @@ pub fn project_interrupt_result(
                 ("completedAt", &records.turn_end),
             ],
         )
-        || turn_json["ordinal"].as_u64() != Some(1)
+        || turn_json["ordinal"].as_u64() != Some(turn_ordinal)
         || !matches_fields(
             &request_json,
             &[

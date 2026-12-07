@@ -22,7 +22,7 @@ pub(super) fn script(
             running,
             assistant(send, started_at)?,
             provider_observation(send, "completed", started_at, Some(started_at), 1)?,
-            terminal(send, "completed")?,
+            terminal(send, "completed", 1)?,
         ]),
     }
 }
@@ -48,7 +48,36 @@ pub(super) fn interrupted(
     }
     Ok((
         provider_observation(send, "interrupted", started_at, Some(stopped_at), 1)?,
-        terminal(send, "interrupted")?,
+        terminal(send, "interrupted", 1)?,
+    ))
+}
+
+pub(super) fn continuation_completion(
+    send: &PreviewSend,
+    started_at: &Timestamp,
+    completed_at: &Timestamp,
+) -> Result<[AdapterEvent; 3], PreviewError> {
+    if utc(completed_at)? < utc(started_at)? {
+        return Err(PreviewError::State);
+    }
+    Ok([
+        assistant(send, completed_at)?,
+        provider_observation(send, "completed", started_at, Some(completed_at), 2)?,
+        terminal(send, "completed", 2)?,
+    ])
+}
+
+pub(super) fn continuation_interrupted(
+    send: &PreviewSend,
+    started_at: &Timestamp,
+    stopped_at: &Timestamp,
+) -> Result<(AdapterEvent, AdapterEvent), PreviewError> {
+    if utc(stopped_at)? < utc(started_at)? {
+        return Err(PreviewError::State);
+    }
+    Ok((
+        provider_observation(send, "interrupted", started_at, Some(stopped_at), 2)?,
+        terminal(send, "interrupted", 2)?,
     ))
 }
 
@@ -100,13 +129,17 @@ fn provider_observation(
     }))
 }
 
-fn terminal(send: &PreviewSend, status: &'static str) -> Result<AdapterEvent, PreviewError> {
+fn terminal(
+    send: &PreviewSend,
+    status: &'static str,
+    ordinal: i64,
+) -> Result<AdapterEvent, PreviewError> {
     frame(json!({
         "type": "turn.terminal",
         "driver": "acp",
         "providerThreadId": send.target().provider_thread.as_str(),
         "providerTurnId": provider_turn_id(send).as_str(),
-        "runOrdinal": 1,
+        "runOrdinal": ordinal,
         "status": status,
         "threadDisposition": "reusable",
         "failure": null,

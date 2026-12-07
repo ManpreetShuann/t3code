@@ -42,6 +42,7 @@ mod continuation_proof_sqlite;
 pub mod continuation_sqlite;
 mod continuation_start_project_sqlite;
 mod continuation_start_snapshot_sqlite;
+mod continuation_terminal_scope_sqlite;
 pub mod decider;
 pub mod dispatch;
 pub mod effect;
