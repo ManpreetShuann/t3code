@@ -24,6 +24,7 @@ mod search_fixture_display_check;
 mod search_fixture_view;
 mod search_stream_view_state;
 mod sidebar;
+mod terminal_fixture_output;
 mod thread;
 mod thread_find;
 mod thread_find_ui;
@@ -56,6 +57,9 @@ struct Args {
     /// Check the disposable streaming Find transport without opening a window.
     #[arg(long)]
     check_search_stream_fixture: bool,
+    /// Check only the bundled terminal output, without a process or network.
+    #[arg(long)]
+    check_sample_terminal: bool,
     /// Check the synthetic native Find state and navigation without a window.
     #[arg(long, conflicts_with_all = ["check_search_stream_fixture", "run_search_stream_fixture"])]
     check_search_stream_display: bool,
@@ -4265,6 +4269,22 @@ fn main() {
         .try_get_matches_from_mut(args)
         .unwrap_or_else(|error| error.exit());
     let args = Args::from_arg_matches(&arg_matches).unwrap_or_else(|error| error.exit());
+    if args.check_sample_terminal {
+        if command.get_arguments().any(|argument| {
+            let id = argument.get_id().as_str();
+            id != "check_sample_terminal"
+                && arg_matches.value_source(id) == Some(ValueSource::CommandLine)
+        }) {
+            eprintln!("Use --check-sample-terminal by itself.");
+            std::process::exit(2);
+        }
+        if let Err(error) = app::sample_terminal_fixture_check::check() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        println!("Native terminal sample preserved its exact bundled text and color.");
+        return;
+    }
     if args.check_search_stream_fixture
         || args.check_search_stream_display
         || args.run_search_stream_fixture
@@ -4336,6 +4356,10 @@ fn main() {
         }
         let credential = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP").unwrap_or_default();
         if args.check_app {
+            if screen == app::SAMPLE_TERMINAL_SCREEN {
+                eprintln!("Use --check-sample-terminal for the offline terminal display.");
+                std::process::exit(2);
+            }
             let verify_keybindings = screen == app::KEYBINDINGS_SCREEN;
             if verify_keybindings && !args.app_fixture {
                 eprintln!("The keybindings wire check requires the disposable app fixture.");

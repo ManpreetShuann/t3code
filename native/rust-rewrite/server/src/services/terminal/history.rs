@@ -962,6 +962,53 @@ mod tests {
     }
 
     #[test]
+    fn bounded_persistence_never_replays_an_evicted_control_tail_or_partial_scalar() {
+        // The pinned manager's history retains a parser state across physical
+        // chunks, aligns byte cuts to scalar boundaries, and rewrites when a
+        // reader cursor can no longer be satisfied by the retained suffix.
+        const MAX_BYTES: usize = 6;
+        let mut history = BoundedHistory::new(3, "old\n", MAX_BYTES);
+        let original = history.persistence_update(None);
+        assert_eq!(original.data, "old\n");
+
+        // Start an OSC and force its introducer and its remaining bytes out of
+        // several chunks. Position a four-byte scalar across the nominal
+        // internal chunk boundary; the separately appended terminator arrives
+        // only after every byte of this first append has been dropped.
+        let osc = format!(
+            "\u{1b}]0;{}🦀{}",
+            "x".repeat(MAX_HISTORY_CHUNK_LENGTH - 5),
+            "y".repeat(MAX_HISTORY_CHUNK_LENGTH + 1),
+        );
+        history.append(&osc);
+        assert_eq!(history.value(), "");
+        assert_eq!(history.sequence_state, OSC);
+        let dropped = history.persistence_update(Some(original.cursor));
+        assert!(!dropped.append);
+        assert_eq!(dropped.data, "");
+
+        // The nominal last six bytes begin inside 🦀. Replay must discard
+        // that entire scalar without admitting the OSC tail or a replacement.
+        history.append("hidden\u{7}A🦀é\n");
+        assert_eq!(history.sequence_state, GROUND);
+        assert_eq!(history.value(), "é\n");
+        let compacted = history.persistence_update(Some(dropped.cursor));
+        assert!(!compacted.append);
+        assert_eq!(compacted.data, "é\n");
+        assert_eq!(
+            BoundedHistory::new(3, &compacted.data, MAX_BYTES).value(),
+            history.value()
+        );
+
+        history.append("界");
+        let delta = history.persistence_update(Some(compacted.cursor));
+        assert!(delta.append);
+        assert_eq!(delta.data, "界");
+        assert_eq!(history.value(), "é\n界");
+        assert_eq!(delta.cursor.file_bytes, MAX_BYTES as u64);
+    }
+
+    #[test]
     fn sanitizer_strips_queries_and_holds_unfinished_sequences() {
         let (visible, pending) =
             sanitize_chunk("", "a\u{1b}[6nb\u{1b}[31mc\u{1b}]11;?\u{7}d\u{1b}[3");

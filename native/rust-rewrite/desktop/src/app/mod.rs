@@ -12,6 +12,7 @@
 
 mod keybindings_fixture_check;
 pub(crate) mod registry;
+pub(crate) mod sample_terminal_fixture_check;
 mod screens;
 mod shell;
 pub(crate) mod theme;
@@ -27,6 +28,7 @@ use crate::{appearance::Appearance, rpc::Client};
 
 pub(crate) const DEFAULT_SCREEN: &str = "home";
 pub(crate) const SAMPLE_THREAD_SCREEN: &str = "sample-thread";
+pub(crate) const SAMPLE_TERMINAL_SCREEN: &str = "sample-terminal";
 pub(crate) const KEYBINDINGS_SCREEN: &str = "settings-keybindings";
 
 /// Every screen id the registry holds, for `--app-screen` and its error.
@@ -102,13 +104,18 @@ pub(crate) fn run(
     screen: String,
     fixture_mode: bool,
 ) {
-    let client = match Client::connect(server, credential) {
-        Ok(client) => Some(client),
-        Err(error) => {
-            // Not fatal: the screens say so themselves, and a screenshot of
-            // that state is worth as much as one of the connected state.
-            eprintln!("Could not reach the server: {}", error.message());
-            None
+    let client = if screen == SAMPLE_TERMINAL_SCREEN {
+        // A bundled display, not a server or terminal connection.
+        None
+    } else {
+        match Client::connect(server, credential) {
+            Ok(client) => Some(client),
+            Err(error) => {
+                // Not fatal: the screens say so themselves, and a screenshot of
+                // that state is worth as much as one of the connected state.
+                eprintln!("Could not reach the server: {}", error.message());
+                None
+            }
         }
     };
     let fixture_preview = fixture_mode

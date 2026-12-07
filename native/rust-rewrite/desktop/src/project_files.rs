@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::{
     appearance::{self, Palette},
-    files_panel::{CloseRequested, CompareRequested, Panel, PreviewRequested},
+    files_panel::{CloseRequested, CompareRequested, Panel, PreviewRequested, files_find_chord},
     thread::LocalWorkspace,
 };
 
@@ -348,12 +348,21 @@ impl Render for View {
             .bg(rgb(palette.canvas))
             .text_color(rgb(palette.foreground))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                // The panel owns Escape throughout search/tree focus, including
-                // the IME case where it deliberately declines to handle Escape.
-                if !event.is_held
+                // The tree/preview owns its own keys and IME. From the
+                // sibling header controls, route only Files panel commands.
+                if !view.reload_focus.is_focused(window) && !view.close_focus.is_focused(window) {
+                    return;
+                }
+                if files_find_chord(event) {
+                    if view
+                        .panel
+                        .update(cx, |panel, cx| panel.focus_search(window, cx))
+                    {
+                        cx.stop_propagation();
+                    }
+                } else if !event.is_held
                     && event.keystroke.modifiers.number_of_modifiers() == 0
                     && event.keystroke.key == "escape"
-                    && (view.reload_focus.is_focused(window) || view.close_focus.is_focused(window))
                 {
                     cx.emit(Dismiss);
                     cx.stop_propagation();
@@ -408,6 +417,25 @@ impl Render for View {
 #[cfg(test)]
 mod tests {
     use super::{CompareRequested, PreviewRequested, ReadEpoch};
+
+    #[test]
+    fn header_find_accepts_only_a_fresh_exact_platform_chord() {
+        let event = |key, is_held| gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held,
+        };
+        assert!(super::files_find_chord(&event("secondary-f", false)));
+        assert!(!super::files_find_chord(&event("secondary-f", true)));
+        for key in [
+            "f",
+            "secondary-k",
+            "secondary-shift-f",
+            "secondary-alt-f",
+            "escape",
+        ] {
+            assert!(!super::files_find_chord(&event(key, false)), "{key}");
+        }
+    }
 
     #[test]
     fn approval_files_reads_are_only_current_in_the_active_surface() {

@@ -5,6 +5,7 @@
 crate::app::registry::screens! {
     home,
     sample_thread,
+    sample_terminal,
     settings_general,
     settings_appearance,
     settings_keybindings,

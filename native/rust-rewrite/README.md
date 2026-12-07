@@ -162,6 +162,17 @@ For the disposable fixture only, `T3_NATIVE_TEST_KEYBINDINGS=1` alongside
 authenticated config response. It reads no shortcut config file and does not
 execute any shortcut.
 
+## Bundled terminal sample
+
+Open `--app --app-screen sample-terminal` to inspect and replay an
+illustrative terminal transcript. This screen is entirely offline. It
+displays limited ANSI color and bold formatting as styled text, discards
+terminal movement and control strings, and does not start a shell, open
+a PTY, send input, or connect to a server.
+
+Run `--check-sample-terminal` by itself to verify the bundled output without
+opening a window. This does not exercise real terminal parity.
+
 ## Keybindings preview
 
 Open **Keybindings** in the native app shell, or launch the desktop with

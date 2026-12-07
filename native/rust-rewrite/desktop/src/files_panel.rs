@@ -939,6 +939,16 @@ impl Panel {
         window.focus(&self.focus);
     }
 
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.state, LoadState::Ready(_)) || self.search_input.read(cx).is_composing() {
+            return false;
+        }
+        self.search_input.read(cx).focus(window);
+        self.search_input
+            .update(cx, |input, cx| input.select_for_find(cx));
+        true
+    }
+
     pub fn set_loading(&mut self, cx: &mut Context<Self>) {
         self.state = LoadState::Loading;
         self.refresh_tree = None;
@@ -1281,15 +1291,8 @@ impl Panel {
         if search_focused && self.search_input.read(cx).is_composing() {
             return;
         }
-        #[cfg(target_os = "macos")]
-        let search_chord = k.modifiers.platform && !k.modifiers.control;
-        #[cfg(not(target_os = "macos"))]
-        let search_chord = k.modifiers.control && !k.modifiers.platform;
-        if k.key == "f" && search_chord && !k.modifiers.alt && !k.modifiers.shift {
-            if !event.is_held && matches!(self.state, LoadState::Ready(_)) {
-                self.search_input.read(cx).focus(window);
-                self.search_input
-                    .update(cx, |input, cx| input.select_for_find(cx));
+        if files_find_chord(event) {
+            if self.focus_search(window, cx) {
                 cx.stop_propagation();
             }
             return;
@@ -1354,6 +1357,13 @@ impl Panel {
         cx.notify();
         cx.stop_propagation();
     }
+}
+
+pub(crate) fn files_find_chord(event: &KeyDownEvent) -> bool {
+    !event.is_held
+        && event.keystroke.key == "f"
+        && event.keystroke.modifiers.secondary()
+        && event.keystroke.modifiers.number_of_modifiers() == 1
 }
 
 fn compare_activation(event: &KeyDownEvent) -> bool {
