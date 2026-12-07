@@ -62,6 +62,15 @@ impl WireActive {
             crate::preview_wire_peer::staged_reply_id(self.progress_ordinal),
         )
     }
+
+    pub(super) fn provisional_plan(&self) -> Option<Value> {
+        if !matches!(self.progress_ordinal, 1 | 2) {
+            return None;
+        }
+        self.progress
+            .as_ref()?
+            .plan(&self.provider_turn, self.progress_ordinal as i64)
+    }
 }
 
 /// The actor owns exact retries and at most one admitted turn per thread.
@@ -122,6 +131,32 @@ pub(super) async fn start_stream(
     )
     .map_err(|_| PreviewError::State)?;
     let (adapter, progress) = adapter.with_fixture_progress();
+    timeout(
+        GENERATED_TURN_TIMEOUT,
+        start_inner(store, send, adapter, Some(progress)),
+    )
+    .await
+    .map_err(|_| PreviewError::State)?
+}
+
+/// The explicitly enabled plan preview uses the same precise durable startup
+/// as staged text, with a private volatile plan reader on the retained handle.
+pub(super) async fn start_plan(
+    store: &PreviewStore,
+    send: &PreviewSend,
+) -> Result<WireActive, PreviewError> {
+    if !send.wire() {
+        return Err(PreviewError::Invalid);
+    }
+    let adapter = crate::preview_wire_peer::open_preview_peer_with_plan_limit(
+        send.target().instance.clone(),
+        PREVIEW_MODEL,
+        ProtocolGeneration::V2,
+        &send.wire_native_session_id(),
+        PreviewPromptLimit::Two,
+    )
+    .map_err(|_| PreviewError::State)?;
+    let (adapter, progress) = adapter.with_fixture_plan();
     timeout(
         GENERATED_TURN_TIMEOUT,
         start_inner(store, send, adapter, Some(progress)),

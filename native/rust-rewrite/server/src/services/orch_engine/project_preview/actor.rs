@@ -2,6 +2,7 @@
 
 use std::{collections::HashMap, time::Duration};
 
+use serde_json::Value;
 use tokio::{
     sync::{mpsc, oneshot, watch},
     time::{Instant, sleep_until},
@@ -53,6 +54,7 @@ pub struct PreviewActor {
 }
 
 type Response<T> = oneshot::Sender<Result<T, PreviewError>>;
+pub(crate) type ProvisionalStatus = (PreviewActorStatus, Option<String>, Option<Value>);
 
 enum Command {
     Send {
@@ -69,7 +71,7 @@ enum Command {
     StatusWithProvisional {
         thread: Uuid,
         command: Uuid,
-        reply: Response<(PreviewActorStatus, Option<String>)>,
+        reply: Response<ProvisionalStatus>,
     },
     Settle {
         thread: Uuid,
@@ -101,15 +103,19 @@ enum Mode {
     WirePreview,
     WireTwo,
     WireStream,
+    WirePlan,
 }
 
 impl Mode {
     fn is_wire(self) -> bool {
-        matches!(self, Self::WirePreview | Self::WireTwo | Self::WireStream)
+        matches!(
+            self,
+            Self::WirePreview | Self::WireTwo | Self::WireStream | Self::WirePlan
+        )
     }
 
     fn is_wire_two(self) -> bool {
-        matches!(self, Self::WireTwo | Self::WireStream)
+        matches!(self, Self::WireTwo | Self::WireStream | Self::WirePlan)
     }
 }
 
@@ -158,6 +164,13 @@ impl PreviewActor {
         threads: Vec<Uuid>,
     ) -> Result<Self, PreviewError> {
         Self::launch(project, threads, Mode::WireStream).await
+    }
+
+    pub async fn with_wire_plan_preview(
+        project: Uuid,
+        threads: Vec<Uuid>,
+    ) -> Result<Self, PreviewError> {
+        Self::launch(project, threads, Mode::WirePlan).await
     }
 
     async fn launch(project: Uuid, threads: Vec<Uuid>, mode: Mode) -> Result<Self, PreviewError> {
@@ -251,7 +264,7 @@ impl PreviewActor {
         &self,
         thread: Uuid,
         command: Uuid,
-    ) -> Result<(PreviewActorStatus, Option<String>), PreviewError> {
+    ) -> Result<ProvisionalStatus, PreviewError> {
         self.call(|reply| Command::StatusWithProvisional {
             thread,
             command,
@@ -572,6 +585,8 @@ impl Worker {
             }
             let result = if matches!(self.mode, Mode::WireStream) {
                 wire_start::start_stream(&self.store, &next).await
+            } else if matches!(self.mode, Mode::WirePlan) {
+                wire_start::start_plan(&self.store, &next).await
             } else if self.mode.is_wire_two() {
                 wire_start::start_with_limit(&self.store, &next, PreviewPromptLimit::Two).await
             } else {
@@ -686,22 +701,31 @@ impl Worker {
         &self,
         thread: Uuid,
         command: Uuid,
-    ) -> Result<(PreviewActorStatus, Option<String>), PreviewError> {
+    ) -> Result<ProvisionalStatus, PreviewError> {
         let status = self.status(thread, command)?;
-        let provisional =
-            if matches!(self.mode, Mode::WireStream) && status == PreviewActorStatus::Running {
-                self.threads
-                    .get(&thread)
-                    .and_then(|slot| slot.running.as_ref())
-                    .filter(|running| running.command == command)
-                    .and_then(|running| match &running.active {
-                        RunningPreview::Wire(active) => active.provisional_text(),
-                        RunningPreview::Generated(_) => None,
-                    })
-            } else {
-                None
-            };
-        Ok((status, provisional))
+        let (provisional, plan) = if status == PreviewActorStatus::Running
+            && matches!(self.mode, Mode::WireStream | Mode::WirePlan)
+        {
+            self.threads
+                .get(&thread)
+                .and_then(|slot| slot.running.as_ref())
+                .filter(|running| running.command == command)
+                .and_then(|running| match &running.active {
+                    RunningPreview::Wire(active) => Some(active),
+                    RunningPreview::Generated(_) => None,
+                })
+                .map_or((None, None), |active| {
+                    let plan = if matches!(self.mode, Mode::WirePlan) {
+                        active.provisional_plan()
+                    } else {
+                        None
+                    };
+                    (active.provisional_text(), plan)
+                })
+        } else {
+            (None, None)
+        };
+        Ok((status, provisional, plan))
     }
 
     fn turn(&self, thread: Uuid, command: Uuid) -> Result<Option<PreviewActorTurn>, PreviewError> {

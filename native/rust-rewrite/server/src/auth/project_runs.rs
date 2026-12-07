@@ -315,12 +315,15 @@ async fn generated_response(
     command: Uuid,
     status: PreviewActorStatus,
     provisional: Option<String>,
+    plan: Option<serde_json::Value>,
 ) -> Result<Response, Failure> {
     #[derive(Serialize)]
     struct Snapshot<'a> {
         phase: Phase,
         text: &'a str,
         turn: Option<&'a ChatTurn>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        plan: Option<serde_json::Value>,
     }
 
     let (phase, turn) = match status {
@@ -356,6 +359,11 @@ async fn generated_response(
             |turn| turn.reply.as_str(),
         ),
         turn: turn.as_ref(),
+        plan: if matches!(phase, Phase::Running) {
+            plan
+        } else {
+            None
+        },
     })))
 }
 
@@ -403,7 +411,7 @@ async fn generated_start_inner(
         return Err(Failure::Unauthorized);
     }
     let response = match actor.send(thread, command, &input.text).await {
-        Ok(status) => generated_response(actor, thread, command, status, None).await,
+        Ok(status) => generated_response(actor, thread, command, status, None, None).await,
         Err(PreviewError::Invalid) => {
             // A read distinguishes a well-formed unknown thread from an
             // invalid prompt, without doing a second call on ordinary Send.
@@ -467,13 +475,13 @@ async fn generated_control(
         actor
             .settle(thread, command, PreviewFinish::Stop)
             .await
-            .map(|status| (status, None))
+            .map(|status| (status, None, None))
     } else {
         actor.status_with_provisional(thread, command).await
     };
     let response = match status {
-        Ok((status, provisional)) => {
-            generated_response(actor, thread, command, status, provisional).await
+        Ok((status, provisional, plan)) => {
+            generated_response(actor, thread, command, status, provisional, plan).await
         }
         Err(error) => Err(generated_lookup_error(error)),
     };

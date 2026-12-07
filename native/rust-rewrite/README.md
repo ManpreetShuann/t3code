@@ -173,6 +173,12 @@ history. Add `--headless` to check the native client without a display.
 This is a separate, explicit two-turn preview. It doesn't start a real
 provider, open project files, or change the other launch modes.
 
+Use `--wire-plan-composer` for the separate staged plan preview. It shows
+two inert ACP plan steps alongside in-progress text, then clears both
+when the turn ends or is stopped. Neither partial text nor the plan goes
+into history. This mode also works with `--headless` to check the desktop
+client without a display.
+
 ## Streaming Find diagnostic
 
 Run `bash tools/check_search_stream_fixture.sh` from this directory to

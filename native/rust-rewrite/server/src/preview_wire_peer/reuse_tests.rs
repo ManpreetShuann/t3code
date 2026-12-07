@@ -228,3 +228,128 @@ async fn staged_preview_cancel_then_natural_completion_keeps_exact_terminal_repl
     .await
     .expect("bounded staged reuse");
 }
+
+async fn staged_plan_wire_update(peer: &mut Peer) -> Value {
+    let Some(Frame::Notification {
+        method,
+        params: Some(value),
+    }) = peer.read.read_frame().await.unwrap()
+    else {
+        panic!("expected fixture update");
+    };
+    assert_eq!(method, "session/update");
+    assert_eq!(value["sessionId"], SESSION);
+    value["update"].clone()
+}
+
+async fn staged_plan_wire_request(
+    peer: &mut Peer,
+    id: &str,
+    method: &str,
+    params: Value,
+    result: Value,
+) {
+    let id = RequestId::String(id.to_owned());
+    peer.write
+        .write_frame(&Frame::Request {
+            id: id.clone(),
+            method: method.to_owned(),
+            params: Some(params),
+        })
+        .await
+        .unwrap();
+    let Some(Frame::Success {
+        id: actual,
+        result: value,
+    }) = peer.read.read_frame().await.unwrap()
+    else {
+        panic!("expected exact fixture request acknowledgment");
+    };
+    assert_eq!(actual, id);
+    assert_eq!(value, result);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn staged_plan_uses_exact_turn_identity_and_omits_completion_on_early_stop() {
+    timeout(Duration::from_secs(8), async {
+        let (client, endpoint) = duplex(4096);
+        let task = tokio::spawn(serve(
+            endpoint,
+            ProtocolGeneration::V2,
+            SESSION.to_owned(),
+            PeerScript::with_plan(PreviewPromptLimit::Two),
+        ));
+        let (read, write) = split(client);
+        let mut peer = Peer {
+            read: AcpTransport::new(BufReader::new(read), sink()),
+            write: AcpTransport::new(BufReader::new(empty()), write),
+        };
+        staged_plan_wire_request(
+            &mut peer,
+            "init",
+            "initialize",
+            json!({"protocolVersion":2}),
+            json!({"protocolVersion":2,"info":{"name":"t3-wire-preview","version":"1"}}),
+        ).await;
+        staged_plan_wire_request(
+            &mut peer,
+            "new",
+            "session/new",
+            json!({"cwd":FIXTURE_CWD,"mcpServers":[]}),
+            json!({"sessionId":SESSION}),
+        ).await;
+        for (ordinal, plan_id, message_id) in [
+            (1, "t3-wire-preview-plan", "t3-wire-preview-reply"),
+            (2, "t3-wire-preview-plan-2", "t3-wire-preview-reply-2"),
+        ] {
+            staged_plan_wire_request(
+                &mut peer,
+                &format!("prompt-{ordinal}"),
+                "session/prompt",
+                json!({"sessionId":SESSION,"prompt":[{"type":"text","text":"not in fixture output"}]}),
+                json!({}),
+            ).await;
+            assert_eq!(
+                staged_plan_wire_update(&mut peer).await,
+                json!({"sessionUpdate":"agent_message_chunk","messageId":message_id,
+                       "content":{"type":"text","text":WIRE_PREVIEW_STAGED_PREFIX}})
+            );
+            let first = staged_plan_wire_update(&mut peer).await;
+            assert_eq!(first, json!({"sessionUpdate":"plan_update","plan":{
+                "type":"items","planId":plan_id,"entries":[
+                    {"content":"Read synthetic preview context","priority":"medium","status":"in_progress"},
+                    {"content":"Prepare the generated reply","priority":"medium","status":"pending"}
+                ]
+            }}));
+            let reason = if ordinal == 1 {
+                peer.write
+                    .write_frame(&Frame::Notification {
+                        method: "session/cancel".into(),
+                        params: Some(json!({"sessionId":SESSION})),
+                    })
+                    .await
+                    .unwrap();
+                "cancelled"
+            } else {
+                let mut final_plan = first;
+                final_plan["plan"]["entries"][0]["status"] = json!("completed");
+                final_plan["plan"]["entries"][1]["status"] = json!("completed");
+                assert_eq!(staged_plan_wire_update(&mut peer).await, final_plan);
+                assert_eq!(
+                    staged_plan_wire_update(&mut peer).await,
+                    json!({"sessionUpdate":"agent_message_chunk","messageId":message_id,
+                           "content":{"type":"text","text":" No live provider was contacted."}})
+                );
+                "end_turn"
+            };
+            assert_eq!(
+                staged_plan_wire_update(&mut peer).await,
+                json!({"sessionUpdate":"state_update","state":"idle","stopReason":reason})
+            );
+        }
+        task.await.unwrap();
+        assert!(peer.read.read_frame().await.unwrap().is_none());
+    })
+    .await
+    .expect("bounded synthetic plan peer");
+}

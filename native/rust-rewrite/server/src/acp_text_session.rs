@@ -348,6 +348,20 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
             .await
     }
 
+    /// Observe correlated text and typed plans together for an opted-in preview.
+    /// Both callbacks receive provisional data in wire order; the first
+    /// correlation invalidation retires both observations.
+    pub(crate) async fn run_text_with_plan_observations(
+        &mut self,
+        text: &str,
+        cancel: impl Future<Output = ()>,
+        on_observation: impl FnMut(TextObservation<'_>),
+        mut on_plan: impl FnMut(PlanUpdate) + Send,
+    ) -> Result<TextTurnOutcome, TextSessionError> {
+        self.run_text_observing(text, cancel, on_observation, Some(&mut on_plan))
+            .await
+    }
+
     /// Observe bounded snapshots from the active prompt in wire order,
     /// separately from assistant text. Updates are provisional if the
     /// exchange later fails. No plans are restored, persisted or opened.

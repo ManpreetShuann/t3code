@@ -21,6 +21,7 @@ use crate::{
 
 use super::events::{MAX_OUTPUT_BYTES, TurnFrames};
 
+mod fixture_plan;
 pub(super) mod progress;
 use crate::acp_text_session::TextObservation;
 use progress::Progress;
@@ -271,19 +272,27 @@ where
                 }
             }
         };
-        let wire =
-            session.run_text_with_observations(
-                prompt,
-                stop_signal,
-                |observation| match observation {
-                    TextObservation::Chunk(chunk, id) => on_chunk(chunk, id),
-                    TextObservation::Invalidated => {
-                        if let Some(progress) = progress {
-                            progress.retire(frames.id());
-                        }
-                    }
-                },
-            );
+        let mut observe = |observation: TextObservation<'_>| match observation {
+            TextObservation::Chunk(chunk, id) => on_chunk(chunk, id),
+            TextObservation::Invalidated => {
+                if let Some(progress) = progress {
+                    progress.retire(frames.id());
+                }
+            }
+        };
+        let wire = async {
+            if let Some(progress) = progress.filter(|progress| progress.observes_plan()) {
+                session
+                    .run_text_with_plan_observations(prompt, stop_signal, &mut observe, |plan| {
+                        progress.observe_plan(frames.id(), plan)
+                    })
+                    .await
+            } else {
+                session
+                    .run_text_with_observations(prompt, stop_signal, &mut observe)
+                    .await
+            }
+        };
         let wire = timeout(PROMPT_TIMEOUT, wire);
         tokio::pin!(wire);
         loop {

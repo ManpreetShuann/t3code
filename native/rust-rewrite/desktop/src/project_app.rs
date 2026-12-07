@@ -550,6 +550,13 @@ enum PreviewKind {
     Plan,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PlanObservation {
+    Ignore,
+    Observe,
+    Retire,
+}
+
 #[derive(Default)]
 struct ProjectChat {
     thread_id: Option<String>,
@@ -581,6 +588,19 @@ impl ProjectChat {
     fn suppress_running_snapshot(&self, observed: RunPhase) -> bool {
         observed == RunPhase::Running
             && (self.stop_pending || self.phase.is_some_and(|phase| phase != RunPhase::Running))
+    }
+
+    fn plan_observation(&self, observed: RunPhase) -> PlanObservation {
+        if self.suppress_running_snapshot(observed) {
+            PlanObservation::Ignore
+        } else if self.preview_kind == PreviewKind::Plan
+            && self.writing
+            && observed == RunPhase::Running
+        {
+            PlanObservation::Observe
+        } else {
+            PlanObservation::Retire
+        }
     }
 
     fn visible_partial(&self) -> Option<&str> {
@@ -2036,21 +2056,10 @@ impl ProjectView {
         // A GET already in flight when Stop was pressed cannot update the
         // text or close/re-arm a permission. Wait for settlement or a failed
         // Stop response; neither is inferred from a delayed Running snapshot.
-        if self.chat.suppress_running_snapshot(snapshot.phase) {
-            return true;
-        }
-        if self.chat.preview_kind == PreviewKind::Plan
-            && self.chat.writing
-            && !self.chat.stop_pending
-            && snapshot.phase == RunPhase::Running
-            && self
-                .chat
-                .phase
-                .is_none_or(|prior| prior == RunPhase::Running)
-        {
-            self.chat.plan.observe(snapshot.plan.as_ref());
-        } else {
-            self.chat.plan.close();
+        match self.chat.plan_observation(snapshot.phase) {
+            PlanObservation::Ignore => return true,
+            PlanObservation::Observe => self.chat.plan.observe(snapshot.plan.as_ref()),
+            PlanObservation::Retire => self.chat.plan.close(),
         }
         if self.chat.preview_kind == PreviewKind::Permission
             && self.chat.writing
@@ -5855,6 +5864,41 @@ mod tests {
         chat.observe_provisional_snapshot(RunPhase::Stopping, "old completed");
         assert_eq!(chat.phase, Some(RunPhase::Committing));
         assert!(!chat.suppress_running_snapshot(RunPhase::Completed));
+    }
+
+    #[test]
+    fn plan_poll_without_payload_is_not_retirement_and_stop_cannot_revive_it() {
+        let mut chat = ProjectChat {
+            writing: true,
+            preview_kind: PreviewKind::Plan,
+            ..ProjectChat::default()
+        };
+        chat.observe_provisional_snapshot(RunPhase::Running, "partial");
+        // The same observation action handles a Running poll with no plan;
+        // State::observe(None) leaves its current valid revision unchanged.
+        assert_eq!(
+            chat.plan_observation(RunPhase::Running),
+            PlanObservation::Observe
+        );
+        chat.stop_pending = true;
+        assert_eq!(
+            chat.plan_observation(RunPhase::Running),
+            PlanObservation::Ignore
+        );
+        assert_eq!(
+            chat.plan_observation(RunPhase::Stopping),
+            PlanObservation::Retire
+        );
+        chat.observe_provisional_snapshot(RunPhase::Stopping, "partial");
+        chat.stop_pending = false;
+        assert_eq!(
+            chat.plan_observation(RunPhase::Running),
+            PlanObservation::Ignore
+        );
+        assert_eq!(
+            chat.plan_observation(RunPhase::Stopped),
+            PlanObservation::Retire
+        );
     }
 
     #[test]

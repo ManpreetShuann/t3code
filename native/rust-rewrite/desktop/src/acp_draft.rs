@@ -164,7 +164,7 @@ pub(crate) fn validate_command(
     executable: &str,
     arguments: Vec<&str>,
 ) -> Result<LocalCommand, &'static str> {
-    let executable = executable.trim();
+    let executable = js_trim(executable);
     if executable.is_empty() {
         return Err("Executable is required.");
     }
@@ -188,7 +188,7 @@ fn validate_identity<'a>(
     accent_color: &str,
     allow_empty_label: bool,
 ) -> Result<Identity, &'static str> {
-    let label = label.trim();
+    let label = js_trim(label);
     if label.is_empty() && !allow_empty_label {
         return Err("Label is required.");
     }
@@ -220,10 +220,10 @@ fn validate_identity<'a>(
     })
 }
 
-pub fn normalize_accent_color(value: &str) -> Result<Option<&str>, &'static str> {
-    // ECMAScript trim, matching the pinned provider identity picker and the
-    // Rust server's draft normalizer (which both preserve hex letter case).
-    let value = value.trim_matches(|c| {
+fn js_trim(value: &str) -> &str {
+    // ECMAScript trim, shared with the original ACP setup wizard and the
+    // server normalizers for disabled draft names, paths, and colors.
+    value.trim_matches(|c| {
         matches!(
             c,
             '\u{0009}'..='\u{000D}'
@@ -238,7 +238,11 @@ pub fn normalize_accent_color(value: &str) -> Result<Option<&str>, &'static str>
                 | '\u{3000}'
                 | '\u{FEFF}'
         )
-    });
+    })
+}
+
+pub fn normalize_accent_color(value: &str) -> Result<Option<&str>, &'static str> {
+    let value = js_trim(value);
     match value.as_bytes() {
         [] => Ok(None),
         [b'#', digits @ ..] if digits.len() == 6 && digits.iter().all(u8::is_ascii_hexdigit) => {
@@ -292,6 +296,37 @@ mod tests {
         assert!(check(&"a".repeat(65)).is_err());
         assert!(validate_identity("  ", "a", std::iter::empty(), "", false).is_err());
         assert!(validate_identity("a\nb", "a", std::iter::empty(), "", false).is_err());
+    }
+
+    #[test]
+    fn local_executable_and_label_use_original_ecmascript_whitespace() {
+        let arguments = vec!["", "  literal argument  ", "\u{feff}literal"];
+        let command = validate_command(" \u{feff}my binary\u{a0}\u{3000}", arguments.clone())
+            .expect("normalize the executable only");
+        assert_eq!(command.executable, "my binary");
+        assert_eq!(command.arguments, arguments);
+        assert_eq!(
+            validate_command(" \u{feff}\u{3000}", vec![]),
+            Err("Executable is required.")
+        );
+        // NEL is Rust whitespace but not JavaScript whitespace. Keep it
+        // for validation instead of silently changing a command or label.
+        assert_eq!(
+            validate_command("\u{85}my binary", vec![]),
+            Err("Executable must be one line and at most 512 bytes.")
+        );
+        let identity = |label| validate_identity(label, "acp-test", std::iter::empty(), "", false);
+        assert_eq!(
+            identity(" \u{feff}My Agent\u{3000} ").unwrap().label,
+            "My Agent"
+        );
+        assert_eq!(identity("\u{feff}"), Err("Label is required."));
+        assert!(identity("\u{85}My Agent").is_err());
+
+        // Local drafts still support a verified, empty optional label.
+        let local =
+            validate_identity("\u{feff}", "acp-test", std::iter::empty(), "", true).unwrap();
+        assert!(local.label.is_empty());
     }
 
     #[test]

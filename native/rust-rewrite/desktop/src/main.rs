@@ -70,6 +70,9 @@ struct Args {
     /// Verify provisional text and exact Stop against the disposable ACP streaming composer.
     #[arg(long, conflicts_with_all = ["check_native_project_wire_two_run", "native_projects", "check_native_projects", "check_native_project_run", "check_native_project_wire_run", "app", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_project_wire_stream: bool,
+    /// Verify typed plan revisions and settlement on the launcher-owned staged ACP peer.
+    #[arg(long, conflicts_with_all = ["check_native_project_wire_stream", "check_native_project_wire_two_run", "check_native_project_lifecycle", "check_native_project_draft_lifecycle", "appearance", "native_projects", "check_native_projects", "check_native_project_run", "check_native_project_wire_run", "app", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
+    check_native_project_wire_plan: bool,
     /// Verify catalog mutations using only the launcher-owned disposable metadata server.
     #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_native_project_run", "check_native_project_wire_run", "check_native_project_wire_two_run", "app", "appearance", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_project_lifecycle: bool,
@@ -3270,6 +3273,7 @@ fn activation_key(event: &KeyDownEvent) -> bool {
 const GENERATED_PROJECT_COMPOSER_LABEL: &str = "T3 generated project composer";
 const WIRE_PROJECT_COMPOSER_LABEL: &str = "T3 ACP wire project composer";
 const WIRE_TWO_PROJECT_COMPOSER_LABEL: &str = "T3 ACP wire two-turn project composer";
+const WIRE_PLAN_PROJECT_COMPOSER_LABEL: &str = "T3 ACP wire plan project composer";
 const WIRE_STREAM_PROJECT_COMPOSER_LABEL: &str = "T3 ACP wire streaming project composer";
 
 fn project_wire_mode(
@@ -3283,9 +3287,11 @@ fn project_wire_mode(
     match label {
         Some(GENERATED_PROJECT_COMPOSER_LABEL) => Ok(WirePreview::None),
         Some(WIRE_PROJECT_COMPOSER_LABEL) => Ok(WirePreview::OneTurn),
-        Some(WIRE_TWO_PROJECT_COMPOSER_LABEL | WIRE_STREAM_PROJECT_COMPOSER_LABEL) => {
-            Ok(WirePreview::TwoTurn)
-        }
+        Some(
+            WIRE_TWO_PROJECT_COMPOSER_LABEL
+            | WIRE_STREAM_PROJECT_COMPOSER_LABEL
+            | WIRE_PLAN_PROJECT_COMPOSER_LABEL,
+        ) => Ok(WirePreview::TwoTurn),
         _ => Err("The isolated project composer did not identify a recognized launch mode."),
     }
 }
@@ -4316,6 +4322,7 @@ fn main() {
         || args.check_native_project_wire_run
         || args.check_native_project_wire_two_run
         || args.check_native_project_wire_stream
+        || args.check_native_project_wire_plan
         || args.check_native_project_lifecycle
         || args.check_native_project_draft_lifecycle
     {
@@ -4329,6 +4336,20 @@ fn main() {
                 return Err(
                     "This check requires the isolated ACP wire streaming project composer.",
                 );
+            }
+            if args.check_native_project_wire_plan {
+                if !std::env::var("T3_NATIVE_WIRE_PLAN_LIFECYCLE")
+                    .is_ok_and(|lease| lease == nonce && nonce.len() == 64)
+                {
+                    return Err(
+                        "Use the disposable ACP wire plan composer launcher for this check.",
+                    );
+                }
+                if !read_environment(args.server)
+                    .is_ok_and(|d| d.label == WIRE_PLAN_PROJECT_COMPOSER_LABEL)
+                {
+                    return Err("This check requires the isolated ACP wire plan project composer.");
+                }
             }
             if args.check_native_project_lifecycle || args.check_native_project_draft_lifecycle {
                 let key = if args.check_native_project_draft_lifecycle {
@@ -4419,6 +4440,8 @@ fn main() {
                     );
                 }
                 project_run_check::check_wire_two(&session)?;
+            } else if args.check_native_project_wire_plan {
+                project_run_check::check_wire_stream_plan(&session)?;
             } else if args.check_native_project_wire_stream {
                 project_run_check::check_wire_stream(&session)?;
                 println!("Native ACP client received provisional text and verified Stop and durable history.");
@@ -5159,6 +5182,8 @@ mod project_wire_mode_tests {
             (GENERATED_PROJECT_COMPOSER_LABEL, WirePreview::None),
             (WIRE_PROJECT_COMPOSER_LABEL, WirePreview::OneTurn),
             (WIRE_TWO_PROJECT_COMPOSER_LABEL, WirePreview::TwoTurn),
+            (WIRE_STREAM_PROJECT_COMPOSER_LABEL, WirePreview::TwoTurn),
+            (WIRE_PLAN_PROJECT_COMPOSER_LABEL, WirePreview::TwoTurn),
         ] {
             assert_eq!(project_wire_mode(true, Some(label)), Ok(mode));
             assert_eq!(project_wire_mode(false, Some(label)), Ok(WirePreview::None));
@@ -5169,6 +5194,8 @@ mod project_wire_mode_tests {
             Some("T3 ACP wire two-turn project composer preview"),
             Some("T3 acp wire two-turn project composer"),
             Some("wire-two-turn"),
+            Some("T3 ACP wire plan project composer "),
+            Some("T3 ACP wire plan preview"),
         ] {
             assert!(project_wire_mode(true, label).is_err());
         }
@@ -5188,6 +5215,26 @@ mod project_wire_mode_tests {
             assert!(Args::try_parse_from(["app", stream, other]).is_err());
             assert!(Args::try_parse_from(["app", other, stream]).is_err());
         }
+        let plan = "--check-native-project-wire-plan";
+        assert!(
+            Args::try_parse_from(["app", plan])
+                .unwrap()
+                .check_native_project_wire_plan
+        );
+        for other in [
+            one,
+            two,
+            stream,
+            "--native-projects",
+            "--local-workspace",
+            "--app",
+            "--check-native-project-lifecycle",
+            "--check-native-project-draft-lifecycle",
+        ] {
+            assert!(Args::try_parse_from(["app", plan, other]).is_err());
+            assert!(Args::try_parse_from(["app", other, plan]).is_err());
+        }
+        assert!(Args::try_parse_from(["app", plan, "--appearance=dark"]).is_err());
         let old = Args::try_parse_from(["app", one]).unwrap();
         let new = Args::try_parse_from(["app", two]).unwrap();
         assert!(old.check_native_project_wire_run && !old.check_native_project_wire_two_run);

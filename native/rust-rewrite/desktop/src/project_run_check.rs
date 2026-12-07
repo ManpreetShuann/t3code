@@ -414,6 +414,150 @@ pub fn check_wire_stream(session: &Session) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Exercise the plan-enabled staged wire fixture without changing the text-only smoke.
+pub fn check_wire_stream_plan(session: &Session) -> Result<(), &'static str> {
+    const PROJECT: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647100";
+    const LEFT: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647101";
+    const RIGHT: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647102";
+    const STAGED_PREFIX: &str = "Generated ACP preview reply.";
+
+    if !session.is_generated_project_composer()
+        || !session.can_read_projects()
+        || !session.can_chat_projects()
+        || session.can_edit_projects()
+        || session.can_manage_project_drafts()
+    {
+        return Err("Use the isolated staged wire plan fixture.");
+    }
+    let catalog = session.project_snapshot()?;
+    if catalog.projects.len() != 1
+        || catalog.projects[0].id != PROJECT
+        || catalog.threads.len() != 2
+        || ![LEFT, RIGHT].iter().all(|id| {
+            catalog.threads.iter().any(|row| {
+                row.id == *id && row.project_id == PROJECT && row.archived_sequence.is_none()
+            })
+        })
+    {
+        return Err("The plan fixture did not return its isolated two-thread catalog.");
+    }
+    let empty = |thread| -> Result<(), &'static str> {
+        let page = session.project_chat_history(thread, None)?;
+        if page.before.is_some() || !page.turns.is_empty() {
+            return Err("A provisional staged plan or reply appeared in committed history.");
+        }
+        Ok(())
+    };
+    empty(LEFT)?;
+    empty(RIGHT)?;
+
+    let wait_plan = |thread: &str,
+                     command: &str,
+                     run: RunSnapshot,
+                     revision: u64,
+                     [first, second]: [PlanStepStatus; 2]| {
+        let live = wait_for(session, thread, command, run, |status| {
+            status.phase == RunPhase::Running
+                && status.text == STAGED_PREFIX
+                && status
+                    .plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.revision >= revision)
+        })?;
+        let plan = live.plan.as_ref().ok_or("Missing staged wire plan.")?;
+        if plan.revision != revision
+            || live.turn.is_some()
+            || live.permission.is_some()
+            || !plan
+                .steps
+                .iter()
+                .map(|step| (step.text.as_str(), step.status))
+                .eq([
+                    ("Read synthetic preview context", first),
+                    ("Prepare the generated reply", second),
+                ])
+        {
+            return Err("The staged wire plan did not match its exact typed revision.");
+        }
+        Ok(live)
+    };
+    let request = ChatRequest {
+        command_id: Uuid::new_v4().to_string(),
+        text: "Generated wire plan to interrupt".into(),
+        profile: ProjectAcpProfile::CurrentNew,
+        model: ProjectAcpModel::Alternate,
+        mode: ProjectAcpMode::Selected,
+    };
+    let first_steps = [PlanStepStatus::Running, PlanStepStatus::Pending];
+    wait_plan(
+        LEFT,
+        &request.command_id,
+        session.project_run_start(LEFT, &request)?,
+        1,
+        first_steps,
+    )?;
+    let stopped = session.project_run_stop(LEFT, &request.command_id)?;
+    if stopped.phase != RunPhase::Stopped
+        || stopped.plan.is_some()
+        || stopped.turn.is_some()
+        || !stopped.text.is_empty()
+        || session.project_run_start(LEFT, &request)? != stopped
+        || session
+            .project_run_status(RIGHT, &request.command_id)
+            .is_ok()
+    {
+        return Err("An interrupted staged wire plan leaked or was not thread-scoped.");
+    }
+    empty(LEFT)?;
+    empty(RIGHT)?;
+
+    // Reuse the client command ID on the sibling to exercise the plan's binding.
+    let sibling = ChatRequest {
+        text: "Generated sibling wire plan to complete".into(),
+        ..request.clone()
+    };
+    let first = wait_plan(
+        RIGHT,
+        &sibling.command_id,
+        session.project_run_start(RIGHT, &sibling)?,
+        1,
+        first_steps,
+    )?;
+    let second = wait_plan(
+        RIGHT,
+        &sibling.command_id,
+        first,
+        2,
+        [PlanStepStatus::Completed, PlanStepStatus::Completed],
+    )?;
+    empty(RIGHT)?;
+    let finished = wait_for(session, RIGHT, &sibling.command_id, second, |status| {
+        status.phase == RunPhase::Completed
+    })?;
+    let turn = finished
+        .turn
+        .as_ref()
+        .ok_or("The completed staged wire plan had no committed reply.")?;
+    let history = session.project_chat_history(RIGHT, None)?;
+    if finished.plan.is_some()
+        || finished.text != WIRE_REPLY
+        || turn.reply != WIRE_REPLY
+        || turn.ordinal != 1
+        || !turn.matches_submission(&sibling)
+        || history.before.is_some()
+        || history.turns.as_slice() != std::slice::from_ref(turn)
+        || session.project_run_start(RIGHT, &sibling)? != finished
+        || session.project_run_status(LEFT, &request.command_id)? != stopped
+        || session.project_snapshot()? != catalog
+    {
+        return Err("Staged plan settlement changed the isolated run history or catalog.");
+    }
+    empty(LEFT)?;
+
+    println!("Native staged ACP wire plan revisions, Stop, and authoritative history verified.");
+    Ok(())
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum IsolatedMode {
     Generated,

@@ -3,7 +3,11 @@
 
 use std::sync::Mutex;
 
+use serde_json::Value;
 use tokio::sync::watch;
+
+use super::fixture_plan::{PlanView, convert};
+use crate::acp_transport::PlanUpdate;
 
 use crate::services::orch_engine::ids::ProviderTurnId;
 
@@ -35,6 +39,7 @@ pub(in crate::acp_provider_adapter) struct Progress {
     exact_message: bool,
     source: watch::Sender<Option<ProvisionalText>>,
     state: Mutex<ProgressState>,
+    plan: Option<watch::Sender<Option<ProvisionalPlan>>>,
 }
 
 #[derive(Default)]
@@ -44,7 +49,16 @@ struct ProgressState {
     current: Option<Current>,
 }
 
+#[derive(Clone)]
+struct ProvisionalPlan {
+    turn: ProviderTurnId,
+    ordinal: i64,
+    value: Value,
+}
+
 struct Current {
+    plan_revision: u64,
+    plan_closed: bool,
     message_id: Option<String>,
     turn: ProviderTurnId,
     prefix: String,
@@ -60,7 +74,26 @@ pub(super) fn channel() -> (Progress, ProgressReader) {
 
 pub(in crate::acp_provider_adapter) fn fixture_channel() -> (Progress, FixtureProgressReader) {
     let (progress, reader) = new_channel(true);
-    (progress, FixtureProgressReader(reader))
+    (
+        progress,
+        FixtureProgressReader {
+            text: reader,
+            plan: None,
+        },
+    )
+}
+
+pub(in crate::acp_provider_adapter) fn fixture_plan_channel() -> (Progress, FixtureProgressReader) {
+    let (mut progress, text) = new_channel(true);
+    let (plan, reader) = watch::channel(None);
+    progress.plan = Some(plan);
+    (
+        progress,
+        FixtureProgressReader {
+            text,
+            plan: Some(reader),
+        },
+    )
 }
 
 fn new_channel(exact_message: bool) -> (Progress, watch::Receiver<Option<ProvisionalText>>) {
@@ -70,12 +103,16 @@ fn new_channel(exact_message: bool) -> (Progress, watch::Receiver<Option<Provisi
             source,
             state: Mutex::new(ProgressState::default()),
             exact_message,
+            plan: None,
         },
         reader,
     )
 }
 
-pub(crate) struct FixtureProgressReader(watch::Receiver<Option<ProvisionalText>>);
+pub(crate) struct FixtureProgressReader {
+    text: watch::Receiver<Option<ProvisionalText>>,
+    plan: Option<watch::Receiver<Option<ProvisionalPlan>>>,
+}
 
 impl FixtureProgressReader {
     pub(crate) fn snapshot(
@@ -84,11 +121,19 @@ impl FixtureProgressReader {
         ordinal: i64,
         message_id: &str,
     ) -> Option<String> {
-        let state = self.0.borrow();
+        let state = self.text.borrow();
         let current = state.as_ref().filter(|v| {
             &v.turn == turn && v.ordinal == ordinal && v.message_id.as_deref() == Some(message_id)
         })?;
         Some(current.prefix.clone())
+    }
+
+    pub(crate) fn plan(&self, turn: &ProviderTurnId, ordinal: i64) -> Option<Value> {
+        let state = self.plan.as_ref()?.borrow();
+        let current = state
+            .as_ref()
+            .filter(|value| &value.turn == turn && value.ordinal == ordinal)?;
+        Some(current.value.clone())
     }
 }
 
@@ -107,6 +152,8 @@ impl Progress {
         }
         state.ordinal = ordinal;
         state.current = Some(Current {
+            plan_revision: 0,
+            plan_closed: false,
             message_id: None,
             turn: turn.clone(),
             prefix: String::new(),
@@ -200,6 +247,47 @@ impl Progress {
         }));
     }
 
+    pub(super) fn observes_plan(&self) -> bool {
+        self.plan.is_some()
+    }
+
+    pub(super) fn observe_plan(&self, turn: &ProviderTurnId, update: PlanUpdate) {
+        let Some(writer) = &self.plan else {
+            return;
+        };
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let ordinal = state.ordinal;
+        if !matches!(ordinal, 1 | 2) {
+            return;
+        }
+        let Some(current) = state
+            .current
+            .as_mut()
+            .filter(|c| !c.plan_closed && &c.turn == turn)
+        else {
+            return;
+        };
+        let revision = current.plan_revision.saturating_add(1);
+        let id = crate::preview_wire_peer::staged_plan_id(ordinal as usize);
+        match convert(update, id, revision) {
+            PlanView::Ignore => {}
+            PlanView::Clear => {
+                current.plan_closed = true;
+                writer.send_if_modified(|value| value.take().is_some());
+            }
+            PlanView::Replace(value) => {
+                current.plan_revision = revision;
+                writer.send_replace(Some(ProvisionalPlan {
+                    turn: turn.clone(),
+                    ordinal,
+                    value,
+                }));
+            }
+        }
+    }
+
     pub(super) fn retire(&self, turn: &ProviderTurnId) {
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -216,6 +304,9 @@ impl Progress {
 
     fn clear_snapshot(&self) {
         self.source.send_if_modified(|value| value.take().is_some());
+        if let Some(writer) = &self.plan {
+            writer.send_if_modified(|value| value.take().is_some());
+        }
     }
 }
 

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{BufReader, DuplexStream, Empty, ReadHalf, Sink, WriteHalf, duplex, empty, sink, split},
     runtime::Handle,
-    time::{sleep, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 
 use crate::{
@@ -29,6 +29,7 @@ pub(crate) const WIRE_PREVIEW_STAGED_PREFIX: &str = "Generated ACP preview reply
 
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(3);
 const REPLY_DELAY: Duration = Duration::from_secs(2);
+const PLAN_STEP_DELAY: Duration = Duration::from_millis(750);
 const FIXTURE_CWD: &str = "/fixture-not-executed";
 
 type Reader = AcpTransport<BufReader<ReadHalf<DuplexStream>>, Sink>;
@@ -60,6 +61,7 @@ impl PreviewPromptLimit {
 struct PeerScript {
     limit: PreviewPromptLimit,
     staged: bool,
+    plan: bool,
     #[cfg(test)]
     held_second: Option<HeldSecondScript>,
 }
@@ -69,8 +71,17 @@ impl PeerScript {
         Self {
             limit,
             staged: false,
+            plan: false,
             #[cfg(test)]
             held_second: None,
+        }
+    }
+
+    fn with_plan(limit: PreviewPromptLimit) -> Self {
+        Self {
+            staged: true,
+            plan: true,
+            ..Self::stock(limit)
         }
     }
 
@@ -180,6 +191,7 @@ pub(crate) fn open_preview_peer_with_held_second(
     let script = PeerScript {
         limit: PreviewPromptLimit::Two,
         staged: false,
+        plan: false,
         held_second: Some(HeldSecondScript {
             cancel,
             started: started_tx,
@@ -246,6 +258,23 @@ pub(crate) fn open_preview_peer_with_staged_limit(
         ..PeerScript::stock(limit)
     };
     open_preview_peer_with_script(instance, model, generation, native_session_id, script)
+}
+
+/// Synthetic text and inert plan snapshots only. This peer never invokes a tool.
+pub(crate) fn open_preview_peer_with_plan_limit(
+    instance: ProviderInstanceId,
+    model: &str,
+    generation: ProtocolGeneration,
+    native_session_id: &str,
+    limit: PreviewPromptLimit,
+) -> Adapted<AcpProviderAdapter> {
+    open_preview_peer_with_script(
+        instance,
+        model,
+        generation,
+        native_session_id,
+        PeerScript::with_plan(limit),
+    )
 }
 
 fn open_preview_peer_with_script(
@@ -359,6 +388,9 @@ async fn serve_prompts(
         } else {
             WIRE_PREVIEW_REPLY
         };
+        if script.plan {
+            send_plan(&mut peer.write, generation, session, ordinal, false).await?;
+        }
         #[cfg(test)]
         if let Some(held) = script.second(ordinal) {
             held.started.send(true).ok()?;
@@ -369,15 +401,29 @@ async fn serve_prompts(
         let pending_frame = {
             let inbound = peer.read.read_frame();
             tokio::pin!(inbound);
-            let received_cancel = tokio::select! {
-                biased;
-                frame = &mut inbound => match frame.ok()?? {
-                    Frame::Notification { method, params: Some(params) }
-                        if method == "session/cancel" && params == json!({"sessionId": session}) =>
-                            true,
-                    _ => return None,
-                },
-                release = script.wait_natural(ordinal) => { release?; false },
+            let received_cancel = if script.plan {
+                let started = Instant::now();
+                let stopped_early = tokio::select! {
+                    biased;
+                    frame = &mut inbound => { exact_cancel(frame.ok()??, session)?; true },
+                    () = sleep_until(started + PLAN_STEP_DELAY) => false,
+                };
+                if stopped_early {
+                    true
+                } else {
+                    send_plan(&mut peer.write, generation, session, ordinal, true).await?;
+                    tokio::select! {
+                        biased;
+                        frame = &mut inbound => { exact_cancel(frame.ok()??, session)?; true },
+                        () = sleep_until(started + REPLY_DELAY) => false,
+                    }
+                }
+            } else {
+                tokio::select! {
+                    biased;
+                    frame = &mut inbound => { exact_cancel(frame.ok()??, session)?; true },
+                    release = script.wait_natural(ordinal) => { release?; false },
+                }
             };
             #[cfg(not(test))]
             let cancelled = received_cancel;
@@ -420,6 +466,53 @@ async fn serve_prompts(
         };
     }
     Some(())
+}
+
+fn exact_cancel(frame: Frame, session: &str) -> Option<()> {
+    match frame {
+        Frame::Notification {
+            method,
+            params: Some(params),
+        } if method == "session/cancel" && params == json!({"sessionId": session}) => Some(()),
+        _ => None,
+    }
+}
+
+pub(crate) const fn staged_plan_id(ordinal: usize) -> &'static str {
+    if ordinal == 1 {
+        "t3-wire-preview-plan"
+    } else {
+        "t3-wire-preview-plan-2"
+    }
+}
+
+async fn send_plan(
+    write: &mut Writer,
+    generation: ProtocolGeneration,
+    session: &str,
+    ordinal: usize,
+    completed: bool,
+) -> Option<()> {
+    let entries = json!([
+        {
+            "content": "Read synthetic preview context",
+            "priority": "medium",
+            "status": if completed { "completed" } else { "in_progress" },
+        },
+        {
+            "content": "Prepare the generated reply",
+            "priority": "medium",
+            "status": if completed { "completed" } else { "pending" },
+        },
+    ]);
+    let plan = match generation {
+        ProtocolGeneration::V1 => json!({"sessionUpdate":"plan","entries":entries}),
+        ProtocolGeneration::V2 => json!({
+            "sessionUpdate":"plan_update",
+            "plan":{"type":"items","planId":staged_plan_id(ordinal),"entries":entries},
+        }),
+    };
+    update(write, session, plan).await
 }
 
 async fn settle_prompt(

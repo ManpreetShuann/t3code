@@ -9,7 +9,7 @@ mod worker;
 
 use std::sync::{Arc, Mutex};
 pub(crate) use worker::progress::FixtureProgressReader;
-use worker::progress::{Progress, fixture_channel};
+use worker::progress::{Progress, fixture_channel, fixture_plan_channel};
 
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader, split};
@@ -75,6 +75,13 @@ impl AcpProviderAdapter {
     /// Opt in only from the staged in-memory ACP peer.
     pub(crate) fn with_fixture_progress(mut self) -> (Self, FixtureProgressReader) {
         let (progress, reader) = fixture_channel();
+        self.fixture_progress = Some(Mutex::new(Some(progress)));
+        (self, reader)
+    }
+
+    /// Opt in only for the staged in-memory fixture with typed plans.
+    pub(crate) fn with_fixture_plan(mut self) -> (Self, FixtureProgressReader) {
+        let (progress, reader) = fixture_plan_channel();
         self.fixture_progress = Some(Mutex::new(Some(progress)));
         (self, reader)
     }
