@@ -57,6 +57,13 @@ shutdown, then reopen the completed snapshot without a provider. Ordinary
 scratch launches still remove their state, and this check is not a
 cross-process, crash-recovery, or existing workspace test.
 
+The second-turn intake can stage one additional Send on the same
+nonretained bound peer after proving the first turn completed. It keeps the
+real app directory, advances the persisted ordinals, and disposes of only
+the exact untouched scratch checkpoint in the same write. Rollback leaves
+no second receipt or partial checkpoint change. This stage does not
+dispatch the second prompt or expose a second Send route.
+
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,
 provision a disposable provider account/service and an isolated execution

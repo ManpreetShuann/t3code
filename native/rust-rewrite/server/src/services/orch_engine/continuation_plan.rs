@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     errors::Invalid,
-    first_send::{FirstSendIds, FirstSendPlan, plan_first_send},
+    first_send::{FIXTURE_CWD, FirstSendIds, FirstSendPlan, plan_first_send_in_cwd},
     ids::{IdAllocator, RunId, Timestamp},
     ordinary_text_dispatch::OrdinaryTextDispatch,
 };
@@ -33,6 +33,28 @@ pub fn plan_continuation(
     model: &Map<String, Value>,
     now: &Timestamp,
     event_ids: &mut IdAllocator,
+) -> Result<FirstSendPlan, Invalid> {
+    plan_continuation_in_cwd(
+        dispatch,
+        target,
+        predecessor,
+        model,
+        now,
+        event_ids,
+        FIXTURE_CWD,
+    )
+}
+
+/// The exact canonical acquired working directory must come from a
+/// previously verified bound predecessor, never the successor's input.
+pub(super) fn plan_continuation_in_cwd(
+    dispatch: &OrdinaryTextDispatch<'_>,
+    target: FirstSendIds<'_>,
+    predecessor: ContinuationPredecessor<'_>,
+    model: &Map<String, Value>,
+    now: &Timestamp,
+    event_ids: &mut IdAllocator,
+    cwd: &str,
 ) -> Result<FirstSendPlan, Invalid> {
     let ContinuationPredecessor {
         run,
@@ -62,7 +84,7 @@ pub fn plan_continuation(
     let mut template = provider.clone();
     template["firstRunOrdinal"] = Value::Null;
     template["lastRunOrdinal"] = Value::Null;
-    let mut plan = plan_first_send(dispatch, target, &template, model, now, event_ids)?;
+    let mut plan = plan_first_send_in_cwd(dispatch, target, &template, model, now, event_ids, cwd)?;
     let mut next_provider = provider.clone();
     next_provider["lastRunOrdinal"] = json!(next_ordinal);
     next_provider["updatedAt"] = json!(now);

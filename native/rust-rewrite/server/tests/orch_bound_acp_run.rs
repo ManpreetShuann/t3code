@@ -13,6 +13,9 @@ use t3_native_server::{
     services::{
         orch_engine::{
             bound_acp_begin::{BoundAcpBeginRequest, begin_bound_acp_turn},
+            bound_acp_continuation_intake::{
+                BoundAcpContinuationInput, admit_bound_acp_second_send,
+            },
             bound_acp_native_history::BoundAcpNativeHistoryScope,
             bound_acp_original_history::{
                 BoundAcpOriginalHistory, read_bound_acp_original_history,
@@ -20,6 +23,7 @@ use t3_native_server::{
             bound_acp_run_outcome::{BoundAcpCompletionFrames, settle_bound_acp_completion},
             bound_acp_start::BoundAcpStart,
             command::ServerCommand,
+            continuation_sqlite::ContinuationRequest,
             first_send::FirstSendIds,
             first_send_sqlite::{
                 FirstSendOutcome, FirstSendRequest, read_scoped_first_send_outcome,
@@ -508,6 +512,81 @@ async fn bound_begin_sends_one_prompt_and_reopens_the_exact_saved_outcome() {
                 .latest_agent_sequence(Some(thread.as_str()))
                 .unwrap()
         );
+        let second_msg = MessageId::new("bound-acp-message-two");
+        let second_run = RunId::new("bound-acp-run-two");
+        let second_attempt = RunAttemptId::new("bound-acp-attempt-two");
+        let second_root = NodeId::new("bound-acp-root-two");
+        let second_checkpoint = CheckpointScopeId::new("bound-acp-checkpoint-two");
+        let second_at = Timestamp::now();
+        let second_command = ServerCommand::decode_client(&json!({
+            "type":"message.dispatch","commandId":"bound-acp-send-two",
+            "threadId":thread,"messageId":second_msg,
+            "createdBy":"user","creationSource":"web",
+            "text":"Second owned turn", "attachments":[],
+            "dispatchMode":{"type":"start_immediately"}
+        }))
+        .unwrap();
+        let second_request = || ContinuationRequest {
+            project: &project,
+            thread: &thread,
+            message: &second_msg,
+            target: FirstSendIds {
+                run: &second_run,
+                attempt: &second_attempt,
+                root: &second_root,
+                provider_thread: binding.provider_thread(),
+                checkpoint_scope: &second_checkpoint,
+                instance: &instance,
+            },
+            prior_run: &run,
+            prior_ordinal: 1,
+            model: &model_selection,
+            accepted_at: &second_at,
+        };
+        let second_input = || BoundAcpContinuationInput {
+            binding: &binding,
+            live: session.as_ref(),
+            first_command: &command,
+            first: restored_request(),
+            second_command: &second_command,
+            second: second_request(),
+        };
+        store.connection().execute_batch(
+            "CREATE TEMP TRIGGER reject_second_projection
+             BEFORE INSERT ON orchestration_v2_projection_runs
+             WHEN NEW.ordinal = 2
+             BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
+        ).unwrap();
+        assert!(admit_bound_acp_second_send(&store, &second_input(), &mut ids).is_err());
+        let untouched: (String, i64) = store.connection().query_row(
+            "SELECT status, (SELECT count(*) FROM orchestration_command_receipts WHERE command_id=?2)
+             FROM orchestration_v2_effect_outbox WHERE effect_id=?1",
+            [format!("effect:checkpoint.capture:{run}"), second_command.command_id().as_str().to_owned()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(untouched, ("pending".to_owned(), 0), "a late write failure rolls back both staged receipt and checkpoint cancellation");
+        store.connection().execute_batch("DROP TRIGGER reject_second_projection").unwrap();
+        let staged = admit_bound_acp_second_send(&store, &second_input(), &mut ids).unwrap();
+        assert!(staged.result.committed);
+        assert_eq!(staged.result.stored_events.len(), 7);
+        assert_eq!(staged.cancelled_effect_ids.len(), 1);
+        assert_eq!(staged.result.stored_events[1].event.payload["ordinal"], 2);
+        assert_eq!(
+            staged.result.stored_events[4].event.payload["cwd"],
+            binding.cwd()
+        );
+        assert_eq!(staged.result.stored_events[6].event.payload["ordinal"], 3);
+        assert!(admit_bound_acp_second_send(&store, &second_input(), &mut ids).is_err());
+        let starts: i64 = store
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM orchestration_v2_effect_outbox
+             WHERE thread_id=?1 AND status='pending' AND effect_type='provider-turn.start'",
+                [thread.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(starts, 1, "one staged Start, no replay");
         drop(session);
         peer.await.unwrap();
     })

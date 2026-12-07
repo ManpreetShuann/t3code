@@ -325,6 +325,24 @@ fn project_continuation_root(
     proof: &ContinuationProof,
     events: &[StoredEvent],
 ) -> Stored<()> {
+    project_proved_continuation_root(
+        tx,
+        request,
+        proof.prior_ordinal,
+        &proof.provider_thread_raw,
+        events,
+    )
+}
+
+/// Shared projection only after a caller has re-proved the exact scoped
+/// predecessor in this write transaction and generated the canonical plan.
+pub(super) fn project_proved_continuation_root(
+    tx: &Transaction<'_>,
+    request: &ContinuationRequest<'_>,
+    prior_ordinal: u64,
+    provider_thread_raw: &str,
+    events: &[StoredEvent],
+) -> Stored<()> {
     let [provider, run, attempt, node] = events else {
         return Err(refused());
     };
@@ -337,7 +355,7 @@ fn project_continuation_root(
     let attempt_id = target.attempt.as_str();
     let root = target.root.as_str();
     let now = request.accepted_at.as_str();
-    let ordinal = proof.prior_ordinal.checked_add(1).ok_or_else(refused)?;
+    let ordinal = prior_ordinal.checked_add(1).ok_or_else(refused)?;
     let changed = tx.execute(
         "UPDATE orchestration_v2_projection_provider_threads
          SET last_run_ordinal=?1, updated_at=?2, payload_json=?3
@@ -350,8 +368,8 @@ fn project_continuation_root(
             provider_id,
             thread_id,
             instance,
-            proof.prior_ordinal,
-            proof.provider_thread_raw,
+            prior_ordinal,
+            provider_thread_raw,
         ],
     )?;
     if changed != 1 {
