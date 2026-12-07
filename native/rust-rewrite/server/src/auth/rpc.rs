@@ -693,7 +693,7 @@ async fn serve(socket: &mut WebSocket, mut connection: Connection) -> Option<&'s
                     service_lane::Handled::NotMine => {}
                 }
                 let metadata_reply = if let Some(lane) = &connection.metadata_compat {
-                    lane.handle(text.as_str()).await
+                    lane.handle(text.as_str(), connection.can_read).await
                 } else {
                     None
                 };

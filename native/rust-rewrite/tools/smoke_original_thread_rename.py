@@ -1,4 +1,4 @@
-"""Verify the title-only original dispatch command against disposable native metadata."""
+"""Verify original title writes and reads against disposable native metadata."""
 
 import argparse
 from contextlib import closing, contextmanager
@@ -18,6 +18,8 @@ from smoke_native_projects import CATALOG, DISPATCH, command, expect, sign_in
 
 TICKETS = "/api/auth/websocket-ticket/rpc"
 TAG = "orchestration.dispatchCommand"
+TITLES = "orchestration.getThreadTitles"
+LINKS = "orchestration.getThreadLinkMetadata"
 TITLE = "thread.metadata.update"
 SYNTHETIC_SECRET = "only-a-generated-extra-field-sentinel"
 
@@ -83,12 +85,28 @@ def read_reply(socket, request_id):
     return reply["exit"]
 
 
-def write(socket, payload, request_id, **metadata):
+def call(socket, tag, payload, request_id, **metadata):
     socket.send(json.dumps({
-        "_tag": "Request", "id": request_id, "tag": TAG, "payload": payload, "headers": [],
+        "_tag": "Request", "id": request_id, "tag": tag, "payload": payload, "headers": [],
         **metadata,
     }))
     return read_reply(socket, request_id)
+
+
+def write(socket, payload, request_id, **metadata):
+    return call(socket, TAG, payload, request_id, **metadata)
+
+
+def assert_labels(socket, requested, project, expected, label):
+    payload = {"threadIds": requested}
+    assert call(socket, TITLES, payload, f"{label}-titles") == {
+        "_tag": "Success", "value": expected,
+    }
+    assert call(socket, LINKS, payload, f"{label}-links") == {
+        "_tag": "Success",
+        "value": {thread: {"title": title, "projectId": project}
+                  for thread, title in expected.items()},
+    }
 
 
 def expect_policy_closed(socket, payload):
@@ -124,7 +142,7 @@ def assert_state(request, cookie, sequence, project, expected_titles):
 
 
 def smoke(server, state, verify_schema):
-    project, thread, neighbor = (str(uuid4()) for _ in range(3))
+    project, thread, neighbor, missing_label = (str(uuid4()) for _ in range(4))
     initial_titles = {thread: "Generated initial title", neighbor: "Untouched generated neighbor"}
     name = "Generated renamed café"
     rpc_rename = command(TITLE, threadId=thread, title=name)
@@ -142,6 +160,13 @@ def smoke(server, state, verify_schema):
         before = assert_state(request, cookie, 3, project, initial_titles)
         with open_socket(mint(request, cookie, origin), origin) as socket:
             expect_policy_closed(socket, rpc_rename)
+        for method in (TITLES, LINKS):
+            with open_socket(mint(request, cookie, origin), origin) as socket:
+                try:
+                    call(socket, method, {"threadIds": [thread]}, "disabled-read")
+                    raise AssertionError("The default metadata listener exposed a scoped read.")
+                except ConnectionClosedError as error:
+                    assert error.rcvd is not None and error.rcvd.code == 1008
         assert assert_state(request, cookie, 3, project, initial_titles) == before
 
     with launch(server, state, enabled=True) as (request, nonce, origin):
@@ -166,6 +191,8 @@ def smoke(server, state, verify_schema):
             # saved title and shared fingerprint normalization through REST.
             assert write(socket, {**rpc_rename, "title": f"  {name}  "}, "rename") == expected_rpc
             after_rpc = assert_state(request, cookie, 4, project, {**initial_titles, thread: name})
+            assert_labels(socket, [thread, missing_label, thread], project,
+                          {thread: name}, "immediate")
             assert write(socket, rpc_rename, "same-rpc", traceId="generated-trace",
                          spanId="generated-span", sampled=False) == expected_rpc
             assert expect(request("POST", DISPATCH, rpc_rename, cookie), 200) == {"sequence": 4}
@@ -232,6 +259,18 @@ def smoke(server, state, verify_schema):
         assert expect(request("POST", DISPATCH, rpc_rename, cookie), 200) == {"sequence": 4}
         assert assert_state(request, cookie, 5, project, {**initial_titles,
                             thread: rest_rename["title"]}) == final
+        with open_socket(mint(request, cookie, origin), origin) as socket:
+            assert_labels(socket, [neighbor, thread, missing_label], project,
+                          {**initial_titles, thread: rest_rename["title"]}, "reopened")
+        assert expect(request("POST", DISPATCH, command("thread.archive", threadId=thread),
+                              cookie), 200) == {"sequence": 6}
+
+    with launch(server, state, enabled=True) as (request, nonce, origin):
+        cookie = sign_in(request, nonce, True)
+        with open_socket(mint(request, cookie, origin), origin) as socket:
+            assert_labels(socket, [thread, missing_label], project,
+                          {thread: rest_rename["title"]}, "archived-reopened")
+        assert expect(request("GET", CATALOG, headers=cookie), 200)["sequence"] == 6
 
     if verify_schema:
         checker = Path(__file__).with_name("verify-turn-schema.mjs")
@@ -251,4 +290,4 @@ if __name__ == "__main__":
         state = Path(temp).resolve() / "catalog"
         state.mkdir(mode=0o700)
         smoke(args.server.resolve(), state, args.verify_original_schema)
-    print("Original title-only RPC rename verified over one-use loopback tickets and native REST.")
+    print("Original title writes and scoped label reads verified over one-use loopback tickets.")

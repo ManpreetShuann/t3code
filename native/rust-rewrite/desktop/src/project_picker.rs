@@ -9,6 +9,13 @@ use crate::{
 
 pub const MAX_RESULTS: usize = 16;
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Mode {
+    #[default]
+    Switch,
+    NewThreadIn,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Target {
     Project(String),
@@ -37,6 +44,7 @@ pub struct ResultRow {
 /// The rows and highlight actually presented to the user. A key or stale
 /// element callback must not select a different row after a refresh.
 pub(crate) struct Presentation {
+    mode: Mode,
     query: String,
     include_archived: bool,
     rows: Vec<ResultRow>,
@@ -45,6 +53,7 @@ pub(crate) struct Presentation {
 
 impl Presentation {
     pub(crate) fn new(
+        mode: Mode,
         query: String,
         include_archived: bool,
         rows: Vec<ResultRow>,
@@ -52,6 +61,7 @@ impl Presentation {
     ) -> Self {
         let active = active_index(&rows, explicit);
         Self {
+            mode,
             query,
             include_archived,
             rows,
@@ -69,13 +79,14 @@ impl Presentation {
 
     pub(crate) fn resolve<'a>(
         &self,
+        mode: Mode,
         query: &str,
         include_archived: bool,
         current: &'a [ResultRow],
         explicit: Option<&Target>,
         clicked: Option<usize>,
     ) -> Option<&'a ResultRow> {
-        if self.query != query || self.include_archived != include_archived {
+        if self.mode != mode || self.query != query || self.include_archived != include_archived {
             return None;
         }
         let index = match clicked {
@@ -218,6 +229,44 @@ pub fn results(
         .collect()
 }
 
+/// Project-only results for the separate create action. Duplicate display
+/// titles show their exact catalog ID so the user can distinguish them.
+pub(crate) fn new_thread_targets(snapshot: &Snapshot, query: &str) -> Vec<ResultRow> {
+    let Some(query) = Query::parse(query) else {
+        return Vec::new();
+    };
+    let titles: Vec<_> = snapshot
+        .projects
+        .iter()
+        .map(|project| (project, fold_label(&project.title)))
+        .collect();
+    let mut collisions = HashMap::new();
+    for (_, title) in &titles {
+        *collisions.entry(title.as_str()).or_insert(0_usize) += 1;
+    }
+    let mut ranked: Vec<_> = titles
+        .iter()
+        .filter_map(|(project, title)| Some((query.rank(title)?, title, project)))
+        .collect();
+    ranked.sort_unstable_by(
+        |(rank_a, title_a, project_a), (rank_b, title_b, project_b)| {
+            (rank_a, title_a, &project_a.id).cmp(&(rank_b, title_b, &project_b.id))
+        },
+    );
+    ranked
+        .into_iter()
+        .take(MAX_RESULTS)
+        .map(|(_, title, project)| ResultRow {
+            target: Target::Project(project.id.clone()),
+            title: project.title.clone(),
+            detail: (collisions.get(title.as_str()).copied().unwrap_or(0) > 1)
+                .then(|| project.id.clone()),
+            archived: false,
+            current_thread: false,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,15 +309,82 @@ mod tests {
     }
 
     #[test]
+    fn create_targets_are_project_only_and_fenced_to_the_painted_mode_and_id() {
+        let mut snapshot = example();
+        snapshot.projects.push(Project {
+            id: "second".into(),
+            title: "Infrastructure".into(),
+        });
+        let rows = new_thread_targets(&snapshot, "Infrastructure");
+        assert_eq!(ids(&rows), ["infra", "second"]);
+        assert_eq!(rows[0].detail.as_deref(), Some("infra"));
+        assert_eq!(rows[1].detail.as_deref(), Some("second"));
+        assert!(new_thread_targets(&snapshot, "Deploy").is_empty());
+        let second = Target::Project("second".into());
+        let shown = Presentation::new(
+            Mode::NewThreadIn,
+            "Infrastructure".into(),
+            false,
+            rows.clone(),
+            Some(&second),
+        );
+        assert_eq!(
+            shown
+                .resolve(
+                    Mode::NewThreadIn,
+                    "Infrastructure",
+                    false,
+                    &rows,
+                    Some(&second),
+                    None
+                )
+                .map(|row| &row.target),
+            Some(&second)
+        );
+        assert!(
+            shown
+                .resolve(
+                    Mode::Switch,
+                    "Infrastructure",
+                    false,
+                    &rows,
+                    Some(&second),
+                    Some(1)
+                )
+                .is_none()
+        );
+        snapshot.projects.retain(|project| project.id != "second");
+        let shifted = new_thread_targets(&snapshot, "Infrastructure");
+        assert!(
+            shown
+                .resolve(
+                    Mode::NewThreadIn,
+                    "Infrastructure",
+                    false,
+                    &shifted,
+                    Some(&second),
+                    Some(1)
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
     fn enter_never_opens_a_replacement_for_the_highlighted_duplicate_title() {
         let mut snapshot = example();
         let before = results(&snapshot, "Deploy", false, None);
         let z = Target::Thread("z".into());
         let p = Target::Thread("p".into());
-        let shown = Presentation::new("Deploy".into(), false, before.clone(), Some(&z));
+        let shown = Presentation::new(
+            Mode::Switch,
+            "Deploy".into(),
+            false,
+            before.clone(),
+            Some(&z),
+        );
         assert_eq!(
             shown
-                .resolve("Deploy", false, &before, Some(&z), None)
+                .resolve(Mode::Switch, "Deploy", false, &before, Some(&z), None)
                 .map(|r| &r.target),
             Some(&Target::Thread("z".into()))
         );
@@ -276,7 +392,7 @@ mod tests {
         // a different destination than the painted highlight.
         assert!(
             shown
-                .resolve("Deploy", false, &before, Some(&p), None)
+                .resolve(Mode::Switch, "Deploy", false, &before, Some(&p), None)
                 .is_none()
         );
         snapshot.threads.retain(|row| row.id != "a");
@@ -284,37 +400,55 @@ mod tests {
         assert_eq!(ids(&shifted), ["z", "p", "s"]);
         assert!(
             shown
-                .resolve("Deploy", false, &shifted, Some(&z), None)
+                .resolve(Mode::Switch, "Deploy", false, &shifted, Some(&z), None)
                 .is_none()
         );
         assert!(
             shown
-                .resolve("Deploy", false, &shifted, Some(&z), Some(1))
+                .resolve(Mode::Switch, "Deploy", false, &shifted, Some(&z), Some(1))
                 .is_none()
         );
-        let shifted_frame = Presentation::new("Deploy".into(), false, shifted.clone(), Some(&z));
+        let shifted_frame = Presentation::new(
+            Mode::Switch,
+            "Deploy".into(),
+            false,
+            shifted.clone(),
+            Some(&z),
+        );
         assert_eq!(shifted_frame.active(), Some(0));
         assert_eq!(
             shifted_frame
-                .resolve("Deploy", false, &shifted, Some(&z), None)
+                .resolve(Mode::Switch, "Deploy", false, &shifted, Some(&z), None)
                 .map(|r| &r.target),
             Some(&z),
         );
 
         snapshot.threads.retain(|row| row.id != "z");
         let removed = results(&snapshot, "Deploy", false, None);
-        let removed_frame = Presentation::new("Deploy".into(), false, removed.clone(), Some(&z));
+        let removed_frame = Presentation::new(
+            Mode::Switch,
+            "Deploy".into(),
+            false,
+            removed.clone(),
+            Some(&z),
+        );
         assert_eq!(removed_frame.active(), None);
         assert!(
             removed_frame
-                .resolve("Deploy", false, &removed, Some(&z), None)
+                .resolve(Mode::Switch, "Deploy", false, &removed, Some(&z), None)
                 .is_none()
         );
         // Moving explicitly again can choose a remaining result.
-        let p_frame = Presentation::new("Deploy".into(), false, removed.clone(), Some(&p));
+        let p_frame = Presentation::new(
+            Mode::Switch,
+            "Deploy".into(),
+            false,
+            removed.clone(),
+            Some(&p),
+        );
         assert_eq!(
             p_frame
-                .resolve("Deploy", false, &removed, Some(&p), None)
+                .resolve(Mode::Switch, "Deploy", false, &removed, Some(&p), None)
                 .map(|r| &r.target),
             Some(&p),
         );
@@ -324,22 +458,30 @@ mod tests {
     fn choice_requires_painted_query_and_filter_even_if_ids_match() {
         let snapshot = example();
         let rows = results(&snapshot, "Deploy", false, None);
-        let shown = Presentation::new("Deploy".into(), false, rows.clone(), None);
-        assert!(shown.resolve("deploy", false, &rows, None, None).is_none());
+        let shown = Presentation::new(Mode::Switch, "Deploy".into(), false, rows.clone(), None);
         assert!(
             shown
-                .resolve("Deploy", true, &rows, None, Some(0))
+                .resolve(Mode::Switch, "deploy", false, &rows, None, None)
                 .is_none()
         );
-        assert!(shown.resolve("Deploy", false, &[], None, None).is_none());
         assert!(
             shown
-                .resolve("Deploy", false, &rows, None, Some(99))
+                .resolve(Mode::Switch, "Deploy", true, &rows, None, Some(0))
+                .is_none()
+        );
+        assert!(
+            shown
+                .resolve(Mode::Switch, "Deploy", false, &[], None, None)
+                .is_none()
+        );
+        assert!(
+            shown
+                .resolve(Mode::Switch, "Deploy", false, &rows, None, Some(99))
                 .is_none()
         );
         assert_eq!(
             shown
-                .resolve("Deploy", false, &rows, None, Some(1))
+                .resolve(Mode::Switch, "Deploy", false, &rows, None, Some(1))
                 .map(|r| &r.target),
             Some(&Target::Thread("z".into()))
         );
@@ -347,13 +489,13 @@ mod tests {
         refreshed[0].archived = true;
         assert!(
             shown
-                .resolve("Deploy", false, &refreshed, None, None)
+                .resolve(Mode::Switch, "Deploy", false, &refreshed, None, None)
                 .is_none()
         );
         // An unrelated row changing does not invalidate a matching row.
         assert!(
             shown
-                .resolve("Deploy", false, &refreshed, None, Some(1))
+                .resolve(Mode::Switch, "Deploy", false, &refreshed, None, Some(1))
                 .is_some()
         );
     }

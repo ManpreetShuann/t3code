@@ -1,6 +1,6 @@
 //! Narrow bridge for the original RPC framing, not full orchestration.
 
-use std::{sync::Arc, time::Instant};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,20 +9,26 @@ use uuid::{Uuid, Variant, Version};
 
 use super::{failure, rpc_id, success};
 use crate::native_project_store::{
-    CompatThreadArchive, CompatThreadRename, ProjectStore, Receipt, StoreError, ThreadPinCommand,
+    CompatThreadArchive, CompatThreadRename, MAX_SELECTED_THREAD_LABELS, ProjectStore, Receipt,
+    SelectedThreadLabel, StoreError, ThreadPinCommand,
 };
 
 const METHOD: &str = "orchestration.dispatchCommand";
+const READ_TITLES: &str = "orchestration.getThreadTitles";
+const READ_LINKS: &str = "orchestration.getThreadLinkMetadata";
 const TITLE: &str = "thread.metadata.update";
 const ARCHIVE: &str = "thread.archive";
 const UNARCHIVE: &str = "thread.unarchive";
 const PIN: &str = "thread.pin";
 const UNPIN: &str = "thread.unpin";
 const WRITE_LIMIT: usize = 4;
+const READ_LIMIT: usize = 4;
+const MAX_LABEL_REQUEST_BYTES: usize = 24 * 1024;
 
 pub(crate) struct Lane {
     store: Arc<ProjectStore>,
     writes: Arc<Semaphore>,
+    reads: Arc<Semaphore>,
 }
 
 #[derive(Deserialize)]
@@ -36,15 +42,29 @@ enum Method {
     Dispatch,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+enum LabelMethod {
+    #[serde(rename = "orchestration.getThreadTitles")]
+    Titles,
+    #[serde(rename = "orchestration.getThreadLinkMetadata")]
+    Links,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LabelSelection {
+    thread_ids: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StrictFrame<T> {
+struct StrictFrame<T, M = Method> {
     #[serde(rename = "_tag")]
     _kind: RequestKind,
     #[serde(rename = "id")]
     _id: Value,
     #[serde(rename = "tag")]
-    _method: Method,
+    method: M,
     payload: T,
     #[serde(default, rename = "headers")]
     _headers: Vec<(String, String)>,
@@ -63,6 +83,7 @@ impl Lane {
         Self {
             store,
             writes: Arc::new(Semaphore::new(WRITE_LIMIT)),
+            reads: Arc::new(Semaphore::new(READ_LIMIT)),
         }
     }
 }
@@ -108,14 +129,56 @@ impl ConnectionLane {
         }
     }
 
-    pub(super) async fn handle(&self, raw: &str) -> Option<Result<Value, ()>> {
+    pub(super) async fn handle(&self, raw: &str, can_read: bool) -> Option<Result<Value, ()>> {
         // Use this untyped view only to route/correlate the response. The
         // mutation is decoded from original bytes via the strict typed frame.
         let frame: Value = serde_json::from_str(raw).ok()?;
-        if frame["_tag"] != "Request" || frame["tag"] != METHOD {
+        if frame["_tag"] != "Request" {
             return None;
         }
-        Some(self.dispatch(raw, &frame).await)
+        match frame["tag"].as_str() {
+            Some(READ_TITLES | READ_LINKS) if self.title => {
+                Some(self.read_labels(raw, &frame, can_read).await)
+            }
+            Some(METHOD) => Some(self.dispatch(raw, &frame).await),
+            _ => None,
+        }
+    }
+
+    async fn read_labels(&self, raw: &str, frame: &Value, can_read: bool) -> Result<Value, ()> {
+        let id = bounded_rpc_id(frame)?;
+        if !can_read || Instant::now() >= self.expiry {
+            return Ok(failure(
+                id,
+                json!({
+                    "_tag": "EnvironmentAuthorizationError",
+                    "requiredScope": "orchestration:read",
+                    "requiredPermission": "orchestration:read",
+                    "message": "This session cannot read native thread labels.",
+                }),
+            ));
+        }
+        let frame = decode_labels(raw)?;
+        let method = frame.method;
+        let Ok(permit) = self.lane.reads.clone().try_acquire_owned() else {
+            return Ok(label_error(id, method));
+        };
+        let store = self.lane.store.clone();
+        let expiry = self.expiry;
+        let result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            if Instant::now() >= expiry {
+                return Err(StoreError::Storage);
+            }
+            store.selected_thread_labels(&frame.payload.thread_ids)
+        })
+        .await;
+        // A result waiting for this socket after expiry must not disclose
+        // metadata merely because its read started within the deadline.
+        Ok(match result {
+            Ok(Ok(labels)) if Instant::now() < expiry => success(id, label_value(method, labels)?),
+            _ => label_error(id, method),
+        })
     }
 
     async fn dispatch(&self, raw: &str, frame: &Value) -> Result<Value, ()> {
@@ -127,12 +190,7 @@ impl ConnectionLane {
             Some(UNPIN) if self.pin => UNPIN,
             _ => return Err(()),
         };
-        let id = rpc_id(frame, "id")?;
-        if id.as_str().is_some_and(|value| {
-            value.is_empty() || value.len() > 128 || value.chars().any(char::is_control)
-        }) {
-            return Err(());
-        }
+        let id = bounded_rpc_id(frame)?;
         let command = frame["payload"]["commandId"].as_str().ok_or(())?;
         if !canonical_uuid(command) {
             return Err(());
@@ -214,6 +272,55 @@ fn canonical_uuid(value: &str) -> bool {
                 && id.get_version() == Some(Version::Random)
                 && id.hyphenated().to_string() == value
         })
+}
+
+fn bounded_rpc_id(frame: &Value) -> Result<&Value, ()> {
+    let id = rpc_id(frame, "id")?;
+    if id.as_str().is_some_and(|value| {
+        value.is_empty() || value.len() > 128 || value.chars().any(char::is_control)
+    }) {
+        return Err(());
+    }
+    Ok(id)
+}
+
+fn decode_labels(raw: &str) -> Result<StrictFrame<LabelSelection, LabelMethod>, ()> {
+    if raw.len() > MAX_LABEL_REQUEST_BYTES {
+        return Err(());
+    }
+    let frame: StrictFrame<LabelSelection, LabelMethod> =
+        serde_json::from_str(raw).map_err(|_| ())?;
+    if frame.payload.thread_ids.len() > MAX_SELECTED_THREAD_LABELS {
+        return Err(());
+    }
+    Ok(frame)
+}
+
+fn label_value(
+    method: LabelMethod,
+    labels: BTreeMap<String, SelectedThreadLabel>,
+) -> Result<Value, ()> {
+    match method {
+        LabelMethod::Titles => serde_json::to_value(
+            labels
+                .into_iter()
+                .map(|(id, label)| (id, label.title))
+                .collect::<BTreeMap<_, _>>(),
+        ),
+        LabelMethod::Links => serde_json::to_value(labels),
+    }
+    .map_err(|_| ())
+}
+
+fn label_error(id: &Value, method: LabelMethod) -> Value {
+    let message = match method {
+        LabelMethod::Titles => "Failed to load thread titles",
+        LabelMethod::Links => "Failed to load thread link metadata",
+    };
+    failure(
+        id,
+        json!({"_tag": "OrchestrationV2GetShellSnapshotError", "message": message}),
+    )
 }
 
 fn command_error(
@@ -300,5 +407,95 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<StrictFrame<ThreadPinCommand>>(&invalid).is_err());
         }
+    }
+
+    #[test]
+    fn original_label_frame_is_bounded_and_does_not_admit_a_mutation_shape() {
+        let base = r#"{"_tag":"Request","id":"labels","tag":"orchestration.getThreadTitles","headers":[],"payload":{"threadIds":[]}}"#;
+        assert!(decode_labels(base).is_ok());
+        assert!(decode_labels(&base.replace(READ_TITLES, READ_LINKS)).is_ok());
+        for invalid in [
+            base.replace(r#""threadIds":[]"#, r#""threadIds":null"#),
+            base.replace(r#""threadIds":[]"#, r#""threadIds":[],"threadIds":[]"#),
+            base.replace(
+                r#""threadIds":[]"#,
+                r#""threadIds":[],"projectId":"another""#,
+            ),
+            base.replace(r#""id":"labels""#, r#""id":"labels","id":"duplicate""#),
+            base.replace(READ_TITLES, METHOD),
+            format!("{}{base}", " ".repeat(MAX_LABEL_REQUEST_BYTES)),
+            base.replace(
+                "[]}",
+                &format!("{} }}", json!(vec!["id"; MAX_SELECTED_THREAD_LABELS + 1])),
+            ),
+        ] {
+            assert!(decode_labels(&invalid).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn original_label_reads_require_the_title_lane_and_scope_and_emit_exact_maps() {
+        use crate::native_project_store::Command;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ProjectStore::open(dir.path()).unwrap());
+        let id = || Uuid::new_v4().to_string();
+        let project = id();
+        let thread = id();
+        let missing = id();
+        store
+            .dispatch(Command::ProjectCreate {
+                command_id: id(),
+                project_id: project.clone(),
+                title: "Project".into(),
+            })
+            .unwrap();
+        store
+            .dispatch(Command::ThreadCreate {
+                command_id: id(),
+                project_id: project.clone(),
+                thread_id: thread.clone(),
+                title: "Archived title".into(),
+            })
+            .unwrap();
+        store
+            .dispatch(Command::ThreadArchive {
+                command_id: id(),
+                thread_id: thread.clone(),
+            })
+            .unwrap();
+        let lane = Arc::new(Lane::new(store));
+        let expiry = Instant::now() + std::time::Duration::from_secs(3);
+        let active = ConnectionLane::new(lane.clone(), expiry, true, false, false);
+        let pin_only = ConnectionLane::new(lane.clone(), expiry, false, false, true);
+        let expired = ConnectionLane::new(lane, Instant::now(), true, false, false);
+        let title_request = json!({
+            "_tag":"Request","id":192,"tag":READ_TITLES,"headers":[],
+            "payload":{"threadIds":[thread, missing, thread]},
+        })
+        .to_string();
+        assert!(pin_only.handle(&title_request, true).await.is_none());
+        for result in [
+            expired.handle(&title_request, true).await,
+            active.handle(&title_request, false).await,
+        ] {
+            let denied = result.unwrap().unwrap();
+            assert_eq!(
+                denied["exit"]["cause"][0]["error"]["_tag"],
+                "EnvironmentAuthorizationError"
+            );
+        }
+        let titles = active.handle(&title_request, true).await.unwrap().unwrap();
+        assert_eq!(titles["requestId"], 192);
+        assert_eq!(titles["exit"]["value"], json!({(&thread):"Archived title"}));
+        let links = active
+            .handle(&title_request.replace(READ_TITLES, READ_LINKS), true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            links["exit"]["value"],
+            json!({(&thread):{"title":"Archived title","projectId":project}})
+        );
     }
 }

@@ -48,10 +48,13 @@ pub use compat_rename::{CompatThreadArchive, CompatThreadRename};
 mod appearance_preference;
 #[path = "native_project_store/composer_draft.rs"]
 mod composer_draft;
+#[path = "native_project_store/thread_labels.rs"]
+mod thread_labels;
 #[path = "native_project_store/thread_pin.rs"]
 mod thread_pin;
 #[path = "native_project_store/transcript_search.rs"]
 mod transcript_search;
+pub(crate) use thread_labels::{MAX_SELECTED_THREAD_LABELS, SelectedThreadLabel};
 pub use thread_pin::{ThreadPinCommand, ThreadPinRow, ThreadPinSnapshot};
 pub use transcript_search::{SearchTranscriptRequest, SearchTranscriptResults};
 #[path = "native_project_store/composer_preferences.rs"]

@@ -20,7 +20,7 @@ use crate::{
         ProjectAcpMode, ProjectAcpModel, ProjectAcpProfile, RunPhase, RunSnapshot,
     },
     project_data::{self, Command, Snapshot},
-    project_picker::{self, Presentation, ResultRow, Target},
+    project_picker::{self, Mode as PickerMode, Presentation, ResultRow, Target},
     thread::{
         ComposerPreferences, LocalWorkspace, Session, TranscriptSearchRole,
         project_pin_data::{ProjectPinCommand, ProjectPinSnapshot},
@@ -113,6 +113,17 @@ enum EditKind {
     CreateProject,
     CreateThread(String),
     Rename(Selection),
+}
+
+fn picker_thread_edit(snapshot: &Snapshot, target: &Target) -> Option<EditKind> {
+    let Target::Project(project) = target else {
+        return None;
+    };
+    snapshot
+        .projects
+        .iter()
+        .any(|row| &row.id == project)
+        .then(|| EditKind::CreateThread(project.clone()))
 }
 
 impl EditKind {
@@ -755,6 +766,7 @@ fn retained_history_prefix(loaded: &[ChatTurn], latest: &[ChatTurn]) -> Option<u
 #[derive(Default)]
 struct CatalogPicker {
     open: bool,
+    mode: PickerMode,
     include_archived: bool,
     explicit_target: Option<Target>,
     last_query: String,
@@ -1017,6 +1029,7 @@ struct ProjectView {
     picker: CatalogPicker,
     picker_open_focus: FocusHandle,
     picker_filter_focus: FocusHandle,
+    picker_mode_focus: FocusHandle,
     picker_close_focus: FocusHandle,
     chat: ProjectChat,
     chat_drafts: BTreeMap<String, String>,
@@ -4037,16 +4050,49 @@ impl ProjectView {
         cx.notify();
     }
 
+    fn can_create_from_picker(&self) -> bool {
+        self.can_edit()
+            && !self.session.is_generated_project_composer()
+            && !self.files_open
+            && !self.providers_open
+            && self.git_index.target().is_none()
+    }
+
+    fn change_picker_mode(
+        &mut self,
+        mode: PickerMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.picker.open
+            || self.picker.mode == mode
+            || self.picker_input.read(cx).is_composing()
+            || (mode == PickerMode::NewThreadIn && !self.can_create_from_picker())
+        {
+            return;
+        }
+        self.picker.mode = mode;
+        self.picker.explicit_target = None;
+        self.picker.presented = None;
+        self.picker.scroll.scroll_to_item(0);
+        self.picker_input.read(cx).focus(window);
+        cx.notify();
+    }
+
     fn picker_rows(&self, cx: &App) -> Vec<ResultRow> {
         self.snapshot
             .as_ref()
-            .map(|snapshot| {
-                project_picker::results(
+            .map(|snapshot| match self.picker.mode {
+                PickerMode::Switch => project_picker::results(
                     snapshot,
                     self.picker_input.read(cx).draft(),
                     self.picker.include_archived,
                     self.selected_thread().map(|thread| thread.id.as_str()),
-                )
+                ),
+                PickerMode::NewThreadIn if self.can_create_from_picker() => {
+                    project_picker::new_thread_targets(snapshot, self.picker_input.read(cx).draft())
+                }
+                PickerMode::NewThreadIn => Vec::new(),
             })
             .unwrap_or_default()
     }
@@ -4058,7 +4104,8 @@ impl ProjectView {
         cx: &mut Context<Self>,
     ) {
         if !self.picker.open
-            || !self.picker_input.read(cx).can_send()
+            || self.picker_input.read(cx).is_composing()
+            || (self.picker.mode == PickerMode::Switch && !self.picker_input.read(cx).can_send())
             || self.stale
             || self.busy
             || self.edit.is_some()
@@ -4079,6 +4126,7 @@ impl ProjectView {
         }
         let rows = self.picker_rows(cx);
         let Some(row) = presented.resolve(
+            self.picker.mode,
             self.picker_input.read(cx).draft(),
             self.picker.include_archived,
             &rows,
@@ -4089,6 +4137,21 @@ impl ProjectView {
             cx.notify();
             return;
         };
+        if self.picker.mode == PickerMode::NewThreadIn {
+            let Some(edit) = self
+                .snapshot
+                .as_ref()
+                .filter(|_| self.can_create_from_picker())
+                .and_then(|snapshot| picker_thread_edit(snapshot, &row.target))
+            else {
+                return;
+            };
+            self.close_picker(window, cx);
+            // Do not switch away from the current thread or submit anything.
+            // Save separately uses the captured project, not later selection.
+            self.edit(edit, window, cx);
+            return;
+        }
         let selection = match &row.target {
             Target::Project(id) => Selection::Project(id.clone()),
             Target::Thread(id) => Selection::Thread(id.clone()),
@@ -4118,7 +4181,9 @@ impl ProjectView {
             return;
         }
         let composing = self.picker_input.read(cx).is_composing();
-        if picker_find_chord(event, composing, self.can_route_to_find(cx)) {
+        if self.picker.mode == PickerMode::Switch
+            && picker_find_chord(event, composing, self.can_route_to_find(cx))
+        {
             // Close first so Find can return to what launched Quick Switch,
             // not the now unmounted picker input.
             self.close_picker(window, cx);
@@ -4156,7 +4221,9 @@ impl ProjectView {
     fn render_picker(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let palette = appearance::current(cx);
         let query = self.picker_input.read(cx).draft().to_owned();
+        let creating = self.picker.mode == PickerMode::NewThreadIn;
         let presented = Rc::new(Presentation::new(
+            self.picker.mode,
             query.clone(),
             self.picker.include_archived,
             self.picker_rows(cx),
@@ -4259,7 +4326,11 @@ impl ProjectView {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child("Quick Switch")
+                            .child(if creating {
+                                "New thread in…"
+                            } else {
+                                "Quick Switch"
+                            })
                             .child(control(
                                 palette,
                                 "catalog-picker-close",
@@ -4286,35 +4357,61 @@ impl ProjectView {
                             .items_center()
                             .gap_2()
                             .flex_wrap()
-                            .child(control(
-                                palette,
-                                "catalog-picker-archived",
-                                if self.picker.include_archived {
-                                    "Include archived: On".into()
+                            .children((!creating).then(|| {
+                                control(
+                                    palette,
+                                    "catalog-picker-archived",
+                                    if self.picker.include_archived {
+                                        "Include archived: On".into()
+                                    } else {
+                                        "Include archived: Off".into()
+                                    },
+                                    &self.picker_filter_focus,
+                                    window,
+                                    cx,
+                                    |view, window, cx| {
+                                        if view.picker_input.read(cx).is_composing() {
+                                            return;
+                                        }
+                                        view.picker.include_archived =
+                                            !view.picker.include_archived;
+                                        view.picker.explicit_target = None;
+                                        view.picker.scroll.scroll_to_item(0);
+                                        view.picker_input.read(cx).focus(window);
+                                        cx.notify();
+                                    },
+                                )
+                            }))
+                            .children((creating || self.can_create_from_picker()).then(|| {
+                                let next = if creating {
+                                    PickerMode::Switch
                                 } else {
-                                    "Include archived: Off".into()
-                                },
-                                &self.picker_filter_focus,
-                                window,
-                                cx,
-                                |view, window, cx| {
-                                    if view.picker_input.read(cx).is_composing() {
-                                        return;
-                                    }
-                                    view.picker.include_archived = !view.picker.include_archived;
-                                    view.picker.explicit_target = None;
-                                    view.picker.scroll.scroll_to_item(0);
-                                    view.picker_input.read(cx).focus(window);
-                                    cx.notify();
+                                    PickerMode::NewThreadIn
+                                };
+                                control(
+                                    palette,
+                                    "catalog-picker-mode",
+                                    if creating {
+                                        "Back to Quick Switch".into()
+                                    } else {
+                                        "New thread in…".into()
+                                    },
+                                    &self.picker_mode_focus,
+                                    window,
+                                    cx,
+                                    move |view, window, cx| {
+                                        view.change_picker_mode(next, window, cx)
+                                    },
+                                )
+                            }))
+                            .child(div().text_xs().text_color(rgb(palette.muted)).child(
+                                if creating {
+                                    "Search projects · Select one to enter a thread title"
+                                } else {
+                                    "↑ ↓ to move · Enter to select · Esc to close"
                                 },
                             ))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(palette.muted))
-                                    .child("↑ ↓ to move · Enter to select · Esc to close"),
-                            )
-                            .children(self.can_route_to_find(cx).then(|| {
+                            .children((!creating && self.can_route_to_find(cx)).then(|| {
                                 div().text_xs().text_color(rgb(palette.muted)).child(
                                     if cfg!(target_os = "macos") {
                                         "⌘F to find in current thread"
@@ -4328,7 +4425,11 @@ impl ProjectView {
                         div()
                             .text_sm()
                             .text_color(rgb(palette.muted))
-                            .child("No matching projects or threads.")
+                            .child(if creating {
+                                "No matching projects."
+                            } else {
+                                "No matching projects or threads."
+                            })
                     }))
                     .child(
                         div()
@@ -5358,6 +5459,14 @@ impl ProjectView {
             .children(self.edit.as_ref().map(|edit| {
                 div().flex().flex_col().gap_2()
                     .child(edit.kind.label())
+                    .children(match &edit.kind {
+                        EditKind::CreateThread(project) => self
+                            .snapshot
+                            .as_ref()
+                            .and_then(|snapshot| snapshot.projects.iter().find(|row| &row.id == project))
+                            .map(|row| div().text_sm().text_color(rgb(palette.muted)).child(format!("In {}", row.title))),
+                        _ => None,
+                    })
                     .child("Title")
                     .child(self.input.clone())
                     .children(self.pending.is_none().then(|| div().flex().flex_wrap().gap_2()
@@ -5919,6 +6028,7 @@ pub fn run(
                         picker: CatalogPicker::default(),
                         picker_open_focus: cx.focus_handle(),
                         picker_filter_focus: cx.focus_handle(),
+                        picker_mode_focus: cx.focus_handle(),
                         picker_close_focus: cx.focus_handle(),
                         chat: ProjectChat::default(),
                         chat_drafts: BTreeMap::new(),
@@ -6818,6 +6928,42 @@ mod tests {
             "Same name",
             true
         ));
+    }
+
+    #[test]
+    fn new_thread_editor_captures_the_exact_picked_project_not_its_display_title() {
+        let mut catalog = Snapshot {
+            sequence: 2,
+            projects: vec![
+                project_data::Project {
+                    id: "first".into(),
+                    title: "Same".into(),
+                },
+                project_data::Project {
+                    id: "picked".into(),
+                    title: "Same".into(),
+                },
+            ],
+            threads: vec![],
+        };
+        let edit = picker_thread_edit(&catalog, &Target::Project("picked".into())).unwrap();
+        assert!(picker_thread_edit(&catalog, &Target::Thread("picked".into())).is_none());
+        assert!(picker_thread_edit(&catalog, &Target::Project("Same".into())).is_none());
+        catalog.projects.swap(0, 1);
+        let (command, select) =
+            edit.command_with_ids("My new thread".into(), "command".into(), || "thread".into());
+        assert_eq!(
+            command,
+            Command::ThreadCreate {
+                title: "My new thread".into(),
+                command_id: "command".into(),
+                project_id: "picked".into(),
+                thread_id: "thread".into(),
+            }
+        );
+        assert!(matches!(select, Selection::Thread(id) if id == "thread"));
+        catalog.projects.retain(|project| project.id != "picked");
+        assert!(picker_thread_edit(&catalog, &Target::Project("picked".into())).is_none());
     }
 
     #[test]

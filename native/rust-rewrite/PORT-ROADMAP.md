@@ -92,6 +92,13 @@ read a database storage sample from an authorized workspace-service RPC
 and show the original compaction recommendation threshold. It does not
 execute maintenance or claim full settings or visual parity.
 
+In the editable native catalog, Quick Switch can pick the exact project
+for a new thread and open the normal title editor. Picking and canceling
+do not write; saving uses the existing metadata transaction. The explicit
+original title-compatibility listener can also read titles and link
+metadata from the same persisted catalog for selected IDs, including
+archived threads. Neither path grants workspace or provider access.
+
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,
 provision a disposable provider account/service and an isolated execution
