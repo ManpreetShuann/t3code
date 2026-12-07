@@ -1,4 +1,4 @@
-//! Plan the fixture's first ordinary ACP text dispatch. The SQL caller must
+//! Plan a scoped first ordinary ACP text dispatch. The SQL caller must
 //! independently establish that the scoped thread is a pristine root and
 //! atomically apply this batch and its outbox effect. No provider is called here.
 
@@ -30,6 +30,8 @@ pub struct FirstSendPlan {
     pub effect: PendingEffect,
 }
 
+pub(super) const FIXTURE_CWD: &str = "/fixture-not-executed";
+
 pub fn plan_first_send(
     dispatch: &OrdinaryTextDispatch<'_>,
     target: FirstSendIds<'_>,
@@ -37,6 +39,28 @@ pub fn plan_first_send(
     model: &Map<String, Value>,
     now: &Timestamp,
     event_ids: &mut IdAllocator,
+) -> Result<FirstSendPlan, Invalid> {
+    plan_first_send_in_cwd(
+        dispatch,
+        target,
+        provider_template,
+        model,
+        now,
+        event_ids,
+        FIXTURE_CWD,
+    )
+}
+
+/// The caller must bind the spelling to its trusted opened ACP session.
+/// This only records the path and never opens it.
+pub(super) fn plan_first_send_in_cwd(
+    dispatch: &OrdinaryTextDispatch<'_>,
+    target: FirstSendIds<'_>,
+    provider_template: &Value,
+    model: &Map<String, Value>,
+    now: &Timestamp,
+    event_ids: &mut IdAllocator,
+    cwd: &str,
 ) -> Result<FirstSendPlan, Invalid> {
     const TAGS: [&str; 7] = [
         "provider-thread.updated",
@@ -64,16 +88,18 @@ pub fn plan_first_send(
         .as_str()
         .filter(|value| canonical_id(value))
         .ok_or_else(refused)?;
-    if ![
-        run.as_str(),
-        attempt.as_str(),
-        root.as_str(),
-        provider_thread.as_str(),
-        checkpoint_scope.as_str(),
-        instance.as_str(),
-    ]
-    .into_iter()
-    .all(canonical_id)
+    if !canonical_id(cwd)
+        || (cwd != FIXTURE_CWD && !std::path::Path::new(cwd).is_absolute())
+        || ![
+            run.as_str(),
+            attempt.as_str(),
+            root.as_str(),
+            provider_thread.as_str(),
+            checkpoint_scope.as_str(),
+            instance.as_str(),
+        ]
+        .into_iter()
+        .all(canonical_id)
         || model.len() != 2
         || model.get("instanceId").and_then(Value::as_str) != Some(instance.as_str())
         || !model
@@ -139,7 +165,7 @@ pub fn plan_first_send(
         json!({
             "id":checkpoint_scope,"threadId":thread,"runId":run,"nodeId":root,
             "parentScopeId":null,"providerThreadId":provider_thread,"kind":"root_run",
-            "ordinalWithinParent":0,"advancesAppRunCount":true,"cwd":"/fixture-not-executed",
+            "ordinalWithinParent":0,"advancesAppRunCount":true,"cwd":cwd,
             "createdAt":now
         }),
         json!({

@@ -1,4 +1,4 @@
-//! Insert-only prompt side of a synthetic first send. The caller holds the
+//! Insert-only prompt side of a scoped first send. The caller holds the
 //! transaction and has already projected the linked starting run and root.
 
 use rusqlite::{Transaction, params};
@@ -15,6 +15,15 @@ pub(super) fn project_first_send_prompt(
     tx: &Transaction<'_>,
     thread: &ThreadId,
     events: &[StoredEvent],
+) -> Stored<()> {
+    project_first_send_prompt_in_cwd(tx, thread, events, super::first_send::FIXTURE_CWD)
+}
+
+pub(super) fn project_first_send_prompt_in_cwd(
+    tx: &Transaction<'_>,
+    thread: &ThreadId,
+    events: &[StoredEvent],
+    expected_cwd: &str,
 ) -> Stored<()> {
     let [scope, message, item] = events else {
         return Err(refused());
@@ -93,7 +102,9 @@ pub(super) fn project_first_send_prompt(
     let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
     if !object_len(scope, 11)
         || scope["kind"] != "root_run"
-        || scope["cwd"] != "/fixture-not-executed"
+        || !entity(expected_cwd)
+        || !std::path::Path::new(expected_cwd).is_absolute()
+        || scope["cwd"] != expected_cwd
         || scope["ordinalWithinParent"].as_u64() != Some(0)
         || scope["advancesAppRunCount"].as_bool() != Some(true)
         || !is_null(scope, "parentScopeId")

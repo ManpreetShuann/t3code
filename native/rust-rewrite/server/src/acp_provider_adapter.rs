@@ -245,8 +245,14 @@ impl AcpProviderAdapter {
             },
         )
         .await?;
-        let session =
-            session::WireSession::new(self.instance.clone(), input, capabilities(), worker, cwd)?;
+        let session = session::WireSession::new(
+            self.instance.clone(),
+            input,
+            capabilities(),
+            worker,
+            cwd,
+            self.bound_cwd.is_some(),
+        )?;
         Ok(Arc::new(session))
     }
 }

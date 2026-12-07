@@ -184,7 +184,7 @@ fn settle_root_completion(
     Ok(stored)
 }
 
-fn settle_root_completion_in(
+pub(super) fn settle_root_completion_in(
     tx: &Transaction<'_>,
     snapshot: &super::state::ThreadState,
     scope: &RootCompletionScope<'_>,

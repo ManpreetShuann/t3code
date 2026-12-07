@@ -76,6 +76,10 @@ pub type Adapted<T> = Result<T, AdapterError>;
 pub struct AdapterEventKind(&'static str);
 
 impl AdapterEventKind {
+    // A locally constructed, display-only hint. Keep it outside the
+    // original protocol catalog so parse() never admits it as a wire fact.
+    pub(crate) const BOUND_ACP_PREVIEW_PREFIX: Self = Self("bound_acp.preview_prefix");
+
     pub fn parse(tag: &str) -> Option<Self> {
         kinds().iter().find(|kind| kind.0 == tag).copied()
     }
@@ -339,6 +343,12 @@ pub trait ProviderAdapter: Send + Sync {
 
 pub trait ProviderSession: Send + Sync {
     fn provider_session(&self) -> &ProviderSessionRecord;
+
+    /// The peer's current model at handshake, when it was explicitly
+    /// advertised and validated. An application selection is not proof.
+    fn confirmed_startup_model(&self) -> Option<&str> {
+        None
+    }
 
     /// Every adapter event for this session. Multi-consumer, because the
     /// engine fans one session out to the ingestor and to the subscriptions.

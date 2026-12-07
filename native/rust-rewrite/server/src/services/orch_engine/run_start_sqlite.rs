@@ -13,6 +13,7 @@ use super::ids::{
     RunId, ThreadId, Timestamp,
 };
 use super::project_run_start_sqlite::project_started_root_run;
+use super::project_session_binding_sqlite::{SessionBindingTarget, project_ready_session_binding};
 use super::run_fence_sqlite::{require_current_running_attempt, require_current_starting_attempt};
 use super::run_start::{ResolvedRootStart, RootStartScope, plan_started_root_run};
 use super::start_claim_delivery_sqlite::{StartDeliveryClaim, require_current_start_claim};
@@ -43,7 +44,7 @@ pub fn prepare_and_persist_ordinary_root_start(
     started_at: &Timestamp,
     ids: &mut IdAllocator,
 ) -> Stored<Vec<StoredEvent>> {
-    prepare_and_persist(store, None, scope, resolved, started_at, ids)
+    prepare_and_persist(store, None, scope, resolved, started_at, ids, false)
 }
 
 /// Load, plan and apply startup under the same transaction as the durable
@@ -56,7 +57,20 @@ pub fn prepare_and_persist_claimed_ordinary_root_start(
     started_at: &Timestamp,
     ids: &mut IdAllocator,
 ) -> Stored<Vec<StoredEvent>> {
-    prepare_and_persist(store, Some(claim), scope, resolved, started_at, ids)
+    prepare_and_persist(store, Some(claim), scope, resolved, started_at, ids, false)
+}
+
+/// A bound ACP owner records the actual session attachment in the same
+/// writer transaction as the checked first root startup.
+pub(super) fn prepare_and_persist_claimed_bound_root_start(
+    store: &Store,
+    claim: &StartDeliveryClaim<'_>,
+    scope: RootStartScope<'_>,
+    resolved: ResolvedRootStart<'_>,
+    started_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
+    prepare_and_persist(store, Some(claim), scope, resolved, started_at, ids, true)
 }
 
 fn prepare_and_persist(
@@ -66,6 +80,7 @@ fn prepare_and_persist(
     resolved: ResolvedRootStart<'_>,
     started_at: &Timestamp,
     ids: &mut IdAllocator,
+    attach_session: bool,
 ) -> Stored<Vec<StoredEvent>> {
     let target = RunStartTarget {
         thread: scope.thread,
@@ -85,9 +100,44 @@ fn prepare_and_persist(
     let snapshot = load_ordinary_start_snapshot(&tx, &target, scope.checkpoint_scope)?;
     let events = plan_started_root_run(&snapshot, scope, resolved, started_at, ids)
         .map_err(|_| StoreError("ordinary root start is outside the supported startup".into()))?;
-    let stored = write_ordinary_root_start_in(&tx, target, &events, |tx, rows| {
+    let mut stored = write_ordinary_root_start_in(&tx, target, &events, |tx, rows| {
         project_started_root_run(tx, &target, rows)
     })?;
+    if attach_session {
+        let kind = super::event::EventKind::parse("provider-session.attached")
+            .ok_or_else(|| StoreError("unknown bound ACP session attachment".into()))?;
+        let event = DomainEvent::new(
+            super::event::EventBase::server(
+                ids.next_event_id(),
+                target.thread.clone(),
+                started_at.clone(),
+            )
+            .with_provider(target.driver, target.instance.clone()),
+            kind,
+            events[0].payload.clone(),
+        );
+        let rows = EventStore::append_in_transaction(&tx, None, &[agent_event(&event)])?;
+        let [row] = rows.as_slice() else {
+            return Err(StoreError("missing bound ACP session attachment".into()));
+        };
+        let attachment = StoredEvent {
+            sequence: u64::try_from(row.sequence)
+                .map_err(|_| StoreError("invalid bound ACP attachment sequence".into()))?,
+            command_id: None,
+            event,
+        };
+        project_ready_session_binding(
+            &tx,
+            &SessionBindingTarget {
+                thread: target.thread,
+                session: target.provider_session,
+                instance: target.instance,
+                driver: target.driver,
+            },
+            std::slice::from_ref(&attachment),
+        )?;
+        stored.push(attachment);
+    }
     tx.commit()?;
     Ok(stored)
 }

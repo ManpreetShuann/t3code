@@ -1,7 +1,12 @@
 //! A bounded single owner for an already injected ACP stream. No connection,
 //! process, filesystem, or agent configuration can be opened from this module.
 
-use std::{collections::HashSet, future::pending, time::Duration};
+use std::{
+    collections::HashSet,
+    future::pending,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use tokio::{
     io::{AsyncBufRead, AsyncWrite},
@@ -15,7 +20,7 @@ use crate::{
     acp_transport::{ClientInfo, PromptStopReason, ProtocolGeneration},
     services::orch_engine::{
         ids::{ProviderTurnId, Timestamp},
-        provider::{Adapted, AdapterError, AdapterEvent, TurnInput},
+        provider::{Adapted, AdapterError, AdapterEvent, AdapterEventKind, TurnInput},
     },
 };
 
@@ -33,6 +38,8 @@ const EVENT_CAPACITY: usize = 32;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(6);
+const PREVIEW_TARGET_BYTES: usize = 48;
+const PREVIEW_LIMIT_BYTES: usize = 512;
 
 /// Fixed deadline profiles, selected by the trusted stream owner, never by
 /// request fields or adapter messages. No profile changes the transport's
@@ -42,6 +49,7 @@ pub(super) struct RuntimeBudget {
     startup: Duration,
     prompt: Duration,
     control: Duration,
+    broadcast_prefix: bool,
 }
 
 impl RuntimeBudget {
@@ -49,12 +57,14 @@ impl RuntimeBudget {
         startup: STARTUP_TIMEOUT,
         prompt: PROMPT_TIMEOUT,
         control: CONTROL_TIMEOUT,
+        broadcast_prefix: false,
     };
     pub(super) const BOUND_TRANSPORT: Self = Self {
         startup: Duration::from_secs(20),
         // ACP's bounded wire exchange caps a prompt at 60 seconds.
         prompt: Duration::from_secs(60),
         control: CONTROL_TIMEOUT,
+        broadcast_prefix: true,
     };
 }
 
@@ -77,6 +87,7 @@ pub(super) struct WorkerHandle {
     events: broadcast::Sender<AdapterEvent>,
     abort: AbortHandle,
     native_session: String,
+    confirmed_startup_model: Option<String>,
     allow_fixture_close: bool,
     control_timeout: Duration,
     #[cfg(test)]
@@ -94,6 +105,10 @@ impl Drop for WorkerHandle {
 impl WorkerHandle {
     pub(super) fn native_session_id(&self) -> &str {
         &self.native_session
+    }
+
+    pub(super) fn confirmed_startup_model(&self) -> Option<&str> {
+        self.confirmed_startup_model.as_deref()
     }
 
     pub(super) fn subscribe(&self) -> broadcast::Receiver<AdapterEvent> {
@@ -211,6 +226,14 @@ where
     .map_err(|_| AdapterError::new("AcpWireStartup", "ACP handshake exceeded its time limit."))?
     .map_err(|_| AdapterError::new("AcpWireStartup", "ACP handshake was refused."))?;
     let native_session = session.native_session_id().to_owned();
+    let confirmed_startup_model = if budget.broadcast_prefix {
+        session
+            .confirmed_advertised_model()
+            .map_err(|_| AdapterError::new("AcpWireStartup", "ACP model metadata was refused."))?
+            .map(str::to_owned)
+    } else {
+        None
+    };
     let (queue, receiver) = mpsc::channel(CONTROL_QUEUE);
     let (events, _) = broadcast::channel(EVENT_CAPACITY);
     #[cfg(test)]
@@ -221,13 +244,14 @@ where
         events.clone(),
         progress,
         allow_fixture_close,
-        budget.prompt,
+        budget,
     ));
     Ok(WorkerHandle {
         queue,
         events,
         abort: task.abort_handle(),
         native_session,
+        confirmed_startup_model,
         allow_fixture_close,
         control_timeout: budget.control,
         #[cfg(test)]
@@ -241,7 +265,7 @@ async fn own<R, W>(
     events: broadcast::Sender<AdapterEvent>,
     progress: Option<Progress>,
     allow_fixture_close: bool,
-    prompt_timeout: Duration,
+    budget: RuntimeBudget,
 ) where
     R: AsyncBufRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
@@ -344,7 +368,7 @@ async fn own<R, W>(
             DriveOptions {
                 ordinal: input.provider_turn_ordinal,
                 progress: progress.as_ref(),
-                prompt_timeout,
+                budget,
             },
         )
         .await
@@ -357,7 +381,102 @@ async fn own<R, W>(
 struct DriveOptions<'a> {
     ordinal: i64,
     progress: Option<&'a Progress>,
-    prompt_timeout: Duration,
+    budget: RuntimeBudget,
+}
+
+/// A diagnostic preview of the first correlated message of this exact
+/// in-flight turn, not a partial message fact for the durable ingestor.
+/// Each turn can publish at most one small copy, independently of settlement.
+#[derive(Default)]
+struct BoundPrefix {
+    text: String,
+    message_id: Option<String>,
+    started: bool,
+    retired: bool,
+}
+
+impl BoundPrefix {
+    fn observe(&mut self, chunk: &str, message_id: Option<&str>) -> Option<String> {
+        if self.retired {
+            return None;
+        }
+        if self.started && self.message_id.as_deref() != message_id {
+            self.retire();
+            return None;
+        }
+        if !self.started {
+            // The text session already validates message IDs. Keep an
+            // independent small allocation bound for this observation.
+            if message_id.is_some_and(|id| id.len() > 256) {
+                self.retire();
+                return None;
+            }
+            self.message_id = message_id.map(str::to_owned);
+            self.started = true;
+        }
+        let mut line_break = false;
+        for ch in chunk.chars().filter(|&ch| displayable_prefix_char(ch)) {
+            if self.text.len() + ch.len_utf8() > PREVIEW_LIMIT_BYTES {
+                break;
+            }
+            self.text.push(ch);
+            line_break |= ch == '\n';
+        }
+        if !self.text.trim().is_empty() && (self.text.len() >= PREVIEW_TARGET_BYTES || line_break) {
+            let text = std::mem::take(&mut self.text);
+            self.retire();
+            return Some(text);
+        }
+        if self.text.len() == PREVIEW_LIMIT_BYTES {
+            self.retire();
+        }
+        None
+    }
+
+    fn retire(&mut self) {
+        self.text.clear();
+        self.message_id = None;
+        self.retired = true;
+    }
+}
+
+fn displayable_prefix_char(ch: char) -> bool {
+    (!ch.is_control() || matches!(ch, '\n' | '\t'))
+        && !matches!(
+            ch,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+#[cfg(test)]
+mod bound_prefix_tests {
+    use super::*;
+
+    #[test]
+    fn one_coalesced_utf8_prefix_is_sanitized_and_bounded() {
+        let mut prefix = BoundPrefix::default();
+        assert!(prefix.observe("First", Some("same")).is_none());
+        let text = prefix
+            .observe(&format!("\x1b\u{202e}{}", "🦀".repeat(200)), Some("same"))
+            .unwrap();
+        assert!(text.starts_with("First🦀"));
+        assert!(text.len() <= PREVIEW_LIMIT_BYTES);
+        assert!(!text.contains('\x1b') && !text.contains('\u{202e}'));
+        assert!(prefix.observe("Never emit again\n", Some("same")).is_none());
+    }
+
+    #[test]
+    fn prefix_is_retired_if_message_identity_changes_or_correlation_is_invalidated() {
+        let mut prefix = BoundPrefix::default();
+        assert!(prefix.observe("First", Some("one")).is_none());
+        assert!(prefix.observe("Second\n", Some("two")).is_none());
+        assert!(prefix.observe("Cannot revive\n", Some("one")).is_none());
+
+        let mut prefix = BoundPrefix::default();
+        prefix.retire();
+        assert!(prefix.observe("Late preview\n", None).is_none());
+    }
 }
 
 async fn drive<R, W>(
@@ -369,7 +488,7 @@ async fn drive<R, W>(
     DriveOptions {
         ordinal,
         progress,
-        prompt_timeout,
+        budget,
     }: DriveOptions<'_>,
 ) -> bool
 where
@@ -381,31 +500,54 @@ where
     let mut stop: Option<Reply> = None;
     let mut text = String::new();
     let mut oversized = false;
+    let stopping = AtomicBool::new(false);
+    let mut prefix = budget.broadcast_prefix.then(BoundPrefix::default);
     let outcome = {
         let stop_signal = async {
             if cancellation.await.is_err() {
                 pending::<()>().await;
             }
         };
-        let mut on_chunk = |chunk: &str, message_id: Option<&str>| {
-            if !oversized && chunk.len() <= MAX_OUTPUT_BYTES.saturating_sub(text.len()) {
-                text.push_str(chunk);
-                if let Some(progress) = progress {
-                    progress.append_observed(frames.id(), chunk, message_id);
-                }
-            } else {
-                oversized = true;
-                text.clear();
-                if let Some(progress) = progress {
-                    progress.retire(frames.id());
+        let mut observe = |observation: TextObservation<'_>| match observation {
+            TextObservation::Chunk(chunk, id) => {
+                if !oversized && chunk.len() <= MAX_OUTPUT_BYTES.saturating_sub(text.len()) {
+                    text.push_str(chunk);
+                    if let Some(progress) = progress {
+                        progress.append_observed(frames.id(), chunk, id);
+                    }
+                    if !stopping.load(Ordering::Relaxed)
+                        && let Some(prefix) = prefix.as_mut()
+                        && let Some(text) = prefix.observe(chunk, id)
+                    {
+                        // This namespace is never included in a durable
+                        // assistant suffix. Consumers must match the exact
+                        // turn and retire the hint on Stop or terminal.
+                        let _ = events.send(AdapterEvent::new(
+                            AdapterEventKind::BOUND_ACP_PREVIEW_PREFIX,
+                            serde_json::Map::from_iter([
+                                ("providerTurnId".into(), serde_json::json!(frames.id())),
+                                ("providerTurnOrdinal".into(), serde_json::json!(ordinal)),
+                                ("text".into(), serde_json::json!(text)),
+                            ]),
+                        ));
+                    }
+                } else {
+                    oversized = true;
+                    text.clear();
+                    if let Some(progress) = progress {
+                        progress.retire(frames.id());
+                    }
+                    if let Some(prefix) = prefix.as_mut() {
+                        prefix.retire();
+                    }
                 }
             }
-        };
-        let mut observe = |observation: TextObservation<'_>| match observation {
-            TextObservation::Chunk(chunk, id) => on_chunk(chunk, id),
             TextObservation::Invalidated => {
                 if let Some(progress) = progress {
                     progress.retire(frames.id());
+                }
+                if let Some(prefix) = prefix.as_mut() {
+                    prefix.retire();
                 }
             }
         };
@@ -431,7 +573,7 @@ where
                     .await
             }
         };
-        let wire = timeout(prompt_timeout, wire);
+        let wire = timeout(budget.prompt, wire);
         tokio::pin!(wire);
         loop {
             tokio::select! {
@@ -448,6 +590,7 @@ where
                             if signal.send(()).is_err() {
                                 let _ = reply.send(Err(inactive()));
                             } else {
+                                stopping.store(true, Ordering::Relaxed);
                                 if let Some(progress) = progress { progress.retire(frames.id()); }
                                 stop = Some(reply);
                             }
@@ -1106,6 +1249,7 @@ mod progress_observer_tests {
             events,
             abort: detached.abort_handle(),
             native_session: "fixture".to_owned(),
+            confirmed_startup_model: None,
             allow_fixture_close: false,
             control_timeout: RuntimeBudget::FIXTURE.control,
             progress: Some(observed),

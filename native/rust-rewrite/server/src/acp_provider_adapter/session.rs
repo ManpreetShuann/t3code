@@ -33,6 +33,7 @@ impl WireSession {
         capabilities: ProviderCapabilities,
         worker: WorkerHandle,
         cwd: &str,
+        bound_transport: bool,
     ) -> Adapted<Self> {
         if !entity(instance.as_str())
             || !entity(input.thread_id.as_str())
@@ -56,7 +57,7 @@ impl WireSession {
         {
             return Err(invalid());
         }
-        let now = jiff::Timestamp::now().to_string();
+        let now = record_timestamp(jiff::Timestamp::now(), bound_transport);
         let record = json!({
             "id":input.provider_session_id,"driver":"acp",
             "providerInstanceId":instance,"status":"ready",
@@ -185,6 +186,10 @@ impl ProviderSession for WireSession {
         &self.record
     }
 
+    fn confirmed_startup_model(&self) -> Option<&str> {
+        self.worker.confirmed_startup_model()
+    }
+
     fn subscribe(&self) -> broadcast::Receiver<AdapterEvent> {
         self.worker.subscribe()
     }
@@ -260,11 +265,36 @@ impl ProviderSession for WireSession {
     }
 }
 
+fn record_timestamp(now: jiff::Timestamp, bound_transport: bool) -> String {
+    if bound_transport {
+        // The durable ready-session writer requires canonical millisecond
+        // UTC. Keep the fixture's previous timestamp representation intact.
+        now.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+    } else {
+        now.to_string()
+    }
+}
+
 fn entity(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 512
         && value.trim() == value
         && !value.chars().any(char::is_control)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::record_timestamp;
+
+    #[test]
+    fn only_bound_transport_uses_durable_session_timestamp_format() {
+        let at: jiff::Timestamp = "2024-01-01T00:00:00.123456789Z".parse().unwrap();
+        assert_eq!(record_timestamp(at, true), "2024-01-01T00:00:00.123Z");
+        assert_eq!(
+            record_timestamp(at, false),
+            "2024-01-01T00:00:00.123456789Z"
+        );
+    }
 }
 
 fn supported_policy(policy: &Map<String, Value>) -> bool {
