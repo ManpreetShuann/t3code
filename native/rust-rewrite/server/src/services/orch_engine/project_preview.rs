@@ -23,6 +23,8 @@ use crate::services::orchestration::db::{DATABASE_FILE, Store};
 
 mod actor;
 mod complete;
+#[cfg(test)]
+mod continuation_tests;
 mod frames;
 mod identity;
 mod prepare;
@@ -34,8 +36,8 @@ mod stop;
 pub use actor::{PreviewActor, PreviewActorStatus, PreviewActorTurn};
 pub use identity::PreviewSend;
 
-const PREVIEW_INSTANCE: &str = "fixture-project-acp";
-const PREVIEW_MODEL: &str = "fixture-model";
+pub(super) const PREVIEW_INSTANCE: &str = "fixture-project-acp";
+pub(super) const PREVIEW_MODEL: &str = "fixture-model";
 const GENERATED_TURN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Two explicit generated scenarios. Neither represents a live provider.
