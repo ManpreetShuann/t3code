@@ -184,11 +184,45 @@ fn send(command: &str, text: &str) -> Value {
     json!({"commandId": command, "text": text})
 }
 
+const REPLY: &str = "Hello from the Rust preview.";
+
+fn running() -> Value {
+    json!({"phase": "running", "text": "", "turn": null})
+}
+
+fn stopped() -> Value {
+    json!({"phase": "stopped", "text": "", "turn": null})
+}
+
+fn completed_row(command: &str, text: &str, ordinal: u64) -> Value {
+    json!({"ordinal": ordinal, "commandId": command, "text": text, "reply": REPLY})
+}
+
+fn completed(row: &Value) -> Value {
+    json!({"phase": "completed", "text": REPLY, "turn": row})
+}
+
+fn wait_for_completion(http: &Http, path: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let state = http.get(path);
+        if state["phase"] == "completed" {
+            return state;
+        }
+        assert_eq!(state, running(), "{path} should finish automatically");
+        assert!(
+            Instant::now() < deadline,
+            "{path} automatic completion did not settle"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
 #[test]
 fn generated_binary_serves_existing_composer_routes_without_legacy_mutations() {
     let scratch = tempfile::tempdir().unwrap();
     let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let (mut server, mut http) = new_server(&scratch, &nonce);
+    let (server, mut http) = new_server(&scratch, &nonce);
     let login_body = json!({"credential": nonce});
     assert_eq!(
         http.call(
@@ -261,9 +295,13 @@ fn generated_binary_serves_existing_composer_routes_without_legacy_mutations() {
     let right_status = format!("{right}/{command}");
     let left_stop = format!("{left_status}/stop");
     let right_stop = format!("{right_status}/stop");
-    let first = send(&command, "Disposable synthetic turn to stop");
-    let prompt = "Disposable synthetic turn to finish café";
-    let second = send(&command, prompt);
+    let next_command = Uuid::new_v4().to_string();
+    let left_first_prompt = "Disposable synthetic first turn to finish café";
+    let left_first = send(&command, left_first_prompt);
+    let left_second = send(&next_command, "Disposable synthetic second turn to stop");
+    let right_first = send(&command, "Disposable synthetic first turn to stop");
+    let right_second_prompt = "Disposable synthetic second turn to finish";
+    let right_second = send(&next_command, right_second_prompt);
     let empty = json!({"turns": [], "before": null});
     let prefs = format!("{CATALOG}/threads/{LEFT}/composer-preferences");
 
@@ -284,7 +322,7 @@ fn generated_binary_serves_existing_composer_routes_without_legacy_mutations() {
             prefs,
             Some(json!({"profile":"legacy-load","model":"baseline"})),
         ),
-        ("POST", turns(LEFT), Some(first.clone())),
+        ("POST", turns(LEFT), Some(left_first.clone())),
         ("POST", format!("{left_status}/permission"), None),
     ] {
         let response = http.request(method, &path, body);
@@ -296,85 +334,131 @@ fn generated_binary_serves_existing_composer_routes_without_legacy_mutations() {
     }
     assert_eq!(http.get(CATALOG), catalog);
     assert_eq!(http.get(&turns(LEFT)), empty);
-    http.call("POST", &left, Some(&http.origin), None, Some(first.clone()))
-        .json(401);
+    http.call(
+        "POST",
+        &left,
+        Some(&http.origin),
+        None,
+        Some(left_first.clone()),
+    )
+    .json(401);
     http.call(
         "POST",
         &left,
         None,
         http.cookie.as_deref(),
-        Some(first.clone()),
+        Some(left_first.clone()),
     )
     .json(403);
-    http.request("POST", &run(&missing), Some(first.clone()))
+    http.request("POST", &run(&missing), Some(left_first.clone()))
         .json(404);
     http.request("GET", &turns(&missing), None).json(404);
-    http.request("POST", &format!("{left}?plan=fixture"), Some(first.clone()))
-        .json(400);
+    http.request(
+        "POST",
+        &format!("{left}?plan=fixture"),
+        Some(left_first.clone()),
+    )
+    .json(400);
 
     for invalid in ["literal\rreturn", "literal\u{202e}override"] {
         http.request("POST", &left, Some(send(&command, invalid)))
             .json(400);
     }
 
-    let running = json!({"phase": "running", "text": "", "turn": null});
-    let stopped = json!({"phase": "stopped", "text": "", "turn": null});
     assert_eq!(
-        http.request("POST", &left, Some(first.clone())).json(200),
-        running
+        http.request("POST", &left, Some(left_first.clone()))
+            .json(200),
+        running()
     );
-    assert_eq!(http.get(&left_status), running);
-    assert_eq!(http.request("POST", &left_stop, None).json(200), stopped);
-    assert_eq!(http.get(&left_status), stopped);
-    assert_eq!(http.request("POST", &left, Some(first)).json(200), stopped);
-    assert_eq!(http.get(&turns(LEFT)), empty);
+    http.request("POST", &left, Some(left_second.clone()))
+        .json(503);
+    let unavailable_second = format!("{left}/{next_command}");
+    http.request("GET", &unavailable_second, None).json(404);
+    let left_row = completed_row(&command, left_first_prompt, 1);
+    let left_done = completed(&left_row);
+    assert_eq!(wait_for_completion(&http, &left_status), left_done);
 
-    // The same external command ID has its own independent scope in the other thread.
+    // Reuse the same external IDs in both threads; their payloads and outcomes differ.
     http.request("GET", &right_status, None).json(404);
     assert_eq!(
-        http.request("POST", &right, Some(second.clone())).json(200),
-        running
+        http.request("POST", &right, Some(right_first.clone()))
+            .json(200),
+        running()
     );
+    assert_eq!(http.request("POST", &right_stop, None).json(200), stopped());
     assert_eq!(http.get(&turns(RIGHT)), empty);
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let completed = loop {
-        let state = http.get(&right_status);
-        if state["phase"] == "completed" {
-            break state;
-        }
-        assert_eq!(state, running);
-        assert!(
-            Instant::now() < deadline,
-            "automatic completion did not settle"
-        );
-        thread::sleep(Duration::from_millis(30));
-    };
 
-    let reply = "Hello from the Rust preview.";
-    let saved = json!({"ordinal": 1, "commandId": command, "text": prompt, "reply": reply});
+    let left_second_status = format!("{left}/{next_command}");
+    let right_second_status = format!("{right}/{next_command}");
     assert_eq!(
-        completed,
-        json!({"phase": "completed", "text": reply, "turn": saved})
+        http.request("POST", &left, Some(left_second.clone()))
+            .json(200),
+        running()
     );
-    assert_eq!(http.request("POST", &right_stop, None).json(200), completed);
     assert_eq!(
-        http.request("POST", &right, Some(second)).json(200),
-        completed
+        http.request("POST", &left, Some(left_first)).json(200),
+        left_done
     );
-    http.request("POST", &right, Some(send(&command, "Changed replay")))
+    assert_eq!(http.request("POST", &left_stop, None).json(200), left_done);
+    assert_eq!(http.get(&left_second_status), running());
+    http.request("POST", &left, Some(send(&missing, "A third while running")))
         .json(409);
-    http.request(
-        "POST",
-        &right,
-        Some(send(&missing, "A second distinct turn")),
-    )
-    .json(409);
+    let left_second_stop = format!("{left_second_status}/stop");
     assert_eq!(
-        http.get(&turns(RIGHT)),
-        json!({"turns": [saved], "before": null})
+        http.request("POST", &left_second_stop, None).json(200),
+        stopped()
     );
-    assert_eq!(http.get(&format!("{}?before=1", turns(RIGHT))), empty);
-    assert_eq!(http.get(&turns(LEFT)), empty);
+    assert_eq!(http.get(&left_second_status), stopped());
+    assert_eq!(
+        http.request("POST", &left, Some(left_second)).json(200),
+        stopped()
+    );
+
+    http.request("GET", &right_second_status, None).json(404);
+    assert_eq!(
+        http.request("POST", &right, Some(right_second.clone()))
+            .json(200),
+        running()
+    );
+    assert_eq!(
+        http.request("POST", &right, Some(right_first)).json(200),
+        stopped()
+    );
+    assert_eq!(http.request("POST", &right_stop, None).json(200), stopped());
+    // A pending second turn must not create a visible history row.
+    assert_eq!(http.get(&turns(RIGHT)), empty);
+    let right_row = completed_row(&next_command, right_second_prompt, 1);
+    let right_done = completed(&right_row);
+    assert_eq!(wait_for_completion(&http, &right_second_status), right_done);
+    assert_eq!(
+        http.request("POST", &format!("{right_second_status}/stop"), None)
+            .json(200),
+        right_done
+    );
+    assert_eq!(
+        http.request("POST", &right, Some(right_second)).json(200),
+        right_done
+    );
+
+    for run_path in [&left, &right] {
+        for id in [&command, &next_command] {
+            http.request("POST", run_path, Some(send(id, "Changed replay")))
+                .json(409);
+        }
+        http.request(
+            "POST",
+            run_path,
+            Some(send(&missing, "A third distinct turn")),
+        )
+        .json(409);
+    }
+
+    for (thread, row) in [(LEFT, left_row), (RIGHT, right_row)] {
+        let history = json!({"turns": [row], "before": null});
+        assert_eq!(http.get(&turns(thread)), history);
+        assert_eq!(http.get(&format!("{}?before=2", turns(thread))), history);
+        assert_eq!(http.get(&format!("{}?before=1", turns(thread))), empty);
+    }
     assert_eq!(http.get(CATALOG), catalog);
 
     let mut catalog_dirs = std::fs::read_dir(scratch.path())
@@ -400,6 +484,36 @@ fn generated_binary_serves_existing_composer_routes_without_legacy_mutations() {
     .unwrap();
     assert_eq!(legacy_count, 0, "generated turns must not mirror to legacy");
 
+    let state_db = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("t3-generated-project-")
+        })
+        .expect("generated engine directory")
+        .join("statev2.sqlite");
+    let state =
+        rusqlite::Connection::open_with_flags(state_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let checkpoints: (u64, u64, u64) = state
+        .query_row(
+            "SELECT count(*),
+                    count(*) FILTER (WHERE status = 'cancelled' AND attempt_count = 0),
+                    count(*) FILTER (WHERE status = 'pending' AND attempt_count = 0)
+               FROM orchestration_v2_effect_outbox WHERE effect_type = 'checkpoint.capture'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(checkpoints, (4, 2, 2), "fixture checkpoints never execute");
+    drop(state);
+    shutdown(server, &scratch);
+}
+
+fn shutdown(mut server: Server, scratch: &tempfile::TempDir) {
     // Send TERM only to the subprocess created above, then verify both
     // App-owned databases are removed before the process returns.
     assert!(
@@ -422,4 +536,56 @@ fn generated_binary_serves_existing_composer_routes_without_legacy_mutations() {
         thread::sleep(Duration::from_millis(20));
     }
     assert!(std::fs::read_dir(scratch.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn generated_binary_serves_two_completed_rows_and_exclusive_history_cursor() {
+    let scratch = tempfile::tempdir().unwrap();
+    let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let (server, mut http) = new_server(&scratch, &nonce);
+    let login = http.request(
+        "POST",
+        AUTH_BROWSER_SESSION_PATH,
+        Some(json!({"credential": nonce})),
+    );
+    login.json(200);
+    http.cookie = Some(
+        login
+            .header("set-cookie")
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned(),
+    );
+
+    let first_id = Uuid::new_v4().to_string();
+    let next_id = Uuid::new_v4().to_string();
+    let first_prompt = "First complete";
+    let next_prompt = "Second complete";
+    let run = run(LEFT);
+    let urls = [format!("{run}/{first_id}"), format!("{run}/{next_id}")];
+    let first_row = completed_row(&first_id, first_prompt, 1);
+    let second_row = completed_row(&next_id, next_prompt, 2);
+    assert_eq!(
+        http.request("POST", &run, Some(send(&first_id, first_prompt)))
+            .json(200),
+        running()
+    );
+    assert_eq!(wait_for_completion(&http, &urls[0]), completed(&first_row));
+    assert_eq!(
+        http.request("POST", &run, Some(send(&next_id, next_prompt)))
+            .json(200),
+        running()
+    );
+    assert_eq!(wait_for_completion(&http, &urls[1]), completed(&second_row));
+    assert_eq!(http.get(&urls[0]), completed(&first_row));
+    let history = json!({"turns": [first_row, second_row], "before": null});
+    assert_eq!(http.get(&turns(LEFT)), history);
+    assert_eq!(http.get(&format!("{}?before=3", turns(LEFT))), history);
+    assert_eq!(
+        http.get(&format!("{}?before=2", turns(LEFT))),
+        json!({"turns": [first_row], "before": null})
+    );
+    shutdown(server, &scratch);
 }

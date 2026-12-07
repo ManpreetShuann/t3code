@@ -20,8 +20,7 @@ use uuid::{Uuid, Variant, Version};
 
 use super::{
     ActiveThreads, BrowserAuth, Failure, MAX_BODY_TIME, MAX_CHAT_BODY, MAX_TURN_REPLY,
-    MAX_TURN_TIME, PendingTurn, authorize_chat, authorize_generated, generated_chat_turn, no_store,
-    project_run_owner,
+    MAX_TURN_TIME, PendingTurn, authorize_chat, authorize_generated, no_store, project_run_owner,
 };
 use crate::{
     acp_transport::{PlanContent, PlanIdentity, PlanStepStatus, PlanUpdate, PromptStopReason},
@@ -305,6 +304,7 @@ fn generated_lookup_error(error: PreviewError) -> Failure {
     match error {
         // All identifiers handed to actor reads are already canonical v4.
         PreviewError::Invalid => Failure::Store(StoreError::NotFound),
+        PreviewError::Conflict => Failure::Store(StoreError::Conflict),
         PreviewError::State => Failure::Busy,
     }
 }
@@ -327,15 +327,17 @@ async fn generated_response(
         PreviewActorStatus::Running => (Phase::Running, None),
         PreviewActorStatus::Interrupted => (Phase::Stopped, None),
         PreviewActorStatus::Failed => (Phase::Failed, None),
-        completed @ PreviewActorStatus::Completed { .. } => {
-            // Read the exact immutable completed receipt and prompt. Never
-            // synthesize text from the request or query legacy chat history.
+        PreviewActorStatus::Completed { reply, .. } => {
+            // Read the exact completed row and its dense ordinal from the
+            // actor's durable history, even when an earlier run was stopped.
+            let command_id = command.to_string();
             let turn = actor
-                .first(thread)
+                .history(thread, None)
                 .await
                 .map_err(generated_lookup_error)?
-                .filter(|turn| turn.command == command && turn.status == completed)
-                .and_then(generated_chat_turn)
+                .turns
+                .into_iter()
+                .find(|turn| turn.command_id == command_id && turn.reply == reply)
                 .ok_or(Failure::Busy)?;
             (Phase::Completed, Some(turn))
         }
@@ -375,7 +377,7 @@ async fn generated_start_inner(
     let headers = request.headers().clone();
     let input = chat_body(request).await?;
     // Keep the established desktop-safe literal domain before allocating
-    // the engine's one allowed turn, without consulting legacy storage.
+    // a generated turn, without consulting legacy storage.
     input.validate(&thread).map_err(Failure::Store)?;
     let thread = thread_id;
     let command = generated_id(&input.command_id)?;
@@ -390,26 +392,18 @@ async fn generated_start_inner(
     if authorize_generated(&auth, &headers)?.1 != owner {
         return Err(Failure::Unauthorized);
     }
-    let status = match actor.send(thread, command, &input.text).await {
-        Ok(status) => status,
+    let response = match actor.send(thread, command, &input.text).await {
+        Ok(status) => generated_response(actor, thread, command, status).await,
         Err(PreviewError::Invalid) => {
             // A read distinguishes a well-formed unknown thread from an
             // invalid prompt, without doing a second call on ordinary Send.
-            actor.first(thread).await.map_err(generated_lookup_error)?;
-            return Err(Failure::Invalid);
-        }
-        Err(PreviewError::State) => {
-            // The actor remains authoritative even when two starts race. A
-            // differing durable receipt is a conflict; storage/queue failures
-            // must not masquerade as a conflict or cause a fallback write.
-            let first = actor.first(thread).await.map_err(generated_lookup_error)?;
-            if first.is_some_and(|turn| turn.command != command || turn.prompt != input.text) {
-                return Err(Failure::Store(StoreError::Conflict));
+            match actor.first(thread).await {
+                Ok(_) => Err(Failure::Invalid),
+                Err(error) => Err(generated_lookup_error(error)),
             }
-            return Err(Failure::Busy);
         }
+        Err(error) => Err(generated_lookup_error(error)),
     };
-    let response = generated_response(actor, thread, command, status).await;
     if authorize_generated(&auth, &headers)?.1 != owner {
         return Err(Failure::Unauthorized);
     }

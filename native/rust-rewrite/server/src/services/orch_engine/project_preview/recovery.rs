@@ -49,6 +49,7 @@ pub(super) fn recover_send(
     db: &Store,
     project: Uuid,
     thread: Uuid,
+    known_second: Option<&PreviewSend>,
 ) -> Result<Option<(Uuid, PreviewSend)>, PreviewError> {
     if db.connection().is_autocommit() {
         return Err(PreviewError::State);
@@ -58,7 +59,19 @@ pub(super) fn recover_send(
     }
     let connection = db.connection();
     let thread_id = thread.to_string();
-    recover(connection, project, thread, &thread_id).map_err(|_| PreviewError::State)
+    if known_second
+        .is_some_and(|send| send.project != project || send.thread_id().as_str() != thread_id)
+    {
+        return Err(PreviewError::State);
+    }
+    recover(
+        connection,
+        project,
+        thread,
+        &thread_id,
+        known_second.map(|send| send.command_id().as_str()),
+    )
+    .map_err(|_| PreviewError::State)
 }
 
 fn recover(
@@ -66,6 +79,7 @@ fn recover(
     project: Uuid,
     thread: Uuid,
     thread_id: &str,
+    known_second_id: Option<&str>,
 ) -> rusqlite::Result<Option<(Uuid, PreviewSend)>> {
     let mut initial = connection.prepare(
         "SELECT sequence, stream_version, application_event_version,
@@ -195,8 +209,9 @@ fn recover(
             SELECT 1 FROM orchestration_command_receipts INDEXED BY idx_orch_command_receipts_aggregate
             WHERE aggregate_kind='thread' AND aggregate_id=?2
               AND command_type='message.dispatch' AND command_id!=?1
+              AND (?5 IS NULL OR command_id!=?5)
          )",
-        params![command, thread_id, last_sequence, prompt.created_at],
+        params![command, thread_id, last_sequence, prompt.created_at, known_second_id],
         |row| row.get(0),
     )?;
     if !valid || projected_prompt != prompt {
@@ -246,7 +261,7 @@ mod tests {
             )
             .unwrap();
             assert!(matches!(
-                recover_send(&store.db, project, thread),
+                recover_send(&store.db, project, thread, None),
                 Err(PreviewError::State)
             ));
             tx.rollback().unwrap();
@@ -255,5 +270,54 @@ mod tests {
             store.recover_first_outcome(project, thread),
             Ok(Some((id, _))) if id == command
         ));
+    }
+
+    #[tokio::test]
+    async fn first_receipt_read_allows_only_the_exact_admitted_continuation() {
+        use crate::services::orch_engine::project_preview::PreviewFinish;
+
+        let mut store = PreviewStore::new().unwrap();
+        let (project, thread, command, followup) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let first = PreviewSend::new(project, thread, command, "First").unwrap();
+        let second = PreviewSend::new(project, thread, followup, "Second").unwrap();
+        store.register(&first).unwrap();
+        assert!(store.admit(&first).unwrap());
+        let active = store.start_deferred_turn(&first).await.unwrap();
+        let first_outcome = store
+            .settle_deferred_turn(&first, active, PreviewFinish::Stop)
+            .await
+            .unwrap();
+        assert!(store.admit_generated_continuation(&first, &second).unwrap());
+        assert!(store.recover_first_outcome(project, thread).is_err());
+        let (found, _, outcome) = store
+            .recover_first_with_second(project, thread, Some(&second))
+            .unwrap()
+            .unwrap();
+        assert_eq!(found, command);
+        assert_eq!(outcome, first_outcome);
+        let mismatched = PreviewSend::new(project, thread, followup, "Different prompt").unwrap();
+        assert!(
+            store
+                .recover_first_with_second(project, thread, Some(&mismatched))
+                .is_err()
+        );
+
+        // Even knowing the exact second receipt does not ignore other ones.
+        store.db.connection().execute(
+            "INSERT INTO orchestration_command_receipts
+             (command_id,aggregate_kind,aggregate_id,accepted_at,result_sequence,status,command_type)
+             VALUES ('unexpected-third','thread',?1,'2026-12-07T00:00:00Z',1,'accepted','message.dispatch')",
+            [first.thread_id().as_str()],
+        ).unwrap();
+        assert!(
+            store
+                .recover_first_with_second(project, thread, Some(&second))
+                .is_err()
+        );
     }
 }

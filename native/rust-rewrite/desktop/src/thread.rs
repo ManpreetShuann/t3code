@@ -50,8 +50,7 @@ use tungstenite::{
 const TIMEOUT: Duration = Duration::from_secs(3);
 // Includes the fixture deadline and two bounded SQLite operations.
 const PROJECT_CHAT_TIMEOUT: Duration = Duration::from_secs(8);
-pub(crate) const GENERATED_COMPOSER_THREAD_USED: &str =
-    "This thread already used its generated turn.";
+pub(crate) const GENERATED_COMPOSER_CONFLICT: &str = "This generated turn could not be accepted. The thread may be full or the original message may differ.";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PreviewRunKind {
     Standard,
@@ -1117,7 +1116,7 @@ impl Session {
             .send(&body[..])
             .map_err(|error| match error {
                 ureq::Error::StatusCode(409) if self.is_generated_project_composer() => {
-                    GENERATED_COMPOSER_THREAD_USED
+                    GENERATED_COMPOSER_CONFLICT
                 }
                 _ => project_chat_http_error(error),
             })?;

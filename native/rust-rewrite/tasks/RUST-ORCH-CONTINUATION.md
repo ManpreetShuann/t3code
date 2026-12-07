@@ -1,8 +1,8 @@
 # Ordinary generated turn continuation
 
-The internal Rust fixture can run two generated turns. The native projects
-preview still admits one generated turn per thread. This slice adds no route,
-real provider call, or change to the first-send admission rules.
+The opt-in native projects preview runs up to two generated turns per seeded
+thread over the existing routes. Stopped turns consume a slot. It runs no real
+provider and does not change the first-send admission rules or catalog access.
 
 ## Ledger
 
@@ -36,8 +36,7 @@ the preceding work is resolved.
 The internal second-turn fixture has an explicit no-file admission policy.
 Within the admission transaction it records the exact predecessor checkpoint
 as cancelled, not completed; it does not change ordinary outbox priority.
-The normal composer still uses the original one-turn provider path. The
-fixture's second-turn proof binds the command, native thread, ready session,
+The second-turn proof binds the command, native thread, ready session,
 prior terminal, and current Start lease before preparing or delivering.
 
 The isolated fixture now exercises Complete and Stop on the second turn.
@@ -45,4 +44,5 @@ Terminal reads account for the exact proven first-turn records rather than
 letting an unrelated or active predecessor disappear from the snapshot.
 History reads reuse the durable outcomes; completed rows get dense ordinals,
 so a stopped first turn does not create an empty position before the second.
-Normal desktop and HTTP routes still run one generated turn per thread.
+The headless native client drives both orders (Complete then Stop, and Stop
+then Complete) using the same Send, Stop, and history routes as the desktop.

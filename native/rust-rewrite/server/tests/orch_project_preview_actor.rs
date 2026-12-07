@@ -1,6 +1,6 @@
 //! Exercise the generated project actor through its Send-safe address.
 use t3_native_server::services::orch_engine::project_preview::{
-    PreviewActor, PreviewActorStatus, PreviewFinish,
+    PreviewActor, PreviewActorStatus, PreviewError, PreviewFinish,
 };
 use uuid::Uuid;
 
@@ -233,4 +233,97 @@ async fn actor_exit_receipt_does_not_keep_the_disposable_worker_alive() {
     let exit = actor.exit_receipt();
     drop(actor);
     exit.await.unwrap();
+}
+
+#[tokio::test]
+async fn two_turn_actor_keeps_exact_command_scope_and_dense_history() {
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let prior = Uuid::new_v4();
+    let next = Uuid::new_v4();
+    let actor = PreviewActor::with_two_generated_turns(project, vec![thread, other])
+        .await
+        .unwrap();
+    assert!(actor.history(thread, None).await.unwrap().turns.is_empty());
+    assert_eq!(
+        actor.send(thread, prior, "First prompt").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+    assert_eq!(
+        actor.send(thread, next, "Second prompt").await,
+        Err(PreviewError::State)
+    );
+    assert_eq!(
+        actor
+            .settle(thread, prior, PreviewFinish::Stop)
+            .await
+            .unwrap(),
+        PreviewActorStatus::Interrupted
+    );
+    assert_eq!(
+        actor.send(thread, next, "Second prompt").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+    assert_eq!(
+        actor
+            .settle(thread, prior, PreviewFinish::Complete)
+            .await
+            .unwrap(),
+        PreviewActorStatus::Interrupted
+    );
+    assert_eq!(
+        actor.send(thread, prior, "First prompt").await.unwrap(),
+        PreviewActorStatus::Interrupted
+    );
+    assert_eq!(
+        actor.send(thread, prior, "Changed").await,
+        Err(PreviewError::Conflict)
+    );
+    assert_eq!(
+        actor.send(thread, next, "Changed").await,
+        Err(PreviewError::Conflict)
+    );
+    assert_eq!(
+        actor.send(thread, Uuid::new_v4(), "Third").await,
+        Err(PreviewError::Conflict)
+    );
+    assert_eq!(
+        actor.status(other, next).await.unwrap(),
+        PreviewActorStatus::Missing
+    );
+    assert!(actor.history(thread, None).await.unwrap().turns.is_empty());
+    assert!(matches!(
+        actor
+            .settle(thread, next, PreviewFinish::Complete)
+            .await
+            .unwrap(),
+        PreviewActorStatus::Completed { .. }
+    ));
+    let history = actor.history(thread, None).await.unwrap();
+    let [completed] = history.turns.as_slice() else {
+        panic!("only the completed second turn belongs in history");
+    };
+    assert_eq!(completed.ordinal, 1);
+    assert_eq!(completed.command_id, next.to_string());
+    assert_eq!(completed.text, "Second prompt");
+    assert!(
+        actor
+            .history(thread, Some(1))
+            .await
+            .unwrap()
+            .turns
+            .is_empty()
+    );
+    assert_eq!(
+        actor.turn(thread, next).await.unwrap().unwrap().command,
+        next
+    );
+    assert_eq!(
+        actor
+            .send(other, next, "Same external ID, other thread")
+            .await
+            .unwrap(),
+        PreviewActorStatus::Running
+    );
 }

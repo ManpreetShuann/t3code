@@ -72,6 +72,7 @@ pub struct ActivePreviewTurn {
 #[derive(Debug, Eq, PartialEq)]
 pub enum PreviewError {
     Invalid,
+    Conflict,
     State,
 }
 
@@ -79,6 +80,7 @@ impl std::fmt::Display for PreviewError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid => f.write_str("invalid generated project send"),
+            Self::Conflict => f.write_str("generated project send conflicts with admitted turns"),
             Self::State => {
                 f.write_str("generated project preview state unavailable or conflicting")
             }
@@ -190,18 +192,35 @@ impl PreviewStore {
         project: Uuid,
         thread: Uuid,
     ) -> Result<Option<(Uuid, PreviewSend, FirstSendOutcome)>, PreviewError> {
+        self.recover_first_with_second(project, thread, None)
+    }
+
+    // Only the actor's exact admitted continuation may coexist with the
+    // first command. Check both receipts in the same read snapshot and
+    // refuse unexpected third or unproved commands.
+    fn recover_first_with_second(
+        &self,
+        project: Uuid,
+        thread: Uuid,
+        known_second: Option<&PreviewSend>,
+    ) -> Result<Option<(Uuid, PreviewSend, FirstSendOutcome)>, PreviewError> {
         let tx = self
             .db
             .connection()
             .unchecked_transaction()
             .map_err(|_| PreviewError::State)?;
         seed::require_scope(&self.db, project, thread)?;
-        let recovered = match recovery::recover_send(&self.db, project, thread)? {
+        let recovered = match recovery::recover_send(&self.db, project, thread, known_second)? {
             Some((command, send)) => {
                 let outcome = self.outcome(&send)?.ok_or(PreviewError::State)?;
+                if let Some(second) = known_second {
+                    self.continuation_outcome(&send, second)?
+                        .ok_or(PreviewError::State)?;
+                }
                 Some((command, send, outcome))
             }
-            None => None,
+            None if known_second.is_none() => None,
+            None => return Err(PreviewError::State),
         };
         tx.commit().map_err(|_| PreviewError::State)?;
         Ok(recovered)

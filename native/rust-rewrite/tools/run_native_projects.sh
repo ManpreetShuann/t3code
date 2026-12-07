@@ -11,8 +11,9 @@ Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 Metadata never opens project directories or providers. --synthetic-chat
 sends plain text to an in-memory test peer, with local transcript storage.
---generated-composer starts a distinct read-only catalog and one generated
-turn per seeded thread; it never opens a real provider or caller state.
+--generated-composer starts a distinct read-only catalog and up to two
+generated turns per seeded thread. Stopped turns count toward the limit.
+This mode never opens a real provider or caller state.
 --rpc-title-compat allows only the original ticketed thread-title edit;
 it does not advertise full original-client or orchestration support.
 --rpc-archive-compat adds the original archive and restore commands in a

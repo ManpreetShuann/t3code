@@ -51,10 +51,8 @@ use super::{
 use crate::{
     acp_transport::PromptStopReason,
     fixture_acp_peer::run_fixture_choice,
-    native_project_store::{
-        ChatPage, ChatPreparation, ChatRequest, ChatTurn, Command, ProjectStore, StoreError,
-    },
-    services::orch_engine::project_preview::{PreviewActorStatus, PreviewActorTurn, PreviewError},
+    native_project_store::{ChatPreparation, ChatRequest, Command, ProjectStore, StoreError},
+    services::orch_engine::project_preview::PreviewError,
 };
 
 const SNAPSHOT_PATH: &str = "/api/native-projects";
@@ -152,24 +150,10 @@ fn authorize_generated(
     Ok((generated.clone(), session.id))
 }
 
-fn generated_chat_turn(turn: PreviewActorTurn) -> Option<ChatTurn> {
-    let PreviewActorStatus::Completed { reply, .. } = turn.status else {
-        return None;
-    };
-    Some(ChatTurn {
-        ordinal: 1,
-        command_id: turn.command.to_string(),
-        text: turn.prompt,
-        reply,
-        profile: Default::default(),
-        model: Default::default(),
-        mode: Default::default(),
-    })
-}
-
 fn generated_read_failure(error: PreviewError) -> Failure {
     match error {
         PreviewError::Invalid => Failure::Store(StoreError::NotFound),
+        PreviewError::Conflict => Failure::Store(StoreError::Conflict),
         PreviewError::State => Failure::Busy,
     }
 }
@@ -414,19 +398,12 @@ async fn generated_history(
         Ok(cursor) if cursor.is_none_or(|value| value <= 64) => cursor,
         _ => return Failure::Invalid.response(),
     };
-    let result = generated.actor.first(thread).await;
+    let result = generated.actor.history(thread, before).await;
     if !authorize_generated(&auth, &headers).is_ok_and(|(_, current)| current == owner) {
         return Failure::Unauthorized.response();
     }
     match result {
-        Ok(turn) => no_store(Json(ChatPage {
-            turns: turn
-                .filter(|_| before != Some(1))
-                .and_then(generated_chat_turn)
-                .into_iter()
-                .collect(),
-            before: None,
-        })),
+        Ok(page) => no_store(Json(page)),
         Err(error) => generated_read_failure(error).response(),
     }
 }
@@ -521,40 +498,6 @@ mod tests {
     use super::*;
     use axum::http::{HeaderValue, header::HOST};
     use uuid::Uuid;
-
-    #[test]
-    fn generated_history_projection_exposes_only_the_exact_completed_turn() {
-        let command = Uuid::parse_str("875475af-9deb-499f-b3ae-bdad1f8d5071").unwrap();
-        let project = |status| {
-            generated_chat_turn(PreviewActorTurn {
-                command,
-                prompt: "generated prompt".to_owned(),
-                status,
-            })
-        };
-        for status in [
-            PreviewActorStatus::Missing,
-            PreviewActorStatus::Running,
-            PreviewActorStatus::Failed,
-            PreviewActorStatus::Interrupted,
-        ] {
-            assert!(project(status).is_none());
-        }
-        let turn = project(PreviewActorStatus::Completed {
-            reply: "durable reply".to_owned(),
-            completed_at: "2026-12-07T00:00:00Z".to_owned(),
-        })
-        .unwrap();
-        assert_eq!(
-            serde_json::to_value(turn).unwrap(),
-            serde_json::json!({
-                "ordinal": 1,
-                "commandId": command.to_string(),
-                "text": "generated prompt",
-                "reply": "durable reply"
-            })
-        );
-    }
 
     #[test]
     fn requires_single_exact_origin_and_host_for_metadata() {

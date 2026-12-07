@@ -358,15 +358,82 @@ pub fn check_generated(session: &Session) -> Result<(), &'static str> {
     }
     let next_request = ChatRequest {
         command_id: Uuid::new_v4().to_string(),
-        ..stop_request
+        text: "Continue after the previous generated turn".into(),
+        ..stop_request.clone()
+    };
+    let after_stop = session.project_run_start(STOP, &next_request)?;
+    let after_complete = session.project_run_start(COMPLETE, &next_request)?;
+    if after_stop.phase != RunPhase::Running
+        || after_complete.phase != RunPhase::Running
+        || !after_stop.text.is_empty()
+        || !after_complete.text.is_empty()
+        || session.project_run_start(STOP, &stop_request)? != stopped
+        || session.project_run_stop(COMPLETE, &complete_request.command_id)? != completed
+        || session
+            .project_run_status(COMPLETE, &next_request.command_id)?
+            .phase
+            != RunPhase::Running
+    {
+        return Err("A prior generated receipt changed or disturbed its running successor.");
+    }
+
+    let stopped_second = session.project_run_stop(COMPLETE, &next_request.command_id)?;
+    if stopped_second.phase != RunPhase::Stopped
+        || stopped_second.turn.is_some()
+        || !stopped_second.text.is_empty()
+        || session.project_run_status(COMPLETE, &next_request.command_id)? != stopped_second
+        || session.project_run_start(COMPLETE, &next_request)? != stopped_second
+        || session
+            .project_chat_history(COMPLETE, Some(2))?
+            .turns
+            .as_slice()
+            != std::slice::from_ref(turn)
+    {
+        return Err("The second generated Stop changed the completed history.");
+    }
+    let completed_second = wait_for(session, STOP, &next_request.command_id, after_stop, |run| {
+        run.phase == RunPhase::Completed
+    })?;
+    let dense = completed_second
+        .turn
+        .as_ref()
+        .ok_or("Completed second generated turn is missing.")?;
+    if dense.ordinal != 1
+        || !dense.matches_submission(&next_request)
+        || session.project_run_start(STOP, &next_request)? != completed_second
+        || session.project_run_stop(STOP, &next_request.command_id)? != completed_second
+        || session
+            .project_chat_history(STOP, Some(2))?
+            .turns
+            .as_slice()
+            != std::slice::from_ref(dense)
+        || !session
+            .project_chat_history(STOP, Some(1))?
+            .turns
+            .is_empty()
+    {
+        return Err("A stopped predecessor left a gap in the second generated reply's history.");
+    }
+
+    let changed = ChatRequest {
+        text: "An edited retry must not replace an admitted prompt".into(),
+        ..next_request.clone()
+    };
+    let third = ChatRequest {
+        command_id: Uuid::new_v4().to_string(),
+        ..next_request
     };
     for id in [STOP, COMPLETE] {
-        if session.project_run_start(id, &next_request)
-            != Err(crate::thread::GENERATED_COMPOSER_THREAD_USED)
-        {
-            return Err("A used generated thread did not reject a new turn.");
+        for rejected in [&changed, &third] {
+            if session.project_run_start(id, rejected)
+                != Err(crate::thread::GENERATED_COMPOSER_CONFLICT)
+            {
+                return Err("The generated composer accepted a changed retry or a third turn.");
+            }
         }
     }
-    println!("Native generated composer Send, Stop, and committed history verified.");
+    println!(
+        "Native generated composer verified two turns per thread, Stop, replay, and dense history."
+    );
     Ok(())
 }

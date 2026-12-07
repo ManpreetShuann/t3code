@@ -12,7 +12,9 @@ use super::{
     ActivePreviewTurn, PreviewError, PreviewFinish, PreviewSend, PreviewStore,
     identity::is_random_uuid,
 };
-use crate::services::orch_engine::first_send_sqlite::FirstSendOutcome;
+use crate::{
+    native_project_store::ChatPage, services::orch_engine::first_send_sqlite::FirstSendOutcome,
+};
 
 const MAX_THREADS: usize = 8;
 const QUEUE_CAPACITY: usize = 16;
@@ -70,11 +72,28 @@ enum Command {
         thread: Uuid,
         reply: Response<Option<PreviewActorTurn>>,
     },
+    Turn {
+        thread: Uuid,
+        command: Uuid,
+        reply: Response<Option<PreviewActorTurn>>,
+    },
+    History {
+        thread: Uuid,
+        before: Option<u64>,
+        reply: Response<ChatPage>,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Manual,
+    Automatic,
+    AutomaticTwoTurns,
 }
 
 impl PreviewActor {
     pub async fn new(project: Uuid, threads: Vec<Uuid>) -> Result<Self, PreviewError> {
-        Self::launch(project, threads, false).await
+        Self::launch(project, threads, Mode::Manual).await
     }
 
     /// Complete generated turns two seconds after first entering Running,
@@ -83,14 +102,19 @@ impl PreviewActor {
         project: Uuid,
         threads: Vec<Uuid>,
     ) -> Result<Self, PreviewError> {
-        Self::launch(project, threads, true).await
+        Self::launch(project, threads, Mode::Automatic).await
     }
 
-    async fn launch(
+    /// Run up to two generated turns per thread. Stopped turns consume a
+    /// slot too; timers and replies still belong to the exact live command.
+    pub async fn with_two_generated_turns(
         project: Uuid,
         threads: Vec<Uuid>,
-        auto_completion: bool,
     ) -> Result<Self, PreviewError> {
+        Self::launch(project, threads, Mode::AutomaticTwoTurns).await
+    }
+
+    async fn launch(project: Uuid, threads: Vec<Uuid>, mode: Mode) -> Result<Self, PreviewError> {
         if !(1..=MAX_THREADS).contains(&threads.len())
             || !is_random_uuid(project)
             || !threads.iter().copied().all(is_random_uuid)
@@ -111,9 +135,7 @@ impl PreviewActor {
                     .enable_time()
                     .build()
                     .map_err(|_| PreviewError::State)
-                    .and_then(|runtime| {
-                        Ok((runtime, Worker::new(project, threads, auto_completion)?))
-                    });
+                    .and_then(|runtime| Ok((runtime, Worker::new(project, threads, mode)?)));
                 match initialized {
                     Ok((runtime, worker)) => {
                         if ready.send(Ok(())).is_ok() {
@@ -198,6 +220,32 @@ impl PreviewActor {
         self.call(|reply| Command::First { thread, reply }).await
     }
 
+    pub async fn turn(
+        &self,
+        thread: Uuid,
+        command: Uuid,
+    ) -> Result<Option<PreviewActorTurn>, PreviewError> {
+        self.call(|reply| Command::Turn {
+            thread,
+            command,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn history(
+        &self,
+        thread: Uuid,
+        before: Option<u64>,
+    ) -> Result<ChatPage, PreviewError> {
+        self.call(|reply| Command::History {
+            thread,
+            before,
+            reply,
+        })
+        .await
+    }
+
     async fn call<T>(
         &self,
         command: impl FnOnce(Response<T>) -> Command,
@@ -220,8 +268,16 @@ async fn receive<T>(result: oneshot::Receiver<Result<T, PreviewError>>) -> Resul
 struct Worker {
     project: Uuid,
     store: PreviewStore,
-    threads: HashMap<Uuid, Option<RunningTurn>>,
-    auto_completion: bool,
+    threads: HashMap<Uuid, ThreadSlot>,
+    mode: Mode,
+}
+
+#[derive(Default)]
+struct ThreadSlot {
+    running: Option<RunningTurn>,
+    // Exactly one continuation identity, held only after durable admission.
+    // The owning process also owns the disposable database.
+    second: Option<(Uuid, PreviewSend)>,
 }
 
 struct RunningTurn {
@@ -231,7 +287,7 @@ struct RunningTurn {
 }
 
 impl Worker {
-    fn new(project: Uuid, threads: Vec<Uuid>, auto_completion: bool) -> Result<Self, PreviewError> {
+    fn new(project: Uuid, threads: Vec<Uuid>, mode: Mode) -> Result<Self, PreviewError> {
         let store = PreviewStore::new()?;
         let mut configured = HashMap::with_capacity(threads.len());
         for thread in threads {
@@ -239,13 +295,13 @@ impl Worker {
             // Send, receipt, or effect. No request can add threads afterward.
             let seed = PreviewSend::new(project, thread, Uuid::new_v4(), "Generated registration")?;
             store.register(&seed)?;
-            configured.insert(thread, None);
+            configured.insert(thread, ThreadSlot::default());
         }
         Ok(Self {
             project,
             store,
             threads: configured,
-            auto_completion,
+            mode,
         })
     }
 
@@ -302,6 +358,20 @@ impl Worker {
                 Command::First { thread, reply } if !reply.is_closed() => {
                     let _ = reply.send(self.first(thread));
                 }
+                Command::Turn {
+                    thread,
+                    command,
+                    reply,
+                } if !reply.is_closed() => {
+                    let _ = reply.send(self.turn(thread, command));
+                }
+                Command::History {
+                    thread,
+                    before,
+                    reply,
+                } if !reply.is_closed() => {
+                    let _ = reply.send(self.history(thread, before));
+                }
                 _ => {}
             }
         }
@@ -311,14 +381,18 @@ impl Worker {
         self.threads
             .iter()
             .filter_map(|(&thread, running)| {
-                let running = running.as_ref()?;
+                let running = running.running.as_ref()?;
                 Some((running.deadline?, thread, running.command))
             })
             .min()
     }
 
     async fn complete_due(&mut self, thread: Uuid, command: Uuid) {
-        let Some(running) = self.threads.get_mut(&thread).and_then(Option::as_mut) else {
+        let Some(running) = self
+            .threads
+            .get_mut(&thread)
+            .and_then(|slot| slot.running.as_mut())
+        else {
             return;
         };
         if running.command != command || running.deadline.is_none_or(|when| when > Instant::now()) {
@@ -332,10 +406,11 @@ impl Worker {
         // rather than report Running forever with no timer to finish it.
         if let Some(slot) = self.threads.get_mut(&thread)
             && slot
+                .running
                 .as_ref()
                 .is_some_and(|running| running.command == command)
         {
-            *slot = None;
+            slot.running = None;
         }
     }
 
@@ -346,21 +421,78 @@ impl Worker {
         prompt: &str,
     ) -> Result<PreviewActorStatus, PreviewError> {
         let slot = self.threads.get_mut(&thread).ok_or(PreviewError::Invalid)?;
-        let send = PreviewSend::new(self.project, thread, command, prompt)?;
-        if !self.store.admit(&send)? {
-            return self.status(thread, command);
+        let next = PreviewSend::new(self.project, thread, command, prompt)?;
+        let deadline =
+            || (!matches!(self.mode, Mode::Manual)).then(|| Instant::now() + AUTO_COMPLETION_DELAY);
+        if matches!(self.mode, Mode::AutomaticTwoTurns)
+            && let Some((first_id, first, first_outcome)) = self.store.recover_first_with_second(
+                self.project,
+                thread,
+                slot.second.as_ref().map(|(_, send)| send),
+            )?
+        {
+            if command == first_id {
+                if first.prompt() != prompt {
+                    return Err(PreviewError::Conflict);
+                }
+                return Ok(outcome_status(first_outcome, is_live(slot, command)));
+            }
+            if let Some((second_id, second)) = &slot.second {
+                if command != *second_id || second.prompt() != prompt {
+                    return Err(PreviewError::Conflict);
+                }
+                let outcome = self
+                    .store
+                    .continuation_outcome(&first, second)?
+                    .ok_or(PreviewError::State)?;
+                return Ok(outcome_status(outcome, is_live(slot, command)));
+            }
+            if first_outcome == FirstSendOutcome::Pending || slot.running.is_some() {
+                return Err(PreviewError::State);
+            }
+            if !self.store.admit_generated_continuation(&first, &next)? {
+                // Never install an identity from a non-committing admission
+                // without confirming the exact stored receipt.
+                let outcome = self
+                    .store
+                    .continuation_outcome(&first, &next)?
+                    .ok_or(PreviewError::State)?;
+                slot.second = Some((command, next));
+                return Ok(outcome_status(outcome, false));
+            }
+            slot.second = Some((command, next));
+            let (_, second) = slot.second.as_ref().ok_or(PreviewError::State)?;
+            return match self
+                .store
+                .start_generated_continuation(&first, second)
+                .await
+            {
+                Ok(active) => {
+                    slot.running = Some(RunningTurn {
+                        command,
+                        active,
+                        deadline: deadline(),
+                    });
+                    Ok(PreviewActorStatus::Running)
+                }
+                Err(_) => self.status(thread, command),
+            };
         }
-        if slot.is_some() {
+        if slot.second.is_some() {
             return Err(PreviewError::State);
         }
-        match self.store.start_deferred_turn(&send).await {
-            Ok(turn) => {
-                *slot = Some(RunningTurn {
+        if !self.store.admit(&next)? {
+            return self.status(thread, command);
+        }
+        if slot.running.is_some() {
+            return Err(PreviewError::State);
+        }
+        match self.store.start_deferred_turn(&next).await {
+            Ok(active) => {
+                slot.running = Some(RunningTurn {
                     command,
-                    active: turn,
-                    deadline: self
-                        .auto_completion
-                        .then(|| Instant::now() + AUTO_COMPLETION_DELAY),
+                    active,
+                    deadline: deadline(),
                 });
                 Ok(PreviewActorStatus::Running)
             }
@@ -369,29 +501,75 @@ impl Worker {
     }
 
     fn status(&self, thread: Uuid, command: Uuid) -> Result<PreviewActorStatus, PreviewError> {
+        Ok(self
+            .turn(thread, command)?
+            .map_or(PreviewActorStatus::Missing, |turn| turn.status))
+    }
+
+    fn turn(&self, thread: Uuid, command: Uuid) -> Result<Option<PreviewActorTurn>, PreviewError> {
         if !is_random_uuid(command) {
             return Err(PreviewError::Invalid);
         }
-        Ok(self
-            .first(thread)?
-            .filter(|turn| turn.command == command)
-            .map_or(PreviewActorStatus::Missing, |turn| turn.status))
+        let slot = self.threads.get(&thread).ok_or(PreviewError::Invalid)?;
+        let Some((first_id, first, first_outcome)) = self.store.recover_first_with_second(
+            self.project,
+            thread,
+            slot.second.as_ref().map(|(_, send)| send),
+        )?
+        else {
+            if slot.second.is_some() {
+                return Err(PreviewError::State);
+            }
+            return Ok(None);
+        };
+        if command == first_id {
+            return Ok(Some(actor_turn(slot, command, &first, first_outcome)));
+        }
+        match &slot.second {
+            Some((id, second)) if *id == command => {
+                let outcome = self
+                    .store
+                    .continuation_outcome(&first, second)?
+                    .ok_or(PreviewError::State)?;
+                Ok(Some(actor_turn(slot, command, second, outcome)))
+            }
+            _ => Ok(None),
+        }
     }
 
     fn first(&self, thread: Uuid) -> Result<Option<PreviewActorTurn>, PreviewError> {
         let slot = self.threads.get(&thread).ok_or(PreviewError::Invalid)?;
         Ok(self
             .store
-            .recover_first(self.project, thread)?
-            .map(|(command, send, outcome)| PreviewActorTurn {
-                command,
-                prompt: send.prompt().to_owned(),
-                status: outcome_status(
-                    outcome,
-                    slot.as_ref()
-                        .is_some_and(|running| running.command == command),
-                ),
-            }))
+            .recover_first_with_second(
+                self.project,
+                thread,
+                slot.second.as_ref().map(|(_, send)| send),
+            )?
+            .map(|(command, send, outcome)| actor_turn(slot, command, &send, outcome)))
+    }
+
+    fn history(&self, thread: Uuid, before: Option<u64>) -> Result<ChatPage, PreviewError> {
+        if before.is_some_and(|value| !(1..=64).contains(&value)) {
+            return Err(PreviewError::Invalid);
+        }
+        let slot = self.threads.get(&thread).ok_or(PreviewError::Invalid)?;
+        let Some((_, first, _)) = self.store.recover_first_with_second(
+            self.project,
+            thread,
+            slot.second.as_ref().map(|(_, send)| send),
+        )?
+        else {
+            if slot.second.is_some() {
+                return Err(PreviewError::State);
+            }
+            return Ok(ChatPage {
+                turns: Vec::new(),
+                before: None,
+            });
+        };
+        self.store
+            .generated_history(&first, slot.second.as_ref().map(|(_, send)| send), before)
     }
 
     async fn settle(
@@ -400,36 +578,77 @@ impl Worker {
         command: Uuid,
         mode: PreviewFinish,
     ) -> Result<PreviewActorStatus, PreviewError> {
-        if !is_random_uuid(command) || !self.threads.contains_key(&thread) {
+        if !is_random_uuid(command) {
             return Err(PreviewError::Invalid);
         }
-        let Some((stored_command, send, outcome)) =
-            self.store.recover_first(self.project, thread)?
+        let slot = self.threads.get_mut(&thread).ok_or(PreviewError::Invalid)?;
+        let Some((first_id, first, first_outcome)) = self.store.recover_first_with_second(
+            self.project,
+            thread,
+            slot.second.as_ref().map(|(_, send)| send),
+        )?
         else {
+            if slot.second.is_some() {
+                return Err(PreviewError::State);
+            }
             return Ok(PreviewActorStatus::Missing);
         };
-        if command != stored_command {
+        let second = slot
+            .second
+            .as_ref()
+            .filter(|(id, _)| *id == command)
+            .map(|(_, send)| send);
+        let outcome = if command == first_id {
+            first_outcome
+        } else if let Some(second) = second {
+            self.store
+                .continuation_outcome(&first, second)?
+                .ok_or(PreviewError::State)?
+        } else {
             return Ok(PreviewActorStatus::Missing);
-        }
-        let slot = self.threads.get_mut(&thread).ok_or(PreviewError::State)?;
+        };
         if outcome != FirstSendOutcome::Pending {
             return Ok(outcome_status(outcome, false));
         }
-        if !slot
-            .as_ref()
-            .is_some_and(|running| running.command == command)
-        {
+        if !is_live(slot, command) {
             return Ok(PreviewActorStatus::Failed);
         }
-        let running = slot.take().ok_or(PreviewError::State)?;
-        match self
-            .store
-            .settle_deferred_turn(&send, running.active, mode)
-            .await
-        {
+        let running = slot.running.take().ok_or(PreviewError::State)?;
+        let settled = match second {
+            Some(second) => {
+                self.store
+                    .settle_generated_continuation(&first, second, running.active, mode)
+                    .await
+            }
+            None => {
+                self.store
+                    .settle_deferred_turn(&first, running.active, mode)
+                    .await
+            }
+        };
+        match settled {
             Ok(outcome) => Ok(outcome_status(outcome, false)),
             Err(_) => self.status(thread, command),
         }
+    }
+}
+
+fn is_live(slot: &ThreadSlot, command: Uuid) -> bool {
+    slot.running
+        .as_ref()
+        .is_some_and(|running| running.command == command)
+}
+
+fn actor_turn(
+    slot: &ThreadSlot,
+    command: Uuid,
+    send: &PreviewSend,
+    outcome: FirstSendOutcome,
+) -> PreviewActorTurn {
+    PreviewActorTurn {
+        command,
+        prompt: send.prompt().to_owned(),
+        status: outcome_status(outcome, is_live(slot, command)),
     }
 }
 

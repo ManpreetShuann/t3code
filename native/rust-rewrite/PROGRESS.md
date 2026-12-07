@@ -7,8 +7,9 @@ real T3 user state are not changed by these passes.
   to an isolated Rust orchestration backend with two seeded threads. Send starts
   a generated turn; it either completes automatically or can be stopped. The
   existing history route reads completed turns from the same orchestration store.
-  This preview is limited to one turn per thread and discards state on exit. It
-  does not edit the catalog, open project files, or run real providers.
+  This preview permits two turns per thread, including stopped turns, and
+  discards state on exit. It does not edit the catalog, open project files,
+  or run real providers.
   Try the headless client with `bash tools/run_native_projects.sh --headless --generated-composer`.
 - **Foundation:** Rust headless discovery and desktop readiness proof, persistent
   environment identity, and a GPUI preview of server connectivity. The preview

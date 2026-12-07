@@ -44,7 +44,7 @@ struct Args {
     /// Enable the in-memory synthetic ACP peer for native project chat. No provider is launched.
     #[arg(long, requires = "native_project_metadata")]
     enable_synthetic_project_chat: bool,
-    /// Serve a read-only generated catalog with disposable first-turn Send and Stop.
+    /// Serve a read-only generated catalog with up to two disposable turns per thread.
     #[arg(long, conflicts_with_all = [
         "state_dir", "native_project_metadata", "enable_synthetic_project_chat",
         "enable_project_acp_drafts", "enable_project_rpc_title_compat",
@@ -597,7 +597,7 @@ async fn serve_generated_project_composer(listen: SocketAddr) -> Result<(), Box<
     let directory = temp.tempdir()?;
     let store = ProjectStore::open(directory.path())?;
     let (project, threads) = seed_generated_catalog(&store)?;
-    let actor = PreviewActor::with_auto_completion(project, threads).await?;
+    let actor = PreviewActor::with_two_generated_turns(project, threads).await?;
     let exit_receipt = actor.exit_receipt();
     let auth = auth.with_generated_project_composer(store, actor)?;
     let state = AppState {
