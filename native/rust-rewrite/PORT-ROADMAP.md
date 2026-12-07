@@ -21,6 +21,15 @@ them over additional demo polish, while independent workspace, Git and
 platform work proceeds. [Progress](PROGRESS.md) records verified slices
 and their limitations, not completion scores.
 
+The bound ACP first-turn path now has an isolated application adapter:
+a private scratch project and thread, one already-bound peer, scoped Send
+and Stop, and receipt-backed status and history. Its separately constructed
+loopback router is not registered by the normal server or advertised to the
+desktop. The scratch host removes its private state at teardown; that is
+not an existing user's project, and it is not product restart recovery.
+The adapter makes an unconfirmed send visible without authorizing replay
+and never turns a provisional prefix into a stored reply.
+
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,
 provision a disposable provider account/service and an isolated execution

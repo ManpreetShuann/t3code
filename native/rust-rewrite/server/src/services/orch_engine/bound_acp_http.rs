@@ -1,0 +1,247 @@
+//! Explicit opt-in HTTP adapter for one locally provisioned ACP owner. Never
+//! merge this router into the default application or bind it off loopback.
+//! This module does not create a server, open a provider or discover secrets.
+
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    body::to_bytes,
+    extract::{Path, Request, State},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use subtle::ConstantTimeEq;
+
+use crate::services::orchestration::db::{StoreError, Stored};
+
+use super::{
+    bound_acp_actor::BoundAcpOwner,
+    bound_acp_http_intake::BoundAcpHttpIntake,
+    bound_acp_project_wire::{
+        BOUND_PROJECT_MAX_SEND_BODY, BoundAcpProjectSend, bound_project_command_id,
+        bound_project_thread_id, project_bound_acp_history, project_bound_acp_run,
+    },
+    bound_acp_route_status::BoundAcpRouteStatus,
+    ids::{CommandId, RunId},
+};
+
+const BODY_LIMIT_TIME: Duration = Duration::from_secs(5);
+
+/// Must come from trusted local provisioning, never a client request.
+/// The caller controls a dedicated listener bound to this exact endpoint and
+/// must supply a fresh cryptographically random 32-byte token as lowercase
+/// hex. Keep the token in the Authorization header, not a URI or a cookie.
+pub struct BoundAcpHttpConfig {
+    pub bind: SocketAddr,
+    pub origin: String,
+    pub token: String,
+    pub command: CommandId,
+    pub stop_command: CommandId,
+    pub intake: BoundAcpHttpIntake,
+}
+
+struct HttpState {
+    authority: String,
+    config: BoundAcpHttpConfig,
+    run: RunId,
+    owner: BoundAcpOwner,
+}
+
+/// Construct the private router only. An exact loopback Host and same Origin
+/// (including port), and one Bearer header are mandatory on every handler,
+/// even for read-only status. A rejected request never polls the request body
+/// or addresses the owner.
+pub fn bound_acp_http_router(owner: BoundAcpOwner, config: BoundAcpHttpConfig) -> Stored<Router> {
+    let authority = config.bind.to_string();
+    if !config.bind.ip().is_loopback()
+        || config.bind.port() == 0
+        || config.origin != format!("http://{authority}")
+        || config.token.len() != 64
+        || !config
+            .token
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+        || config.intake.thread() != owner.thread()
+        || bound_project_thread_id(owner.thread().as_str()).is_err()
+        || config.command == config.stop_command
+        || bound_project_command_id(config.command.as_str()).is_err()
+        || bound_project_command_id(config.stop_command.as_str()).is_err()
+    {
+        return Err(StoreError(
+            "invalid bound ACP private HTTP configuration".into(),
+        ));
+    }
+    let run = config.intake.run_for(&config.command)?;
+    let state = Arc::new(HttpState {
+        authority,
+        config,
+        run,
+        owner,
+    });
+    Ok(Router::new()
+        .route("/bound-acp/send", post(send))
+        .route("/bound-acp/{command}/stop", post(stop))
+        .route("/bound-acp/{command}/status", get(status))
+        .route("/bound-acp/{command}/history", get(history))
+        .with_state(state))
+}
+
+async fn send(State(state): State<Arc<HttpState>>, request: Request) -> Response {
+    if !authorized(&state, &request) {
+        return rejected(StatusCode::FORBIDDEN);
+    }
+    if unique_header(request.headers(), header::CONTENT_TYPE) != Some("application/json")
+        || request.headers().contains_key(header::CONTENT_ENCODING)
+    {
+        return rejected(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let bytes = match tokio::time::timeout(
+        BODY_LIMIT_TIME,
+        to_bytes(request.into_body(), BOUND_PROJECT_MAX_SEND_BODY),
+    )
+    .await
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(_)) => return rejected(StatusCode::PAYLOAD_TOO_LARGE),
+        Err(_) => return rejected(StatusCode::REQUEST_TIMEOUT),
+    };
+    let input = match serde_json::from_slice::<BoundAcpProjectSend>(&bytes) {
+        Ok(input) if input.command_id() == &state.config.command => input,
+        _ => return rejected(StatusCode::BAD_REQUEST),
+    };
+    let trusted = match state.config.intake.send(input.command_id(), input.text()) {
+        Ok(trusted) if trusted.run == state.run => trusted,
+        _ => return rejected(StatusCode::BAD_REQUEST),
+    };
+    projected_status(&state, state.owner.send(trusted).await).await
+}
+
+async fn stop(
+    State(state): State<Arc<HttpState>>,
+    Path(command): Path<String>,
+    request: Request,
+) -> Response {
+    if let Err(response) = authorize_empty(&state, &command, request).await {
+        return response;
+    }
+    let trusted = match state
+        .config
+        .intake
+        .stop(&state.config.stop_command, &state.run)
+    {
+        Ok(trusted) => trusted,
+        Err(_) => return rejected(StatusCode::CONFLICT),
+    };
+    // The owner independently requires the exact current Send's run. A
+    // configured candidate run is not evidence that a Send was accepted.
+    projected_status(&state, state.owner.stop(trusted).await).await
+}
+
+async fn status(
+    State(state): State<Arc<HttpState>>,
+    Path(command): Path<String>,
+    request: Request,
+) -> Response {
+    if let Err(response) = authorize_empty(&state, &command, request).await {
+        return response;
+    }
+    projected_status(&state, state.owner.status(&state.config.command).await).await
+}
+
+async fn history(
+    State(state): State<Arc<HttpState>>,
+    Path(command): Path<String>,
+    request: Request,
+) -> Response {
+    if let Err(response) = authorize_empty(&state, &command, request).await {
+        return response;
+    }
+    let history = match state.owner.history(&state.config.command).await {
+        Ok(history) => history,
+        Err(_) => return rejected(StatusCode::CONFLICT),
+    };
+    match project_bound_acp_history(&state.config.command, &history) {
+        Ok(result) => private(Json(result).into_response()),
+        Err(_) => rejected(StatusCode::CONFLICT),
+    }
+}
+
+async fn projected_status(state: &HttpState, result: Stored<BoundAcpRouteStatus>) -> Response {
+    let Ok(status) = result else {
+        return rejected(StatusCode::CONFLICT);
+    };
+    let history = if matches!(&status, BoundAcpRouteStatus::Completed { .. }) {
+        match state.owner.history(&state.config.command).await {
+            Ok(history) => Some(history),
+            Err(_) => return rejected(StatusCode::CONFLICT),
+        }
+    } else {
+        None
+    };
+    match project_bound_acp_run(&state.config.command, &status, history.as_ref()) {
+        Ok(result) => private(Json(result).into_response()),
+        Err(_) => rejected(StatusCode::CONFLICT),
+    }
+}
+
+async fn authorize_empty(
+    state: &HttpState,
+    command: &str,
+    request: Request,
+) -> Result<(), Response> {
+    if !authorized(state, &request) {
+        return Err(rejected(StatusCode::FORBIDDEN));
+    }
+    if command != state.config.command.as_str() {
+        return Err(rejected(StatusCode::NOT_FOUND));
+    }
+    match tokio::time::timeout(BODY_LIMIT_TIME, to_bytes(request.into_body(), 0)).await {
+        Ok(Ok(bytes)) if bytes.is_empty() => Ok(()),
+        Ok(_) => Err(rejected(StatusCode::BAD_REQUEST)),
+        Err(_) => Err(rejected(StatusCode::REQUEST_TIMEOUT)),
+    }
+}
+
+fn authorized(state: &HttpState, request: &Request) -> bool {
+    let headers = request.headers();
+    if request.uri().query().is_some()
+        || request.uri().scheme().is_some()
+        || request.uri().authority().is_some()
+        || unique_header(headers, header::HOST) != Some(state.authority.as_str())
+        || unique_header(headers, header::ORIGIN) != Some(state.config.origin.as_str())
+    {
+        return false;
+    }
+    unique_header(headers, header::AUTHORIZATION)
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|candidate| {
+            candidate.len() == 64
+                && bool::from(candidate.as_bytes().ct_eq(state.config.token.as_bytes()))
+        })
+}
+
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+    let values = headers.get_all(name);
+    let mut values = values.iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+fn rejected(status: StatusCode) -> Response {
+    // Never expose DB errors, the owner's exact lease state, prompt or raw
+    // peer responses in error details.
+    private(status.into_response())
+}
+
+fn private(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
