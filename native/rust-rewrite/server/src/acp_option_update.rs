@@ -383,6 +383,84 @@ mod tests {
     }
 
     #[test]
+    fn grouped_duplicates_use_one_wire_identity_and_unlisted_current_can_be_replaced() {
+        // The pinned descriptor is first-wins for display metadata, but
+        // duplicate entries across groups still denote exactly one wire value.
+        // The current value itself need not appear among offered choices.
+        for (generation, id_key, group_key) in [
+            (ProtocolGeneration::V1, "id", "group"),
+            (ProtocolGeneration::V2, "configId", "groupId"),
+        ] {
+            let setup = |current: &str| {
+                crate::acp_transport::session_setup(
+                    json!({
+                        "sessionId":"fixture/session",
+                        "configOptions":[{
+                            (id_key):"reasoning","type":"select","name":"Reasoning",
+                            "currentValue":current,
+                            "options":[
+                                {(group_key):"default","name":"Defaults","options":[
+                                    {"value":"","name":"Provider default"}
+                                ]},
+                                {(group_key):"duplicate","name":"More","options":[
+                                    {"value":"","name":"Alternate display name"},
+                                    {"value":LITERAL_EMPTY_DISPLAY_VALUE,"name":"Long literal"},
+                                    {"value":EMPTY_DISPLAY_VALUE,"name":"Literal short sentinel"}
+                                ]}
+                            ]
+                        }]
+                    }),
+                    generation,
+                )
+                .unwrap()
+            };
+            let prepare = |setup: &SessionSetup, value| {
+                prepare_option_update(
+                    generation,
+                    setup,
+                    request_id(),
+                    "reasoning",
+                    value,
+                    LegacyBooleanSupport::NotAdvertised,
+                )
+            };
+            let unlisted_current = setup("retired-provider-choice");
+            for (input, expected) in [
+                (OptionValue::Select(""), ""),
+                (OptionValue::DisplaySelect(EMPTY_DISPLAY_VALUE), ""),
+                (
+                    OptionValue::DisplaySelect(LITERAL_EMPTY_DISPLAY_VALUE),
+                    EMPTY_DISPLAY_VALUE,
+                ),
+                (
+                    OptionValue::Select(LITERAL_EMPTY_DISPLAY_VALUE),
+                    LITERAL_EMPTY_DISPLAY_VALUE,
+                ),
+            ] {
+                let Some(Frame::Request {
+                    params: Some(params),
+                    ..
+                }) = prepare(&unlisted_current, input).unwrap()
+                else {
+                    panic!("expected exact advertised select update");
+                };
+                assert_eq!(params["value"], expected);
+            }
+            assert!(matches!(
+                prepare(
+                    &unlisted_current,
+                    OptionValue::Select("retired-provider-choice")
+                ),
+                Err(OptionUpdateError::UnlistedValue)
+            ));
+            assert!(matches!(
+                prepare(&setup("bad\ncurrent"), OptionValue::Select("")),
+                Err(OptionUpdateError::InvalidMetadata)
+            ));
+        }
+    }
+
+    #[test]
     fn boolean_requires_v1_advertisement_and_both_wire_types_match() {
         use LegacyBooleanSupport::*;
         let update = |generation, support| {

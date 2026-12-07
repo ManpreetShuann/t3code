@@ -499,6 +499,89 @@ mod tests {
     }
 
     #[test]
+    fn project_draft_list_requires_local_disabled_provenance_and_never_decodes_readiness_or_commands()
+     {
+        let row = json!({
+            "source": "local",
+            "instanceId": "local-preview",
+            "displayName": "Generated draft",
+            "enabled": false,
+            "revision": REV,
+        });
+        let decode = |wire: Value| {
+            serde_json::from_value::<SavedAcpDrafts>(wire)
+                .map_err(|_| INVALID_LIST)
+                .and_then(|list| validate_list(list.drafts))
+        };
+
+        let metadata = decode(json!({"drafts": [row.clone()]})).unwrap();
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0].instance_id, "local-preview");
+        assert_eq!(metadata[0].display_name.as_deref(), Some("Generated draft"));
+        assert_eq!(metadata[0].source, AcpDraftSource::Local);
+        assert_eq!(metadata[0].revision, REV);
+        assert!(metadata[0].is_disabled());
+
+        for key in ["source", "enabled", "revision"] {
+            let mut missing = row.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert_eq!(decode(json!({"drafts": [missing]})), Err(INVALID_LIST));
+        }
+        let sentinel = "PRIVATE_LITERAL_SENTINEL";
+        for (key, extra) in [
+            ("commandPath", json!(sentinel)),
+            ("commandArgs", json!([sentinel])),
+            ("config", json!({"commandPath":sentinel})),
+            ("readiness", json!("ready")),
+            ("version", json!("9.9.9")),
+        ] {
+            let mut altered = row.clone();
+            altered[key] = extra;
+            assert_eq!(
+                decode(json!({"drafts":[altered]})),
+                Err(INVALID_LIST),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            decode(json!({"drafts":[row], "commandPath":sentinel})),
+            Err(INVALID_LIST)
+        );
+    }
+
+    #[test]
+    fn project_draft_command_uses_only_the_captured_revision_and_reports_stale_conflicts_statically()
+     {
+        let fresh_revision = "0ea1b8e3-3050-4d6b-b52a-ae35fa1078e8";
+        let command = "INERT_REPLACEMENT_SENTINEL";
+        let args = ["inert literal argument".to_owned()];
+        for revision in [REV, fresh_revision] {
+            let body = replace_command_body("local-preview", revision, command, &args).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({
+                    "instanceId": "local-preview",
+                    "expectedRevision": revision,
+                    "commandPath": command,
+                    "commandArgs": args,
+                })
+            );
+        }
+        // A valid-but-stale UUID is a server conflict, not an encoder check.
+        // Do not report server bodies, command text, or either revision.
+        let conflict = http_error(ureq::Error::StatusCode(409), false);
+        assert_eq!(
+            conflict,
+            "The draft changed, this ID exists, or storage is full. Refresh the list."
+        );
+        assert!(
+            [REV, fresh_revision, command]
+                .iter()
+                .all(|secret| !conflict.contains(secret))
+        );
+    }
+
+    #[test]
     fn project_receipts_only_admit_distinct_disabled_local_rows_without_execution_text() {
         let row = json!({
             "source": "local", "instanceId": "row", "displayName": null, "enabled": false,

@@ -33,10 +33,17 @@ impl Target {
         }
     }
 
-    fn still_exists(&self, rows: &[SavedAcpDraft]) -> bool {
-        rows.iter().any(|row| {
-            row.is_disabled() && row.source == AcpDraftSource::Local && Self::of(row) == *self
+    fn metadata<'a>(&self, rows: &'a [SavedAcpDraft]) -> Option<&'a SavedAcpDraft> {
+        rows.iter().find(|row| {
+            row.is_disabled()
+                && row.source == AcpDraftSource::Local
+                && row.instance_id == self.id
+                && row.revision == self.revision
         })
+    }
+
+    fn still_exists(&self, rows: &[SavedAcpDraft]) -> bool {
+        self.metadata(rows).is_some()
     }
 }
 
@@ -144,7 +151,8 @@ pub(super) struct View {
     registry_open: bool,
     registry_focus: FocusHandle,
     rows: Option<Vec<SavedAcpDraft>>,
-    row_focus: BTreeMap<String, [FocusHandle; 3]>,
+    row_focus: BTreeMap<String, [FocusHandle; 4]>,
+    details: Option<Target>,
     label: Entity<Composer>,
     identity: Entity<Composer>,
     command: Entity<Composer>,
@@ -207,6 +215,7 @@ impl View {
 
             rows: None,
             row_focus: BTreeMap::new(),
+            details: None,
             label,
             identity,
             command,
@@ -246,6 +255,7 @@ impl View {
         self.reading = false;
         self.rows = None;
         self.row_focus.clear();
+        self.details = None;
         self.error = None;
         self.notice = None;
         self.clear_edit(cx);
@@ -307,6 +317,35 @@ impl View {
         true
     }
 
+    fn toggle_details(&mut self, target: Target, cx: &mut Context<Self>) {
+        if !self.open
+            || self.registry_open
+            || !self.can_begin_local_draft()
+            || !self
+                .rows
+                .as_deref()
+                .is_some_and(|rows| target.still_exists(rows))
+        {
+            return;
+        }
+        self.details = (self.details.as_ref() != Some(&target)).then_some(target);
+        cx.notify();
+    }
+
+    fn dismiss_details(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.can_begin_local_draft() {
+            return false;
+        }
+        let Some(target) = self.details.take() else {
+            return false;
+        };
+        if let Some([focus, ..]) = self.row_focus.get(&target.id) {
+            focus.focus(window);
+        }
+        cx.notify();
+        true
+    }
+
     fn install(
         &mut self,
         result: Result<Vec<SavedAcpDraft>, &'static str>,
@@ -325,11 +364,19 @@ impl View {
                         (id, focus)
                     })
                     .collect();
+                if self
+                    .details
+                    .as_ref()
+                    .is_some_and(|target| !target.still_exists(&rows))
+                {
+                    self.details = None;
+                }
                 self.rows = Some(rows);
             }
             Err(error) => {
                 self.rows = None;
                 self.row_focus.clear();
+                self.details = None;
                 if self.error.is_none() {
                     self.error = Some(error);
                 } else {
@@ -1095,7 +1142,13 @@ impl Render for View {
                 let target = Target::of(row);
                 let rename = target.clone();
                 let replace = target.clone();
-                let [rename_focus, replace_focus, remove_focus] = &self.row_focus[&row.instance_id];
+                let details_target = target.clone();
+                let details_open = controls_enabled
+                    && self.details.as_ref() == Some(&target)
+                    && row.is_disabled()
+                    && row.source == AcpDraftSource::Local;
+                let [details_focus, rename_focus, replace_focus, remove_focus] =
+                    &self.row_focus[&row.instance_id];
                 div()
                     .id(gpui::SharedString::from(row.instance_id.clone()))
                     .flex()
@@ -1127,7 +1180,21 @@ impl Render for View {
                     .children(controls_enabled.then(|| {
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap_2()
+                            .child(control(
+                                palette,
+                                "project-draft-details",
+                                if details_open {
+                                    "Hide details"
+                                } else {
+                                    "Details"
+                                },
+                                details_focus,
+                                window,
+                                cx,
+                                move |view, _, cx| view.toggle_details(details_target.clone(), cx),
+                            ))
                             .child(control(
                                 palette,
                                 "project-draft-rename",
@@ -1160,6 +1227,31 @@ impl Render for View {
                                 move |view, window, cx| {
                                     view.begin(Edit::Remove(target.clone()), window, cx)
                                 },
+                            ))
+                    }))
+                    .children(details_open.then(|| {
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_2()
+                            .rounded_md()
+                            .bg(rgb(palette.canvas))
+                            .child(div().text_sm().child("Saved local ACP settings"))
+                            .child(div().text_xs().child("State: Disabled draft"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .child("Installation and sign-in: Not checked"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .child("Chat: This draft cannot be selected for a run"),
+                            )
+                            .child(div().text_xs().text_color(rgb(palette.muted)).child(
+                                "The saved executable and arguments aren’t shown or run here.",
                             ))
                     }))
             })
@@ -1212,6 +1304,7 @@ impl Render for View {
                     && event.keystroke.modifiers.number_of_modifiers() == 0
                     && (view.edit_review(view.generation, window, cx)
                         || view.cancel(window, cx)
+                        || view.dismiss_details(window, cx)
                         || view.dismiss(cx))
                 {
                     cx.stop_propagation();
@@ -1250,6 +1343,20 @@ mod tests {
             "revision":revision, "enabled":enabled,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn details_require_the_exact_disabled_local_revision() {
+        let old = draft("existing", "old", false);
+        let target = Target::of(&old);
+        let newer = draft("existing", "new", false);
+        assert_eq!(target.metadata(&[old.clone()]), Some(&old));
+        assert_eq!(target.metadata(&[newer]), None);
+        assert_eq!(target.metadata(&[draft("existing", "old", true)]), None);
+        let mut registry = old;
+        registry.source = AcpDraftSource::Registry;
+        assert_eq!(target.metadata(&[registry]), None);
+        assert_eq!(target.metadata(&[]), None);
     }
 
     #[test]

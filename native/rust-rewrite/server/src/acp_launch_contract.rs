@@ -386,6 +386,81 @@ mod tests {
     }
 
     #[test]
+    fn an_exact_dummy_proof_cannot_cover_identical_artifacts_in_another_run_scope() {
+        let exact = requirements();
+        let proof = mock_proof(&exact);
+        assert_eq!(
+            assess(&exact, Some(&proof)).unwrap().verified_limits(),
+            proof.enforced
+        );
+
+        // Neither byte-identical artifacts nor a repeated workdir nonce
+        // let an attestation cross a project boundary.
+        let foreign_project = DisposableLaunchRequirements::new(
+            exact.artifacts,
+            GeneratedWorkspace {
+                project_instance: [7; 16],
+                ..exact.workspace
+            },
+            exact.limits,
+        )
+        .unwrap();
+        assert_eq!(
+            assess(&foreign_project, Some(&proof)).unwrap_err(),
+            LaunchRefusal::MissingGates(vec![
+                ReadinessGate::IsolatedProject,
+                ReadinessGate::GeneratedWorkdir,
+            ])
+        );
+
+        // Conversely, matching assets and project does not cover a new
+        // scratch generation, or a tighter aggregate budget on the same
+        // generation. A process ceiling of two cannot attest to one.
+        let new_workdir = GeneratedWorkspace {
+            workdir_instance: [8; 16],
+            ..exact.workspace
+        };
+        let tighter = ResourceCeilings {
+            processes: proof.enforced.processes - 1,
+            ..exact.limits
+        };
+        for (workspace, limits, missing) in [
+            (
+                exact.workspace,
+                tighter,
+                vec![ReadinessGate::ResourceLimits],
+            ),
+            (
+                new_workdir,
+                tighter,
+                vec![
+                    ReadinessGate::GeneratedWorkdir,
+                    ReadinessGate::ResourceLimits,
+                ],
+            ),
+        ] {
+            let next =
+                DisposableLaunchRequirements::new(exact.artifacts, workspace, limits).unwrap();
+            assert_eq!(
+                assess(&next, Some(&proof)).unwrap_err(),
+                LaunchRefusal::MissingGates(missing)
+            );
+            assert_eq!(
+                assess_current_host(&next).unwrap_err(),
+                LaunchRefusal::UnsupportedHost
+            );
+        }
+        assert_eq!(
+            assess(&exact, Some(&proof)).unwrap().verified_limits(),
+            proof.enforced
+        );
+        assert_eq!(
+            assess_current_host(&exact).unwrap_err(),
+            LaunchRefusal::UnsupportedHost
+        );
+    }
+
+    #[test]
     fn host_limits_never_weaken_the_request_and_requests_must_be_bounded() {
         let request = requirements();
         for enforce in [

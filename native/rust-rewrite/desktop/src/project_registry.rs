@@ -116,6 +116,7 @@ enum State {
     Waiting(Vec<RegistryAgent>),
     Loading(Option<Vec<RegistryAgent>>),
     Rows(Vec<RegistryAgent>),
+    Disabled(Option<Vec<RegistryAgent>>),
     Error(&'static str, Option<Vec<RegistryAgent>>),
 }
 
@@ -124,7 +125,7 @@ impl State {
         match std::mem::take(self) {
             Self::Idle => None,
             Self::Waiting(rows) | Self::Rows(rows) => Some(rows),
-            Self::Loading(rows) | Self::Error(_, rows) => rows,
+            Self::Loading(rows) | Self::Disabled(rows) | Self::Error(_, rows) => rows,
         }
     }
 
@@ -139,10 +140,7 @@ impl State {
     fn finish(&mut self, result: Result<RegistryResults, &'static str>) {
         *self = match result {
             Ok(RegistryResults::Available(rows)) => Self::Rows(rows),
-            Ok(RegistryResults::Disabled) => Self::Error(
-                "The bundled registry is unavailable in this preview.",
-                self.take_last_success(),
-            ),
+            Ok(RegistryResults::Disabled) => Self::Disabled(self.take_last_success()),
             Err(error) => Self::Error(error, self.take_last_success()),
         };
     }
@@ -150,8 +148,16 @@ impl State {
     fn prior_rows(&self) -> Option<&[RegistryAgent]> {
         match self {
             Self::Waiting(rows) | Self::Rows(rows) => Some(rows),
-            Self::Loading(rows) | Self::Error(_, rows) => rows.as_deref(),
+            Self::Loading(rows) | Self::Disabled(rows) | Self::Error(_, rows) => rows.as_deref(),
             Self::Idle => None,
+        }
+    }
+
+    fn search_label(&self, same_input: bool) -> &'static str {
+        if same_input && matches!(self, Self::Error(..)) {
+            "Retry search"
+        } else {
+            "Search"
         }
     }
 
@@ -634,6 +640,18 @@ impl Render for View {
             (State::Loading(Some(_)) | State::Waiting(_), _) => {
                 results = results.child("Refreshing bundled registry results…");
             }
+            (State::Disabled(_), _) if same_input => {
+                results = results.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child("Bundled catalog unavailable")
+                        .child(div().text_xs().text_color(rgb(palette.muted)).child(
+                            "This preview does not currently offer bundled registry browsing.",
+                        )),
+                );
+            }
             (State::Error(message, _), _) if same_input => {
                 results = results.child(div().text_color(rgb(palette.error)).child(*message));
             }
@@ -726,7 +744,7 @@ impl Render for View {
                                             format!("Bundled version: {}", about.version),
                                         ))
                                         .child(div().text_xs().text_color(rgb(palette.muted)).child(
-                                            "Bundled metadata. Installation and availability are not checked.",
+                                            "Catalog: Bundled metadata. Installation: Not checked.",
                                         ))
                                         .child(div().child(button(
                                             if self.copied { "Copied registry ID" } else { "Copy registry ID" },
@@ -750,6 +768,8 @@ impl Render for View {
                     .child(div().text_xs().text_color(rgb(palette.muted)).child(
                         if prior.is_empty() {
                             "The previous search had no bundled results."
+                        } else if matches!(self.state, State::Disabled(_)) {
+                            "Showing previous bundled metadata only. Details are unavailable."
                         } else {
                             "Showing previous results. New results are not available yet."
                         },
@@ -825,11 +845,7 @@ impl Render for View {
                     .child(div().flex_1().min_w_0().child(self.input.clone()))
                     .children(can_submit.then(|| {
                         button(
-                            if matches!(&self.state, State::Error(..)) && same_input {
-                                "Retry search"
-                            } else {
-                                "Search"
-                            },
+                            self.state.search_label(same_input),
                             "project-registry-search",
                             &self.search_focus,
                             window,
@@ -992,7 +1008,8 @@ mod tests {
         assert!(matches!(state, State::Loading(Some(_))));
         assert!(state.active_rows(&gate, new, "b", false).is_none());
         state.finish(Ok(RegistryResults::Disabled));
-        assert!(matches!(state, State::Error(..)));
+        assert!(matches!(state, State::Disabled(Some(_))));
+        assert_eq!(state.search_label(true), "Search");
         assert_eq!(state.prior_rows().unwrap()[0].id, "first");
         assert!(state.active_rows(&gate, new, "b", false).is_none());
 
@@ -1055,6 +1072,8 @@ mod tests {
         ));
         state.finish(Err("offline"));
         assert!(matches!(state, State::Error("offline", None)));
+        assert_eq!(state.search_label(true), "Retry search");
+        assert_eq!(state.search_label(false), "Search");
         assert!(local_draft_requested(
             true,
             &gate,

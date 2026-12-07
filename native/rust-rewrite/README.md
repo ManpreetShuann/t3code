@@ -402,6 +402,15 @@ the original settings API. They do not configure or launch a provider. The scrat
 database is independent of T3 user settings and removed on clean exit.
 
 
+The saved-draft **Details** view only describes the exact disabled local
+draft revision currently listed. It does not display a command, verify an
+installation, sign in, or create a usable chat provider. Bundled registry
+metadata also does not establish whether an agent is installed.
+
+`python3 tools/smoke_native_provider_readiness.py /path/to/t3-native-server`
+checks that only disabled, metadata-only drafts are visible after reopening
+a generated catalog. No executable, provider, or existing catalog is used.
+
 ## Disposable ACP chat
 
 For test data only, run the Rust server with a fresh bootstrap nonce, a fresh

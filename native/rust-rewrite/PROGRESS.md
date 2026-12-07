@@ -3,6 +3,12 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+- **ACP draft and registry readiness:** The native draft list exposes a
+  read-only Details view for the exact disabled local draft revision.
+  Bundled registry unavailability is separate from a failed query, and
+  bundled metadata is not labeled installed. A restart smoke checks redacted
+  draft metadata; process-free wire tests cover exact ACP negotiation and
+  refusal before opening a mismatched session. No live provider is added.
 - **Native older-message paging:** The project reducer accepts only the
   adjacent older page for the issued cursor, without conflicting command IDs.
   Latest-page refresh retains already loaded rows only when the overlap is
