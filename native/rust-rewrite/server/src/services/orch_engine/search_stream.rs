@@ -46,6 +46,18 @@ impl FrozenThreadSearch {
 /// disposable/read-only database. Oversized inputs fail rather than silently
 /// reporting partial totals, and an absent thread has no frames.
 pub fn freeze(sql: &Connection, request: &Request) -> Stored<Option<FrozenThreadSearch>> {
+    let tx = sql.unchecked_transaction()?;
+    let frozen = freeze_in(&tx, request)?;
+    tx.commit()?;
+    Ok(frozen)
+}
+
+/// Freeze against a caller's already-verified read snapshot, so provider-free
+/// retained provenance and authored matches cannot span SQLite revisions.
+pub(super) fn freeze_in(
+    tx: &rusqlite::Transaction<'_>,
+    request: &Request,
+) -> Stored<Option<FrozenThreadSearch>> {
     let valid_entity = |id: &str| !id.is_empty() && id.len() <= MAX_ENTITY_BYTES;
     let valid_ordinal =
         |value: usize| u64::try_from(value).is_ok_and(|value| value <= MAX_WIRE_INTEGER);
@@ -70,7 +82,6 @@ pub fn freeze(sql: &Connection, request: &Request) -> Stored<Option<FrozenThread
             "thread search stream request exceeds supported bounds".into(),
         ));
     }
-    let tx = sql.unchecked_transaction()?;
     let mut total_bytes = 0;
     for table in [
         "orchestration_v2_projection_turn_items",
@@ -94,8 +105,7 @@ pub fn freeze(sql: &Connection, request: &Request) -> Stored<Option<FrozenThread
             ));
         }
     }
-    let snapshot = thread_find::search_snapshot(&tx, request)?;
-    tx.commit()?;
+    let snapshot = thread_find::search_snapshot(tx, request)?;
     Ok(snapshot.map(|snapshot| FrozenThreadSearch {
         snapshot,
         request: request.clone(),

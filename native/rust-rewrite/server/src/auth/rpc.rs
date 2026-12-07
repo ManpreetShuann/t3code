@@ -13,8 +13,8 @@ mod search_lane_state;
 #[path = "rpc/service_lane.rs"]
 mod service_lane;
 
-pub(super) fn search_lane_routes() -> Router<BrowserAuth> {
-    search_lane_socket::routes()
+pub(super) fn search_lane_routes(authored: bool) -> Router<BrowserAuth> {
+    search_lane_socket::routes(authored)
 }
 
 use axum::{

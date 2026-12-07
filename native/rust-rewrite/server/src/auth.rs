@@ -32,7 +32,12 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use crate::{
-    native_project_store::ProjectStore, services::orch_engine::project_preview::PreviewActor,
+    native_project_store::ProjectStore,
+    services::orch_engine::{
+        bound_acp_owned_store::BoundAcpRetainedArtifact,
+        bound_acp_retained_snapshot::RetainedAuthoredSearch, ids::CommandId,
+        project_preview::PreviewActor,
+    },
 };
 
 const BOOTSTRAP_TTL: Duration = Duration::from_secs(300);
@@ -82,6 +87,7 @@ pub struct BrowserAuth {
     test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
     test_web_startup: bool,
     search_fixture: bool,
+    authored_search: Option<Arc<RetainedAuthoredSearch>>,
     project_metadata: Option<Arc<ProjectStore>>,
     generated_project_composer: Option<Arc<GeneratedProjectComposer>>,
     shared_project_history: bool,
@@ -121,6 +127,7 @@ struct SearchTicket {
     digest: [u8; 32],
     parent: Uuid,
     deadline: Instant,
+    authored_thread: Option<String>,
 }
 
 struct Bootstrap {
@@ -220,6 +227,7 @@ impl BrowserAuth {
             test_acp_drafts: None,
             test_web_startup: false,
             search_fixture: false,
+            authored_search: None,
             project_metadata: None,
             generated_project_composer: None,
             shared_project_history: false,
@@ -249,7 +257,39 @@ impl BrowserAuth {
     }
 
     /// Opt into an isolated read-only RPC listener backed only by seeded search data.
-    pub fn with_search_fixture(mut self) -> io::Result<Self> {
+    pub fn with_search_fixture(self) -> io::Result<Self> {
+        self.with_isolated_search()
+    }
+
+    /// Opt into a dedicated read-only listener backed by exactly one
+    /// supervisor-owned, retired-clean, completed ACP scratch artifact.
+    /// No incoming request supplies an artifact, pathname, or command.
+    pub fn with_retained_authored_search(
+        self,
+        artifact: BoundAcpRetainedArtifact,
+        expected: CommandId,
+    ) -> io::Result<Self> {
+        if self.test_acp_drafts.is_some()
+            || self.test_acp_chat.is_some()
+            || self.test_web_startup
+            || self.project_acp_drafts.is_some()
+            || self.project_rpc_metadata_lane.is_some()
+            || self.project_rpc_shell_compat.is_some()
+            || self.synthetic_project_chat
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Authored search requires a separate fresh read-only listener.",
+            ));
+        }
+        let mut auth = self.with_isolated_search()?;
+        let authority = RetainedAuthoredSearch::new(artifact, expected)
+            .map_err(|_| io::Error::other("Retained authored search is unavailable."))?;
+        auth.authored_search = Some(Arc::new(authority));
+        Ok(auth)
+    }
+
+    fn with_isolated_search(mut self) -> io::Result<Self> {
         let invalid = || {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -293,11 +333,17 @@ impl BrowserAuth {
         let now = Instant::now();
         let session = authenticated_session(&state, headers, &self.shared.cookie_name, now)
             .ok_or_else(denied)?;
+        if !self.search_scope(session) {
+            return Err(denied());
+        }
         let parent = session.id;
+        let authored_thread = self.authored_search.as_ref().map(|scope| scope.thread());
         let ttl = SEARCH_TICKET_TTL.min(session.deadline - now);
-        state
-            .search_tickets
-            .retain(|ticket| ticket.parent == parent && ticket.deadline > now);
+        state.search_tickets.retain(|ticket| {
+            ticket.parent == parent
+                && ticket.deadline > now
+                && ticket.authored_thread.as_deref() == authored_thread
+        });
         if state.search_tickets.len() >= MAX_SEARCH_TICKETS {
             return Err(no_store(StatusCode::TOO_MANY_REQUESTS));
         }
@@ -311,6 +357,7 @@ impl BrowserAuth {
             parent,
             deadline: now + ttl,
             digest: Sha256::digest(&token).into(),
+            authored_thread: authored_thread.map(str::to_owned),
         });
         Ok((token, expires_at))
     }
@@ -335,12 +382,15 @@ impl BrowserAuth {
         let parent = state
             .session
             .as_ref()
-            .filter(|session| session.deadline > now)
+            .filter(|session| session.deadline > now && self.search_scope(session))
             .map(|session| session.id)
             .ok_or_else(denied)?;
-        state
-            .search_tickets
-            .retain(|ticket| ticket.parent == parent && ticket.deadline > now);
+        state.search_tickets.retain(|ticket| {
+            ticket.parent == parent
+                && ticket.deadline > now
+                && ticket.authored_thread.as_deref()
+                    == self.authored_search.as_ref().map(|scope| scope.thread())
+        });
         let digest: [u8; 32] = Sha256::digest(ticket).into();
         let index = state
             .search_tickets
@@ -355,9 +405,15 @@ impl BrowserAuth {
         self.search_fixture
             && self.shared.state.lock().is_ok_and(|state| {
                 state.session.as_ref().is_some_and(|session| {
-                    session.id == parent && session.deadline > Instant::now()
+                    session.id == parent
+                        && session.deadline > Instant::now()
+                        && self.search_scope(session)
                 })
             })
+    }
+
+    fn search_scope(&self, session: &Session) -> bool {
+        self.authored_search.is_none() || session.response().scopes == SCOPES
     }
 
     pub fn with_server_config(
@@ -783,7 +839,7 @@ pub fn routes(state: BrowserAuth) -> Router {
         .route(AUTH_SESSION_PATH, get(get_session))
         .route(AUTH_BROWSER_SESSION_PATH, post(create_session));
     let router = if state.search_fixture {
-        router.merge(rpc::search_lane_routes())
+        router.merge(rpc::search_lane_routes(state.authored_search.is_some()))
     } else if state.generated_project_composer.is_some() {
         let router = router.merge(project_metadata::generated_routes());
         if state.shared_project_history {

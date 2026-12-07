@@ -83,6 +83,15 @@ third Send, Stop for the second turn, and two-turn retained recovery stay
 disabled. This wiring does not change the default routes, use a live
 provider, or verify a rendered desktop window.
 
+Two independent navigation slices have limited scope. The isolated Find
+socket can read the actual stored text from one explicitly bound, cleanly
+retired scratch ACP thread, using the original search request and result
+shapes. It does not use fixture rows, accept regular workspace sessions,
+or display tool and skill renderings. Native Settings → Maintenance can
+read a database storage sample from an authorized workspace-service RPC
+and show the original compaction recommendation threshold. It does not
+execute maintenance or claim full settings or visual parity.
+
 The ACP text runner does not launch or sandbox a process. Confirmed ACP
 cancellation is not proof of process-tree containment. Before a live test,
 provision a disposable provider account/service and an isolated execution

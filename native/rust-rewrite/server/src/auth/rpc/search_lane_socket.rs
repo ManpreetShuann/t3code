@@ -1,4 +1,5 @@
-//! One finite read against synthetic storage on a dedicated authenticated socket.
+//! One finite search on a dedicated authenticated socket. The authored lane
+//! accepts only a retained completed transcript, never the fixed fixture.
 use axum::{
     Json, Router,
     extract::{
@@ -12,25 +13,39 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 
 use super::{
     BrowserAuth, denied, failure, incompatible, no_store, search_lane_fixture::SearchFixture,
     search_lane_state::SearchLaneState,
 };
-use crate::services::orchestration::{decode, thread_find};
+use crate::services::{
+    orch_engine::{
+        bound_acp_retained_snapshot::RetainedAuthoredSearch, search_stream::FrozenThreadSearch,
+    },
+    orchestration::{decode, thread_find},
+};
 
 const METHOD: &str = "orchestration.searchThreadStream";
 const MESSAGE_LIMIT: usize = 4 * 1024;
 const LIFETIME: Duration = Duration::from_secs(15);
 const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
 static CONNECTIONS: Semaphore = Semaphore::const_new(8);
+static AUTHORED_CONNECTIONS: Semaphore = Semaphore::const_new(8);
 
-pub(super) fn routes() -> Router<BrowserAuth> {
-    Router::new()
-        .route("/api/auth/websocket-ticket/search-fixture", post(mint))
-        .route("/ws/search-fixture", get(upgrade))
+pub(super) fn routes(authored: bool) -> Router<BrowserAuth> {
+    if authored {
+        // Match the original client transport only on this isolated
+        // listener, with no generic dispatcher or standard ticket table.
+        Router::new()
+            .route("/api/auth/websocket-ticket/rpc", post(mint))
+            .route("/ws", get(upgrade))
+    } else {
+        Router::new()
+            .route("/api/auth/websocket-ticket/search-fixture", post(mint))
+            .route("/ws/search-fixture", get(upgrade))
+    }
 }
 
 async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
@@ -67,7 +82,12 @@ async fn upgrade(
     if query.orchestration_protocol.as_deref() != Some("2") {
         return incompatible();
     }
-    let Ok(permit) = CONNECTIONS.try_acquire() else {
+    let connections = if auth.authored_search.is_some() {
+        &AUTHORED_CONNECTIONS
+    } else {
+        &CONNECTIONS
+    };
+    let Ok(permit) = connections.try_acquire() else {
         return no_store(StatusCode::SERVICE_UNAVAILABLE);
     };
     let parent = match auth.consume_search_ticket(&headers, &ticket) {
@@ -80,9 +100,10 @@ async fn upgrade(
             .max_message_size(MESSAGE_LIMIT)
             .on_upgrade(move |mut socket| async move {
                 let _permit = permit;
+                let authored = auth.authored_search.clone();
                 let close = tokio::time::timeout(
                     LIFETIME,
-                    serve(&mut socket, || auth.search_session_active(parent)),
+                    serve(&mut socket, || auth.search_session_active(parent), authored),
                 )
                 .await;
                 let reason = match close {
@@ -137,12 +158,10 @@ fn search_error(id: &Value, cause: &'static str) -> Value {
     )
 }
 
-fn read_search(
-    payload: &Value,
-) -> Result<Option<crate::services::orch_engine::search_stream::FrozenThreadSearch>, &'static str> {
+fn decode_search(payload: &Value) -> Result<thread_find::Request, &'static str> {
     let parsed = decode::search_thread(payload).map_err(|_| "Invalid search request")?;
     let to_usize = |n| usize::try_from(n).map_err(|_| "Invalid search request");
-    let request = thread_find::Request {
+    Ok(thread_find::Request {
         thread_id: parsed.thread_id,
         query: parsed.query,
         index: parsed.index.map(to_usize).transpose()?,
@@ -151,13 +170,50 @@ fn read_search(
             .start
             .map(|(id, n)| to_usize(n).map(|n| (id, n)))
             .transpose()?,
+    })
+}
+
+fn authored_payload_supported(payload: &Value) -> bool {
+    let Some(fields) = payload.as_object() else {
+        return false;
     };
+    fields.keys().all(|key| matches!(
+        key.as_str(), "threadId" | "theme" | "skills" | "query" | "index" | "offset" | "start"
+    ))
+        // The supported rows are authored text, not skill- or tool-surface
+        // renderings. Never silently ignore actual skill-name substitutions.
+        && fields.get("theme").is_none_or(|value| matches!(value.as_str(), Some("dark" | "light")))
+        && fields.get("skills").is_none_or(|value| value.as_array().is_some_and(Vec::is_empty))
+        && fields.get("start").is_none_or(|value| value.as_object().is_some_and(|anchor| {
+            anchor.len() == 2 && anchor.contains_key("entryId") && anchor.contains_key("occurrence")
+        }))
+}
+
+async fn read_search(
+    payload: &Value,
+    authored: Option<&Arc<RetainedAuthoredSearch>>,
+) -> Result<Option<FrozenThreadSearch>, &'static str> {
+    if authored.is_some() && !authored_payload_supported(payload) {
+        return Err("Invalid search request");
+    }
+    let request = decode_search(payload)?;
+    if let Some(authority) = authored {
+        let authority = authority.clone();
+        return tokio::task::spawn_blocking(move || authority.snapshot(&request))
+            .await
+            .map_err(|_| "Search unavailable")?
+            .map_err(|_| "Search unavailable");
+    }
     SearchFixture::new()
         .and_then(|fixture| fixture.snapshot(&request))
         .map_err(|_| "Search unavailable")
 }
 
-async fn serve(socket: &mut WebSocket, session_active: impl Fn() -> bool) -> Result<(), ()> {
+async fn serve(
+    socket: &mut WebSocket,
+    session_active: impl Fn() -> bool,
+    authored: Option<Arc<RetainedAuthoredSearch>>,
+) -> Result<(), ()> {
     let mut lane = SearchLaneState::default();
     let mut accepted = false;
     while let Some(Ok(message)) = socket.recv().await {
@@ -179,8 +235,7 @@ async fn serve(socket: &mut WebSocket, session_active: impl Fn() -> bool) -> Res
                 }
                 accepted = true;
                 let reservation = lane.reserve(id.clone()).map_err(|_| ())?;
-                // Tiny fixed in-memory seed only. No user database, paths, provider, or general dispatcher.
-                match read_search(&payload) {
+                match read_search(&payload, authored.as_ref()).await {
                     Ok(Some(frozen)) => {
                         lane.ready(reservation, frozen.provisional(), frozen.complete())
                     }
@@ -208,4 +263,40 @@ async fn serve(socket: &mut WebSocket, session_active: impl Fn() -> bool) -> Res
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authored_search_accepts_original_plain_navigation_and_rejects_unproved_options() {
+        let plain = json!({
+            "threadId":"existing-id", "query":"résumé", "theme":"dark", "skills":[],
+            "start":{"entryId":"real-message", "occurrence":1}, "offset":-1,
+        });
+        assert!(authored_payload_supported(&plain));
+        let checked = decode_search(&plain).unwrap();
+        assert_eq!(checked.thread_id, "existing-id");
+        assert_eq!(checked.query, "résumé");
+        assert_eq!(checked.start, Some(("real-message".into(), 1)));
+        assert_eq!(checked.offset, Some(-1));
+        for (key, value) in [
+            ("path", json!("/not-a-search-argument")),
+            ("theme", json!("unproved")),
+            (
+                "skills",
+                json!([{"name":"skill","displayName":"Substitution"}]),
+            ),
+            (
+                "start",
+                json!({"entryId":"real-message","occurrence":1,"fallback":true}),
+            ),
+            ("start", Value::Null),
+        ] {
+            let mut invalid = plain.clone();
+            invalid[key] = value;
+            assert!(!authored_payload_supported(&invalid));
+        }
+    }
 }
