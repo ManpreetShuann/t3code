@@ -26,6 +26,20 @@ pub fn persist_plain_assistant_text(
     attempt: &RunAttemptId,
     events: &[DomainEvent],
 ) -> Stored<Vec<StoredEvent>> {
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    let stored = persist_plain_assistant_text_in(&tx, binding, attempt, events)?;
+    tx.commit()?;
+    Ok(stored)
+}
+
+/// Write normalized text under the caller's existing transaction. The
+/// public writer and atomic wire settlement share exactly the same fences.
+pub(super) fn persist_plain_assistant_text_in(
+    tx: &Transaction<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    events: &[DomainEvent],
+) -> Stored<Vec<StoredEvent>> {
     if !(1..=2).contains(&events.len())
         || !binding
             .provider_thread
@@ -54,10 +68,9 @@ pub fn persist_plain_assistant_text(
         return Err(unsupported());
     }
 
-    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
-    require_current_running_attempt(&tx, binding.thread, binding.run, attempt)?;
+    require_current_running_attempt(tx, binding.thread, binding.run, attempt)?;
     let rows = events.iter().map(agent_event).collect::<Vec<_>>();
-    let appended = EventStore::append_in_transaction(&tx, None, &rows)?;
+    let appended = EventStore::append_in_transaction(tx, None, &rows)?;
     let stored = appended
         .into_iter()
         .zip(events)
@@ -73,8 +86,7 @@ pub fn persist_plain_assistant_text(
             })
         })
         .collect::<Stored<Vec<_>>>()?;
-    project_plain_assistant_messages(&tx, binding, &stored)?;
-    tx.commit()?;
+    project_plain_assistant_messages(tx, binding, &stored)?;
     Ok(stored)
 }
 

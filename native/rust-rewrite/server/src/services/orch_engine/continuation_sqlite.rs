@@ -239,7 +239,7 @@ pub(super) fn checked_replay(
     )
 }
 
-fn checked_replay_for(
+pub(super) fn checked_replay_for(
     store: &Store,
     command: &ServerCommand,
     dispatch: &OrdinaryTextDispatch<'_>,

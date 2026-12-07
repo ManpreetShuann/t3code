@@ -1,5 +1,5 @@
-//! Disposable ACP wire continuation admission and Start delivery.
-//! Never exposes a second turn to HTTP callers or settles it in SQLite.
+//! Disposable ACP wire continuation admission, delivery and settlement.
+//! Never exposes a second turn to HTTP callers.
 use super::*;
 use crate::services::{
     orch_engine::{
@@ -386,4 +386,253 @@ async fn wire_claimed_second_start_reuses_session_after_completion() {
 #[tokio::test]
 async fn wire_claimed_second_start_reuses_session_after_confirmed_stop() {
     verify_same_session_start_delivery(PreviewFinish::Stop).await;
+}
+
+fn assert_completed_reply_rows(
+    store: &PreviewStore,
+    first: &PreviewSend,
+    first_provider_turn: &ProviderTurnId,
+    second: &PreviewSend,
+    second_provider_turn: &ProviderTurnId,
+    finish: PreviewFinish,
+) {
+    use crate::preview_wire_peer::WIRE_PREVIEW_REPLY;
+
+    let conn = store.db.connection();
+    let mut statement = conn
+        .prepare(
+            "SELECT r.ordinal, m.run_id, m.message_id, m.payload_json
+                FROM orchestration_v2_projection_messages m
+                JOIN orchestration_v2_projection_runs r
+                  ON r.thread_id=m.thread_id AND r.run_id=m.run_id
+                WHERE m.thread_id=?1 AND m.role='assistant' AND m.streaming=0
+                  AND r.status='completed'
+                ORDER BY r.ordinal, m.message_id",
+        )
+        .unwrap();
+    let rows: Vec<(u64, String, String, String)> = statement
+        .query_map([first.thread_id().as_str()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let expected: Vec<_> = [
+        (1, first, first_provider_turn),
+        (2, second, second_provider_turn),
+    ]
+    .into_iter()
+    .filter(|(ordinal, _, _)| *ordinal == 2 || finish == PreviewFinish::Complete)
+    .collect();
+    assert_eq!(rows.len(), expected.len());
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM orchestration_v2_projection_messages
+             WHERE thread_id=?1 AND role='assistant'",
+            [first.thread_id().as_str()],
+            |row| row.get::<_, usize>(0)
+        )
+        .unwrap(),
+        expected.len(),
+        "no partial or interrupted assistant rows may leak"
+    );
+    for ((ordinal, run, id, raw), (expected_ordinal, send, provider_turn)) in
+        rows.iter().zip(expected)
+    {
+        let payload: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(*ordinal, expected_ordinal);
+        assert_eq!(run, send.target().run.as_str());
+        assert_eq!(id, &format!("acp-text-reply:{provider_turn}"));
+        assert_eq!(payload["text"], WIRE_PREVIEW_REPLY);
+        assert_eq!(payload["streaming"], false);
+    }
+}
+
+async fn verify_durable_wire_completion(finish: PreviewFinish) {
+    use crate::preview_wire_peer::{PreviewPromptLimit, WIRE_PREVIEW_REPLY};
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let second_command = Uuid::new_v4();
+    let first = PreviewSend::new_wire(project, thread, Uuid::new_v4(), "First prompt").unwrap();
+    let second = PreviewSend::new_wire(project, thread, second_command, "Second prompt").unwrap();
+    let changed =
+        PreviewSend::new_wire(project, thread, second_command, "Altered second prompt").unwrap();
+    let never = PreviewSend::new_wire(project, thread, Uuid::new_v4(), "Never sent").unwrap();
+    let mut store = PreviewStore::new().unwrap();
+    let mut active = wire_start::start_with_limit(&store, &first, PreviewPromptLimit::Two)
+        .await
+        .unwrap();
+    let first_outcome = match finish {
+        PreviewFinish::Complete => wire_finish::complete(&store, &first, &mut active)
+            .await
+            .unwrap(),
+        PreviewFinish::Stop => wire_finish::stop(&store, &first, &mut active)
+            .await
+            .unwrap(),
+    };
+    match finish {
+        PreviewFinish::Complete => {
+            assert!(matches!(&first_outcome, FirstSendOutcome::Completed { .. }));
+        }
+        PreviewFinish::Stop => assert_eq!(first_outcome, FirstSendOutcome::Interrupted),
+    }
+    let session = Arc::clone(&active.session);
+    let first_turn = active.provider_turn.clone();
+    let mut continued = wire_continue_start::start_next(&store, &first, &second, active)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&continued.session, &session));
+    let second_turn = continued.provider_turn.clone();
+    assert_ne!(first_turn, second_turn);
+    assert_eq!(
+        wire_continue_finish::outcome(&store, &first, &second).unwrap(),
+        Some(FirstSendOutcome::Pending)
+    );
+    let pending = counts(&store);
+    assert!(
+        wire_continue_finish::complete_next(&store, &first, &changed, &mut continued)
+            .await
+            .is_err()
+    );
+    assert_eq!(counts(&store), pending);
+    assert_second_start_only(&store, &second, &second_turn);
+
+    let completed = wire_continue_finish::complete_next(&store, &first, &second, &mut continued)
+        .await
+        .unwrap();
+    assert!(matches!(
+        &completed,
+        FirstSendOutcome::Completed { reply, completed_at }
+            if reply == WIRE_PREVIEW_REPLY && !completed_at.is_empty()
+    ));
+    let final_counts = counts(&store);
+    drop(continued);
+    drop(session);
+
+    for reopen in [false, true] {
+        if reopen {
+            store.reopen().unwrap();
+        }
+        assert_eq!(
+            store.outcome(&first).unwrap().as_ref(),
+            Some(&first_outcome)
+        );
+        assert_eq!(
+            wire_continue_finish::outcome(&store, &first, &second)
+                .unwrap()
+                .as_ref(),
+            Some(&completed)
+        );
+        assert!(wire_continue_finish::outcome(&store, &first, &changed).is_err());
+        assert!(!matches!(
+            wire_continue_finish::outcome(&store, &first, &never),
+            Ok(Some(_))
+        ));
+        let replay = admit(&store, project, &first, 1, &second).unwrap();
+        assert!(!replay.result.committed);
+        assert!(replay.cancelled_effect_ids.is_empty());
+        assert!(admit(&store, project, &first, 1, &changed).is_err());
+        assert_completed_reply_rows(&store, &first, &first_turn, &second, &second_turn, finish);
+        assert_eq!(counts(&store), final_counts);
+    }
+}
+
+#[tokio::test]
+async fn wire_second_completion_is_durable_after_completed_predecessor() {
+    verify_durable_wire_completion(PreviewFinish::Complete).await;
+}
+
+#[tokio::test]
+async fn wire_second_completion_is_durable_after_interrupted_predecessor() {
+    verify_durable_wire_completion(PreviewFinish::Stop).await;
+}
+
+#[tokio::test]
+async fn wire_second_completion_rolls_back_on_late_run_projection_failure() {
+    use crate::preview_wire_peer::PreviewPromptLimit;
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let first = PreviewSend::new_wire(project, thread, Uuid::new_v4(), "First prompt").unwrap();
+    let second = PreviewSend::new_wire(project, thread, Uuid::new_v4(), "Second prompt").unwrap();
+    let mut store = PreviewStore::new().unwrap();
+    let mut active = wire_start::start_with_limit(&store, &first, PreviewPromptLimit::Two)
+        .await
+        .unwrap();
+    let first_outcome = wire_finish::complete(&store, &first, &mut active)
+        .await
+        .unwrap();
+    assert!(matches!(&first_outcome, FirstSendOutcome::Completed { .. }));
+    let mut continued = wire_continue_start::start_next(&store, &first, &second, active)
+        .await
+        .unwrap();
+    let turn = continued.provider_turn.clone();
+    assert_second_start_only(&store, &second, &turn);
+
+    // These names are literal and the TEMP trigger is isolated on the owned
+    // connection. A condition limits it to this test's exact second run.
+    let conn = store.db.connection();
+    conn.execute_batch(
+        "CREATE TEMP TABLE reject_wire_completion_scope (run_id TEXT PRIMARY KEY);
+         CREATE TEMP TRIGGER reject_wire_second_run_completion
+          BEFORE UPDATE OF status ON main.orchestration_v2_projection_runs
+          WHEN NEW.status='completed'
+            AND NEW.run_id IN (SELECT run_id FROM reject_wire_completion_scope)
+          BEGIN SELECT RAISE(ABORT,'synthetic second root write failure'); END;",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO reject_wire_completion_scope VALUES (?1)",
+        [second.target().run.as_str()],
+    )
+    .unwrap();
+
+    let before = counts(&store);
+    let changes_before = conn.total_changes();
+    assert!(
+        wire_continue_finish::complete_next(&store, &first, &second, &mut continued)
+            .await
+            .is_err()
+    );
+    assert!(
+        conn.total_changes() > changes_before,
+        "failure must follow attempted SQLite writes, not reject the wire suffix before settlement"
+    );
+    assert_eq!(counts(&store), before);
+    assert!(
+        conn.is_autocommit(),
+        "failed settlement must release its transaction"
+    );
+    assert_second_start_only(&store, &second, &turn);
+
+    let checkpoint = format!("effect:checkpoint.capture:{}", second.target().run);
+    let assert_no_checkpoint = |store: &PreviewStore| {
+        assert_eq!(
+            store
+                .db
+                .connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM orchestration_v2_effect_outbox WHERE effect_id=?1",
+                    [checkpoint.as_str()],
+                    |row| row.get::<_, usize>(0)
+                )
+                .unwrap(),
+            0
+        );
+    };
+    assert_no_checkpoint(&store);
+    drop(continued);
+    store.reopen().unwrap();
+    assert_eq!(counts(&store), before);
+    assert_second_start_only(&store, &second, &turn);
+    assert_no_checkpoint(&store);
+    assert_eq!(
+        wire_continue_finish::outcome(&store, &first, &second).unwrap(),
+        Some(FirstSendOutcome::Pending)
+    );
+    assert_eq!(
+        store.outcome(&first).unwrap().as_ref(),
+        Some(&first_outcome)
+    );
 }

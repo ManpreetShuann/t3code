@@ -31,6 +31,12 @@ use super::run_completion::{
 };
 use super::run_fence_sqlite::require_current_running_attempt;
 use super::store_sqlite::agent_event;
+#[cfg(test)]
+use super::{
+    assistant_text_sqlite::persist_plain_assistant_text_in,
+    completion_snapshot_sqlite::load_wire_second_completion_snapshot, event::DomainEvent,
+    ingest::TextBinding, provider_turn_sqlite::persist_completed_provider_turn_in,
+};
 
 pub struct CompletionTarget<'a> {
     pub thread: &'a ThreadId,
@@ -78,6 +84,77 @@ pub(super) fn settle_generated_second_root_completion(
     )
 }
 
+#[cfg(test)]
+pub(super) struct WireCompletionFacts<'a> {
+    pub(super) reply: &'a DomainEvent,
+    pub(super) provider: &'a DomainEvent,
+    pub(super) terminal: &'a AdapterEvent,
+    pub(super) completed_at: &'a Timestamp,
+}
+
+/// Atomically persist the exact final ACP wire reply and provider fact and
+/// settle the receipt-bound second root. A rejected snapshot or terminal
+/// rolls back the entire suffix, leaving the prior Running turn unchanged.
+#[cfg(test)]
+pub(super) fn settle_wire_second_root_completion(
+    store: &Store,
+    continuation: &ContinuationStartScope<'_>,
+    scope: &RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    facts: WireCompletionFacts<'_>,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
+    let completed = facts.completed_at.as_str();
+    if source != scope.instance
+        || scope.driver != "acp"
+        || scope.provider_turn.as_str() != format!("acp-text-turn:{}:2", scope.attempt)
+        || facts.reply.payload["id"] != format!("acp-text-reply:{}", scope.provider_turn)
+        || facts.reply.payload["streaming"] != false
+        || facts.reply.payload["text"]
+            .as_str()
+            .is_none_or(|text| text.trim().is_empty())
+        || facts.reply.base.occurred_at.as_str() != completed
+        || facts.provider.base.occurred_at.as_str() != completed
+        || facts.provider.payload["completedAt"] != completed
+        || facts.provider.payload["ordinal"] != 2
+        || facts.provider.payload.get("nativeTurnRef") != Some(&serde_json::Value::Null)
+        || facts.reply.base.raw_event_id.is_some()
+        || facts.provider.base.raw_event_id.is_some()
+    {
+        return Err(StoreError("invalid ACP wire completion suffix".into()));
+    }
+    let binding = TextBinding {
+        thread: scope.thread,
+        run: scope.run,
+        node: scope.root_node,
+        driver: scope.driver,
+        instance: scope.instance,
+        provider_thread: Some(scope.provider_thread),
+        provider_turn: Some(scope.provider_turn),
+    };
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    require_current_running_attempt(&tx, scope.thread, scope.run, scope.attempt)?;
+    persist_plain_assistant_text_in(
+        &tx,
+        &binding,
+        scope.attempt,
+        std::slice::from_ref(facts.reply),
+    )?;
+    persist_completed_provider_turn_in(&tx, &binding, scope.attempt, facts.provider)?;
+    let snapshot = load_wire_second_completion_snapshot(store, &tx, continuation, scope)?;
+    let stored = settle_root_completion_in(
+        &tx,
+        &snapshot,
+        scope,
+        source,
+        facts.terminal,
+        facts.completed_at,
+        ids,
+    )?;
+    tx.commit()?;
+    Ok(stored)
+}
+
 fn settle_root_completion(
     store: &Store,
     continuation: Option<&ContinuationStartScope<'_>>,
@@ -93,12 +170,27 @@ fn settle_root_completion(
         Some(current) => load_generated_second_completion_snapshot(store, &tx, current, scope)?,
         None => load_ordinary_completion_snapshot(&tx, scope)?,
     };
-    let plan = plan_completed_root_run(&snapshot, *scope, source, terminal, completed_at, ids)
+    let stored =
+        settle_root_completion_in(&tx, &snapshot, scope, source, terminal, completed_at, ids)?;
+    tx.commit()?;
+    Ok(stored)
+}
+
+fn settle_root_completion_in(
+    tx: &Transaction<'_>,
+    snapshot: &super::state::ThreadState,
+    scope: &RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
+    let plan = plan_completed_root_run(snapshot, *scope, source, terminal, completed_at, ids)
         .map_err(|_| {
             StoreError("ordinary root completion is outside the supported settlement".into())
         })?;
-    let stored = write_ordinary_root_completion_in(
-        &tx,
+    write_ordinary_root_completion_in(
+        tx,
         CompletionTarget {
             thread: scope.thread,
             run: scope.run,
@@ -107,9 +199,7 @@ fn settle_root_completion(
         },
         &plan,
         |tx, rows| project_completed_root_run(tx, scope, rows),
-    )?;
-    tx.commit()?;
-    Ok(stored)
+    )
 }
 
 /// Compose the ordinary-root event writer with its existing-row SQLite projection.

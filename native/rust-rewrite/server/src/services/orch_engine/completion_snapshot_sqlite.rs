@@ -7,6 +7,8 @@
 use rusqlite::{ToSql, Transaction, params, params_from_iter};
 use serde_json::Value;
 
+#[cfg(test)]
+use super::continuation_terminal_scope_sqlite::prove_wire_second_terminal;
 use super::{
     continuation_start_snapshot_sqlite::ContinuationStartScope,
     continuation_terminal_scope_sqlite::{ProvedHistory, prove_second_terminal},
@@ -25,7 +27,12 @@ pub fn load_ordinary_completion_snapshot(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,
 ) -> Stored<ThreadState> {
-    load_ordinary_terminal_snapshot(tx, scope, TerminalPhase::Completed, None)
+    load_ordinary_terminal_snapshot(
+        tx,
+        scope,
+        TerminalPhase::Completed,
+        TerminalHistory::Ordinary,
+    )
 }
 
 /// Reads a narrow ACP interruption settlement snapshot. An acknowledged
@@ -35,7 +42,12 @@ pub fn load_ordinary_interrupted_snapshot(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,
 ) -> Stored<ThreadState> {
-    load_ordinary_terminal_snapshot(tx, scope, TerminalPhase::Interrupted, None)
+    load_ordinary_terminal_snapshot(
+        tx,
+        scope,
+        TerminalPhase::Interrupted,
+        TerminalHistory::Ordinary,
+    )
 }
 
 pub(super) fn load_generated_second_completion_snapshot(
@@ -45,7 +57,12 @@ pub(super) fn load_generated_second_completion_snapshot(
     scope: &RootCompletionScope<'_>,
 ) -> Stored<ThreadState> {
     let history = prove_second_terminal(store, tx, current, scope)?;
-    load_ordinary_terminal_snapshot(tx, scope, TerminalPhase::Completed, Some(&history))
+    load_ordinary_terminal_snapshot(
+        tx,
+        scope,
+        TerminalPhase::Completed,
+        TerminalHistory::Generated(&history),
+    )
 }
 
 pub(super) fn load_generated_second_interrupted_snapshot(
@@ -55,7 +72,49 @@ pub(super) fn load_generated_second_interrupted_snapshot(
     scope: &RootCompletionScope<'_>,
 ) -> Stored<ThreadState> {
     let history = prove_second_terminal(store, tx, current, scope)?;
-    load_ordinary_terminal_snapshot(tx, scope, TerminalPhase::Interrupted, Some(&history))
+    load_ordinary_terminal_snapshot(
+        tx,
+        scope,
+        TerminalPhase::Interrupted,
+        TerminalHistory::Generated(&history),
+    )
+}
+
+/// The wire branch accepts only a completed ordinal-two turn, never a
+/// generated native turn ID or an interrupted/cross-session observation.
+#[cfg(test)]
+pub(super) fn load_wire_second_completion_snapshot(
+    store: &Store,
+    tx: &Transaction<'_>,
+    current: &ContinuationStartScope<'_>,
+    scope: &RootCompletionScope<'_>,
+) -> Stored<ThreadState> {
+    let history = prove_wire_second_terminal(store, tx, current, scope)?;
+    load_ordinary_terminal_snapshot(
+        tx,
+        scope,
+        TerminalPhase::Completed,
+        TerminalHistory::Wire(&history),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum TerminalHistory<'a> {
+    Ordinary,
+    Generated(&'a ProvedHistory),
+    #[cfg(test)]
+    Wire(&'a ProvedHistory),
+}
+
+impl<'a> TerminalHistory<'a> {
+    fn proved(self) -> Option<&'a ProvedHistory> {
+        match self {
+            Self::Ordinary => None,
+            Self::Generated(history) => Some(history),
+            #[cfg(test)]
+            Self::Wire(history) => Some(history),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,8 +127,9 @@ fn load_ordinary_terminal_snapshot(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,
     phase: TerminalPhase,
-    history: Option<&ProvedHistory>,
+    fixture: TerminalHistory<'_>,
 ) -> Stored<ThreadState> {
+    let history = fixture.proved();
     let thread = scope.thread.as_str();
     let run = scope.run.as_str();
     let attempt = scope.attempt.as_str();
@@ -323,10 +383,27 @@ fn load_ordinary_terminal_snapshot(
     } else {
         interrupted_predicate
     };
+    #[cfg(test)]
+    let completed_wire_predicate =
+        "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
+         AND run_attempt_id=?3 AND ordinal=2 AND status='completed'
+         AND typeof(started_at)='text' AND typeof(completed_at)='text'
+         AND CASE WHEN json_valid(payload_json) THEN
+             json_extract(payload_json,'$.status')=status
+             AND json_extract(payload_json,'$.ordinal')=ordinal
+             AND json_extract(payload_json,'$.startedAt')=started_at
+             AND json_extract(payload_json,'$.completedAt')=completed_at
+             AND NOT EXISTS (
+                 SELECT 1 FROM json_each(payload_json)
+                 GROUP BY key HAVING COUNT(*)>1
+             )
+         ELSE 0 END";
     let terminal = reader.one(
         "orchestration_v2_projection_provider_turns", "provider_turn_id",
         "thread_id=?1 OR node_id=?4 OR run_attempt_id=?3 OR provider_thread_id=?5 OR provider_turn_id=?6",
         match phase {
+            #[cfg(test)]
+            TerminalPhase::Completed if matches!(fixture, TerminalHistory::Wire(_)) => completed_wire_predicate,
             TerminalPhase::Completed =>
                 "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
                  AND run_attempt_id=?3 AND status='completed' AND completed_at IS NOT NULL",
@@ -350,24 +427,38 @@ fn load_ordinary_terminal_snapshot(
         ],
     )?;
 
-    if history.is_some()
-        && (root_run["ordinal"] != 2
+    if history.is_some() {
+        let (native_thread_id, valid_turn) = match fixture {
+            TerminalHistory::Ordinary => return Err(refused()),
+            TerminalHistory::Generated(_) => (
+                thread.to_owned(),
+                terminal["nativeTurnRef"]
+                    == serde_json::json!({"driver":"acp","nativeId":turn,"strength":"strong"}),
+            ),
+            #[cfg(test)]
+            TerminalHistory::Wire(_) => (
+                format!("wire-preview-native:{thread}"),
+                terminal.get("nativeTurnRef") == Some(&Value::Null)
+                    && turn == format!("acp-text-turn:{attempt}:2"),
+            ),
+        };
+        let native_reference =
+            serde_json::json!({"driver":"acp","nativeId":native_thread_id,"strength":"strong"});
+        if root_run["ordinal"] != 2
             || terminal["ordinal"] != 2
             || !null(&app, "worktreePath")
-            || terminal["nativeTurnRef"]
-                != serde_json::json!({"driver":"acp","nativeId":turn,"strength":"strong"})
-            || terminal["nativeThreadRef"]
-                != serde_json::json!({"driver":"acp","nativeId":thread,"strength":"strong"})
+            || !valid_turn
+            || terminal["nativeThreadRef"] != native_reference
             || native["firstRunOrdinal"] != 1
             || native["lastRunOrdinal"] != 2
-            || native["nativeThreadRef"]
-                != serde_json::json!({"driver":"acp","nativeId":thread,"strength":"strong"})
+            || native["nativeThreadRef"] != native_reference
             || session_id != format!("fixture-project:provider-session:{thread}")
             || provider_sessions.len() != 1
             || provider_sessions[0]["status"] != "ready"
-            || provider_sessions[0]["cwd"] != "/fixture-not-executed")
-    {
-        return Err(refused());
+            || provider_sessions[0]["cwd"] != "/fixture-not-executed"
+        {
+            return Err(refused());
+        }
     }
 
     let capture_scope = reader.one(

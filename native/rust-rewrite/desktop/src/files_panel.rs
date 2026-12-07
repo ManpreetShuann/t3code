@@ -1288,6 +1288,8 @@ impl Panel {
         if k.key == "f" && search_chord && !k.modifiers.alt && !k.modifiers.shift {
             if !event.is_held && matches!(self.state, LoadState::Ready(_)) {
                 self.search_input.read(cx).focus(window);
+                self.search_input
+                    .update(cx, |input, cx| input.select_for_find(cx));
                 cx.stop_propagation();
             }
             return;

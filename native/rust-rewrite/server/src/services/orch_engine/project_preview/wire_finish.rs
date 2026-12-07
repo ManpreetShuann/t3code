@@ -117,7 +117,7 @@ fn completed_at(provider: &AdapterEvent, active: &WireActive) -> Result<Timestam
     ))
 }
 
-async fn read_frames<const N: usize>(
+pub(super) async fn read_frames<const N: usize>(
     frames: &mut Receiver<AdapterEvent>,
 ) -> Result<[AdapterEvent; N], PreviewError> {
     tokio::time::timeout(GENERATED_TURN_TIMEOUT, async {

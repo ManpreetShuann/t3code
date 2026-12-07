@@ -3423,6 +3423,7 @@ impl ProjectView {
                     snapshot,
                     self.picker_input.read(cx).draft(),
                     self.picker.include_archived,
+                    self.selected_thread().map(|thread| thread.id.as_str()),
                 )
             })
             .unwrap_or_default()
@@ -3463,6 +3464,9 @@ impl ProjectView {
             return;
         }
         self.close_picker(window, cx);
+        if row.current_thread {
+            return;
+        }
         self.select(selection, cx);
         self.reveal_and_scroll_selected_project();
         self.focus_catalog_selection(&self.picker_open_focus, window);
@@ -3558,6 +3562,10 @@ impl ProjectView {
                             .children(
                                 row.archived
                                     .then(|| div().flex_shrink_0().child("Archived")),
+                            )
+                            .children(
+                                row.current_thread
+                                    .then(|| div().flex_shrink_0().child("Current thread")),
                             )
                             .children(
                                 matches!(target, Target::Project(_))

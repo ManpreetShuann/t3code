@@ -69,7 +69,13 @@ Tests exercise this after both natural completion and confirmed Stop;
 they also verify that replay does not redeliver and that the first
 outcome and second Running record survive reopening the fixture database.
 
-The second reply and terminal observations are deliberately not persisted
-yet. Ordinal-two settlement, exact outcomes and history, and a tested
-native composer are still gates. Do not reconnect or reuse a saved
-session across process restart.
+An isolated backend completion path also persists the exact second
+reply, provider completion, root settlement, and checkpoint intent in
+one SQLite transaction. Both predecessor outcomes are exercised. A late
+projection failure rolls back the reply and provider completion, leaving
+the second run Pending; exact results survive database reopen without
+sending another prompt. No checkpoint is captured.
+
+Second-turn confirmed Stop, history through the authenticated routes,
+and a tested native composer remain gates. The native wire preview still
+exposes one turn. Do not reuse a saved session across process restart.

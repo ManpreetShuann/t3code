@@ -539,7 +539,7 @@ pub(super) fn load_terminal_predecessor(
     load_preview_terminal_predecessor(tx, scope, prior, PreviewIdentity::Generated)
 }
 
-fn load_preview_terminal_predecessor(
+pub(super) fn load_preview_terminal_predecessor(
     tx: &Transaction<'_>,
     scope: &ContinuationStartScope<'_>,
     prior: &str,

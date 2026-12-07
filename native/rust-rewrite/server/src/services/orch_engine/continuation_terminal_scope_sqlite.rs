@@ -1,4 +1,4 @@
-//! Proves the sole historical rows a generated second terminal may omit.
+//! Proves the sole historical rows a second ACP preview terminal may omit.
 
 use rusqlite::{Transaction, params};
 use serde_json::{Map, Value, json};
@@ -8,7 +8,7 @@ use super::{
     command::ServerCommand,
     command_replay_sqlite::read_early_thread_replay,
     continuation_outcome_sqlite::read_second_send_outcome,
-    continuation_proof_sqlite::require_generated_scope,
+    continuation_proof_sqlite::PreviewIdentity,
     continuation_sqlite::ContinuationRequest,
     continuation_start_snapshot_sqlite::{ContinuationStartScope, load_terminal_predecessor},
     first_send::FirstSendIds,
@@ -18,6 +18,13 @@ use super::{
     run_completion::RootCompletionScope,
 };
 use crate::services::orchestration::db::{Store, StoreError, Stored};
+
+#[cfg(test)]
+use super::{
+    continuation_outcome_sqlite::read_wire_second_send_outcome,
+    continuation_proof_sqlite::require_wire_turn_ref,
+    continuation_start_snapshot_sqlite::load_preview_terminal_predecessor,
+};
 
 const MAX: i64 = 16 * 1024;
 
@@ -54,7 +61,35 @@ pub(super) fn prove_second_terminal(
     current: &ContinuationStartScope<'_>,
     terminal: &RootCompletionScope<'_>,
 ) -> Stored<ProvedHistory> {
+    prove_preview_second_terminal(store, tx, current, terminal, PreviewIdentity::Generated)
+}
+
+#[cfg(test)]
+pub(super) fn prove_wire_second_terminal(
+    store: &Store,
+    tx: &Transaction<'_>,
+    current: &ContinuationStartScope<'_>,
+    terminal: &RootCompletionScope<'_>,
+) -> Stored<ProvedHistory> {
+    prove_preview_second_terminal(store, tx, current, terminal, PreviewIdentity::Wire)
+}
+
+fn prove_preview_second_terminal(
+    store: &Store,
+    tx: &Transaction<'_>,
+    current: &ContinuationStartScope<'_>,
+    terminal: &RootCompletionScope<'_>,
+    identity: PreviewIdentity,
+) -> Stored<ProvedHistory> {
     let target = &current.target;
+    let expected_turn = match identity {
+        PreviewIdentity::Generated => format!(
+            "fixture-project:provider-turn:{}",
+            current.command.command_id()
+        ),
+        #[cfg(test)]
+        PreviewIdentity::Wire => format!("acp-text-turn:{}:2", target.attempt),
+    };
     if !std::ptr::eq(store.connection(), &**tx)
         || target.thread != terminal.thread
         || target.run != terminal.run
@@ -65,15 +100,11 @@ pub(super) fn prove_second_terminal(
         || current.checkpoint_scope != terminal.checkpoint_scope
         || target.driver != terminal.driver
         || target.driver != "acp"
-        || terminal.provider_turn.as_str()
-            != format!(
-                "fixture-project:provider-turn:{}",
-                current.command.command_id()
-            )
+        || terminal.provider_turn.as_str() != expected_turn
     {
         return Err(refused());
     }
-    require_generated_scope(
+    identity.require(
         current.project.as_str(),
         target.thread,
         target.instance,
@@ -97,12 +128,24 @@ pub(super) fn prove_second_terminal(
     {
         return Err(refused());
     }
-    let old = load_terminal_predecessor(tx, current, prior)?;
+    let old = match identity {
+        PreviewIdentity::Generated => load_terminal_predecessor(tx, current, prior)?,
+        #[cfg(test)]
+        PreviewIdentity::Wire => load_preview_terminal_predecessor(tx, current, prior, identity)?,
+    };
+    let prior_attempt = generated("attempt", prior);
+    let prior_turn = match identity {
+        PreviewIdentity::Generated => {
+            format!("fixture-project:provider-turn:{}", generated("send", prior))
+        }
+        #[cfg(test)]
+        PreviewIdentity::Wire => format!("acp-text-turn:{prior_attempt}:1"),
+    };
     let mut history = ProvedHistory {
         run: current.prior_run.to_string(),
-        attempt: generated("attempt", prior),
+        attempt: prior_attempt,
         node: generated("root", prior),
-        turn: format!("fixture-project:provider-turn:{}", generated("send", prior)),
+        turn: prior_turn,
         checkpoint: generated("checkpoint", prior),
         messages: Vec::with_capacity(2),
         items: Vec::with_capacity(3),
@@ -121,7 +164,9 @@ pub(super) fn prove_second_terminal(
     else {
         return Err(refused());
     };
-    if provider_event.event.payload["providerSessionId"] != session {
+    if provider_event.event.payload["providerSessionId"] != session
+        || !identity.matches_recorded_binding(target.thread, &provider_event.event.payload)
+    {
         return Err(refused());
     }
     let accepted = &provider_event.event.base.occurred_at;
@@ -142,9 +187,16 @@ pub(super) fn prove_second_terminal(
         model: &model,
         accepted_at: accepted,
     };
-    if read_second_send_outcome(store, current.command, &second_request)?
-        != Some(FirstSendOutcome::Pending)
-    {
+    let pending = match identity {
+        PreviewIdentity::Generated => {
+            read_second_send_outcome(store, current.command, &second_request)?
+        }
+        #[cfg(test)]
+        PreviewIdentity::Wire => {
+            read_wire_second_send_outcome(store, current.command, &second_request)?
+        }
+    };
+    if pending != Some(FirstSendOutcome::Pending) {
         return Err(refused());
     }
     let success = format!("effect:{second_command}:provider-turn.start:{}", target.run);
@@ -172,6 +224,10 @@ pub(super) fn prove_second_terminal(
         || utc(&app_at)? < utc(&started)?
     {
         return Err(refused());
+    }
+    #[cfg(test)]
+    if identity == PreviewIdentity::Wire {
+        require_wire_terminal_binding(tx, current, terminal)?;
     }
     let current_message: String = tx
         .query_row(
@@ -244,11 +300,35 @@ pub(super) fn prove_second_terminal(
     let first_record = read_early_thread_replay(store, &command)
         .map_err(|_| refused())?
         .ok_or_else(refused)?;
-    let [_, run_event, _, _, scope_event, _, item_event] = first_record.stored_events.as_slice()
+    let [
+        _first_provider_event,
+        run_event,
+        _,
+        _,
+        scope_event,
+        _,
+        item_event,
+    ] = first_record.stored_events.as_slice()
     else {
         return Err(refused());
     };
-    if run_event.event.payload["ordinal"] != 1
+    #[cfg(test)]
+    let first_provider = &_first_provider_event.event.payload;
+    let first_intake_matches = match identity {
+        PreviewIdentity::Generated => true,
+        #[cfg(test)]
+        PreviewIdentity::Wire => {
+            first_provider["id"] == provider
+                && first_provider["appThreadId"] == thread
+                && first_provider["providerSessionId"] == session
+                && first_provider["providerInstanceId"] == target.instance.as_str()
+                && first_provider["driver"] == "acp"
+                && first_provider["status"] == "not_loaded"
+                && first_provider.get("nativeThreadRef") == Some(&Value::Null)
+        }
+    };
+    if !first_intake_matches
+        || run_event.event.payload["ordinal"] != 1
         || scope_event.event.payload["cwd"] != "/fixture-not-executed"
     {
         return Err(refused());
@@ -311,8 +391,17 @@ pub(super) fn prove_second_terminal(
     history.items.push(first_item.into());
     match outcome {
         FirstSendOutcome::Completed { reply, .. } => {
-            let assistant = format!("fixture-project:reply:{first_command}");
+            let assistant = match identity {
+                PreviewIdentity::Generated => format!("fixture-project:reply:{first_command}"),
+                #[cfg(test)]
+                PreviewIdentity::Wire => format!("acp-text-reply:{}", history.turn),
+            };
             let fact = read_historical_fact(tx, &historical, &assistant, "message.updated")?;
+            #[cfg(test)]
+            let fact = match identity {
+                PreviewIdentity::Generated => fact,
+                PreviewIdentity::Wire => canonical_wire_reply(fact)?,
+            };
             if fact["text"] != reply {
                 return Err(refused());
             }
@@ -354,6 +443,90 @@ pub(super) fn prove_second_terminal(
         FirstSendOutcome::Pending => return Err(refused()),
     }
     Ok(history)
+}
+
+/// The projection stores equivalent UTC millisecond spellings. Do not
+/// conflate observations with different submillisecond values.
+#[cfg(test)]
+fn canonical_wire_reply(mut fact: Value) -> Stored<Value> {
+    for key in ["createdAt", "updatedAt"] {
+        let raw = fact[key].as_str().ok_or_else(refused)?;
+        let at = utc(raw)?;
+        let canonical = at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        if utc(&canonical)? != at {
+            return Err(refused());
+        }
+        fact[key] = Value::String(canonical);
+    }
+    Ok(fact)
+}
+
+#[cfg(test)]
+fn require_wire_terminal_binding(
+    tx: &Transaction<'_>,
+    current: &ContinuationStartScope<'_>,
+    terminal: &RootCompletionScope<'_>,
+) -> Stored<()> {
+    let target = &current.target;
+    let (provider_raw, turn_raw, status, end): (String, String, String, String) = tx
+        .query_row(
+            "SELECT p.payload_json,v.payload_json,v.status,v.completed_at
+         FROM orchestration_v2_projection_provider_turns v
+         JOIN orchestration_v2_projection_provider_threads p
+           ON p.provider_thread_id=v.provider_thread_id AND p.thread_id=v.thread_id
+         JOIN orchestration_v2_projection_provider_sessions s
+           ON s.provider_session_id=p.provider_session_id AND s.thread_id=p.thread_id
+         WHERE v.provider_turn_id=?1 AND v.thread_id=?2 AND v.provider_thread_id=?3
+           AND v.node_id=?4 AND v.run_attempt_id=?5 AND v.ordinal=2
+           AND v.status IN ('completed','interrupted') AND v.completed_at IS NOT NULL
+           AND p.provider_session_id=?6 AND p.provider_instance_id=?7
+           AND p.provider=?7 AND p.driver='acp' AND p.status='active'
+           AND p.first_run_ordinal=1 AND p.last_run_ordinal=2 AND p.owner_node_id IS NULL
+           AND s.provider_instance_id=?7 AND s.provider=?7 AND s.driver='acp' AND s.status='ready'
+           AND typeof(v.payload_json)='text' AND octet_length(v.payload_json)<=?8
+           AND typeof(p.payload_json)='text' AND octet_length(p.payload_json)<=?8",
+            params![
+                terminal.provider_turn.as_str(),
+                target.thread.as_str(),
+                target.provider_thread.as_str(),
+                target.root_node.as_str(),
+                target.attempt.as_str(),
+                target.provider_session.as_str(),
+                target.instance.as_str(),
+                MAX
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .map_err(|_| refused())?;
+    let provider = value(&provider_raw)?;
+    let turn = value(&turn_raw)?;
+    let native = PreviewIdentity::Wire.native_thread(target.thread.as_str());
+    if !PreviewIdentity::Wire.matches_recorded_binding(target.thread, &provider)
+        || provider["id"] != target.provider_thread.as_str()
+        || provider["appThreadId"] != target.thread.as_str()
+        || provider["providerInstanceId"] != target.instance.as_str()
+        || provider["driver"] != target.driver
+        || provider["status"] != "active"
+        || provider["firstRunOrdinal"] != 1
+        || provider["lastRunOrdinal"] != 2
+        || !require_wire_turn_ref(
+            &turn,
+            terminal.provider_turn.as_str(),
+            target.attempt.as_str(),
+            2,
+        )
+        || turn["id"] != terminal.provider_turn.as_str()
+        || turn["providerThreadId"] != target.provider_thread.as_str()
+        || turn["nodeId"] != target.root_node.as_str()
+        || turn["runAttemptId"] != target.attempt.as_str()
+        || turn["ordinal"] != 2
+        || turn["status"] != status
+        || turn["completedAt"] != end
+        || turn["nativeThreadRef"] != json!({"driver":"acp","nativeId":native,"strength":"strong"})
+    {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 struct HistoricalArtifactScope<'a> {
@@ -502,6 +675,12 @@ fn utc(raw: &str) -> Stored<jiff::Timestamp> {
     raw.parse().map_err(|_| refused())
 }
 
+#[track_caller]
 fn refused() -> StoreError {
+    #[cfg(test)]
+    eprintln!(
+        "terminal proof refusal at {}",
+        std::panic::Location::caller()
+    );
     StoreError("incomplete generated second terminal proof".into())
 }

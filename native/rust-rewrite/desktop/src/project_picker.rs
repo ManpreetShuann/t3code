@@ -31,6 +31,7 @@ pub struct ResultRow {
     pub title: String,
     pub detail: Option<String>,
     pub archived: bool,
+    pub current_thread: bool,
 }
 
 struct Ranked<'a> {
@@ -47,7 +48,12 @@ struct Ranked<'a> {
 /// Projects and threads are matched by name, and threads by parent name.
 /// Quoted phrases stay in one field. Exact and prefix matches rank first;
 /// a title match wins over a parent-name match of the same class.
-pub fn results(snapshot: &Snapshot, query: &str, include_archived: bool) -> Vec<ResultRow> {
+pub fn results(
+    snapshot: &Snapshot,
+    query: &str,
+    include_archived: bool,
+    current_thread: Option<&str>,
+) -> Vec<ResultRow> {
     let Some(query) = Query::parse(query) else {
         return Vec::new();
     };
@@ -120,6 +126,19 @@ pub fn results(snapshot: &Snapshot, query: &str, include_archived: bool) -> Vec<
                 b.id,
             ))
     });
+    // The current thread is secondary within its group. Keep every project's
+    // slot and preserve the ordering between all the other matching threads.
+    if let Some(mut current) =
+        current_thread.and_then(|id| rows.iter().position(|row| row.kind == 1 && row.id == id))
+    {
+        for next in current + 1..rows.len() {
+            if rows[next].kind == 1 {
+                rows.swap(current, next);
+                current = next;
+            }
+        }
+    }
+
     rows.into_iter()
         .take(MAX_RESULTS)
         .map(|row| ResultRow {
@@ -131,6 +150,7 @@ pub fn results(snapshot: &Snapshot, query: &str, include_archived: bool) -> Vec<
             title: row.title.into(),
             detail: row.parent.map(str::to_owned),
             archived: row.archived,
+            current_thread: row.kind == 1 && Some(row.id) == current_thread,
         })
         .collect()
 }
@@ -179,27 +199,52 @@ mod tests {
     #[test]
     fn orders_title_match_classes_then_stable_ids_and_excludes_archives_by_default() {
         let mut snapshot = example();
-        let expected = results(&snapshot, "  DePlOy ", false);
+        let expected = results(&snapshot, "  DePlOy ", false, None);
         assert_eq!(ids(&expected), ["a", "z", "p", "s"]);
         assert_eq!(expected[0].detail.as_deref(), Some("Infrastructure"));
         assert_eq!(expected[2].detail.as_deref(), Some("Café"));
         snapshot.projects.reverse();
         snapshot.threads.reverse();
-        assert_eq!(results(&snapshot, "deploy", false), expected);
-        let with_archives = results(&snapshot, "deploy", true);
+        assert_eq!(results(&snapshot, "deploy", false, None), expected);
+        let with_archives = results(&snapshot, "deploy", true, None);
         assert_eq!(ids(&with_archives), ["a", "z", "old", "p", "s"]);
         assert!(with_archives[2].archived);
-        assert!(results(&snapshot, "unrelated", true).is_empty());
+        assert!(results(&snapshot, "unrelated", true, None).is_empty());
     }
 
     #[test]
     fn matches_project_and_parent_names_and_keeps_titles_distinct_from_ids() {
         let snapshot = example();
-        let by_parent = results(&snapshot, "  CAFÉ", false);
+        let by_parent = results(&snapshot, "  CAFÉ", false, None);
         assert_eq!(ids(&by_parent), ["cafe", "p", "s"]);
         assert_eq!(by_parent[0].target, Target::Project("cafe".into()));
         assert_eq!(by_parent[0].detail, None);
-        assert!(results(&snapshot, "orphan", false).is_empty());
+        assert!(results(&snapshot, "orphan", false, None).is_empty());
+    }
+
+    #[test]
+    fn current_thread_stays_eligible_but_is_secondary_among_threads() {
+        let mut snapshot = example();
+        snapshot.projects.push(Project {
+            id: "a".into(), // A project ID can equal a thread ID.
+            title: "DepLoy later".into(),
+        });
+        let original = results(&snapshot, "deploy", false, None);
+        let ranked = results(&snapshot, "deploy", false, Some("a"));
+        assert_eq!(ids(&ranked), ["z", "p", "a", "s", "a"]);
+        assert_eq!(ranked[2].target, Target::Project("a".into()));
+        assert_eq!(ranked[2], original[2]);
+        assert!(!ranked[2].current_thread);
+        assert_eq!(ranked[4].target, Target::Thread("a".into()));
+        assert!(ranked[4].current_thread);
+        assert_eq!(results(&snapshot, "deploy", false, Some("old")), original);
+        let archived = results(&snapshot, "deploy", true, Some("old"));
+        assert!(
+            archived
+                .last()
+                .is_some_and(|row| row.archived && row.current_thread)
+        );
+        assert!(results(&snapshot, "unrelated", true, Some("a")).is_empty());
     }
 
     #[test]
@@ -217,20 +262,20 @@ mod tests {
             });
         }
         assert_eq!(
-            ids(&results(&snapshot, "prod deploy", false)),
+            ids(&results(&snapshot, "prod deploy", false, None)),
             ["s", "phrase", "split"]
         );
         assert_eq!(
-            ids(&results(&snapshot, "deploy prod", false)),
+            ids(&results(&snapshot, "deploy prod", false, None)),
             ["split", "phrase", "s"]
         );
         assert_eq!(
-            ids(&results(&snapshot, r#""prod deploy""#, false)),
+            ids(&results(&snapshot, r#""prod deploy""#, false, None)),
             ["s", "phrase"]
         );
-        assert!(results(&snapshot, r#""prod   dep""#, false).is_empty());
-        assert!(results(&snapshot, "café deploy", false).is_empty());
-        assert!(results(&snapshot, &"x".repeat(257), false).is_empty());
+        assert!(results(&snapshot, r#""prod   dep""#, false, None).is_empty());
+        assert!(results(&snapshot, "café deploy", false, None).is_empty());
+        assert!(results(&snapshot, &"x".repeat(257), false, None).is_empty());
     }
 
     #[test]
@@ -244,7 +289,7 @@ mod tests {
                 archived_sequence: None,
             });
         }
-        let empty = results(&snapshot, " ", false);
+        let empty = results(&snapshot, " ", false, None);
         assert_eq!(empty.len(), MAX_RESULTS);
         assert_eq!(empty.first().unwrap().title, "aa 00");
         assert_eq!(empty.last().unwrap().title, "aa 15");

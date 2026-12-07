@@ -241,6 +241,46 @@ pub(super) fn normalize_running_wire_continuation(
     scope: ProviderTurnUpdateScope<'_>,
     stamp: ProviderTurnEventStamp,
 ) -> Decoded<DomainEvent> {
+    require_wire_continuation(&binding, event, &scope, &stamp)?;
+    normalize_ordinary_provider_turn(
+        binding,
+        source,
+        event,
+        scope,
+        stamp,
+        ProviderTurnPhase::RunningContinuation,
+    )
+}
+
+/// Exact second ordinary wire completion in the isolated preview. The caller
+/// binds this observation to the persisted running turn and validates the
+/// separate reusable root terminal before committing settlement.
+#[cfg(test)]
+pub(super) fn normalize_completed_wire_continuation(
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    scope: ProviderTurnUpdateScope<'_>,
+    stamp: ProviderTurnEventStamp,
+) -> Decoded<DomainEvent> {
+    require_wire_continuation(&binding, event, &scope, &stamp)?;
+    normalize_ordinary_provider_turn(
+        binding,
+        source,
+        event,
+        scope,
+        stamp,
+        ProviderTurnPhase::Completed,
+    )
+}
+
+#[cfg(test)]
+fn require_wire_continuation(
+    binding: &TextBinding<'_>,
+    event: &AdapterEvent,
+    scope: &ProviderTurnUpdateScope<'_>,
+    stamp: &ProviderTurnEventStamp,
+) -> Decoded<()> {
     let thread = binding.thread.as_str();
     let attempt = scope.attempt.as_str();
     let canonical_uuid = |raw: &str| {
@@ -259,7 +299,8 @@ pub(super) fn normalize_running_wire_continuation(
         });
     let native_thread = format!("wire-preview-native:{thread}");
     let turn = format!("acp-text-turn:{attempt}:2");
-    if binding.driver != "acp"
+    if scope.ordinal != 2
+        || binding.driver != "acp"
         || binding.instance.as_str() != PREVIEW_INSTANCE
         || !canonical_uuid(thread)
         || wrong_root
@@ -276,14 +317,7 @@ pub(super) fn normalize_running_wire_continuation(
             "provider turn is outside the wire continuation fixture",
         ));
     }
-    normalize_ordinary_provider_turn(
-        binding,
-        source,
-        event,
-        scope,
-        stamp,
-        ProviderTurnPhase::RunningContinuation,
-    )
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -760,8 +794,7 @@ mod generated_continuation_tests {
 mod wire_continuation_tests {
     use super::*;
 
-    #[test]
-    fn wire_running_requires_the_exact_second_app_turn_without_native_turn_id() {
+    fn verify_exact_wire_scope(completed: bool) {
         const THREAD: &str = "00000000-0000-4000-8000-000000000001";
         const COMMAND: &str = "00000000-0000-4000-8000-000000000002";
         const NOW: &str = "2026-12-07T07:31:00.000Z";
@@ -775,7 +808,7 @@ mod wire_continuation_tests {
         let turn = ProviderTurnId::new(format!("acp-text-turn:{}:2", attempt.as_str()));
         let native_thread = format!("wire-preview-native:{THREAD}");
         let instance = ProviderInstanceId::new(PREVIEW_INSTANCE);
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "type":"provider_turn.updated","driver":"acp","threadId":THREAD,
             "providerTurn":{
                 "id":turn.as_str(),"providerThreadId":provider_thread.as_str(),
@@ -785,38 +818,48 @@ mod wire_continuation_tests {
                 "startedAt":NOW,"completedAt":null
             }
         });
-        let normalize = |payload: &Value, run: &RunId, native_turn_id: Option<&str>| {
-            normalize_running_wire_continuation(
-                TextBinding {
-                    thread: &thread,
-                    run,
-                    node: &node,
-                    driver: "acp",
-                    instance: &instance,
-                    provider_thread: Some(&provider_thread),
-                    provider_turn: Some(&turn),
-                },
-                &instance,
-                &AdapterEvent::decode(payload).unwrap(),
-                ProviderTurnUpdateScope {
-                    attempt: &attempt,
-                    ordinal: 2,
-                    native_turn_id,
-                    native_thread_id: Some(native_thread.as_str()),
-                    pending: PendingNativeInputCounts {
-                        requests: 0,
-                        nodes: 0,
-                        turn_items: 0,
+        if completed {
+            payload["providerTurn"]["status"] = serde_json::json!("completed");
+            payload["providerTurn"]["completedAt"] = serde_json::json!(NOW);
+        }
+        let normalize =
+            |payload: &Value, run: &RunId, ordinal: i64, native_turn_id: Option<&str>| {
+                let normalize = if completed {
+                    normalize_completed_wire_continuation
+                } else {
+                    normalize_running_wire_continuation
+                };
+                normalize(
+                    TextBinding {
+                        thread: &thread,
+                        run,
+                        node: &node,
+                        driver: "acp",
+                        instance: &instance,
+                        provider_thread: Some(&provider_thread),
+                        provider_turn: Some(&turn),
                     },
-                },
-                ProviderTurnEventStamp {
-                    event_id: EventId::new("wire-running"),
-                    raw_event_id: None,
-                    occurred_at: Timestamp::new(NOW),
-                },
-            )
-        };
-        let fact = normalize(&payload, &run, None).unwrap();
+                    &instance,
+                    &AdapterEvent::decode(payload).unwrap(),
+                    ProviderTurnUpdateScope {
+                        attempt: &attempt,
+                        ordinal,
+                        native_turn_id,
+                        native_thread_id: Some(native_thread.as_str()),
+                        pending: PendingNativeInputCounts {
+                            requests: 0,
+                            nodes: 0,
+                            turn_items: 0,
+                        },
+                    },
+                    ProviderTurnEventStamp {
+                        event_id: EventId::new("wire-running"),
+                        raw_event_id: None,
+                        occurred_at: Timestamp::new(NOW),
+                    },
+                )
+            };
+        let fact = normalize(&payload, &run, 2, None).unwrap();
         assert_eq!(fact.payload, payload["providerTurn"]);
         for pointer_value in [
             (
@@ -840,15 +883,31 @@ mod wire_continuation_tests {
             let (pointer, value) = pointer_value;
             let mut malformed = payload.clone();
             *malformed.pointer_mut(pointer).unwrap() = value;
-            assert!(normalize(&malformed, &run, None).is_err(), "{pointer}");
+            assert!(normalize(&malformed, &run, 2, None).is_err(), "{pointer}");
         }
         let mut absent = payload.clone();
         absent["providerTurn"]
             .as_object_mut()
             .unwrap()
             .remove("nativeTurnRef");
-        assert!(normalize(&absent, &run, None).is_err());
-        assert!(normalize(&payload, &RunId::new("another-run"), None).is_err());
-        assert!(normalize(&payload, &run, Some("forged")).is_err());
+        assert!(normalize(&absent, &run, 2, None).is_err());
+        assert!(normalize(&payload, &RunId::new("another-run"), 2, None).is_err());
+        assert!(normalize(&payload, &run, 2, Some("forged")).is_err());
+        let mut first_ordinal = payload.clone();
+        first_ordinal["providerTurn"]["ordinal"] = serde_json::json!(1);
+        assert!(normalize(&first_ordinal, &run, 1, None).is_err());
+        let mut wrong_time = payload.clone();
+        wrong_time["providerTurn"]["completedAt"] = serde_json::json!("2026-12-07T07:31:01.000Z");
+        assert!(normalize(&wrong_time, &run, 2, None).is_err());
+    }
+
+    #[test]
+    fn wire_running_requires_the_exact_second_app_turn_without_native_turn_id() {
+        verify_exact_wire_scope(false);
+    }
+
+    #[test]
+    fn wire_completion_requires_the_exact_second_app_turn_without_native_turn_id() {
+        verify_exact_wire_scope(true);
     }
 }

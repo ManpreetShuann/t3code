@@ -406,8 +406,9 @@ impl Composer {
     }
 
     fn select_entire_draft(&mut self, cx: &mut Context<Self>) {
-        self.anchor = 0;
-        self.caret = self.text.len();
+        let range = entire_draft(&self.text);
+        self.anchor = range.start;
+        self.caret = range.end;
         self.upstream_caret = false;
         self.vertical_column = None;
         cx.notify();
@@ -695,6 +696,10 @@ impl DraftHistory {
 
 fn draft_target(text: &str, end: bool) -> usize {
     if end { text.len() } else { 0 }
+}
+
+fn entire_draft(text: &str) -> Range<usize> {
+    0..text.len()
 }
 
 fn moved_selection(anchor: usize, position: usize, extend: bool) -> (usize, usize) {
@@ -1438,7 +1443,7 @@ impl Render for Composer {
 mod tests {
     use super::{
         DRAFT_HISTORY_LIMIT, DraftHistory, DraftSnapshot, PointerClick, SelectionShortcut,
-        adjacent_line, clipboard_text, draft_target, first_visible_line, from_utf16,
+        adjacent_line, clipboard_text, draft_target, entire_draft, first_visible_line, from_utf16,
         grapheme_position, hard_lines, input_text, line_index, line_selection, line_target,
         moved_selection, pointer_click, row_for_offset, selection_shortcut, shaped_chat_line,
         token_range, word_target, wrapped_ranges,
@@ -1642,6 +1647,16 @@ mod tests {
         assert_eq!(selection_shortcut(false, true), SelectionShortcut::Ime);
         assert_eq!(selection_shortcut(true, false), SelectionShortcut::Locked);
         assert_eq!(selection_shortcut(true, true), SelectionShortcut::Locked);
+    }
+
+    #[test]
+    fn find_selection_replaces_an_entire_unicode_query() {
+        let mut query = "cafe\u{301}/👩‍💻/東京".to_owned();
+        let selection = entire_draft(&query);
+        assert_eq!(&query[selection.clone()], "cafe\u{301}/👩‍💻/東京");
+        query.replace_range(selection, "édition.rs");
+        assert_eq!(query, "édition.rs");
+        assert_eq!(entire_draft(""), 0..0);
     }
 
     #[test]
