@@ -262,6 +262,7 @@ async fn deliver(
     store.outbox.notify_committed();
     active.command = next.command_id().clone();
     active.provider_turn = turn;
+    active.progress_ordinal = 2;
     active.started_at = started_at;
     active.frames = frames;
     Ok(active)

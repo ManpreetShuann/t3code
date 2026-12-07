@@ -1,4 +1,4 @@
-//! Test-only volatile latest-value progress. This cannot affect the adapter's
+//! Opt-in volatile latest-value progress. This cannot affect the adapter's
 //! terminal broadcast, transport confirmations, or eventual SQLite result.
 
 use std::sync::Mutex;
@@ -9,6 +9,7 @@ use crate::services::orch_engine::ids::ProviderTurnId;
 
 const MAX_PREFIX_BYTES: usize = 2048;
 const COALESCE_BYTES: usize = 64;
+const MAX_MESSAGE_ID_BYTES: usize = 128;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ProvisionalText {
@@ -16,18 +17,22 @@ pub(super) struct ProvisionalText {
     pub(super) ordinal: i64,
     pub(super) revision: u64,
     pub(super) prefix: String,
+    message_id: Option<String>,
 }
 
 /// No guard into the watch's storage can escape to a slow consumer.
+#[cfg(test)]
 pub(super) struct ProgressReader(watch::Receiver<Option<ProvisionalText>>);
 
+#[cfg(test)]
 impl ProgressReader {
     pub(super) fn snapshot(&self) -> Option<ProvisionalText> {
         self.0.borrow().clone()
     }
 }
 
-pub(super) struct Progress {
+pub(in crate::acp_provider_adapter) struct Progress {
+    exact_message: bool,
     source: watch::Sender<Option<ProvisionalText>>,
     state: Mutex<ProgressState>,
 }
@@ -40,24 +45,59 @@ struct ProgressState {
 }
 
 struct Current {
+    message_id: Option<String>,
     turn: ProviderTurnId,
     prefix: String,
     published_len: usize,
     full: bool,
 }
 
+#[cfg(test)]
 pub(super) fn channel() -> (Progress, ProgressReader) {
+    let (progress, reader) = new_channel(false);
+    (progress, ProgressReader(reader))
+}
+
+pub(in crate::acp_provider_adapter) fn fixture_channel() -> (Progress, FixtureProgressReader) {
+    let (progress, reader) = new_channel(true);
+    (progress, FixtureProgressReader(reader))
+}
+
+fn new_channel(exact_message: bool) -> (Progress, watch::Receiver<Option<ProvisionalText>>) {
     let (source, reader) = watch::channel(None);
     (
         Progress {
             source,
             state: Mutex::new(ProgressState::default()),
+            exact_message,
         },
-        ProgressReader(reader),
+        reader,
     )
 }
 
+pub(crate) struct FixtureProgressReader(watch::Receiver<Option<ProvisionalText>>);
+
+impl FixtureProgressReader {
+    pub(crate) fn snapshot(
+        &self,
+        turn: &ProviderTurnId,
+        ordinal: i64,
+        message_id: &str,
+    ) -> Option<String> {
+        let state = self.0.borrow();
+        let current = state.as_ref().filter(|v| {
+            &v.turn == turn && v.ordinal == ordinal && v.message_id.as_deref() == Some(message_id)
+        })?;
+        Some(current.prefix.clone())
+    }
+}
+
 impl Progress {
+    #[cfg(test)]
+    pub(super) fn test_reader(&self) -> ProgressReader {
+        ProgressReader(self.source.subscribe())
+    }
+
     pub(super) fn start(&self, turn: &ProviderTurnId, ordinal: i64) {
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -67,6 +107,7 @@ impl Progress {
         }
         state.ordinal = ordinal;
         state.current = Some(Current {
+            message_id: None,
             turn: turn.clone(),
             prefix: String::new(),
             published_len: 0,
@@ -75,7 +116,17 @@ impl Progress {
         self.clear_snapshot();
     }
 
+    #[cfg(test)]
     pub(super) fn append(&self, turn: &ProviderTurnId, chunk: &str) {
+        self.append_observed(turn, chunk, None)
+    }
+
+    pub(super) fn append_observed(
+        &self,
+        turn: &ProviderTurnId,
+        chunk: &str,
+        message_id: Option<&str>,
+    ) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -86,6 +137,25 @@ impl Progress {
         else {
             return;
         };
+        if self.exact_message {
+            let valid = message_id.filter(|id| {
+                !id.is_empty()
+                    && id.len() <= MAX_MESSAGE_ID_BYTES
+                    && id.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.')
+                    })
+            });
+            let Some(id) =
+                valid.filter(|id| current.message_id.as_deref().is_none_or(|old| old == *id))
+            else {
+                state.current = None;
+                self.clear_snapshot();
+                return;
+            };
+            if current.message_id.is_none() {
+                current.message_id = Some(id.to_owned());
+            }
+        }
         if !displayable(chunk) {
             // Once poisoned, later data on this turn cannot revive a preview.
             state.current = None;
@@ -114,6 +184,7 @@ impl Progress {
         }
         current.published_len = size;
         let prefix = current.prefix.clone();
+        let message_id = current.message_id.clone();
         let Some(revision) = state.revision.checked_add(1) else {
             state.current = None;
             self.clear_snapshot();
@@ -123,6 +194,7 @@ impl Progress {
         self.source.send_replace(Some(ProvisionalText {
             turn: turn.clone(),
             ordinal: state.ordinal,
+            message_id,
             revision,
             prefix,
         }));
@@ -169,6 +241,28 @@ fn displayable(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixture_reader_requires_exact_turn_ordinal_and_one_bounded_wire_id() {
+        let (progress, reader) = fixture_channel();
+        let turn = ProviderTurnId::new("current");
+        let other = ProviderTurnId::new("other");
+        progress.start(&turn, 1);
+        progress.append_observed(&turn, "prefix", Some("exact-id"));
+        assert_eq!(
+            reader.snapshot(&turn, 1, "exact-id").as_deref(),
+            Some("prefix")
+        );
+        assert!(reader.snapshot(&other, 1, "exact-id").is_none());
+        assert!(reader.snapshot(&turn, 2, "exact-id").is_none());
+        assert!(reader.snapshot(&turn, 1, "wrong-id").is_none());
+        progress.append_observed(&turn, "must not mix", Some("wrong-id"));
+        progress.append_observed(&turn, "must not revive", Some("exact-id"));
+        assert!(reader.snapshot(&turn, 1, "exact-id").is_none());
+        progress.start(&other, 2);
+        progress.append_observed(&other, "no V2 ID", None);
+        assert!(reader.snapshot(&other, 2, "exact-id").is_none());
+    }
 
     #[test]
     fn exact_monotonic_turn_coalesces_and_retires_without_history() {

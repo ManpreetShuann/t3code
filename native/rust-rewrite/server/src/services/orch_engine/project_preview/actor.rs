@@ -66,6 +66,11 @@ enum Command {
         command: Uuid,
         reply: Response<PreviewActorStatus>,
     },
+    StatusWithProvisional {
+        thread: Uuid,
+        command: Uuid,
+        reply: Response<(PreviewActorStatus, Option<String>)>,
+    },
     Settle {
         thread: Uuid,
         command: Uuid,
@@ -95,11 +100,16 @@ enum Mode {
     AutomaticTwoTurns,
     WirePreview,
     WireTwo,
+    WireStream,
 }
 
 impl Mode {
     fn is_wire(self) -> bool {
-        matches!(self, Self::WirePreview | Self::WireTwo)
+        matches!(self, Self::WirePreview | Self::WireTwo | Self::WireStream)
+    }
+
+    fn is_wire_two(self) -> bool {
+        matches!(self, Self::WireTwo | Self::WireStream)
     }
 }
 
@@ -141,6 +151,13 @@ impl PreviewActor {
         threads: Vec<Uuid>,
     ) -> Result<Self, PreviewError> {
         Self::launch(project, threads, Mode::WireTwo).await
+    }
+
+    pub async fn with_wire_stream_preview(
+        project: Uuid,
+        threads: Vec<Uuid>,
+    ) -> Result<Self, PreviewError> {
+        Self::launch(project, threads, Mode::WireStream).await
     }
 
     async fn launch(project: Uuid, threads: Vec<Uuid>, mode: Mode) -> Result<Self, PreviewError> {
@@ -223,6 +240,19 @@ impl PreviewActor {
         command: Uuid,
     ) -> Result<PreviewActorStatus, PreviewError> {
         self.call(|reply| Command::Status {
+            thread,
+            command,
+            reply,
+        })
+        .await
+    }
+
+    pub(crate) async fn status_with_provisional(
+        &self,
+        thread: Uuid,
+        command: Uuid,
+    ) -> Result<(PreviewActorStatus, Option<String>), PreviewError> {
+        self.call(|reply| Command::StatusWithProvisional {
             thread,
             command,
             reply,
@@ -390,6 +420,13 @@ impl Worker {
                 } if !reply.is_closed() => {
                     let _ = reply.send(self.status(thread, command));
                 }
+                Command::StatusWithProvisional {
+                    thread,
+                    command,
+                    reply,
+                } if !reply.is_closed() => {
+                    let _ = reply.send(self.status_with_provisional(thread, command));
+                }
                 Command::Settle {
                     thread,
                     command,
@@ -490,7 +527,7 @@ impl Worker {
                 if slot.running.is_some() {
                     return Err(PreviewError::State);
                 }
-                if !matches!(self.mode, Mode::WireTwo) {
+                if !self.mode.is_wire_two() {
                     return Err(PreviewError::Conflict);
                 }
                 let held = slot
@@ -533,7 +570,9 @@ impl Worker {
                     }
                 };
             }
-            let result = if matches!(self.mode, Mode::WireTwo) {
+            let result = if matches!(self.mode, Mode::WireStream) {
+                wire_start::start_stream(&self.store, &next).await
+            } else if self.mode.is_wire_two() {
                 wire_start::start_with_limit(&self.store, &next, PreviewPromptLimit::Two).await
             } else {
                 wire_start::start(&self.store, &next).await
@@ -643,6 +682,28 @@ impl Worker {
             .map_or(PreviewActorStatus::Missing, |turn| turn.status))
     }
 
+    fn status_with_provisional(
+        &self,
+        thread: Uuid,
+        command: Uuid,
+    ) -> Result<(PreviewActorStatus, Option<String>), PreviewError> {
+        let status = self.status(thread, command)?;
+        let provisional =
+            if matches!(self.mode, Mode::WireStream) && status == PreviewActorStatus::Running {
+                self.threads
+                    .get(&thread)
+                    .and_then(|slot| slot.running.as_ref())
+                    .filter(|running| running.command == command)
+                    .and_then(|running| match &running.active {
+                        RunningPreview::Wire(active) => active.provisional_text(),
+                        RunningPreview::Generated(_) => None,
+                    })
+            } else {
+                None
+            };
+        Ok((status, provisional))
+    }
+
     fn turn(&self, thread: Uuid, command: Uuid) -> Result<Option<PreviewActorTurn>, PreviewError> {
         if !is_random_uuid(command) {
             return Err(PreviewError::Invalid);
@@ -718,7 +779,7 @@ impl Worker {
             if let Some((id, send)) = &slot.wire_first
                 && slot.wire_start_failed != Some(*id)
             {
-                return if matches!(self.mode, Mode::WireTwo) {
+                return if self.mode.is_wire_two() {
                     let second = slot.wire_second.as_ref().map(|(command, next)| {
                         if slot.wire_start_failed == Some(*command) {
                             WireHistorySecond::Failed(next)
@@ -809,7 +870,7 @@ impl Worker {
                 Ok(outcome) => {
                     // In particular complete_due retires Running below this
                     // call; a verified held session belongs in a separate slot.
-                    if matches!(self.mode, Mode::WireTwo)
+                    if self.mode.is_wire_two()
                         && second.is_none()
                         && matches!(
                             &outcome,

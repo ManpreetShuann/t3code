@@ -7,7 +7,9 @@ mod events;
 mod session;
 mod worker;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+pub(crate) use worker::progress::FixtureProgressReader;
+use worker::progress::{Progress, fixture_channel};
 
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader, split};
@@ -37,6 +39,7 @@ pub struct AcpProviderAdapter {
     model: String,
     generation: ProtocolGeneration,
     transport: Arc<TransportFactory>,
+    fixture_progress: Option<Mutex<Option<Progress>>>,
 }
 
 impl AcpProviderAdapter {
@@ -60,12 +63,20 @@ impl AcpProviderAdapter {
             instance,
             model: model.to_owned(),
             generation,
+            fixture_progress: None,
             transport: Arc::new(move || {
                 factory()
                     .map(|stream| Box::new(stream) as Box<dyn AcpIo>)
                     .map_err(|_| AdapterError::new("AcpWireStartup", "ACP input is unavailable."))
             }),
         })
+    }
+
+    /// Opt in only from the staged in-memory ACP peer.
+    pub(crate) fn with_fixture_progress(mut self) -> (Self, FixtureProgressReader) {
+        let (progress, reader) = fixture_channel();
+        self.fixture_progress = Some(Mutex::new(Some(progress)));
+        (self, reader)
     }
 
     fn matches_model(&self, model: &ModelSelection) -> bool {
@@ -136,17 +147,28 @@ impl ProviderAdapter for AcpProviderAdapter {
             }
 
             let (read, write) = split((self.transport)()?);
+            let progress = match &self.fixture_progress {
+                Some(progress) => Some(
+                    progress
+                        .lock()
+                        .map_err(|_| invalid())?
+                        .take()
+                        .ok_or_else(invalid)?,
+                ),
+                None => None,
+            };
             let client = ClientInfo {
                 name: "t3-rust-acp".to_owned(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
                 title: None,
             };
-            let worker = worker::launch(
+            let worker = worker::launch_with_progress(
                 BufReader::new(read),
                 write,
                 &client,
                 FIXTURE_CWD,
                 self.generation,
+                progress,
             )
             .await?;
             let session =

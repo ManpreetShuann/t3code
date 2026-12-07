@@ -97,6 +97,22 @@ struct Args {
         "workspace_services", "workspace_file", "workspace_git_compare",
     ])]
     enable_wire_two_project_composer: bool,
+    /// Serve two staged ACP preview turns; provisional text is never saved.
+    #[arg(long, conflicts_with_all = [
+        "enable_generated_project_composer", "enable_wire_project_composer",
+        "enable_wire_two_project_composer", "enable_search_stream_fixture",
+        "state_dir", "native_project_metadata", "enable_synthetic_project_chat",
+        "enable_project_acp_drafts", "enable_project_rpc_title_compat",
+        "enable_project_rpc_archive_compat", "enable_project_rpc_pin_compat",
+        "enable_project_rpc_shell_compat", "enable_project_git_index", "enable_project_git_head",
+        "readiness_secret", "test_thread_fixture", "test_dormant_projection", "test_turn_submit",
+        "test_acp_drafts", "test_web_startup", "probe_codex_app_server", "probe_mock_codex_turn",
+        "probe_mock_codex_interrupt", "probe_acp_agent", "probe_generated_git_status",
+        "probe_generated_git_diff", "link_native_project_workspace",
+        "unlink_native_project_workspace", "native_project_workspace_path", "workspace_root",
+        "workspace_services", "workspace_file", "workspace_git_compare",
+    ])]
+    enable_wire_stream_project_composer: bool,
     /// Serve an isolated search stream backed only by generated in-memory data.
     #[arg(long, conflicts_with_all = [
         "state_dir", "native_project_metadata", "enable_synthetic_project_chat",
@@ -260,7 +276,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if args.enable_search_stream_fixture {
         return serve_search_stream_fixture(args.listen).await;
     }
-    let isolated_composer = if args.enable_wire_two_project_composer {
+    let isolated_composer = if args.enable_wire_stream_project_composer {
+        Some(IsolatedComposer::WireStream)
+    } else if args.enable_wire_two_project_composer {
         Some(IsolatedComposer::WireTwo)
     } else if args.enable_wire_project_composer {
         Some(IsolatedComposer::WireOne)
@@ -676,6 +694,7 @@ enum IsolatedComposer {
     Generated,
     WireOne,
     WireTwo,
+    WireStream,
 }
 
 impl IsolatedComposer {
@@ -684,6 +703,7 @@ impl IsolatedComposer {
             Self::Generated => "generated project composer",
             Self::WireOne => "ACP wire project composer",
             Self::WireTwo => "ACP wire two-turn project composer",
+            Self::WireStream => "ACP wire streaming project composer",
         }
     }
 }
@@ -723,6 +743,9 @@ async fn serve_isolated_project_composer(
         }
         IsolatedComposer::WireOne => PreviewActor::with_wire_preview(project, threads).await?,
         IsolatedComposer::WireTwo => PreviewActor::with_wire_two_preview(project, threads).await?,
+        IsolatedComposer::WireStream => {
+            PreviewActor::with_wire_stream_preview(project, threads).await?
+        }
     };
     let exit_receipt = actor.exit_receipt();
     let auth = auth.with_generated_project_composer(store, actor)?;
@@ -1031,7 +1054,8 @@ mod project_mode_tests {
         const GENERATED: &str = "--enable-generated-project-composer";
         const WIRE: &str = "--enable-wire-project-composer";
         const WIRE_TWO: &str = "--enable-wire-two-project-composer";
-        let modes = [GENERATED, WIRE, WIRE_TWO];
+        const WIRE_STREAM: &str = "--enable-wire-stream-project-composer";
+        let modes = [GENERATED, WIRE, WIRE_TWO, WIRE_STREAM];
         for mode in modes {
             for other in modes {
                 if mode != other {
@@ -1099,6 +1123,10 @@ mod project_mode_tests {
             assert_eq!(args.enable_generated_project_composer, flag == GENERATED);
             assert_eq!(args.enable_wire_project_composer, flag == WIRE);
             assert_eq!(args.enable_wire_two_project_composer, flag == WIRE_TWO);
+            assert_eq!(
+                args.enable_wire_stream_project_composer,
+                flag == WIRE_STREAM
+            );
             assert!(args.state_dir.is_none());
             assert!(!args.native_project_metadata);
             assert!(!args.enable_synthetic_project_chat);

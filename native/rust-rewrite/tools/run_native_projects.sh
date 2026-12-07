@@ -6,7 +6,7 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--catalog-lifecycle | --draft-lifecycle] [--synthetic-chat | --generated-composer | --wire-composer | --wire-two-composer] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-pin-compat] [--rpc-shell-compat] [--git-index] [--git-head] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
+Usage: bash tools/run_native_projects.sh [--headless] [--catalog-lifecycle | --draft-lifecycle] [--synthetic-chat | --generated-composer | --wire-composer | --wire-two-composer | --wire-stream-composer] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-pin-compat] [--rpc-shell-compat] [--git-index] [--git-head] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 Metadata never opens project directories or providers. --synthetic-chat
@@ -18,6 +18,8 @@ This mode never opens a real provider or caller state.
 thread. It never starts a provider executable or accesses caller state.
 --wire-two-composer uses the same isolated ACP preview for up to two text
 turns per seeded thread. A stopped turn consumes a slot.
+--wire-stream-composer explicitly stages a visible reply prefix before
+settlement in the same disposable, two-turn ACP fixture.
 --rpc-title-compat allows only the original ticketed thread-title edit;
 it does not advertise full original-client or orchestration support.
 --rpc-archive-compat adds the original archive and restore commands in a
@@ -71,6 +73,7 @@ draft_lifecycle=0
 generated_composer=0
 wire_composer=0
 wire_two_composer=0
+wire_stream_composer=0
 acp_drafts=0
 rpc_title_compat=0
 rpc_archive_compat=0
@@ -97,6 +100,7 @@ while (($#)); do
         --generated-composer) generated_composer=1 ;;
         --wire-composer) wire_composer=1 ;;
         --wire-two-composer) wire_two_composer=1 ;;
+        --wire-stream-composer) wire_stream_composer=1 ;;
         --acp-drafts) acp_drafts=1 ;;
         --rpc-title-compat) rpc_title_compat=1 ;;
         --rpc-archive-compat) rpc_archive_compat=1 ;;
@@ -141,7 +145,7 @@ done
 
 if ((catalog_lifecycle || draft_lifecycle)); then
     if [[ $mode != --check-native-projects || -n $state || -n $project || -n $workspace_binding ]] ||
-        ((synthetic_chat || generated_composer || wire_composer || wire_two_composer ||
+        ((synthetic_chat || generated_composer || wire_composer || wire_two_composer || wire_stream_composer ||
           acp_drafts || rpc_title_compat || rpc_archive_compat || rpc_pin_compat ||
           rpc_shell_compat || git_index || git_head || workspace_git_compare || appearance_selected ||
           (catalog_lifecycle && draft_lifecycle))); then
@@ -156,15 +160,20 @@ if ((catalog_lifecycle || draft_lifecycle)); then
     fi
 fi
 
-if ((generated_composer || wire_composer || wire_two_composer)); then
+if ((generated_composer || wire_composer || wire_two_composer || wire_stream_composer)); then
     if [[ -n $state || -n $project || -n $workspace_binding ]] ||
         ((synthetic_chat || acp_drafts || rpc_title_compat || rpc_archive_compat ||
           rpc_pin_compat || rpc_shell_compat || git_index || git_head || workspace_git_compare ||
-          generated_composer + wire_composer + wire_two_composer > 1)); then
+          generated_composer + wire_composer + wire_two_composer + wire_stream_composer > 1)); then
         echo 'An isolated composer cannot be combined with another composer, state, legacy chat, compatibility routes, Files, or Git.' >&2
         exit 2
     fi
-    if ((wire_two_composer)); then
+    if ((wire_stream_composer)); then
+        server_args+=(--enable-wire-stream-project-composer)
+        if [[ $mode == --check-native-projects ]]; then
+            mode=--check-native-project-wire-stream
+        fi
+    elif ((wire_two_composer)); then
         server_args+=(--enable-wire-two-project-composer)
         if [[ $mode == --check-native-projects ]]; then
             mode=--check-native-project-wire-two-run
@@ -299,7 +308,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-if ((! generated_composer && ! wire_composer && ! wire_two_composer)); then
+if ((! generated_composer && ! wire_composer && ! wire_two_composer && ! wire_stream_composer)); then
     if [[ -z "$state" ]]; then
         state="$scratch/state"
         mkdir -- "$state"
@@ -337,6 +346,7 @@ startup_label='Rust preview'
 if ((generated_composer)); then startup_label='generated project composer'; fi
 if ((wire_composer)); then startup_label='ACP wire project composer'; fi
 if ((wire_two_composer)); then startup_label='ACP wire two-turn project composer'; fi
+if ((wire_stream_composer)); then startup_label='ACP wire streaming project composer'; fi
 for ((i=0; i<100; i++)); do
     addr="$(sed -nE "s/^Listening on http:\/\/(127\.0\.0\.1:[1-9][0-9]{0,4}) \($startup_label, loopback only\)$/\1/p" "$scratch/server.log")"
     if [[ -n $workspace_pid ]]; then
@@ -355,7 +365,7 @@ if [[ -n $workspace_pid ]] && {
     exit 1
 fi
 if [[ ! "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]] || ! kill -0 "$server_pid" 2>/dev/null; then
-    if ((wire_composer || wire_two_composer)); then
+    if ((wire_composer || wire_two_composer || wire_stream_composer)); then
         echo 'The ACP wire project preview did not start.' >&2
     elif ((generated_composer)); then
         echo 'The generated Rust project preview did not start.' >&2

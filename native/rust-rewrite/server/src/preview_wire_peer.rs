@@ -25,6 +25,7 @@ use crate::{
 
 pub(crate) const WIRE_PREVIEW_REPLY: &str =
     "Generated ACP preview reply. No live provider was contacted.";
+pub(crate) const WIRE_PREVIEW_STAGED_PREFIX: &str = "Generated ACP preview reply.";
 
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(3);
 const REPLY_DELAY: Duration = Duration::from_secs(2);
@@ -53,11 +54,12 @@ impl PreviewPromptLimit {
     }
 }
 
-/// Optional test script controls only the second prompt. Stock peers and
-/// the first prompt keep their existing wire behavior.
+/// Only explicit staged peers preview text before settlement. The optional
+/// test-only held script applies just to the second prompt.
 #[derive(Clone)]
 struct PeerScript {
     limit: PreviewPromptLimit,
+    staged: bool,
     #[cfg(test)]
     held_second: Option<HeldSecondScript>,
 }
@@ -66,6 +68,7 @@ impl PeerScript {
     fn stock(limit: PreviewPromptLimit) -> Self {
         Self {
             limit,
+            staged: false,
             #[cfg(test)]
             held_second: None,
         }
@@ -176,6 +179,7 @@ pub(crate) fn open_preview_peer_with_held_second(
     let (cancel_tx, observed_cancel) = tokio::sync::watch::channel(false);
     let script = PeerScript {
         limit: PreviewPromptLimit::Two,
+        staged: false,
         held_second: Some(HeldSecondScript {
             cancel,
             started: started_tx,
@@ -227,6 +231,21 @@ pub(crate) fn open_preview_peer_with_limit(
         native_session_id,
         PeerScript::stock(limit),
     )
+}
+
+/// Process-free opt-in; stock preview peers never emit a preterminal chunk.
+pub(crate) fn open_preview_peer_with_staged_limit(
+    instance: ProviderInstanceId,
+    model: &str,
+    generation: ProtocolGeneration,
+    native_session_id: &str,
+    limit: PreviewPromptLimit,
+) -> Adapted<AcpProviderAdapter> {
+    let script = PeerScript {
+        staged: true,
+        ..PeerScript::stock(limit)
+    };
+    open_preview_peer_with_script(instance, model, generation, native_session_id, script)
 }
 
 fn open_preview_peer_with_script(
@@ -326,6 +345,20 @@ async fn serve_prompts(
             reply(&mut peer.write, prompt.clone(), json!({})).await?;
         }
 
+        let natural_reply = if script.staged {
+            let remainder = WIRE_PREVIEW_REPLY.strip_prefix(WIRE_PREVIEW_STAGED_PREFIX)?;
+            send_chunk(
+                &mut peer.write,
+                generation,
+                session,
+                ordinal,
+                WIRE_PREVIEW_STAGED_PREFIX,
+            )
+            .await?;
+            remainder
+        } else {
+            WIRE_PREVIEW_REPLY
+        };
         #[cfg(test)]
         if let Some(held) = script.second(ordinal) {
             held.started.send(true).ok()?;
@@ -367,7 +400,7 @@ async fn serve_prompts(
                 session,
                 prompt,
                 ordinal,
-                cancelled,
+                (!cancelled).then_some(natural_reply),
             )
             .await?;
             if ordinal == script.limit.count() {
@@ -395,24 +428,13 @@ async fn settle_prompt(
     session: &str,
     prompt: RequestId,
     ordinal: usize,
-    cancelled: bool,
+    natural_reply: Option<&str>,
 ) -> Option<()> {
-    let reason = if cancelled {
-        "cancelled"
-    } else {
-        let mut chunk = json!({
-            "sessionUpdate": "agent_message_chunk",
-            "content": {"type": "text", "text": WIRE_PREVIEW_REPLY}
-        });
-        if generation == ProtocolGeneration::V2 {
-            chunk["messageId"] = if ordinal == 1 {
-                json!("t3-wire-preview-reply")
-            } else {
-                json!("t3-wire-preview-reply-2")
-            };
-        }
-        update(write, session, chunk).await?;
+    let reason = if let Some(text) = natural_reply {
+        send_chunk(write, generation, session, ordinal, text).await?;
         "end_turn"
+    } else {
+        "cancelled"
     };
     match generation {
         ProtocolGeneration::V1 => reply(write, prompt, json!({"stopReason": reason})).await,
@@ -425,6 +447,31 @@ async fn settle_prompt(
             .await
         }
     }
+}
+
+pub(crate) const fn staged_reply_id(ordinal: usize) -> &'static str {
+    if ordinal == 1 {
+        "t3-wire-preview-reply"
+    } else {
+        "t3-wire-preview-reply-2"
+    }
+}
+
+async fn send_chunk(
+    write: &mut Writer,
+    generation: ProtocolGeneration,
+    session: &str,
+    ordinal: usize,
+    text: &str,
+) -> Option<()> {
+    let mut chunk = json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": text}
+    });
+    if generation == ProtocolGeneration::V2 {
+        chunk["messageId"] = json!(staged_reply_id(ordinal));
+    }
+    update(write, session, chunk).await
 }
 
 fn valid_prompt(params: &Value, session: &str) -> bool {

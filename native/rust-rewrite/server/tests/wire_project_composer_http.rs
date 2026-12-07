@@ -541,3 +541,103 @@ fn two_wire_turns_keep_only_completed_history_around_stop() {
     );
     assert_eq!(http.get(CATALOG), baseline);
 }
+
+const STREAM_MODE: &str = "--enable-wire-stream-project-composer";
+
+fn assert_staged_running(state: &Value) -> &str {
+    let text = state["text"]
+        .as_str()
+        .expect("running text must be a string");
+    assert_eq!(
+        state,
+        &json!({"phase": "running", "text": text, "turn": null}),
+        "the prefix must be nonterminal, not a completed turn"
+    );
+    assert!(
+        text.len() < REPLY.len() && REPLY.starts_with(text),
+        "running text must be a strict prefix of the synthetic reply"
+    );
+    text
+}
+
+fn wait_for_prefix(http: &Http, status: &str, initial: &Value) -> String {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let first = assert_staged_running(initial);
+    if !first.is_empty() {
+        return first.to_owned();
+    }
+    loop {
+        let snapshot = http.get(status);
+        let prefix = assert_staged_running(&snapshot);
+        if !prefix.is_empty() {
+            return prefix.to_owned();
+        }
+        assert!(Instant::now() < deadline, "wire prefix did not arrive");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn staged_wire_exposes_prefix_then_stop_discards_it_and_natural_completion_records_full_reply() {
+    let scratch = tempfile::tempdir().unwrap();
+    let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let (_server, mut http) = new_server(&scratch, &nonce, STREAM_MODE);
+    login_wire_two(&mut http, &nonce);
+    let catalog = http.get(CATALOG);
+    let empty = json!({"turns": [], "before": null});
+    let command = Uuid::new_v4().to_string();
+    let left = run(LEFT);
+    let left_status = format!("{left}/{command}");
+    let stop_payload = send(&command, "Disposable streamed turn to stop");
+
+    let accepted = http
+        .request("POST", &left, Some(stop_payload.clone()))
+        .json(200);
+    wait_for_prefix(&http, &left_status, &accepted);
+    assert_eq!(http.get(&turns(LEFT)), empty);
+    assert_eq!(
+        http.request("POST", &format!("{left_status}/stop"), None)
+            .json(200),
+        stopped()
+    );
+    assert_eq!(http.get(&left_status), stopped());
+    assert_eq!(
+        http.request("POST", &left, Some(stop_payload)).json(200),
+        stopped()
+    );
+    assert_eq!(http.get(&turns(LEFT)), empty);
+
+    let right = run(RIGHT);
+    let right_status = format!("{right}/{command}");
+    let natural_text = "Disposable streamed turn to finish café";
+    let accepted = http
+        .request("POST", &right, Some(send(&command, natural_text)))
+        .json(200);
+    let observed = wait_for_prefix(&http, &right_status, &accepted);
+    assert_eq!(http.get(&turns(RIGHT)), empty);
+    let row = completed_row(&command, natural_text, 1);
+    let expected = completed(&row);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let snapshot = http.get(&right_status);
+        if snapshot["phase"] == "completed" {
+            assert_eq!(snapshot, expected);
+            break;
+        }
+        assert!(assert_staged_running(&snapshot).starts_with(&observed));
+        assert!(
+            Instant::now() < deadline,
+            "staged reply did not complete naturally"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        http.get(&turns(RIGHT)),
+        json!({"turns": [row], "before": null})
+    );
+    // Check again after the other peer has completed, so a stray late
+    // chunk or terminal event from the stopped run cannot pass unnoticed.
+    assert_eq!(http.get(&left_status), stopped());
+    assert_eq!(http.get(&turns(LEFT)), empty);
+    assert_eq!(http.get(CATALOG), catalog);
+}

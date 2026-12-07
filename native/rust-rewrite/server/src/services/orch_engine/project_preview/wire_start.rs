@@ -7,7 +7,7 @@ use tokio::{sync::broadcast, time::timeout};
 use uuid::Uuid;
 
 use crate::{
-    acp_provider_adapter::AcpProviderAdapter,
+    acp_provider_adapter::{AcpProviderAdapter, FixtureProgressReader},
     acp_transport::ProtocolGeneration,
     preview_wire_peer::{PreviewPromptLimit, open_preview_peer},
 };
@@ -47,6 +47,21 @@ pub(super) struct WireActive {
     pub(super) provider_turn: ProviderTurnId,
     pub(super) native_session: String,
     pub(super) started_at: Timestamp,
+    progress: Option<FixtureProgressReader>,
+    pub(super) progress_ordinal: usize,
+}
+
+impl WireActive {
+    pub(super) fn provisional_text(&self) -> Option<String> {
+        if !matches!(self.progress_ordinal, 1 | 2) {
+            return None;
+        }
+        self.progress.as_ref()?.snapshot(
+            &self.provider_turn,
+            self.progress_ordinal as i64,
+            crate::preview_wire_peer::staged_reply_id(self.progress_ordinal),
+        )
+    }
 }
 
 /// The actor owns exact retries and at most one admitted turn per thread.
@@ -83,9 +98,36 @@ pub(super) async fn start_with_limit(
         ),
     }
     .map_err(|_| PreviewError::State)?;
-    timeout(GENERATED_TURN_TIMEOUT, start_inner(store, send, adapter))
-        .await
-        .map_err(|_| PreviewError::State)?
+    timeout(
+        GENERATED_TURN_TIMEOUT,
+        start_inner(store, send, adapter, None),
+    )
+    .await
+    .map_err(|_| PreviewError::State)?
+}
+
+pub(super) async fn start_stream(
+    store: &PreviewStore,
+    send: &PreviewSend,
+) -> Result<WireActive, PreviewError> {
+    if !send.wire() {
+        return Err(PreviewError::Invalid);
+    }
+    let adapter = crate::preview_wire_peer::open_preview_peer_with_staged_limit(
+        send.target().instance.clone(),
+        PREVIEW_MODEL,
+        ProtocolGeneration::V2,
+        &send.wire_native_session_id(),
+        PreviewPromptLimit::Two,
+    )
+    .map_err(|_| PreviewError::State)?;
+    let (adapter, progress) = adapter.with_fixture_progress();
+    timeout(
+        GENERATED_TURN_TIMEOUT,
+        start_inner(store, send, adapter, Some(progress)),
+    )
+    .await
+    .map_err(|_| PreviewError::State)?
 }
 
 /// Inject an already prepared, process-free held fixture in unit tests.
@@ -100,15 +142,19 @@ pub(super) async fn start_with_adapter(
     {
         return Err(PreviewError::Invalid);
     }
-    timeout(GENERATED_TURN_TIMEOUT, start_inner(store, send, adapter))
-        .await
-        .map_err(|_| PreviewError::State)?
+    timeout(
+        GENERATED_TURN_TIMEOUT,
+        start_inner(store, send, adapter, None),
+    )
+    .await
+    .map_err(|_| PreviewError::State)?
 }
 
 async fn start_inner(
     store: &PreviewStore,
     send: &PreviewSend,
     adapter: AcpProviderAdapter,
+    progress: Option<FixtureProgressReader>,
 ) -> Result<WireActive, PreviewError> {
     let target = send.target();
     let identity = RunStartTarget {
@@ -304,6 +350,8 @@ async fn start_inner(
         provider_turn,
         native_session,
         started_at,
+        progress,
+        progress_ordinal: 1,
     })
 }
 

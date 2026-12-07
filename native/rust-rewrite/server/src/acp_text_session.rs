@@ -35,7 +35,7 @@ const MAX_ASSISTANT_ID_BYTES: usize = 64 * 1024;
 /// Correlated, provisional text facts. Kept separate from terminal output.
 pub(crate) enum TextObservation<'a> {
     Chunk(&'a str, Option<&'a str>),
-    #[cfg(test)]
+
     Invalidated,
 }
 
@@ -330,7 +330,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
             cancel,
             |observation| match observation {
                 TextObservation::Chunk(text, id) => on_chunk(text, id),
-                #[cfg(test)]
+
                 TextObservation::Invalidated => {}
             },
             None,
@@ -338,7 +338,6 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
         .await
     }
 
-    #[cfg(test)]
     pub(crate) async fn run_text_with_observations(
         &mut self,
         text: &str,
@@ -365,7 +364,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
             cancel,
             |observation| match observation {
                 TextObservation::Chunk(text, id) => on_chunk(text, id),
-                #[cfg(test)]
+
                 TextObservation::Invalidated => {}
             },
             Some(&mut on_plan),
@@ -438,7 +437,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
                                 >= MAX_ASSISTANT_MESSAGES;
                         if exceeds_budget || self.previous_ids.contains(id) {
                             invalid_message.store(true, std::sync::atomic::Ordering::Relaxed);
-                            #[cfg(test)]
+
                             on_observation(TextObservation::Invalidated);
                             return;
                         }

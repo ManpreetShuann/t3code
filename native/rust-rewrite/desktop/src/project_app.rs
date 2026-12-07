@@ -578,6 +578,49 @@ struct ProjectChat {
 }
 
 impl ProjectChat {
+    fn suppress_running_snapshot(&self, observed: RunPhase) -> bool {
+        observed == RunPhase::Running
+            && (self.stop_pending || self.phase.is_some_and(|phase| phase != RunPhase::Running))
+    }
+
+    fn visible_partial(&self) -> Option<&str> {
+        (self.writing
+            && self.pending.is_some()
+            && !self.stop_pending
+            && matches!(self.phase, Some(RunPhase::Running | RunPhase::Committing))
+            && !self.partial.is_empty())
+        .then_some(self.partial.as_str())
+    }
+
+    fn observe_provisional_snapshot(&mut self, phase: RunPhase, text: &str) {
+        if self.suppress_running_snapshot(phase)
+            || self
+                .phase
+                .is_some_and(|prior| phase_rank(phase) < phase_rank(prior))
+        {
+            return;
+        }
+        self.phase = Some(phase);
+        if phase == RunPhase::Stopping {
+            self.partial.clear();
+        } else if !self.stop_pending
+            && text.len() > self.partial.len()
+            && text.starts_with(&self.partial)
+        {
+            self.partial.clear();
+            self.partial.push_str(text);
+        }
+    }
+
+    fn finish_failed_stop(&mut self, error: &'static str) -> bool {
+        if !self.writing || !self.stop_pending || self.phase != Some(RunPhase::Running) {
+            return false;
+        }
+        self.stop_pending = false;
+        self.send_error = Some(error);
+        true
+    }
+
     fn install_page(&mut self, page: ChatPage, older: bool) -> Result<(), &'static str> {
         if older {
             if self.turns.len() + page.turns.len() > MAX_SHOWN_TURNS
@@ -1990,6 +2033,12 @@ impl ProjectView {
         if !self.matches_run(key) {
             return false;
         }
+        // A GET already in flight when Stop was pressed cannot update the
+        // text or close/re-arm a permission. Wait for settlement or a failed
+        // Stop response; neither is inferred from a delayed Running snapshot.
+        if self.chat.suppress_running_snapshot(snapshot.phase) {
+            return true;
+        }
         if self.chat.preview_kind == PreviewKind::Plan
             && self.chat.writing
             && !self.chat.stop_pending
@@ -2028,6 +2077,8 @@ impl ProjectView {
                     .is_some_and(|(turn, request)| turn.matches_submission(request));
                 if !confirmed {
                     self.chat.writing = false;
+                    self.chat.stop_pending = false;
+                    self.chat.partial.clear();
                     self.chat.send_error = Some("Completion did not confirm this message.");
                     cx.notify();
                     return false;
@@ -2064,18 +2115,8 @@ impl ProjectView {
                     .update(cx, |input, cx| input.set_pending(false, false, cx));
             }
             phase => {
-                if self
-                    .chat
-                    .phase
-                    .is_none_or(|prior| phase_rank(phase) >= phase_rank(prior))
-                {
-                    self.chat.phase = Some(phase);
-                    if snapshot.text.len() > self.chat.partial.len()
-                        && snapshot.text.starts_with(&self.chat.partial)
-                    {
-                        self.chat.partial.clone_from(&snapshot.text);
-                    }
-                }
+                self.chat
+                    .observe_provisional_snapshot(phase, &snapshot.text);
                 cx.notify();
                 return true;
             }
@@ -2098,8 +2139,6 @@ impl ProjectView {
             return;
         };
         self.chat.stop_pending = true;
-        self.chat.plan.close();
-        self.chat.permission.close();
         self.chat.send_error = None;
         let key = RunKey {
             thread_id,
@@ -2123,11 +2162,8 @@ impl ProjectView {
                     Ok(snapshot) => {
                         view.apply_run_snapshot(&key, &snapshot, cx);
                     }
-                    Err(error) => {
-                        view.chat.stop_pending = false;
-                        view.chat.send_error = Some(error);
-                        cx.notify();
-                    }
+                    Err(error) if view.chat.finish_failed_stop(error) => cx.notify(),
+                    Err(_) => {}
                 }
             });
         })
@@ -2180,6 +2216,12 @@ impl ProjectView {
     }
 
     fn render_permission_prompt(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.chat.writing
+            || self.chat.stop_pending
+            || self.chat.phase != Some(RunPhase::Running)
+        {
+            return None;
+        }
         let challenge = self.chat.permission.active.as_ref()?;
         let request = self.chat.pending.as_ref()?;
         let thread_id = self.chat.thread_id.as_ref()?;
@@ -3477,7 +3519,7 @@ impl ProjectView {
                     .then(|| self.chat.plan.render(palette, self, window, cx))
                     .flatten(),
                 )
-                .children((pending && !self.chat.partial.is_empty()).then(|| {
+                .children(self.chat.visible_partial().map(|text| {
                     div()
                         .flex()
                         .flex_col()
@@ -3491,7 +3533,7 @@ impl ProjectView {
                                 .text_color(rgb(palette.muted))
                                 .child("Live synthetic response · uncommitted"),
                         )
-                        .child(self.chat.partial.clone())
+                        .child(text.to_owned())
                 }))
                 .children(
                     self.chat
@@ -5766,6 +5808,53 @@ mod tests {
         assert!(phase_rank(RunPhase::Stopping) < phase_rank(RunPhase::Committing));
         assert!(phase_rank(RunPhase::Committing) < phase_rank(RunPhase::Completed));
         assert!(phase_rank(RunPhase::Committing) < phase_rank(RunPhase::Stopped));
+    }
+
+    #[test]
+    fn stop_fences_delayed_partial_and_failed_stop_can_show_the_previous_prefix() {
+        let mut chat = ProjectChat {
+            writing: true,
+            pending: Some(AcpChoice::default().request("command".into(), "text".into())),
+            ..ProjectChat::default()
+        };
+        chat.observe_provisional_snapshot(RunPhase::Running, "old");
+        assert_eq!(chat.visible_partial(), Some("old"));
+        chat.stop_pending = true;
+        assert!(chat.suppress_running_snapshot(RunPhase::Running));
+        chat.observe_provisional_snapshot(RunPhase::Running, "old delayed");
+        assert_eq!(chat.visible_partial(), None);
+        assert!(chat.finish_failed_stop("Stop not confirmed"));
+        assert_eq!(chat.visible_partial(), Some("old"));
+        chat.observe_provisional_snapshot(RunPhase::Running, "old resumed");
+        assert_eq!(chat.visible_partial(), Some("old resumed"));
+
+        chat.stop_pending = true;
+        chat.observe_provisional_snapshot(RunPhase::Stopping, "old resumed");
+        assert!(chat.partial.is_empty());
+        assert!(!chat.finish_failed_stop("late failure"));
+        chat.observe_provisional_snapshot(RunPhase::Running, "old resumed delayed");
+        assert_eq!(chat.phase, Some(RunPhase::Stopping));
+        assert_eq!(chat.visible_partial(), None);
+        assert!(!chat.suppress_running_snapshot(RunPhase::Completed));
+        assert!(!chat.suppress_running_snapshot(RunPhase::Stopped));
+    }
+
+    #[test]
+    fn committing_hides_unconfirmed_text_during_stop_but_does_not_regress() {
+        let mut chat = ProjectChat {
+            writing: true,
+            pending: Some(AcpChoice::default().request("command".into(), "text".into())),
+            ..ProjectChat::default()
+        };
+        chat.observe_provisional_snapshot(RunPhase::Running, "old");
+        chat.stop_pending = true;
+        chat.observe_provisional_snapshot(RunPhase::Committing, "old completed");
+        assert_eq!(chat.phase, Some(RunPhase::Committing));
+        assert_eq!(chat.visible_partial(), None);
+        assert!(!chat.finish_failed_stop("late failure"));
+        chat.observe_provisional_snapshot(RunPhase::Stopping, "old completed");
+        assert_eq!(chat.phase, Some(RunPhase::Committing));
+        assert!(!chat.suppress_running_snapshot(RunPhase::Completed));
     }
 
     #[test]

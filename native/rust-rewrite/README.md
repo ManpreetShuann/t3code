@@ -162,6 +162,17 @@ For the disposable fixture only, `T3_NATIVE_TEST_KEYBINDINGS=1` alongside
 authenticated config response. It reads no shortcut config file and does not
 execute any shortcut.
 
+## Streaming ACP composer preview
+
+Run `bash tools/run_native_projects.sh --wire-stream-composer` to start the
+native projects preview with a staged, in-memory ACP peer. While a reply
+is running, the composer can show a provisional text prefix before it
+settles. Stop discards the partial reply; only completed replies appear in
+history. Add `--headless` to check the native client without a display.
+
+This is a separate, explicit two-turn preview. It doesn't start a real
+provider, open project files, or change the other launch modes.
+
 ## Streaming Find diagnostic
 
 Run `bash tools/check_search_stream_fixture.sh` from this directory to

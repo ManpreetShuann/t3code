@@ -314,6 +314,7 @@ async fn generated_response(
     thread: Uuid,
     command: Uuid,
     status: PreviewActorStatus,
+    provisional: Option<String>,
 ) -> Result<Response, Failure> {
     #[derive(Serialize)]
     struct Snapshot<'a> {
@@ -344,7 +345,16 @@ async fn generated_response(
     };
     Ok(no_store(Json(Snapshot {
         phase,
-        text: turn.as_ref().map_or("", |turn| turn.reply.as_str()),
+        text: turn.as_ref().map_or_else(
+            || {
+                if matches!(phase, Phase::Running) {
+                    provisional.as_deref().unwrap_or("")
+                } else {
+                    ""
+                }
+            },
+            |turn| turn.reply.as_str(),
+        ),
         turn: turn.as_ref(),
     })))
 }
@@ -393,7 +403,7 @@ async fn generated_start_inner(
         return Err(Failure::Unauthorized);
     }
     let response = match actor.send(thread, command, &input.text).await {
-        Ok(status) => generated_response(actor, thread, command, status).await,
+        Ok(status) => generated_response(actor, thread, command, status, None).await,
         Err(PreviewError::Invalid) => {
             // A read distinguishes a well-formed unknown thread from an
             // invalid prompt, without doing a second call on ordinary Send.
@@ -454,12 +464,17 @@ async fn generated_control(
         if authorize_generated(&auth, &headers)?.1 != owner {
             return Err(Failure::Unauthorized);
         }
-        actor.settle(thread, command, PreviewFinish::Stop).await
+        actor
+            .settle(thread, command, PreviewFinish::Stop)
+            .await
+            .map(|status| (status, None))
     } else {
-        actor.status(thread, command).await
+        actor.status_with_provisional(thread, command).await
     };
     let response = match status {
-        Ok(status) => generated_response(actor, thread, command, status).await,
+        Ok((status, provisional)) => {
+            generated_response(actor, thread, command, status, provisional).await
+        }
         Err(error) => Err(generated_lookup_error(error)),
     };
     if authorize_generated(&auth, &headers)?.1 != owner {

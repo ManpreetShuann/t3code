@@ -67,6 +67,9 @@ struct Args {
     /// Exercise two-turn Send, Stop and history against the separately enabled ACP wire peer.
     #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_native_project_run", "check_native_project_wire_run", "app", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_project_wire_two_run: bool,
+    /// Verify provisional text and exact Stop against the disposable ACP streaming composer.
+    #[arg(long, conflicts_with_all = ["check_native_project_wire_two_run", "native_projects", "check_native_projects", "check_native_project_run", "check_native_project_wire_run", "app", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
+    check_native_project_wire_stream: bool,
     /// Verify catalog mutations using only the launcher-owned disposable metadata server.
     #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_native_project_run", "check_native_project_wire_run", "check_native_project_wire_two_run", "app", "appearance", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_project_lifecycle: bool,
@@ -3267,6 +3270,7 @@ fn activation_key(event: &KeyDownEvent) -> bool {
 const GENERATED_PROJECT_COMPOSER_LABEL: &str = "T3 generated project composer";
 const WIRE_PROJECT_COMPOSER_LABEL: &str = "T3 ACP wire project composer";
 const WIRE_TWO_PROJECT_COMPOSER_LABEL: &str = "T3 ACP wire two-turn project composer";
+const WIRE_STREAM_PROJECT_COMPOSER_LABEL: &str = "T3 ACP wire streaming project composer";
 
 fn project_wire_mode(
     isolated: bool,
@@ -3279,7 +3283,9 @@ fn project_wire_mode(
     match label {
         Some(GENERATED_PROJECT_COMPOSER_LABEL) => Ok(WirePreview::None),
         Some(WIRE_PROJECT_COMPOSER_LABEL) => Ok(WirePreview::OneTurn),
-        Some(WIRE_TWO_PROJECT_COMPOSER_LABEL) => Ok(WirePreview::TwoTurn),
+        Some(WIRE_TWO_PROJECT_COMPOSER_LABEL | WIRE_STREAM_PROJECT_COMPOSER_LABEL) => {
+            Ok(WirePreview::TwoTurn)
+        }
         _ => Err("The isolated project composer did not identify a recognized launch mode."),
     }
 }
@@ -4309,12 +4315,21 @@ fn main() {
         || args.check_native_project_run
         || args.check_native_project_wire_run
         || args.check_native_project_wire_two_run
+        || args.check_native_project_wire_stream
         || args.check_native_project_lifecycle
         || args.check_native_project_draft_lifecycle
     {
         let project_session = || {
             let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
                 .map_err(|_| "Native projects require a fresh bootstrap credential.")?;
+            if args.check_native_project_wire_stream
+                && !read_environment(args.server)
+                    .is_ok_and(|d| d.label == WIRE_STREAM_PROJECT_COMPOSER_LABEL)
+            {
+                return Err(
+                    "This check requires the isolated ACP wire streaming project composer.",
+                );
+            }
             if args.check_native_project_lifecycle || args.check_native_project_draft_lifecycle {
                 let key = if args.check_native_project_draft_lifecycle {
                     "T3_NATIVE_DRAFT_LIFECYCLE"
@@ -4404,6 +4419,9 @@ fn main() {
                     );
                 }
                 project_run_check::check_wire_two(&session)?;
+            } else if args.check_native_project_wire_stream {
+                project_run_check::check_wire_stream(&session)?;
+                println!("Native ACP client received provisional text and verified Stop and durable history.");
             } else if args.check_native_project_run {
                 if session.is_generated_project_composer() {
                     if isolated_mode()? != project_app::WirePreview::None {
@@ -5160,6 +5178,16 @@ mod project_wire_mode_tests {
     fn wire_diagnostics_are_explicit_and_mutually_exclusive() {
         let one = "--check-native-project-wire-run";
         let two = "--check-native-project-wire-two-run";
+        let stream = "--check-native-project-wire-stream";
+        assert!(
+            Args::try_parse_from(["app", stream])
+                .unwrap()
+                .check_native_project_wire_stream
+        );
+        for other in [one, two, "--native-projects", "--local-workspace", "--app"] {
+            assert!(Args::try_parse_from(["app", stream, other]).is_err());
+            assert!(Args::try_parse_from(["app", other, stream]).is_err());
+        }
         let old = Args::try_parse_from(["app", one]).unwrap();
         let new = Args::try_parse_from(["app", two]).unwrap();
         assert!(old.check_native_project_wire_run && !old.check_native_project_wire_two_run);

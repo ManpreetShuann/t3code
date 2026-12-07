@@ -21,12 +21,11 @@ use crate::{
 
 use super::events::{MAX_OUTPUT_BYTES, TurnFrames};
 
-#[cfg(test)]
-mod progress;
-#[cfg(test)]
+pub(super) mod progress;
 use crate::acp_text_session::TextObservation;
+use progress::Progress;
 #[cfg(test)]
-use progress::{Progress, ProgressReader, ProvisionalText};
+use progress::{ProgressReader, ProvisionalText};
 
 const CONTROL_QUEUE: usize = 8;
 const EVENT_CAPACITY: usize = 32;
@@ -47,7 +46,7 @@ pub(super) struct WorkerHandle {
     abort: AbortHandle,
     native_session: String,
     #[cfg(test)]
-    progress: ProgressReader,
+    progress: Option<ProgressReader>,
 }
 
 impl Drop for WorkerHandle {
@@ -69,7 +68,7 @@ impl WorkerHandle {
 
     #[cfg(test)]
     fn provisional_text(&self) -> Option<ProvisionalText> {
-        self.progress.snapshot()
+        self.progress.as_ref()?.snapshot()
     }
 
     pub(super) async fn start_turn(&self, input: TurnInput) -> Adapted<()> {
@@ -93,12 +92,29 @@ impl WorkerHandle {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn launch<R, W>(
     reader: R,
     writer: W,
     client: &ClientInfo,
     cwd: &str,
     expected: ProtocolGeneration,
+) -> Adapted<WorkerHandle>
+where
+    R: AsyncBufRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (progress, _) = progress::channel();
+    launch_with_progress(reader, writer, client, cwd, expected, Some(progress)).await
+}
+
+pub(super) async fn launch_with_progress<R, W>(
+    reader: R,
+    writer: W,
+    client: &ClientInfo,
+    cwd: &str,
+    expected: ProtocolGeneration,
+    progress: Option<Progress>,
 ) -> Adapted<WorkerHandle>
 where
     R: AsyncBufRead + Unpin + Send + 'static,
@@ -115,14 +131,8 @@ where
     let (queue, receiver) = mpsc::channel(CONTROL_QUEUE);
     let (events, _) = broadcast::channel(EVENT_CAPACITY);
     #[cfg(test)]
-    let (progress, progress_reader) = progress::channel();
-    let task = tokio::spawn(own(
-        session,
-        receiver,
-        events.clone(),
-        #[cfg(test)]
-        progress,
-    ));
+    let progress_reader = progress.as_ref().map(Progress::test_reader);
+    let task = tokio::spawn(own(session, receiver, events.clone(), progress));
     Ok(WorkerHandle {
         queue,
         events,
@@ -137,7 +147,7 @@ async fn own<R, W>(
     mut session: AcpTextSession<R, W>,
     mut commands: mpsc::Receiver<Command>,
     events: broadcast::Sender<AdapterEvent>,
-    #[cfg(test)] progress: Progress,
+    progress: Option<Progress>,
 ) where
     R: AsyncBufRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
@@ -206,16 +216,16 @@ async fn own<R, W>(
             // prompt, nor accept another command on the ambiguous stream.
             return;
         }
-        #[cfg(test)]
-        progress.start(frames.id(), input.provider_turn_ordinal);
+        if let Some(progress) = &progress {
+            progress.start(frames.id(), input.provider_turn_ordinal);
+        }
         if !drive(
             &mut session,
             &mut commands,
             &events,
             &frames,
             prompt,
-            #[cfg(test)]
-            &progress,
+            progress.as_ref(),
         )
         .await
         {
@@ -230,7 +240,7 @@ async fn drive<R, W>(
     events: &broadcast::Sender<AdapterEvent>,
     frames: &TurnFrames,
     prompt: &str,
-    #[cfg(test)] progress: &Progress,
+    progress: Option<&Progress>,
 ) -> bool
 where
     R: AsyncBufRead + Unpin + Send,
@@ -241,67 +251,72 @@ where
     let mut stop: Option<Reply> = None;
     let mut text = String::new();
     let mut oversized = false;
-    let outcome =
-        {
-            let stop_signal = async {
-                if cancellation.await.is_err() {
-                    pending::<()>().await;
+    let outcome = {
+        let stop_signal = async {
+            if cancellation.await.is_err() {
+                pending::<()>().await;
+            }
+        };
+        let mut on_chunk = |chunk: &str, message_id: Option<&str>| {
+            if !oversized && chunk.len() <= MAX_OUTPUT_BYTES.saturating_sub(text.len()) {
+                text.push_str(chunk);
+                if let Some(progress) = progress {
+                    progress.append_observed(frames.id(), chunk, message_id);
                 }
-            };
-            let mut on_chunk = |chunk: &str| {
-                if !oversized && chunk.len() <= MAX_OUTPUT_BYTES.saturating_sub(text.len()) {
-                    text.push_str(chunk);
-                    #[cfg(test)]
-                    progress.append(frames.id(), chunk);
-                } else {
-                    oversized = true;
-                    text.clear();
-                    #[cfg(test)]
+            } else {
+                oversized = true;
+                text.clear();
+                if let Some(progress) = progress {
                     progress.retire(frames.id());
-                }
-            };
-            #[cfg(not(test))]
-            let wire = session.run_text(prompt, stop_signal, |chunk, _| on_chunk(chunk));
-            #[cfg(test)]
-            let wire = session.run_text_with_observations(prompt, stop_signal, |observation| {
-                match observation {
-                    TextObservation::Chunk(chunk, _) => on_chunk(chunk),
-                    TextObservation::Invalidated => progress.retire(frames.id()),
-                }
-            });
-            let wire = timeout(PROMPT_TIMEOUT, wire);
-            tokio::pin!(wire);
-            loop {
-                tokio::select! {
-                    biased;
-                    result = &mut wire => break result,
-                    command = commands.recv() => match command {
-                        Some(Command::Start(_, reply)) => {
-                            let _ = reply.send(Err(unavailable()));
-                        }
-                        Some(Command::Interrupt(id, reply)) if !reply.is_closed() => {
-                            if frames.id() != &id || stop.is_some() {
-                                let _ = reply.send(Err(inactive()));
-                            } else if let Some(signal) = cancel.take() {
-                                if signal.send(()).is_err() {
-                                    let _ = reply.send(Err(inactive()));
-                                } else {
-                                    #[cfg(test)]
-                                    progress.retire(frames.id());
-                                    stop = Some(reply);
-                                }
-                            } else {
-                                let _ = reply.send(Err(inactive()));
-                            }
-                        }
-                        Some(Command::Interrupt(..)) => {}
-                        None => return false,
-                    }
                 }
             }
         };
-    #[cfg(test)]
-    progress.retire(frames.id());
+        let wire =
+            session.run_text_with_observations(
+                prompt,
+                stop_signal,
+                |observation| match observation {
+                    TextObservation::Chunk(chunk, id) => on_chunk(chunk, id),
+                    TextObservation::Invalidated => {
+                        if let Some(progress) = progress {
+                            progress.retire(frames.id());
+                        }
+                    }
+                },
+            );
+        let wire = timeout(PROMPT_TIMEOUT, wire);
+        tokio::pin!(wire);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut wire => break result,
+                command = commands.recv() => match command {
+                    Some(Command::Start(_, reply)) => {
+                        let _ = reply.send(Err(unavailable()));
+                    }
+                    Some(Command::Interrupt(id, reply)) if !reply.is_closed() => {
+                        if frames.id() != &id || stop.is_some() {
+                            let _ = reply.send(Err(inactive()));
+                        } else if let Some(signal) = cancel.take() {
+                            if signal.send(()).is_err() {
+                                let _ = reply.send(Err(inactive()));
+                            } else {
+                                if let Some(progress) = progress { progress.retire(frames.id()); }
+                                stop = Some(reply);
+                            }
+                        } else {
+                            let _ = reply.send(Err(inactive()));
+                        }
+                    }
+                    Some(Command::Interrupt(..)) => {}
+                    None => return false,
+                }
+            }
+        }
+    };
+    if let Some(progress) = progress {
+        progress.retire(frames.id());
+    }
     let outcome = match outcome {
         Ok(Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))) if oversized => {
             Err(crate::acp_text_session::TextSessionError::AssistantMessageCorrelation)
@@ -727,7 +742,7 @@ mod progress_observer_tests {
             events,
             abort: detached.abort_handle(),
             native_session: "fixture".to_owned(),
-            progress: observed,
+            progress: Some(observed),
         };
         let turn = ProviderTurnId::new("active-turn");
         progress.start(&turn, 1);

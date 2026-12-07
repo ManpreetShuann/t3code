@@ -280,6 +280,140 @@ pub fn check_wire_two(session: &Session) -> Result<(), &'static str> {
     check_isolated(session, IsolatedMode::WireTwo)
 }
 
+/// Exercise the staged, process-free ACP fixture through the native Session.
+pub fn check_wire_stream(session: &Session) -> Result<(), &'static str> {
+    const PROJECT: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647100";
+    const LEFT: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647101";
+    const RIGHT: &str = "b3ff42a1-86e2-42ae-9301-9a5dd9647102";
+    const STAGED_PREFIX: &str = "Generated ACP preview reply.";
+
+    if !session.is_generated_project_composer()
+        || !session.can_read_projects()
+        || !session.can_chat_projects()
+        || session.can_edit_projects()
+        || session.can_manage_project_drafts()
+    {
+        return Err("Use the opt-in isolated staged wire composer with no metadata writes.");
+    }
+    let catalog = session.project_snapshot()?;
+    if catalog.projects.len() != 1
+        || catalog.projects[0].id != PROJECT
+        || catalog.threads.len() != 2
+        || ![LEFT, RIGHT].iter().all(|id| {
+            catalog.threads.iter().any(|row| {
+                row.id == *id && row.project_id == PROJECT && row.archived_sequence.is_none()
+            })
+        })
+    {
+        return Err("The staged composer did not return the isolated two-thread catalog.");
+    }
+    let empty_history = |thread| -> Result<(), &'static str> {
+        let page = session.project_chat_history(thread, None)?;
+        if !page.turns.is_empty() || page.before.is_some() {
+            return Err("An unsettled staged wire run appeared in committed history.");
+        }
+        Ok(())
+    };
+    empty_history(LEFT)?;
+    empty_history(RIGHT)?;
+
+    let request = |prompt: &str| ChatRequest {
+        command_id: Uuid::new_v4().to_string(),
+        text: prompt.into(),
+        profile: ProjectAcpProfile::CurrentNew,
+        model: ProjectAcpModel::Alternate,
+        mode: ProjectAcpMode::Selected,
+    };
+    let start = |thread: &str, request: &ChatRequest| -> Result<RunSnapshot, &'static str> {
+        let run = session.project_run_start(thread, request)?;
+        if run.phase != RunPhase::Running
+            || run.turn.is_some()
+            || (!run.text.is_empty() && run.text != STAGED_PREFIX)
+        {
+            return Err("The staged wire run did not begin in a scoped running state.");
+        }
+        Ok(run)
+    };
+    let wait_for_prefix = |thread: &str, request: &ChatRequest, run| {
+        wait_for(session, thread, &request.command_id, run, |current| {
+            current.phase == RunPhase::Running
+                && current.text == STAGED_PREFIX
+                && current.turn.is_none()
+        })
+    };
+
+    let interrupted_request = request("Native staged wire prompt to interrupt");
+    let started = start(LEFT, &interrupted_request)?;
+    wait_for_prefix(LEFT, &interrupted_request, started)?;
+    let stopped = session.project_run_stop(LEFT, &interrupted_request.command_id)?;
+    if stopped.phase != RunPhase::Stopped
+        || !stopped.text.is_empty()
+        || stopped.turn.is_some()
+        || session.project_run_status(LEFT, &interrupted_request.command_id)? != stopped
+        || session.project_run_start(LEFT, &interrupted_request)? != stopped
+        || session
+            .project_run_status(RIGHT, &interrupted_request.command_id)
+            .is_ok()
+    {
+        return Err("Stopping after a partial leaked text or changed scoped replay.");
+    }
+    empty_history(LEFT)?;
+    empty_history(RIGHT)?;
+
+    // Both new runs should complete independently. Reusing the canceled ID
+    // across the sibling thread verifies the run's key is thread-scoped.
+    let successor = request("Native staged successor café");
+    let sibling = ChatRequest {
+        command_id: interrupted_request.command_id.clone(),
+        ..request("Native staged sibling thread")
+    };
+    let next = start(LEFT, &successor)?;
+    let other = start(RIGHT, &sibling)?;
+    wait_for_prefix(LEFT, &successor, next)?;
+    wait_for_prefix(RIGHT, &sibling, other)?;
+    if session.project_run_start(LEFT, &interrupted_request)? != stopped {
+        return Err("A new partial resurrected the canceled run.");
+    }
+    empty_history(LEFT)?;
+    empty_history(RIGHT)?;
+
+    for (thread, request) in [(LEFT, &successor), (RIGHT, &sibling)] {
+        let finished = wait_for(
+            session,
+            thread,
+            &request.command_id,
+            session.project_run_status(thread, &request.command_id)?,
+            |current| current.phase == RunPhase::Completed,
+        )?;
+        let turn = finished
+            .turn
+            .as_ref()
+            .ok_or("The completed staged wire run had no committed turn.")?;
+        let history = session.project_chat_history(thread, None)?;
+        if finished.text != WIRE_REPLY
+            || turn.reply != WIRE_REPLY
+            || turn.ordinal != 1
+            || !turn.matches_submission(request)
+            || history.before.is_some()
+            || history.turns.as_slice() != std::slice::from_ref(turn)
+            || session.project_run_start(thread, request)? != finished
+            || session.project_run_stop(thread, &request.command_id)? != finished
+        {
+            return Err("The staged completion did not match its authoritative isolated history.");
+        }
+    }
+    if session.project_run_status(LEFT, &interrupted_request.command_id)? != stopped
+        || session.project_snapshot()? != catalog
+    {
+        return Err(
+            "The staged runs changed the prior Stop receipt or unrelated catalog metadata.",
+        );
+    }
+
+    println!("Native staged ACP wire streaming, Stop-after-prefix, and isolated history verified.");
+    Ok(())
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum IsolatedMode {
     Generated,

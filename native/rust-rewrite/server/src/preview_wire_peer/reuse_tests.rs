@@ -55,7 +55,7 @@ fn assert_terminal(
     assert_eq!(frame.str_field("threadDisposition"), Some(disposition));
 }
 
-async fn verify_reuse(generation: ProtocolGeneration, stop_first: bool) {
+async fn verify_reuse(generation: ProtocolGeneration, stop_first: bool, staged: bool) {
     let instance = ProviderInstanceId::new("test-preview-instance");
     let thread = ThreadId::new("test-preview-thread");
     let app_session = ProviderSessionId::new("test-preview-app-session");
@@ -63,7 +63,12 @@ async fn verify_reuse(generation: ProtocolGeneration, stop_first: bool) {
         .as_object()
         .unwrap()
         .clone();
-    let adapter = open_preview_peer_with_limit(
+    let open_peer = if staged {
+        open_preview_peer_with_staged_limit
+    } else {
+        open_preview_peer_with_limit
+    };
+    let adapter = open_peer(
         instance.clone(),
         MODEL,
         generation,
@@ -188,7 +193,7 @@ async fn verify_reuse(generation: ProtocolGeneration, stop_first: bool) {
 async fn preview_peer_reuses_exact_session_after_completion() {
     timeout(
         Duration::from_secs(12),
-        verify_reuse(ProtocolGeneration::V2, false),
+        verify_reuse(ProtocolGeneration::V2, false, false),
     )
     .await
     .expect("bounded reuse after completion");
@@ -198,7 +203,7 @@ async fn preview_peer_reuses_exact_session_after_completion() {
 async fn preview_peer_reuses_exact_session_after_confirmed_stop() {
     timeout(
         Duration::from_secs(12),
-        verify_reuse(ProtocolGeneration::V2, true),
+        verify_reuse(ProtocolGeneration::V2, true, false),
     )
     .await
     .expect("bounded reuse after confirmed Stop");
@@ -208,8 +213,18 @@ async fn preview_peer_reuses_exact_session_after_confirmed_stop() {
 async fn preview_peer_reuses_a_v1_session_after_confirmed_stop() {
     timeout(
         Duration::from_secs(12),
-        verify_reuse(ProtocolGeneration::V1, true),
+        verify_reuse(ProtocolGeneration::V1, true, false),
     )
     .await
     .expect("bounded v1 reuse after confirmed Stop");
+}
+
+#[tokio::test]
+async fn staged_preview_cancel_then_natural_completion_keeps_exact_terminal_reply() {
+    timeout(
+        Duration::from_secs(12),
+        verify_reuse(ProtocolGeneration::V2, true, true),
+    )
+    .await
+    .expect("bounded staged reuse");
 }
