@@ -12,6 +12,11 @@ use std::sync::Arc;
 
 use rusqlite::{Transaction, params};
 use serde_json::{Map, Value, json};
+#[cfg(test)]
+use t3_native_server::services::{
+    orch_engine::first_send_sqlite::{FirstSendOutcome, read_first_send_outcome},
+    orchestration::db::Stored as DbStored,
+};
 use t3_native_server::services::{
     orch_engine::{
         assistant_text_sqlite::persist_plain_assistant_text,
@@ -92,6 +97,29 @@ impl FixtureIds {
             attempt: ATTEMPT.into(),
             root: ROOT.into(),
             checkpoint_scope: CHECKPOINT_SCOPE.into(),
+        }
+    }
+    fn first_send_request<'a>(
+        &'a self,
+        message: &'a MessageId,
+        provider_template: &'a Value,
+        model: &'a Map<String, Value>,
+        accepted_at: &'a Timestamp,
+    ) -> FirstSendRequest<'a> {
+        FirstSendRequest {
+            thread: &self.thread,
+            message,
+            target: FirstSendIds {
+                run: &self.run,
+                attempt: &self.attempt,
+                root: &self.root,
+                provider_thread: &self.provider_thread,
+                checkpoint_scope: &self.checkpoint_scope,
+                instance: &self.provider,
+            },
+            provider_template,
+            model,
+            accepted_at,
         }
     }
     fn start_scope(&self) -> RootStartScope<'_> {
@@ -313,21 +341,30 @@ impl StartedFixture {
     }
 }
 
+fn fixture_send(id: &str, text: &str) -> ServerCommand {
+    ServerCommand::decode_client(&json!({
+        "type":"message.dispatch","commandId":id,"threadId":THREAD,"messageId":"fixture-prompt",
+        "text":text,"createdBy":"user","creationSource":"web","attachments":[],
+        "dispatchMode":{"type":"start_immediately"}
+    }))
+    .unwrap()
+}
+
+fn fixture_model() -> Map<String, Value> {
+    Map::from_iter([
+        ("instanceId".into(), json!(PROVIDER)),
+        ("model".into(), json!("fixture-model")),
+    ])
+}
+
 /// Start the generated run through ordinary intake and leased provider start.
 /// Optional adapter frames follow the first running observation.
 pub async fn start_fixture(extra_frames: Vec<AdapterEvent>) -> StartedFixture {
     let ids = FixtureIds::new();
     let app = app_thread();
     let waiting = pre_start_provider_thread();
-    let model = Map::from_iter([
-        ("instanceId".into(), json!(PROVIDER)),
-        ("model".into(), json!("fixture-model")),
-    ]);
-    let send = ServerCommand::decode_client(&json!({
-        "type":"message.dispatch","commandId":"fixture-send","threadId":THREAD,"messageId":"fixture-prompt",
-        "text":"Say hello","createdBy":"user","creationSource":"web","attachments":[],
-        "dispatchMode":{"type":"start_immediately"}
-    })).unwrap();
+    let model = fixture_model();
+    let send = fixture_send("fixture-send", "Say hello");
     let mut script = vec![provider_update(false)];
     script.extend(extra_frames);
     let adapter = FakeAdapter::new(PROVIDER, "acp")
@@ -343,21 +380,7 @@ pub async fn start_fixture(extra_frames: Vec<AdapterEvent>) -> StartedFixture {
     tx.commit().unwrap();
     let message_id = MessageId::new("fixture-prompt");
     let now = Timestamp::new(START);
-    let request = || FirstSendRequest {
-        thread: &ids.thread,
-        message: &message_id,
-        target: FirstSendIds {
-            run: &ids.run,
-            attempt: &ids.attempt,
-            root: &ids.root,
-            provider_thread: &ids.provider_thread,
-            checkpoint_scope: &ids.checkpoint_scope,
-            instance: &ids.provider,
-        },
-        provider_template: &waiting,
-        model: &model,
-        accepted_at: &now,
-    };
+    let request = || ids.first_send_request(&message_id, &waiting, &model, &now);
     let intake = persist_first_send(
         &db,
         &send,
@@ -390,17 +413,9 @@ pub async fn start_fixture(extra_frames: Vec<AdapterEvent>) -> StartedFixture {
     assert!(!first_replay.committed);
     assert_eq!(first_replay.sequence, intake.sequence);
     assert_eq!(retry_ids.issued(), 0);
-    let changed = ServerCommand::decode_client(&json!({
-        "type":"message.dispatch","commandId":"fixture-send","threadId":THREAD,"messageId":"fixture-prompt",
-        "text":"Not the same message","createdBy":"user","creationSource":"web","attachments":[],
-        "dispatchMode":{"type":"start_immediately"}
-    })).unwrap();
+    let changed = fixture_send("fixture-send", "Not the same message");
     assert!(persist_first_send(&db, &changed, request(), &mut IdAllocator::random()).is_err());
-    let occupied = ServerCommand::decode_client(&json!({
-        "type":"message.dispatch","commandId":"fixture-other-send","threadId":THREAD,"messageId":"fixture-prompt",
-        "text":"Say hello","createdBy":"user","creationSource":"web","attachments":[],
-        "dispatchMode":{"type":"start_immediately"}
-    })).unwrap();
+    let occupied = fixture_send("fixture-other-send", "Say hello");
     assert!(persist_first_send(&db, &occupied, request(), &mut IdAllocator::random()).is_err());
     assert!(read_early_thread_replay(&db, &occupied).unwrap().is_none());
     assert_eq!(
@@ -673,6 +688,85 @@ pub async fn start_fixture(extra_frames: Vec<AdapterEvent>) -> StartedFixture {
     }
 }
 
+#[cfg(test)]
+fn read_fixture_outcome_for(
+    db: &Store,
+    ids: &FixtureIds,
+    send: &ServerCommand,
+) -> DbStored<Option<FirstSendOutcome>> {
+    let message = MessageId::new("fixture-prompt");
+    let provider_template = pre_start_provider_thread();
+    let model = fixture_model();
+    let accepted_at = Timestamp::new(START);
+    read_first_send_outcome(
+        db,
+        send,
+        ids.first_send_request(&message, &provider_template, &model, &accepted_at),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn read_fixture_outcome(
+    db: &Store,
+    ids: &FixtureIds,
+) -> DbStored<Option<FirstSendOutcome>> {
+    read_fixture_outcome_for(db, ids, &fixture_send("fixture-send", "Say hello"))
+}
+
+#[cfg(test)]
+fn check_completed_outcome(db: &Store, ids: &FixtureIds) {
+    let check_completed = || match read_fixture_outcome(db, ids).unwrap() {
+        Some(FirstSendOutcome::Completed {
+            reply,
+            completed_at,
+        }) => {
+            assert_eq!(reply, "Hello, fixture.");
+            assert_eq!(completed_at, END);
+        }
+        _ => panic!("exact replay after reopening must report durable completion"),
+    };
+    check_completed();
+
+    let changed = fixture_send("fixture-send", "A different prompt");
+    assert!(read_fixture_outcome_for(db, ids, &changed).is_err());
+    let unknown = fixture_send("fixture-unknown-send", "Say hello");
+    assert!(
+        read_fixture_outcome_for(db, ids, &unknown)
+            .unwrap()
+            .is_none()
+    );
+
+    // A completed run alone must not expose partially streamed assistant text.
+    let tx = db.connection().unchecked_transaction().unwrap();
+    assert_eq!(
+        tx.execute(
+            "UPDATE orchestration_v2_projection_messages
+                SET payload_json=json_set(payload_json,'$.streaming',json('true'))
+              WHERE thread_id=?1 AND message_id='fixture-reply'",
+            [THREAD],
+        )
+        .unwrap(),
+        1
+    );
+    assert!(read_fixture_outcome(db, ids).is_err());
+    tx.rollback().unwrap();
+    check_completed();
+
+    let tx = db.connection().unchecked_transaction().unwrap();
+    assert_eq!(
+        tx.execute(
+            "UPDATE orchestration_v2_projection_run_attempts
+                SET status='running' WHERE attempt_id=?1",
+            [ids.attempt.as_str()],
+        )
+        .unwrap(),
+        1
+    );
+    assert!(read_fixture_outcome(db, ids).is_err());
+    tx.rollback().unwrap();
+    check_completed();
+}
+
 pub async fn run() -> CompletionReport {
     let StartedFixture {
         ids,
@@ -799,6 +893,8 @@ pub async fn run() -> CompletionReport {
     drop(db);
 
     let db = Store::open(dir.path()).unwrap();
+    #[cfg(test)]
+    check_completed_outcome(&db, &ids);
     assert_eq!(
         read_command_events(&EventStore::new(&db), send.command_id()).unwrap(),
         intake.stored_events,

@@ -37,7 +37,11 @@ use t3_native_server::services::{
     },
 };
 
+#[cfg(test)]
+use crate::scripted_engine::read_fixture_outcome;
 use crate::scripted_engine::{FixtureIds, StartedFixture, start_fixture};
+#[cfg(test)]
+use t3_native_server::services::orch_engine::first_send_sqlite::FirstSendOutcome;
 
 const STOP_TIME: &str = "2026-12-06T19:00:02.000Z";
 const OBSERVATION_TIME: &str = "2026-12-06T19:00:03.000Z";
@@ -82,6 +86,11 @@ pub(crate) async fn prepare_interrupted_stop() -> ObservedStop {
 
 async fn prepare_interrupted_stop_from_started(mut fixture: StartedFixture) -> ObservedStop {
     let ids = &fixture.ids;
+    #[cfg(test)]
+    assert!(matches!(
+        read_fixture_outcome(&fixture.db, ids).unwrap(),
+        Some(FirstSendOutcome::Pending)
+    ));
     let state = fixture.active_state();
     assert_eq!(fixture.calls.names(), ["open_session", "start_turn"]);
     let command = ServerCommand::decode_client(&json!({
@@ -474,6 +483,12 @@ async fn prepare_interrupted_stop_from_started(mut fixture: StartedFixture) -> O
         ),
         ("running".into(), "interrupted".into()),
     );
+    // The independent provider observation is not a settled application run.
+    #[cfg(test)]
+    assert!(matches!(
+        read_fixture_outcome(&reopened, &ids).unwrap(),
+        Some(FirstSendOutcome::Pending)
+    ));
     let (provider_completed_at, provider_json): (String, String) = reopened
         .connection()
         .query_row(
@@ -597,6 +612,11 @@ pub(crate) async fn settle_started_stop(fixture: StartedFixture) {
 
     drop(db);
     let reopened = Store::open(dir.path()).unwrap();
+    #[cfg(test)]
+    assert!(matches!(
+        read_fixture_outcome(&reopened, &ids).unwrap(),
+        Some(FirstSendOutcome::Interrupted)
+    ));
     let replay = EventStore::new(&reopened)
         .read_agent_events(&ReadQuery {
             after_sequence: i64::try_from(provider_sequence).unwrap(),

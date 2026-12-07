@@ -1233,3 +1233,14 @@ performance, or live provider validation was performed.
 - The separate completed-reply preview and normal native project chat
   are unchanged. The new session uses two bounded frames on private
   pipes; it does not start a network service or contact a live provider.
+
+### Read the first Rust turn's durable outcome
+
+- An internal read now binds the exact original first Send to its stored
+  receipt and run in one SQLite snapshot. It distinguishes pending intake,
+  settled interruption and a completed plain reply after restart. Changed
+  requests or inconsistent records are refused; streamed fragments and
+  interrupted text are not returned as a completed reply.
+- This is a read building block for the native project composer. It neither
+  registers a route nor writes a second copy into the legacy catalog. The
+  normal composer, repeated sends and live ACP still need integration.

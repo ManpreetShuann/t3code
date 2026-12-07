@@ -17,6 +17,10 @@ use super::{
     store_sqlite::{SqliteCommitted, commit_single_thread},
 };
 
+#[path = "first_send_outcome_sqlite.rs"]
+mod outcome;
+pub use outcome::{FirstSendOutcome, read_first_send_outcome};
+
 pub struct FirstSendRequest<'a> {
     pub thread: &'a ThreadId,
     pub message: &'a MessageId,
