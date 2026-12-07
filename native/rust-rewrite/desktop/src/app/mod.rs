@@ -10,6 +10,7 @@
 //! screen never waits on a sign-in to draw. A server that refuses leaves the
 //! screens with no client, and each shows its own unreachable state.
 
+mod keybindings_fixture_check;
 pub(crate) mod registry;
 mod screens;
 mod shell;
@@ -26,6 +27,7 @@ use crate::{appearance::Appearance, rpc::Client};
 
 pub(crate) const DEFAULT_SCREEN: &str = "home";
 pub(crate) const SAMPLE_THREAD_SCREEN: &str = "sample-thread";
+pub(crate) const KEYBINDINGS_SCREEN: &str = "settings-keybindings";
 
 /// Every screen id the registry holds, for `--app-screen` and its error.
 pub(crate) fn screen_ids() -> Vec<&'static str> {
@@ -38,6 +40,7 @@ pub(crate) fn check_read_only_fixture(
     server: SocketAddr,
     credential: &str,
     verify_sample: bool,
+    verify_keybindings: bool,
 ) -> Result<(), &'static str> {
     use serde_json::json;
     use std::time::{Duration, Instant};
@@ -85,6 +88,9 @@ pub(crate) fn check_read_only_fixture(
             }
         }
     }
+    if verify_keybindings {
+        keybindings_fixture_check::check(&client)?;
+    }
     Ok(())
 }
 
@@ -115,6 +121,7 @@ pub(crate) fn run(
     };
     Application::new().run(move |cx| {
         crate::appearance::install(cx, appearance);
+        crate::composer::bind(cx);
         // Until a window exists, System resolves the way the rest of the
         // preview resolves it. The window reinstalls what it actually shows.
         theme::install(

@@ -7,4 +7,5 @@ crate::app::registry::screens! {
     sample_thread,
     settings_general,
     settings_appearance,
+    settings_keybindings,
 }

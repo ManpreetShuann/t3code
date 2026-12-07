@@ -216,3 +216,58 @@ fn scoped_search_rejects_seeded_sibling_and_interrupt_drops_late_frozen_result()
     assert_eq!(final_only["values"][0]["snapshotSequence"], 7);
     assert_eq!(state.ack(&id).unwrap()["exit"]["_tag"], "Success");
 }
+
+#[cfg(test)]
+#[test]
+fn exhausted_anchor_wraps_but_explicit_index_clamps_and_is_complete_only() {
+    let fixture = SearchFixture::new().unwrap();
+    // Pinned ThreadFind.ts selectMatch: an exhausted final entry wraps to
+    // zero before applying offset. An explicit index clamps and ignores both
+    // anchor and offset, and must not produce a speculative first chunk.
+    let mut query = request();
+    query.start = Some((SECOND_ENTRY.into(), 2));
+    let navigation = json!([
+        {"entryId": FIRST_ENTRY, "runId": RUN_ID, "count": 1, "startIndex": 0},
+        {"entryId": SECOND_ENTRY, "runId": RUN_ID, "count": 2, "startIndex": 1}
+    ]);
+    let id = json!("cursor");
+    for (index, offset, provisional, active, entry, occurrence) in [
+        (None, None, true, 0, FIRST_ENTRY, 0),
+        (None, Some(-1), false, 2, SECOND_ENTRY, 1),
+        (Some(9), Some(-2), false, 2, SECOND_ENTRY, 1),
+    ] {
+        query.index = index;
+        query.offset = offset;
+        let frozen = fixture.snapshot(&query).unwrap().unwrap();
+        assert!(fixture.0.is_autocommit());
+        let mut state = SearchLaneState::default();
+        let reservation = state.reserve(id.clone()).unwrap();
+        let first = emit(&mut state, reservation, &frozen).unwrap();
+        let final_frame = if provisional {
+            assert_eq!(
+                first,
+                json!({
+                    "_tag":"Chunk", "requestId":id, "values":[{
+                        "complete":false,"snapshotSequence":7,"totalMatches":1,"activeIndex":0,
+                        "match":{"entryId":FIRST_ENTRY,"runId":RUN_ID,"occurrence":0}
+                    }]
+                })
+            );
+            state.ack(&id).unwrap()
+        } else {
+            first
+        };
+        assert_eq!(
+            final_frame,
+            json!({
+                "_tag":"Chunk", "requestId":id, "values":[{
+                    "snapshotSequence":7,"totalMatches":3,"activeIndex":active,
+                    "navigation":navigation,
+                    "match":{"entryId":entry,"runId":RUN_ID,"occurrence":occurrence}
+                }]
+            })
+        );
+        assert_eq!(state.ack(&id).unwrap()["exit"]["_tag"], "Success");
+        assert!(state.ack(&id).is_none());
+    }
+}

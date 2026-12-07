@@ -201,3 +201,130 @@ async fn stale_first_stop_leaves_second_running_and_both_completed_reads_survive
         (2, 2)
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn wire_plan_restarts_its_revision_on_the_same_session_after_stop() {
+    use crate::preview_wire_peer::{WIRE_PREVIEW_REPLY, WIRE_PREVIEW_STAGED_PREFIX};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn plan(revision: u64, first: &str, second: &str) -> Value {
+        json!({"revision":revision,"steps":[
+            {"text":"Read synthetic preview context","status":first},
+            {"text":"Prepare the generated reply","status":second}
+        ]})
+    }
+
+    async fn observe_plan(
+        worker: &Worker,
+        thread: Uuid,
+        command: Uuid,
+        revision: u64,
+    ) -> ProvisionalStatus {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let status = worker.status_with_provisional(thread, command).unwrap();
+                assert_eq!(status.0, PreviewActorStatus::Running);
+                if let Some(plan) = &status.2 {
+                    assert!(plan["revision"].as_u64().unwrap() <= revision);
+                    if plan["revision"] == revision {
+                        return status;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("fake peer must publish the requested plan revision")
+    }
+
+    fn wire_active(worker: &Worker, thread: Uuid) -> &WireActive {
+        let RunningPreview::Wire(active) =
+            &worker.threads[&thread].running.as_ref().unwrap().active
+        else {
+            panic!("expected an exact live wire turn");
+        };
+        active
+    }
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let sibling = Uuid::new_v4();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let mut worker = Worker::new(project, vec![thread, sibling], Mode::WirePlan).unwrap();
+    assert_eq!(
+        worker.send(thread, first, "first").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+    let (session, first_provider_turn) = {
+        let active = wire_active(&worker, thread);
+        assert_eq!(active.progress_ordinal, 1);
+        (Arc::clone(&active.session), active.provider_turn.clone())
+    };
+    let initial = observe_plan(&worker, thread, first, 1).await;
+    assert_eq!(initial.1.as_deref(), Some(WIRE_PREVIEW_STAGED_PREFIX));
+    assert_eq!(initial.2, Some(plan(1, "running", "pending")));
+    let updated = observe_plan(&worker, thread, first, 2).await;
+    assert_eq!(updated.1, initial.1);
+    assert_eq!(updated.2, Some(plan(2, "completed", "completed")));
+    assert_eq!(
+        worker
+            .settle(thread, first, PreviewFinish::Stop)
+            .await
+            .unwrap(),
+        PreviewActorStatus::Interrupted
+    );
+    assert_eq!(
+        worker.status_with_provisional(thread, first).unwrap(),
+        (PreviewActorStatus::Interrupted, None, None)
+    );
+    assert!(worker.history(thread, None).unwrap().turns.is_empty());
+
+    assert_eq!(
+        worker.send(thread, second, "second").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+    {
+        let active = wire_active(&worker, thread);
+        assert!(Arc::ptr_eq(&active.session, &session));
+        assert_ne!(active.provider_turn, first_provider_turn);
+        assert_eq!(active.progress_ordinal, 2);
+    }
+    let fresh = observe_plan(&worker, thread, second, 1).await;
+    assert_eq!(fresh.1, initial.1);
+    assert_eq!(fresh.2, initial.2);
+    for (probe_thread, probe_command, expected) in [
+        (thread, first, PreviewActorStatus::Interrupted),
+        (sibling, first, PreviewActorStatus::Missing),
+        (sibling, second, PreviewActorStatus::Missing),
+    ] {
+        assert_eq!(
+            worker
+                .status_with_provisional(probe_thread, probe_command)
+                .unwrap(),
+            (expected, None, None)
+        );
+    }
+    assert!(worker.history(thread, None).unwrap().turns.is_empty());
+
+    let finished = worker
+        .settle(thread, second, PreviewFinish::Complete)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&finished, PreviewActorStatus::Completed { reply, .. } if reply == WIRE_PREVIEW_REPLY)
+    );
+    worker.store.reopen().unwrap();
+    assert_eq!(
+        worker.status_with_provisional(thread, second).unwrap(),
+        (finished, None, None)
+    );
+    let history = worker.history(thread, None).unwrap();
+    assert_eq!(history.turns.len(), 1);
+    assert_eq!(history.turns[0].ordinal, 1); // Dense over completed replies only.
+    assert_eq!(history.turns[0].command_id, second.to_string());
+    assert_eq!(history.turns[0].text, "second");
+    assert_eq!(history.turns[0].reply, WIRE_PREVIEW_REPLY);
+    assert!(worker.history(sibling, None).unwrap().turns.is_empty());
+}

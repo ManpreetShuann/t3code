@@ -162,6 +162,17 @@ For the disposable fixture only, `T3_NATIVE_TEST_KEYBINDINGS=1` alongside
 authenticated config response. It reads no shortcut config file and does not
 execute any shortcut.
 
+## Keybindings preview
+
+Open **Keybindings** in the native app shell, or launch the desktop with
+`--app --app-screen settings-keybindings`, to filter the 93 original
+default bindings by command, shortcut, and context. It shows pinned
+reference defaults only, not the machine's active shortcuts. It neither
+loads nor modifies a user keybindings file and does not execute bindings.
+
+To verify the native read-only config client using disposable state, run
+`python3 tools/smoke_native_keybindings.py /path/to/t3-native-server /path/to/t3-native-desktop`.
+
 ## Streaming ACP composer preview
 
 Run `bash tools/run_native_projects.sh --wire-stream-composer` to start the

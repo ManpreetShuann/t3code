@@ -25,11 +25,12 @@ use super::{
 enum SettingsPage {
     General,
     Appearance,
+    Keybindings,
 }
 
 impl SettingsPage {
     fn from_id(id: &str) -> Option<Self> {
-        [Self::General, Self::Appearance]
+        [Self::General, Self::Appearance, Self::Keybindings]
             .into_iter()
             .find(|page| page.screen_id() == id)
     }
@@ -38,6 +39,7 @@ impl SettingsPage {
         match self {
             Self::General => screens::settings_general::View::ID,
             Self::Appearance => screens::settings_appearance::View::ID,
+            Self::Keybindings => screens::settings_keybindings::View::ID,
         }
     }
 
@@ -45,6 +47,7 @@ impl SettingsPage {
         match self {
             Self::General => "General Settings",
             Self::Appearance => "Appearance",
+            Self::Keybindings => "Keybindings",
         }
     }
 
@@ -52,6 +55,7 @@ impl SettingsPage {
         match self {
             Self::General => "sidebar-general-settings",
             Self::Appearance => "sidebar-appearance",
+            Self::Keybindings => "sidebar-keybindings",
         }
     }
 }
@@ -90,9 +94,11 @@ pub(crate) struct Shell {
     navigation: Navigation,
     appearance_screen: Option<OpenScreen>,
     general_screen: Option<OpenScreen>,
+    keybindings_screen: Option<OpenScreen>,
     sample_screen: Option<OpenScreen>,
     appearance_focus: FocusHandle,
     general_focus: FocusHandle,
+    keybindings_focus: FocusHandle,
     sample_focus: FocusHandle,
     _appearance_observer: Subscription,
     screen: Option<OpenScreen>,
@@ -121,11 +127,13 @@ impl Shell {
         };
         let mut appearance_screen = None;
         let mut general_screen = None;
+        let mut keybindings_screen = None;
         if let Some(page) = navigation.settings {
             let entry = screens::open(page.screen_id(), app, window, cx);
             match page {
                 SettingsPage::Appearance => appearance_screen = entry,
                 SettingsPage::General => general_screen = entry,
+                SettingsPage::Keybindings => keybindings_screen = entry,
             }
         }
         let observer = cx.observe_window_appearance(window, |_, window, cx| {
@@ -137,10 +145,12 @@ impl Shell {
         });
         let appearance_focus = cx.focus_handle();
         let general_focus = cx.focus_handle();
+        let keybindings_focus = cx.focus_handle();
         let sample_focus = cx.focus_handle();
         window.focus(match navigation.settings {
             Some(SettingsPage::General) => &general_focus,
             Some(SettingsPage::Appearance) => &appearance_focus,
+            Some(SettingsPage::Keybindings) => &keybindings_focus,
             None if navigation.sample => &sample_focus,
             None => &appearance_focus,
         });
@@ -152,9 +162,11 @@ impl Shell {
             navigation,
             appearance_screen,
             general_screen,
+            keybindings_screen,
             sample_screen,
             appearance_focus,
             general_focus,
+            keybindings_focus,
             sample_focus,
             _appearance_observer: observer,
             sans,
@@ -173,6 +185,7 @@ impl Shell {
         match self.navigation.settings {
             Some(SettingsPage::Appearance) => self.appearance_screen.as_ref(),
             Some(SettingsPage::General) => self.general_screen.as_ref(),
+            Some(SettingsPage::Keybindings) => self.keybindings_screen.as_ref(),
             None => self.base(),
         }
     }
@@ -181,6 +194,7 @@ impl Shell {
         match page {
             SettingsPage::Appearance => &self.appearance_focus,
             SettingsPage::General => &self.general_focus,
+            SettingsPage::Keybindings => &self.keybindings_focus,
         }
     }
 
@@ -200,6 +214,7 @@ impl Shell {
         let entry = match page {
             SettingsPage::Appearance => &mut self.appearance_screen,
             SettingsPage::General => &mut self.general_screen,
+            SettingsPage::Keybindings => &mut self.keybindings_screen,
         };
         if entry.is_none() {
             *entry = screens::open(page.screen_id(), &self.app, window, cx);
@@ -369,7 +384,8 @@ impl Shell {
                     .flex_col()
                     .gap_1()
                     .child(self.settings_button(SettingsPage::General, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::Appearance, theme, window, cx)),
+                    .child(self.settings_button(SettingsPage::Appearance, theme, window, cx))
+                    .child(self.settings_button(SettingsPage::Keybindings, theme, window, cx)),
             )
     }
 

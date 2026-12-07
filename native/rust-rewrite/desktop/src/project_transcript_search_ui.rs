@@ -77,6 +77,21 @@ fn navigation_target(focus: ListFocus, key: &str, count: usize) -> Option<ListFo
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueryEnter {
+    Search,
+    OpenFirst,
+    Stay,
+}
+
+fn query_enter_target(result_count: Option<usize>, exact_current_query: bool) -> QueryEnter {
+    match (result_count, exact_current_query) {
+        (Some(0), true) => QueryEnter::Stay,
+        (Some(_), true) => QueryEnter::OpenFirst,
+        _ => QueryEnter::Search,
+    }
+}
+
 pub(super) struct View {
     session: Session,
     input: Entity<Composer>,
@@ -97,7 +112,7 @@ impl View {
     pub(super) fn new(session: Session, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| Composer::with_placeholder("Search literal text…", false, cx));
         cx.subscribe(&input, |view: &mut Self, _, _: &SendRequested, cx| {
-            view.search(cx)
+            view.submit_query(cx)
         })
         .detach();
         cx.observe(&input, |view: &mut Self, field, cx| {
@@ -182,6 +197,22 @@ impl View {
         );
         self.clear_result();
         cx.notify();
+    }
+
+    fn submit_query(&mut self, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        if !self.gate.open || !input.can_send() {
+            return;
+        }
+        let result_count = match &self.state {
+            State::Ready(results) => Some(results.hits.len()),
+            _ => None,
+        };
+        match query_enter_target(result_count, self.gate.raw == input.draft()) {
+            QueryEnter::Search => self.search(cx),
+            QueryEnter::OpenFirst => self.open_hit(self.gate.generation, 0, cx),
+            QueryEnter::Stay => {}
+        }
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
@@ -304,7 +335,7 @@ fn button(
     focus: &FocusHandle,
     window: &Window,
     cx: &mut Context<View>,
-    action: impl Fn(&mut View, &mut Context<View>) + Clone + 'static,
+    action: impl Fn(&mut View, &mut Window, &mut Context<View>) + Clone + 'static,
 ) -> Stateful<Div> {
     let palette = appearance::current(cx);
     let click = action.clone();
@@ -329,16 +360,16 @@ fn button(
         .on_click(cx.listener(move |view, _, window, cx| {
             if !view.input.read(cx).is_composing() {
                 activation_focus.focus(window);
-                click(view, cx);
+                click(view, window, cx);
             }
         }))
-        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
             if !event.is_held
                 && !view.input.read(cx).is_composing()
                 && event.keystroke.modifiers.number_of_modifiers() == 0
                 && matches!(event.keystroke.key.as_str(), "enter" | "space")
             {
-                action(view, cx);
+                action(view, window, cx);
                 cx.stop_propagation();
             }
         }))
@@ -356,7 +387,9 @@ impl Render for View {
             .flex()
             .flex_col()
             .gap_2();
-        let current = self.gate.raw == self.input.read(cx).draft();
+        let input = self.input.read(cx);
+        let current = self.gate.raw == input.draft();
+        let first_highlighted = input.is_focused(window) && !input.is_composing();
         let error = matches!(self.state, State::Failed(_)) && current;
         match (&self.state, current) {
             (State::Loading, true) => list = list.child("Searching saved messages…"),
@@ -395,7 +428,7 @@ impl Render for View {
                                 .gap_1()
                                 .p_2()
                                 .rounded_md()
-                                .bg(rgb(if focus.is_focused(window) {
+                                .bg(rgb(if focus.is_focused(window) || index == 0 && first_highlighted {
                                     palette.sidebar_active
                                 } else {
                                     palette.sidebar
@@ -414,7 +447,7 @@ impl Render for View {
                                             focus,
                                             window,
                                             cx,
-                                            move |view, cx| view.open_hit(generation, index, cx),
+                                            move |view, _, cx| view.open_hit(generation, index, cx),
                                         )),
                                 )
                                 .child(div().text_xs().text_color(rgb(palette.muted)).child(
@@ -443,7 +476,13 @@ impl Render for View {
             .bg(rgb(palette.canvas))
             .text_color(rgb(palette.foreground))
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                if view.navigate(event, window, cx) {
+                let input = view.input.read(cx);
+                let repeated_query_enter = event.is_held
+                    && input.is_focused(window)
+                    && !input.is_composing()
+                    && event.keystroke.key == "enter"
+                    && event.keystroke.modifiers.number_of_modifiers() == 0;
+                if repeated_query_enter || view.navigate(event, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -459,7 +498,7 @@ impl Render for View {
             }))
             .child(
                 div().flex().flex_wrap().gap_2().items_center()
-                    .child(button("project-transcript-back", "Back to projects", &self.back_focus, window, cx, |_, cx| cx.emit(Dismiss)))
+                    .child(button("project-transcript-back", "Back to projects", &self.back_focus, window, cx, |_, _, cx| cx.emit(Dismiss)))
                     .child("Search saved messages"),
             )
             .child(
@@ -467,17 +506,20 @@ impl Render for View {
                     .child(self.input.clone())
                     .child(button(
                         "project-transcript-submit", if error { "Retry search" } else { "Search" },
-                        &self.search_focus, window, cx, |view, cx| view.search(cx),
+                        &self.search_focus, window, cx, |view, window, cx| {
+                            view.input.read(cx).focus(window);
+                            view.search(cx);
+                        },
                     ))
                     .child(button(
                         "project-transcript-archive-filter",
                         if self.gate.include_archived { "Include archived: on" } else { "Include archived: off" },
-                        &self.archived_focus, window, cx, |view, cx| view.toggle_archived(cx),
+                        &self.archived_focus, window, cx, |view, _, cx| view.toggle_archived(cx),
                     )),
             )
             .children(matches!(&self.state, State::Ready(results) if current && !results.hits.is_empty()).then(|| {
                 div().text_xs().text_color(rgb(palette.muted)).child(
-                    "↓ from search to browse · Enter to show the focused message",
+                    "Enter to show the first match · ↓ to browse results",
                 )
             }))
             .children(self.open_error.map(|error| div().text_sm().text_color(rgb(palette.error)).child(error)))
@@ -507,6 +549,14 @@ mod tests {
         assert_eq!(navigation_target(Result(23), "home", 24), Some(Result(0)));
         assert_eq!(navigation_target(Result(24), "up", 24), None);
         assert_eq!(navigation_target(Result(0), "enter", 24), None);
+    }
+
+    #[test]
+    fn enter_opens_only_current_nonempty_confirmed_results() {
+        assert_eq!(query_enter_target(Some(24), true), QueryEnter::OpenFirst);
+        assert_eq!(query_enter_target(Some(0), true), QueryEnter::Stay);
+        assert_eq!(query_enter_target(Some(24), false), QueryEnter::Search);
+        assert_eq!(query_enter_target(None, true), QueryEnter::Search);
     }
 
     #[test]

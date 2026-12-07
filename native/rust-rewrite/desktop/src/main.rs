@@ -5,6 +5,7 @@ mod composer;
 mod files_dock_width;
 mod files_panel;
 mod fixture_acp_ui;
+mod fixture_keybindings_data;
 mod project_app;
 mod project_chat_data;
 mod project_data;
@@ -4335,13 +4336,23 @@ fn main() {
         }
         let credential = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP").unwrap_or_default();
         if args.check_app {
-            if let Err(error) =
-                app::check_read_only_fixture(args.server, &credential, args.app_fixture)
-            {
+            let verify_keybindings = screen == app::KEYBINDINGS_SCREEN;
+            if verify_keybindings && !args.app_fixture {
+                eprintln!("The keybindings wire check requires the disposable app fixture.");
+                std::process::exit(2);
+            }
+            if let Err(error) = app::check_read_only_fixture(
+                args.server,
+                &credential,
+                args.app_fixture,
+                verify_keybindings,
+            ) {
                 eprintln!("{error}");
                 std::process::exit(1);
             }
-            if args.app_fixture {
+            if verify_keybindings {
+                println!("Native app shell verified all 93 pinned keybinding defaults.");
+            } else if args.app_fixture {
                 println!(
                     "Native app shell fixture passed: read-only settings, empty titles, and sample transcript."
                 );
