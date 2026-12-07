@@ -14,6 +14,7 @@ use super::ids::{
     EventId, NodeId, ProviderInstanceId, ProviderThreadId, ProviderTurnId, RawEventId,
     RunAttemptId, RunId, ThreadId, Timestamp,
 };
+use super::project_preview::PREVIEW_INSTANCE;
 use super::provider::AdapterEvent;
 
 /// An already resolved active provider binding. Do not construct this from
@@ -195,9 +196,44 @@ pub fn normalize_running_provider_turn(
     )
 }
 
+/// Exact ordinal-two normalization only for the private generated fixture.
+/// Proven current attempt and the fresh claim still belong to the caller.
+pub(super) fn normalize_running_generated_continuation(
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    scope: ProviderTurnUpdateScope<'_>,
+    stamp: ProviderTurnEventStamp,
+) -> Decoded<DomainEvent> {
+    let thread = binding.thread.as_str();
+    if binding.driver != "acp"
+        || binding.instance.as_str() != PREVIEW_INSTANCE
+        || binding
+            .provider_thread
+            .is_none_or(|id| id.as_str() != format!("fixture-project:provider-thread:{thread}"))
+        || scope.native_thread_id != Some(thread)
+        || scope.native_turn_id != binding.provider_turn.map(ProviderTurnId::as_str)
+        || scope.native_turn_id.is_none()
+        || stamp.raw_event_id.is_some()
+    {
+        return Err(invalid(
+            "provider turn is outside the generated continuation fixture",
+        ));
+    }
+    normalize_ordinary_provider_turn(
+        binding,
+        source,
+        event,
+        scope,
+        stamp,
+        ProviderTurnPhase::RunningContinuation,
+    )
+}
+
 #[derive(Clone, Copy)]
 enum ProviderTurnPhase {
     Running,
+    RunningContinuation,
     Completed,
     Interrupted,
 }
@@ -211,7 +247,7 @@ fn normalize_ordinary_provider_turn(
     phase: ProviderTurnPhase,
 ) -> Decoded<DomainEvent> {
     let expected_status = match phase {
-        ProviderTurnPhase::Running => "running",
+        ProviderTurnPhase::Running | ProviderTurnPhase::RunningContinuation => "running",
         ProviderTurnPhase::Completed => "completed",
         ProviderTurnPhase::Interrupted => "interrupted",
     };
@@ -257,6 +293,7 @@ fn normalize_ordinary_provider_turn(
             .is_some_and(|id| !entity(id.as_str()))
         || !(1..=9_007_199_254_740_991).contains(&scope.ordinal)
         || (matches!(phase, ProviderTurnPhase::Running) && scope.ordinal != 1)
+        || (matches!(phase, ProviderTurnPhase::RunningContinuation) && scope.ordinal != 2)
     {
         return Err(invalid(
             "provider turn update is outside the bound root attempt",
@@ -308,7 +345,7 @@ fn normalize_ordinary_provider_turn(
     let valid_times = started_at
         .zip(occurred_at)
         .is_some_and(|(started, occurred)| match phase {
-            ProviderTurnPhase::Running => {
+            ProviderTurnPhase::Running | ProviderTurnPhase::RunningContinuation => {
                 started <= occurred && record.get("completedAt").is_some_and(Value::is_null)
             }
             ProviderTurnPhase::Completed | ProviderTurnPhase::Interrupted => {
@@ -571,4 +608,94 @@ fn date(value: &str) -> bool {
 
 fn invalid(message: &str) -> Invalid {
     Invalid(message.to_owned())
+}
+
+#[cfg(test)]
+mod generated_continuation_tests {
+    use super::*;
+
+    #[test]
+    fn second_running_fact_is_reserved_for_the_exact_generated_scope() {
+        let thread = ThreadId::new("thread");
+        let run = RunId::new("run-2");
+        let node = NodeId::new("root-2");
+        let attempt = RunAttemptId::new("attempt-2");
+        let turn = ProviderTurnId::new("turn-2");
+        let provider_thread = ProviderThreadId::new("fixture-project:provider-thread:thread");
+        let generated = ProviderInstanceId::new(PREVIEW_INSTANCE);
+        let wrong = ProviderInstanceId::new("different-acp");
+        let now = "2026-12-07T04:00:00.000Z";
+        let binding = |instance| TextBinding {
+            thread: &thread,
+            run: &run,
+            node: &node,
+            driver: "acp",
+            instance,
+            provider_thread: Some(&provider_thread),
+            provider_turn: Some(&turn),
+        };
+        let scope = |ordinal, native_thread_id| ProviderTurnUpdateScope {
+            attempt: &attempt,
+            ordinal,
+            native_turn_id: Some("turn-2"),
+            native_thread_id,
+            pending: PendingNativeInputCounts {
+                requests: 0,
+                nodes: 0,
+                turn_items: 0,
+            },
+        };
+        let stamp = || ProviderTurnEventStamp {
+            event_id: EventId::new("observed-turn-2"),
+            raw_event_id: None,
+            occurred_at: Timestamp::new(now),
+        };
+        let frame = AdapterEvent::decode(&serde_json::json!({
+            "type":"provider_turn.updated","driver":"acp","threadId":"thread",
+            "providerTurn":{
+                "id":"turn-2","providerThreadId":"fixture-project:provider-thread:thread",
+                "nodeId":"root-2","runAttemptId":"attempt-2","ordinal":2,"status":"running",
+                "nativeTurnRef":{"driver":"acp","nativeId":"turn-2","strength":"strong"},
+                "nativeThreadRef":{"driver":"acp","nativeId":"thread","strength":"strong"},
+                "startedAt":now,"completedAt":null
+            }
+        }))
+        .unwrap();
+        assert!(
+            normalize_running_provider_turn(
+                binding(&generated),
+                &generated,
+                &frame,
+                scope(2, Some("thread")),
+                stamp(),
+            )
+            .is_err()
+        );
+        let fact = normalize_running_generated_continuation(
+            binding(&generated),
+            &generated,
+            &frame,
+            scope(2, Some("thread")),
+            stamp(),
+        )
+        .unwrap();
+        assert_eq!(fact.payload["ordinal"], 2);
+        for (instance, ordinal, native) in [
+            (&wrong, 2, Some("thread")),
+            (&generated, 1, Some("thread")),
+            (&generated, 2, Some("other")),
+            (&generated, 2, None),
+        ] {
+            assert!(
+                normalize_running_generated_continuation(
+                    binding(instance),
+                    instance,
+                    &frame,
+                    scope(ordinal, native),
+                    stamp(),
+                )
+                .is_err()
+            );
+        }
+    }
 }

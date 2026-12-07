@@ -8,6 +8,7 @@ use super::super::orchestration::db::{Store, StoreError, Stored};
 use super::{
     command::ServerCommand,
     command_replay_sqlite::read_early_thread_replay,
+    continuation_checkpoint_sqlite::cancel_fixture_checkpoint_in,
     continuation_plan::{ContinuationPredecessor, plan_continuation},
     continuation_proof_sqlite::{ContinuationProof, prove_continuation, require_generated_scope},
     event::StoredEvent,
@@ -36,6 +37,30 @@ pub fn persist_continuation(
     command: &ServerCommand,
     request: ContinuationRequest<'_>,
     event_ids: &mut IdAllocator,
+) -> Stored<SqliteCommitted> {
+    persist_continuation_with_policy(store, command, request, event_ids, false)
+}
+
+/// Opt-in no-file continuation admission. This is used only by the private
+/// generated preview backend, never by the generic outbox or HTTP routes.
+pub fn persist_generated_continuation(
+    store: &Store,
+    command: &ServerCommand,
+    request: ContinuationRequest<'_>,
+    event_ids: &mut IdAllocator,
+) -> Stored<SqliteCommitted> {
+    if request.prior_ordinal != 1 {
+        return Err(refused());
+    }
+    persist_continuation_with_policy(store, command, request, event_ids, true)
+}
+
+fn persist_continuation_with_policy(
+    store: &Store,
+    command: &ServerCommand,
+    request: ContinuationRequest<'_>,
+    event_ids: &mut IdAllocator,
+    cancel_checkpoint: bool,
 ) -> Stored<SqliteCommitted> {
     require_generated_scope(
         request.project.as_str(),
@@ -76,7 +101,8 @@ pub fn persist_continuation(
     .map_err(|_| refused())?;
 
     let effects = [plan.effect];
-    let result = commit_single_thread(
+    let mut cancelled = None;
+    let mut result = commit_single_thread(
         store,
         CommitInput {
             command,
@@ -108,6 +134,9 @@ pub fn persist_continuation(
             if occupied {
                 return Err(refused());
             }
+            if cancel_checkpoint {
+                cancelled = Some(cancel_fixture_checkpoint_in(tx, &request, &fresh, command)?);
+            }
             let (root, prompt) = rows.split_at(4);
             project_continuation_root(tx, &request, &fresh, root)?;
             project_first_send_prompt(tx, request.thread, prompt)
@@ -120,6 +149,7 @@ pub fn persist_continuation(
         }
         read.commit()?;
     }
+    result.cancelled_effect_ids.extend(cancelled);
     Ok(result)
 }
 
@@ -151,7 +181,7 @@ fn predecessor(proof: &ContinuationProof) -> ContinuationPredecessor<'_> {
 
 // Replays after a later run starts or after reopening cannot depend on
 // today's provider projection. Bind the original admitted events instead.
-fn checked_replay(
+pub(super) fn checked_replay(
     store: &Store,
     command: &ServerCommand,
     dispatch: &OrdinaryTextDispatch<'_>,

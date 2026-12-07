@@ -8,9 +8,11 @@
 use serde_json::{Map, Value, json};
 
 use super::errors::{Decoded, Invalid};
+use super::fake::FakeAdapter;
 use super::ids::{
     NodeId, ProviderInstanceId, ProviderSessionId, ProviderThreadId, RunAttemptId, RunId, ThreadId,
 };
+use super::project_preview::{PREVIEW_INSTANCE, PREVIEW_MODEL};
 use super::provider::{ProviderAdapter, ProviderSession, TurnInput};
 
 pub struct BoundTextTurn<'a> {
@@ -43,6 +45,48 @@ pub fn prepare_bound_text_turn(
     session: &dyn ProviderSession,
     request: TextTurnRequest<'_>,
 ) -> Decoded<TurnInput> {
+    prepare_text_turn(binding, adapter, session, request, false)
+}
+
+/// Prepare exactly the second generated envelope. The caller must prove that
+/// the same native session and immediately preceding turn are reusable, then
+/// recheck the exact claim before delivering this to the in-process fixture.
+pub(in crate::services::orch_engine) fn prepare_bound_generated_continuation_turn(
+    binding: BoundTextTurn<'_>,
+    adapter: &FakeAdapter,
+    session: &dyn ProviderSession,
+    request: TextTurnRequest<'_>,
+) -> Decoded<TurnInput> {
+    if binding.instance.as_str() != PREVIEW_INSTANCE
+        || binding.driver != "acp"
+        || binding.provider_thread.as_str()
+            != format!(
+                "fixture-project:provider-thread:{}",
+                binding.thread.as_str()
+            )
+        || binding.session_id.as_str()
+            != format!(
+                "fixture-project:provider-session:{}",
+                binding.thread.as_str()
+            )
+        || request.run_ordinal != 2
+        || request.provider_turn_ordinal != 2
+        || request.model_selection.get("model").and_then(Value::as_str) != Some(PREVIEW_MODEL)
+        || field(request.message, "text").is_none_or(|text| text.len() > 512)
+        || !matches_field(request.message, "creationSource", "web")
+    {
+        return Err(invalid("unsupported generated continuation turn binding"));
+    }
+    prepare_text_turn(binding, adapter, session, request, true)
+}
+
+fn prepare_text_turn(
+    binding: BoundTextTurn<'_>,
+    adapter: &dyn ProviderAdapter,
+    session: &dyn ProviderSession,
+    request: TextTurnRequest<'_>,
+    generated_continuation: bool,
+) -> Decoded<TurnInput> {
     if ![
         binding.thread.as_str(),
         binding.session_id.as_str(),
@@ -56,7 +100,7 @@ pub fn prepare_bound_text_turn(
         || !slug(binding.instance.as_str())
         || !slug(binding.driver)
         || !(1..=9_007_199_254_740_991).contains(&request.run_ordinal)
-        || request.provider_turn_ordinal != 1
+        || request.provider_turn_ordinal != if generated_continuation { 2 } else { 1 }
     {
         return Err(invalid("invalid bound text turn identity or ordinal"));
     }
@@ -105,8 +149,12 @@ pub fn prepare_bound_text_turn(
         || !matches!(field(target, "status"), Some("idle" | "active"))
         || !null(target, "forkedFrom")
         || !null(target, "nativeConversationHeadRef")
-        || !null(target, "firstRunOrdinal")
-        || !null(target, "lastRunOrdinal")
+        || !(if generated_continuation {
+            target["firstRunOrdinal"].as_i64() == Some(1)
+                && target["lastRunOrdinal"].as_i64() == Some(2)
+        } else {
+            null(target, "firstRunOrdinal") && null(target, "lastRunOrdinal")
+        })
         || !target.get("handoffIds").is_some_and(empty_array)
         || target
             .get("pendingBackgroundTasks")
@@ -131,7 +179,10 @@ pub fn prepare_bound_text_turn(
         value
             .get("nativeId")
             .and_then(Value::as_str)
-            .is_some_and(entity)
+            .is_some_and(|native_id| {
+                entity(native_id)
+                    && (!generated_continuation || native_id == binding.thread.as_str())
+            })
             && value.get("strength").and_then(Value::as_str) == Some("strong")
     }) {
         return Err(invalid(
@@ -191,7 +242,9 @@ pub fn prepare_bound_text_turn(
     // cloned record to startTurn. This is not a persisted state transition.
     let mut running_provider_thread = target.clone();
     running_provider_thread["status"] = json!("active");
-    running_provider_thread["firstRunOrdinal"] = json!(request.run_ordinal);
+    if !generated_continuation {
+        running_provider_thread["firstRunOrdinal"] = json!(request.run_ordinal);
+    }
     running_provider_thread["lastRunOrdinal"] = json!(request.run_ordinal);
 
     Ok(TurnInput {
@@ -216,7 +269,10 @@ pub fn prepare_bound_text_turn(
             ("interactionMode".into(), json!("default")),
             ("cwd".into(), Value::Null),
         ]),
-        rest: Map::from_iter([("nativeThreadHasTurns".into(), Value::Bool(false))]),
+        rest: Map::from_iter([(
+            "nativeThreadHasTurns".into(),
+            Value::Bool(generated_continuation),
+        )]),
     })
 }
 

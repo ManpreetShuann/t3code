@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::services::{
     orch_engine::{
-        event::StoredEvent, ids::ProviderTurnId, run_start_sqlite::RunStartTarget,
-        start_delivery_sqlite::require_ordinary_start_delivery,
+        event::StoredEvent, ids::ProviderTurnId, project_preview::PREVIEW_INSTANCE,
+        run_start_sqlite::RunStartTarget, start_delivery_sqlite::require_ordinary_start_delivery,
     },
     orchestration::db::{StoreError, Stored},
 };
@@ -22,6 +22,60 @@ pub fn project_running_provider_turn(
     native_thread_id: &str,
     events: &[StoredEvent],
 ) -> Stored<()> {
+    project_running_turn(
+        tx,
+        target,
+        turn,
+        native_thread_id,
+        events,
+        RunningTurnKind::First,
+    )
+}
+
+/// Internal projection after the exact prepared continuation snapshot/claim
+/// was rechecked by the owning writer in this same immediate transaction.
+pub(super) fn project_running_generated_continuation(
+    tx: &Transaction<'_>,
+    target: &RunStartTarget<'_>,
+    turn: &ProviderTurnId,
+    events: &[StoredEvent],
+) -> Stored<()> {
+    let thread = target.thread.as_str();
+    if target.instance.as_str() != PREVIEW_INSTANCE
+        || target.driver != "acp"
+        || target.provider_thread.as_str() != format!("fixture-project:provider-thread:{thread}")
+        || target.provider_session.as_str() != format!("fixture-project:provider-session:{thread}")
+    {
+        return Err(unsupported());
+    }
+    project_running_turn(
+        tx,
+        target,
+        turn,
+        thread,
+        events,
+        RunningTurnKind::GeneratedContinuation,
+    )
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RunningTurnKind {
+    First,
+    GeneratedContinuation,
+}
+
+fn project_running_turn(
+    tx: &Transaction<'_>,
+    target: &RunStartTarget<'_>,
+    turn: &ProviderTurnId,
+    native_thread_id: &str,
+    events: &[StoredEvent],
+    kind: RunningTurnKind,
+) -> Stored<()> {
+    let ordinal = match kind {
+        RunningTurnKind::First => 1,
+        RunningTurnKind::GeneratedContinuation => 2,
+    };
     let [stored] = events else {
         return Err(unsupported());
     };
@@ -73,7 +127,17 @@ pub fn project_running_provider_turn(
         || field(payload, "nodeId") != Some(node)
         || field(payload, "runAttemptId") != Some(attempt)
         || field(payload, "status") != Some("running")
-        || payload.get("ordinal").and_then(Value::as_u64) != Some(1)
+        || payload.get("ordinal").and_then(Value::as_u64) != Some(ordinal)
+        || (kind == RunningTurnKind::GeneratedContinuation
+            && (payload
+                .get("nativeTurnRef")
+                .and_then(|r| strong_ref(r, driver))
+                != Some(turn)
+                || payload
+                    .get("nativeThreadRef")
+                    .and_then(|r| strong_ref(r, driver))
+                    != Some(native_thread_id)
+                || base.raw_event_id.is_some()))
         || payload.get("completedAt") != Some(&Value::Null)
         || payload
             .get("nativeTurnRef")
@@ -92,7 +156,9 @@ pub fn project_running_provider_turn(
 
     // Also verifies running attempt, active bound session, no adapter linkage
     // already projected, and no turn matching this thread/node/attempt.
-    require_ordinary_start_delivery(tx, target)?;
+    if kind == RunningTurnKind::First {
+        require_ordinary_start_delivery(tx, target)?;
+    }
     let (projected_native, root_started): (String, String) = tx
         .query_row(
             "SELECT json_extract(native.payload_json,'$.nativeThreadRef.nativeId'),nodes.started_at
@@ -117,7 +183,7 @@ pub fn project_running_provider_turn(
         "INSERT INTO orchestration_v2_projection_provider_turns
             (provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,
              ordinal,status,started_at,completed_at,payload_json)
-         SELECT ?1,?2,?3,?4,?5,1,'running',?6,NULL,?7
+         SELECT ?1,?2,?3,?4,?5,?8,'running',?6,NULL,?7
          WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_provider_turns
                           WHERE provider_turn_id=?1)",
         params![
@@ -127,7 +193,8 @@ pub fn project_running_provider_turn(
             node,
             attempt,
             started_at,
-            projected
+            projected,
+            ordinal,
         ],
     )? != 1
     {

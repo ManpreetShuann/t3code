@@ -277,7 +277,7 @@ fn check_delivery(
     Ok(result)
 }
 
-fn acknowledge_start(
+pub(super) fn acknowledge_start(
     store: &PreviewStore,
     scope: &RunStartTarget<'_>,
     lease: &EffectRow,

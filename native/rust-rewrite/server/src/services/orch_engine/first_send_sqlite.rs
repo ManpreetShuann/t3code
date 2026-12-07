@@ -19,6 +19,7 @@ use super::{
 
 #[path = "first_send_outcome_sqlite.rs"]
 mod outcome;
+pub(super) use outcome::project_bound_send_outcome;
 pub use outcome::{FirstSendOutcome, read_first_send_outcome};
 
 pub struct FirstSendRequest<'a> {

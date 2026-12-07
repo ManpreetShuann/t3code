@@ -33,3 +33,12 @@ writer can enqueue behind a matching untouched checkpoint, but does not run,
 acknowledge or skip it. Ordinary outbox ordering still blocks delivery until
 the preceding work is resolved. A future generated-only delivery policy must
 make that decision explicitly without changing general checkpoint semantics.
+
+The internal second-turn fixture has an explicit no-file admission policy.
+Within the admission transaction it records the exact predecessor checkpoint
+as cancelled, not completed; it does not change ordinary outbox priority.
+The normal composer still uses the original one-turn provider path. The
+fixture's second-turn proof binds the command, native thread, ready session,
+prior terminal, and current Start lease before preparing or delivering.
+The second fake adapter can report Running; second-turn Complete, Stop,
+multi-turn history, and desktop activation remain separate acceptance steps.

@@ -7,13 +7,19 @@ use super::super::orchestration::{
     db::{Store, StoreError, Stored},
     events::EventStore,
 };
+use super::continuation_start_snapshot_sqlite::{
+    ContinuationStartPhase, ContinuationStartScope, load_continuation_start_snapshot,
+};
 use super::event::{DomainEvent, StoredEvent};
 use super::ids::{ProviderTurnId, RunAttemptId};
 use super::ingest::TextBinding;
+use super::outbox::EffectRow;
 use super::project_provider_turn_sqlite::{
     project_completed_provider_turn, project_interrupted_provider_turn,
 };
-use super::project_running_provider_turn_sqlite::project_running_provider_turn;
+use super::project_running_provider_turn_sqlite::{
+    project_running_generated_continuation, project_running_provider_turn,
+};
 use super::run_fence_sqlite::require_current_running_attempt;
 use super::run_start_sqlite::RunStartTarget;
 use super::start_claim_delivery_sqlite::{
@@ -105,18 +111,7 @@ pub fn persist_claimed_running_provider_turn(
     }
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
     require_claimed_ordinary_start_delivery(&tx, claim, target)?;
-    let row = EventStore::append_in_transaction(&tx, None, &[agent_event(event)])?
-        .pop()
-        .ok_or_else(|| StoreError("running provider-turn append returned no event".into()))?;
-    let sequence = u64::try_from(row.sequence)
-        .ok()
-        .filter(|sequence| (1..=9_007_199_254_740_991).contains(sequence))
-        .ok_or_else(|| StoreError("invalid running provider-turn sequence".into()))?;
-    let stored = StoredEvent {
-        sequence,
-        command_id: None,
-        event: event.clone(),
-    };
+    let stored = append_running_provider_turn(&tx, event)?;
     project_running_provider_turn(
         &tx,
         target,
@@ -126,4 +121,55 @@ pub fn persist_claimed_running_provider_turn(
     )?;
     tx.commit()?;
     Ok(stored)
+}
+
+/// Record the exact second generated turn's Running fact. Re-read the
+/// prepared continuation, immutable Send and exact owned claim before the
+/// event append and projection on one write transaction.
+pub(super) fn persist_claimed_running_generated_continuation(
+    store: &Store,
+    scope: &ContinuationStartScope<'_>,
+    lease: &EffectRow,
+    provider_turn: &ProviderTurnId,
+    event: &DomainEvent,
+) -> Stored<StoredEvent> {
+    if provider_turn.as_str()
+        != format!(
+            "fixture-project:provider-turn:{}",
+            scope.command.command_id()
+        )
+        || event.kind.as_str() != "provider-turn.updated"
+        || event.payload["status"] != "running"
+        || event.payload["ordinal"].as_u64() != Some(2)
+    {
+        return Err(StoreError(
+            "expected an exact generated continuation running provider turn".into(),
+        ));
+    }
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    load_continuation_start_snapshot(store, &tx, scope, lease, ContinuationStartPhase::Prepared)?;
+    let stored = append_running_provider_turn(&tx, event)?;
+    project_running_generated_continuation(
+        &tx,
+        &scope.target,
+        provider_turn,
+        std::slice::from_ref(&stored),
+    )?;
+    tx.commit()?;
+    Ok(stored)
+}
+
+fn append_running_provider_turn(tx: &Transaction<'_>, event: &DomainEvent) -> Stored<StoredEvent> {
+    let row = EventStore::append_in_transaction(tx, None, &[agent_event(event)])?
+        .pop()
+        .ok_or_else(|| StoreError("running provider-turn append returned no event".into()))?;
+    let sequence = u64::try_from(row.sequence)
+        .ok()
+        .filter(|sequence| (1..=9_007_199_254_740_991).contains(sequence))
+        .ok_or_else(|| StoreError("invalid running provider-turn sequence".into()))?;
+    Ok(StoredEvent {
+        sequence,
+        command_id: None,
+        event: event.clone(),
+    })
 }

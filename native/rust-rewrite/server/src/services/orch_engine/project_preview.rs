@@ -23,6 +23,9 @@ use crate::services::orchestration::db::{DATABASE_FILE, Store};
 
 mod actor;
 mod complete;
+mod continuation;
+#[cfg(test)]
+mod continuation_start_tests;
 #[cfg(test)]
 mod continuation_tests;
 mod frames;

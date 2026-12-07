@@ -2,7 +2,9 @@
 //! enumerator, an authorization check, or proof that an active worker exists.
 
 use rusqlite::params;
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+use super::super::{first_send::FirstSendIds, ordinary_text_dispatch::OrdinaryTextDispatch};
 
 use super::{
     FirstSendRequest, ServerCommand, Store, Stored, bind_ordinary_text_dispatch, checked_replay,
@@ -47,11 +49,12 @@ pub fn read_first_send_outcome(
         None
     };
     let outcome = if checked_replay(store, command, &dispatch, &request)?.is_some() {
-        Some(project_outcome(
+        Some(project_bound_send_outcome(
             store,
-            &request,
-            dispatch.text(),
-            dispatch.source().as_str(),
+            &dispatch,
+            &request.target,
+            request.model,
+            1,
         )?)
     } else {
         None
@@ -62,31 +65,36 @@ pub fn read_first_send_outcome(
     Ok(outcome)
 }
 
-fn project_outcome(
+/// Internal projection read. The caller must bind an exact intake receipt
+/// in the same read snapshot, including the trusted ordinal for this run.
+pub(in crate::services::orch_engine) fn project_bound_send_outcome(
     store: &Store,
-    request: &FirstSendRequest<'_>,
-    prompt: &str,
-    source: &str,
+    dispatch: &OrdinaryTextDispatch<'_>,
+    scope: &FirstSendIds<'_>,
+    model: &Map<String, Value>,
+    ordinal: u64,
 ) -> Stored<FirstSendOutcome> {
-    let scope = &request.target;
-    let thread = request.thread.as_str();
+    let thread = dispatch.thread_id().as_str();
     let run = scope.run.as_str();
     let root = scope.root.as_str();
-    let message = request.message.as_str();
+    let message = dispatch.message_id().as_str();
+    let prompt = dispatch.text();
+    let source = dispatch.source().as_str();
     let (status, completed, payload): (String, Option<String>, String) = store
         .connection()
         .query_row(
             "SELECT status, completed_at,
                 CASE WHEN length(CAST(payload_json AS BLOB)) <= ?1 THEN payload_json END
              FROM orchestration_v2_projection_runs
-             WHERE run_id=?2 AND thread_id=?3 AND ordinal=1
+             WHERE run_id=?2 AND thread_id=?3 AND ordinal=?6
                AND provider_instance_id=?4 AND provider_thread_id=?5",
             params![
                 MAX_RECORD_BYTES,
                 run,
                 thread,
                 scope.instance.as_str(),
-                scope.provider_thread.as_str()
+                scope.provider_thread.as_str(),
+                ordinal,
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -102,8 +110,8 @@ fn project_outcome(
         ("providerThreadId", scope.provider_thread.as_str()),
         ("status", &status),
     ];
-    if payload["ordinal"].as_u64() != Some(1)
-        || payload["modelSelection"].as_object() != Some(request.model)
+    if payload["ordinal"].as_u64() != Some(ordinal)
+        || payload["modelSelection"].as_object() != Some(model)
         || !matches_fields(&payload, &expected_run)
     {
         return Err(conflict());
@@ -153,8 +161,8 @@ fn project_outcome(
         return Ok(FirstSendOutcome::Interrupted);
     }
 
-    // No unbounded lookup or "latest reply" fallback. The first ordinary turn
-    // supports exactly the bound user prompt and one final plain assistant row.
+    // No unbounded lookup or "latest reply" fallback. The ordinary generated
+    // turn supports exactly the bound user prompt and one final plain reply.
     let mut stmt = store
         .connection()
         .prepare(

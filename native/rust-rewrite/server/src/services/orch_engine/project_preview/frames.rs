@@ -15,16 +15,24 @@ pub(super) fn script(
     started_at: &Timestamp,
 ) -> Result<Vec<AdapterEvent>, PreviewError> {
     utc(started_at)?;
-    let running = provider_observation(send, "running", started_at, None)?;
+    let running = provider_observation(send, "running", started_at, None, 1)?;
     match mode {
         PreviewFinish::Stop => Ok(vec![running]),
         PreviewFinish::Complete => Ok(vec![
             running,
             assistant(send, started_at)?,
-            provider_observation(send, "completed", started_at, Some(started_at))?,
+            provider_observation(send, "completed", started_at, Some(started_at), 1)?,
             terminal(send, "completed")?,
         ]),
     }
+}
+
+pub(super) fn continuation_running(
+    send: &PreviewSend,
+    started_at: &Timestamp,
+) -> Result<AdapterEvent, PreviewError> {
+    utc(started_at)?;
+    provider_observation(send, "running", started_at, None, 2)
 }
 
 /// The generated peer can observe interruption after delivery is acknowledged.
@@ -39,7 +47,7 @@ pub(super) fn interrupted(
         return Err(PreviewError::State);
     }
     Ok((
-        provider_observation(send, "interrupted", started_at, Some(stopped_at))?,
+        provider_observation(send, "interrupted", started_at, Some(stopped_at), 1)?,
         terminal(send, "interrupted")?,
     ))
 }
@@ -69,6 +77,7 @@ fn provider_observation(
     status: &'static str,
     started_at: &Timestamp,
     completed_at: Option<&Timestamp>,
+    ordinal: u64,
 ) -> Result<AdapterEvent, PreviewError> {
     let target = send.target();
     let turn = provider_turn_id(send);
@@ -81,7 +90,7 @@ fn provider_observation(
             "providerThreadId": target.provider_thread.as_str(),
             "nodeId": target.root.as_str(),
             "runAttemptId": target.attempt.as_str(),
-            "ordinal": 1,
+            "ordinal": ordinal,
             "startedAt": started_at.as_str(),
             "completedAt": completed_at.map(Timestamp::as_str),
             "nativeTurnRef": {"driver": "acp", "nativeId": turn.as_str(), "strength": "strong"},
