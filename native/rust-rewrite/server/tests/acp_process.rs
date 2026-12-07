@@ -103,3 +103,44 @@ print(json.dumps({'jsonrpc':'2.0','id':request['id'],'error':{'code':-1,'message
     assert!(stderr.contains("InitializationRejected"), "{stderr}");
     assert!(!stderr.contains("PRIVATE_PEER_BODY"));
 }
+
+#[test]
+fn json_probe_is_explicit_and_reports_only_redacted_startup_evidence() {
+    let without_agent = native_server().arg("--probe-acp-json").output().unwrap();
+    assert!(!without_agent.status.success());
+
+    let test = tempfile::tempdir().unwrap();
+    let executable = stub(
+        test.path(),
+        r#"
+import json, sys
+def reply(value):
+    request = json.loads(sys.stdin.readline())
+    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':value}),flush=True)
+    return request['method']
+assert reply({'protocolVersion':1,'agentInfo':{'name':'PRIVATE_AGENT','version':'5'}}) == 'initialize'
+assert reply({'sessionId':'PRIVATE_SESSION'}) == 'session/new'
+assert sys.stdin.read() == ''
+"#,
+    );
+    let output = native_server()
+        .arg("--probe-acp-agent")
+        .arg(executable)
+        .arg("--probe-acp-json")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("PRIVATE_"));
+    let actual: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        actual,
+        serde_json::json!({
+            "generation":"v1",
+            "protocolVersion":1,
+            "completedStage":"session_new",
+            "processExit":"exited_successfully",
+            "advertisedSessionCapabilities":{"load":false,"list":false,"resume":false,"close":false}
+        })
+    );
+}

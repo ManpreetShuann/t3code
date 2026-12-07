@@ -20,19 +20,23 @@ import { PrimaryEnvironmentAuth, SshEnvironmentGateway } from "../../../packages
 import { layerRemoteHttpClient } from "../../../packages/client-runtime/src/rpc/http.ts";
 import { make as makeSessionFactory } from "../../../packages/client-runtime/src/rpc/session.ts";
 import { fetchEnvironmentBoundedThreadSnapshot } from "../../../packages/client-runtime/src/state/boundedThreadSnapshotHttp.ts";
+import { fetchEnvironmentThreadHistoryPage } from "../../../packages/client-runtime/src/state/threadHistoryHttp.ts";
+import {
+  applyThreadHistoryPage, applyThreadStreamItem, initialThreadStreamState,
+} from "../../../packages/client-runtime/src/state/threadStream.ts";
 import { boundedSnapshotProjection } from "../../../packages/shared/src/orchestrationV2BoundedSnapshot.ts";
 
 const threadId = "launch-check-thread";
-const expectedItems = [
+const launchItems = [
   ["migration:v1:turn-item:launch-check-user", "launch-check-user", "user_message", "Does the release open?"],
   ["migration:v1:turn-item:launch-check-assistant", "launch-check-assistant", "assistant_message", "The release opens and shows this thread."],
 ];
 const itemIdentity = (item) => [item.id, item.messageId, item.type, item.text];
-function assertProjection(projection) {
+function assertProjection(projection, visibleItems, rawItems = visibleItems) {
   assert.equal(projection.thread.id, threadId);
   assert.equal(projection.thread.title, "Release launch check");
-  assert.deepEqual(projection.turnItems.map(itemIdentity), expectedItems);
-  assert.deepEqual(projection.visibleTurnItems.map(({ item }) => itemIdentity(item)), expectedItems);
+  assert.deepEqual(projection.turnItems.map(itemIdentity), rawItems);
+  assert.deepEqual(projection.visibleTurnItems.map(({ item }) => itemIdentity(item)), visibleItems);
 }
 
 const require = createRequire(new URL("../../../packages/contracts/package.json", import.meta.url));
@@ -40,40 +44,145 @@ const fromEffect = (module) => import(pathToFileURL(require.resolve(`effect/${mo
 const [Effect, Option, Stream, Socket] = await Promise.all(
   ["Effect", "Option", "Stream", "socket/Socket"].map(fromEffect),
 );
-assert.equal(process.argv.length, 3, "Usage: node tools/smoke_original_runtime.mjs /path/to/server");
-const state = await mkdtemp(join(tmpdir(), "t3-original-runtime-"));
-const nonce = randomBytes(32).toString("hex");
-const env = { ...process.env, T3_NATIVE_DESKTOP_BOOTSTRAP: nonce };
-for (const key of Object.keys(env)) {
-  if (key.startsWith("T3_NATIVE_TEST_") || key === "T3_NATIVE_DESKTOP_READINESS_SECRET") delete env[key];
+const [, , serverArg, mode, ...extra] = process.argv;
+assert.ok(serverArg && extra.length === 0 && (mode === undefined || mode === "--older-history"),
+  "Usage: node tools/smoke_original_runtime.mjs /path/to/server [--older-history]");
+const olderHistory = mode === "--older-history";
+const seededTurns = olderHistory ? 12 : 0;
+const expectedItems = [...launchItems];
+for (let i = 0; i < seededTurns; i++) {
+  expectedItems.push(
+    [`fixture-item:history-user-${i}`, `history-user-${i}`, "user_message", `Prompt ${i}`],
+    [`fixture-item:fixture-reply:history-${i}`, `fixture-reply:history-${i}`, "assistant_message", `Fixture reply: Prompt ${i}`],
+  );
 }
-const child = spawn(resolve(process.argv[2]), [
-  "--listen", "127.0.0.1:0", "--state-dir", state,
-  "--test-thread-fixture", "--test-web-startup",
-], { env, stdio: ["ignore", "ignore", "pipe"] });
-const exited = once(child, "exit");
-exited.catch(() => {});
-let stage = "fixture startup";
-try {
-  const base = await new Promise((accept, reject) => {
-    const timer = setTimeout(() => reject(new Error("Fixture did not start")), 5000);
-    const fail = () => { clearTimeout(timer); reject(new Error("Fixture exited without an address")); };
-    child.once("error", fail);
-    child.once("exit", fail);
-    child.stderr.setEncoding("utf8");
+const recentItems = olderHistory ? expectedItems.slice(-20) : expectedItems;
+const state = await mkdtemp(join(tmpdir(), "t3-original-runtime-"));
+const server = resolve(serverArg);
+
+function startFixture(modeFlag) {
+  const nonce = randomBytes(32).toString("hex");
+  // The fixture needs its one-use secret and no inherited credentials.
+  const env = { T3_NATIVE_DESKTOP_BOOTSTRAP: nonce };
+  const child = spawn(server, [
+    "--listen", "127.0.0.1:0", "--state-dir", state,
+    "--test-thread-fixture", modeFlag,
+  ], { env, stdio: ["ignore", "ignore", "pipe"] });
+  const exited = once(child, "exit");
+  exited.catch(() => {});
+  const ready = new Promise((accept, reject) => {
+    const timer = setTimeout(() => fail("Fixture did not start"), 5000);
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.off("error", fail);
+      child.off("exit", fail);
+      child.stderr.off("data", parse);
+      child.stderr.resume();
+    };
+    const fail = () => { cleanup(); reject(new Error("Fixture failed to report a loopback address")); };
     let buffer = "";
-    child.stderr.on("data", function parse(chunk) {
+    const parse = (chunk) => {
       buffer = (buffer + chunk).slice(-4096);
       const match = /^Listening on (http:\/\/127\.0\.0\.1:[1-9]\d{0,4}) \(Rust preview, loopback only\)$/m.exec(buffer);
       if (match) {
-        clearTimeout(timer);
-        child.off("exit", fail);
-        child.stderr.off("data", parse);
-        child.stderr.resume();
+        cleanup();
         accept(match[1]);
       }
-    });
+    };
+    child.once("error", fail);
+    child.once("exit", fail);
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", parse);
   });
+  return {
+    nonce, ready,
+    async close() {
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+      if (child.pid !== undefined) await exited.catch(() => {});
+    },
+  };
+}
+
+async function seedOlderHistory() {
+  // The original client below only receives a read lease. A separate private
+  // fixture process creates this test data and is fully stopped before restart.
+  const fixture = startFixture("--test-turn-submit");
+  let socket;
+  try {
+    const base = await fixture.ready;
+    const signIn = await fetch(`${base}/api/auth/browser-session`, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+      headers: { "Content-Type": "application/json", Origin: base },
+      body: JSON.stringify({ credential: fixture.nonce }),
+    });
+    assert.equal(signIn.status, 200);
+    const cookie = signIn.headers.getSetCookie()[0]?.split(";", 1)[0];
+    assert.ok(cookie);
+    assert.deepEqual((await signIn.json()).scopes, ["orchestration:read", "orchestration:operate"]);
+    const ticket = await fetch(`${base}/api/auth/websocket-ticket/rpc`, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+      headers: { Cookie: cookie, Origin: base },
+    });
+    assert.equal(ticket.status, 200);
+    const wsUrl = new URL("/ws", base.replace("http:", "ws:"));
+    wsUrl.searchParams.set("orchestrationProtocol", "2");
+    const oneUse = (await ticket.json()).ticket;
+    assert.ok(typeof oneUse === "string" && oneUse.length > 0 && oneUse.length <= 2048);
+    wsUrl.searchParams.set("wsTicket", oneUse);
+    socket = new WebSocket(wsUrl.href, { headers: { Origin: base } });
+
+    const receive = (name) => new Promise((accept, reject) => {
+      const timer = setTimeout(() => finish(false), 4000);
+      const finish = (ok, value) => {
+        clearTimeout(timer);
+        socket.removeEventListener(name, good);
+        socket.removeEventListener("error", bad);
+        socket.removeEventListener("close", bad);
+        if (ok) accept(value);
+        else reject(new Error("Could not seed the disposable fixture socket"));
+      };
+      const good = (event) => finish(true, event);
+      const bad = () => finish(false);
+      socket.addEventListener(name, good, { once: true });
+      socket.addEventListener("error", bad, { once: true });
+      socket.addEventListener("close", bad, { once: true });
+    });
+    await receive("open");
+    for (let i = 0; i < seededTurns; i++) {
+      const id = `seed-${i}`;
+      const reply = receive("message");
+      socket.send(JSON.stringify({
+        _tag: "Request", id, tag: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+        payload: {
+          threadId, type: "message.dispatch", commandId: `history-${i}`, messageId: `history-user-${i}`,
+          createdBy: "user", creationSource: "web", dispatchMode: { type: "start_immediately" },
+          attachments: [], text: `Prompt ${i}`,
+        },
+      }));
+      const { data } = await reply;
+      assert.ok(typeof data === "string" && data.length <= 4096);
+      const result = JSON.parse(data);
+      assert.equal(result._tag, "Exit");
+      assert.equal(result.requestId, id);
+      assert.equal(result.exit._tag, "Success");
+      assert.equal(result.exit.value.sequence, launchItems.length + 2 * i + 1);
+    }
+  } finally {
+    socket?.close();
+    await fixture.close();
+  }
+}
+
+let fixture;
+let stage = olderHistory ? "disposable older-history seed" : "fixture startup";
+try {
+  if (olderHistory) await seedOlderHistory();
+  stage = "fixture startup";
+  fixture = startFixture("--test-web-startup");
+  const { nonce } = fixture;
+  const base = await fixture.ready;
   stage = "bootstrap exchange";
   const signIn = await fetch(`${base}/api/auth/browser-session`, {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
@@ -83,7 +192,8 @@ try {
   assert.equal(signIn.status, 200);
   const cookie = signIn.headers.getSetCookie()[0]?.split(";", 1)[0];
   assert.ok(cookie, "Fixture did not supply a cookie");
-  await signIn.body?.cancel();
+  if (olderHistory) assert.deepEqual((await signIn.json()).scopes, ["orchestration:read"]);
+  else await signIn.body?.cancel();
   // Fail closed if the primary-only path reaches a remote auth or persistence service.
   const forbidden = new Proxy({}, { get() { throw new Error("Unexpected non-primary service access"); } });
   const SocketConstructor = (url, protocols) => {
@@ -125,9 +235,10 @@ try {
       const bounded = yield* fetchEnvironmentBoundedThreadSnapshot({
         prepared, threadId, signer: Option.none(),
       });
-      assertProjection(bounded.projection);
-      assert.equal(bounded.hasMoreHistory, false);
-      assert.equal(bounded.historyCursor, null);
+      assertProjection(bounded.projection, recentItems);
+      assert.equal(bounded.hasMoreHistory, olderHistory);
+      if (olderHistory) assert.ok(bounded.historyCursor);
+      else assert.equal(bounded.historyCursor, null);
       assert.equal(bounded.snapshotSequence, expectedItems.length);
 
       stage = afterSequence === undefined ? "original thread snapshot RPC" : "original thread reconnect replay RPC";
@@ -143,7 +254,35 @@ try {
         assert.equal(firstItem.kind, "snapshot");
         assert.equal(firstItem.snapshotSequence, bounded.snapshotSequence);
         // Use the same pinned expansion helper as the original thread reducer.
-        assertProjection(boundedSnapshotProjection(firstItem));
+        assertProjection(boundedSnapshotProjection(firstItem), recentItems);
+        if (olderHistory) {
+          stage = "original older-history HTTP and transcript reducer";
+          const initial = applyThreadStreamItem(initialThreadStreamState, firstItem);
+          const cursor = initial.historyCursor;
+          assert.ok(cursor);
+          assert.equal(cursor, bounded.historyCursor);
+          assert.equal(initial.sequence, 26);
+          assert.equal(initial.partial?.latestLocalTurnOrdinal, 26);
+          assertProjection(initial.projection, recentItems);
+          const page = yield* fetchEnvironmentThreadHistoryPage({
+            prepared, threadId, cursor, signer: Option.none(),
+          });
+          assert.equal(page.snapshotSequence, initial.sequence);
+          assert.equal(page.hasMoreHistory, false);
+          assert.equal(page.nextCursor, null);
+          const earlierItems = expectedItems.slice(0, -recentItems.length);
+          assert.deepEqual(page.items.map(({ item }) => itemIdentity(item)), earlierItems);
+
+          const merged = applyThreadHistoryPage(initial, cursor, page);
+          assert.equal(merged.sequence, initial.sequence);
+          assert.equal(merged.historyCursor, null);
+          // The pinned reducer appends older payloads to its identity map but
+          // prepends their rows in the user-visible chronological timeline.
+          assertProjection(merged.projection, expectedItems, [...recentItems, ...earlierItems]);
+          assert.equal(new Set(merged.projection.turnItems.map(({ id }) => id)).size, expectedItems.length);
+          // An already consumed cursor cannot prepend the same page again.
+          assert.equal(applyThreadHistoryPage(merged, cursor, page), merged);
+        }
       } else {
         assert.equal(firstItem.kind, "event");
         assert.equal(firstItem.sequence, bounded.snapshotSequence);
@@ -167,8 +306,15 @@ try {
       const target = new URL(typeof url === "string" ? url : url.url ?? url.href);
       assert.equal(target.origin, base);
       const request = new Request(url, { ...options, redirect: "error" });
-      if (target.pathname === `/api/orchestration/threads/${threadId}/bounded`) {
+      const threadPath = `/api/orchestration/threads/${threadId}`;
+      if (target.pathname === `${threadPath}/bounded` ||
+          (olderHistory && target.pathname === `${threadPath}/history`)) {
         assert.equal(request.method, "GET");
+        if (target.pathname.endsWith("/history")) {
+          assert.equal(target.searchParams.get("compactIds"), "1");
+          assert.equal(target.searchParams.get("deferWork"), "1");
+          assert.equal(request.headers.get("X-T3-Orchestration-Protocol"), "2");
+        }
         request.headers.set("Cookie", cookie);
         request.headers.set("Origin", base);
       }
@@ -177,15 +323,17 @@ try {
     Effect.timeout("10 seconds"),
   );
   await Effect.runPromise(run);
-  console.log("Unchanged TypeScript resolver and RPC session passed startup, bounded thread playback, and synchronized reconnect replay against Rust.");
+  console.log(olderHistory
+    ? "Pinned client loaded 20 recent and six older synthetic items, then merged all 26 exactly once and resumed the thread."
+    : "Unchanged TypeScript resolver and RPC session passed startup, bounded thread playback, and synchronized reconnect replay against Rust.");
 } catch (error) {
   // Bound diagnostics without exposing ephemeral credentials or transport headers.
   console.error(`Original runtime smoke failed at ${stage}: ${error?.name ?? "Error"}.`);
   process.exitCode = 1;
 } finally {
-  if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
-    child.kill("SIGKILL");
-    await exited.catch(() => {});
+  try {
+    await fixture?.close();
+  } finally {
+    await rm(state, { recursive: true, force: true });
   }
-  await rm(state, { recursive: true, force: true });
 }

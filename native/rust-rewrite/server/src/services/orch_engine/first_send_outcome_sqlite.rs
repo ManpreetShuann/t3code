@@ -75,7 +75,7 @@ fn read_outcome(
         None
     };
     if let Some(project) = project {
-        require_recovery_scope(
+        require_first_send_project_scope(
             store.connection(),
             project,
             request.thread,
@@ -99,9 +99,10 @@ fn read_outcome(
     Ok(outcome)
 }
 
-/// Scope and receipt stay on one snapshot; absent/mismatched scope is not a
-/// command miss. Check both the indexed row and its bounded persisted record.
-fn require_recovery_scope(
+/// Check the exact current indexed owner and bounded stored projection.
+/// Use a common transaction with replay reads or intake writes; missing
+/// or inconsistent ownership is not a clean command miss.
+pub(super) fn require_first_send_project_scope(
     conn: &Connection,
     project: &ProjectId,
     thread: &ThreadId,
@@ -342,7 +343,7 @@ mod tests {
         )
         .unwrap();
         let check = |project: &str, thread: &str, instance: &str| {
-            require_recovery_scope(
+            require_first_send_project_scope(
                 conn,
                 &ProjectId::new(project),
                 &ThreadId::new(thread),

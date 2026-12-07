@@ -294,6 +294,11 @@ an installed external account or live model. A separate Linux-only test
 uses a deterministic child process to verify the full ACP v1/v2 text exchange
 without adding prompts to the public diagnostic. Cancellation is verified
 separately on controlled streams, not against the process or desktop composer.
+Add `--probe-acp-json` to the explicit command to print only the negotiated
+protocol shape and version, completion of session creation, advertised
+session capabilities, and immediate child cleanup. Advertised capabilities
+are not exercised by this flag. Neither OS cleanup nor a successful probe
+establishes protocol close, sandboxing, or readiness to send a live turn.
 
 ## Compatibility checklist
 

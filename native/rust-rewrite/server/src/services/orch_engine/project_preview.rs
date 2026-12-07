@@ -13,7 +13,8 @@ use uuid::Uuid;
 use super::{
     fake::{FakeAdapter, FakeTurnFeed},
     first_send_sqlite::{
-        FirstSendOutcome, FirstSendRequest, persist_first_send, read_scoped_first_send_outcome,
+        FirstSendOutcome, FirstSendRequest, persist_scoped_first_send,
+        read_scoped_first_send_outcome,
     },
     ids::{CommandId, IdAllocator, ProjectId, ProviderTurnId, ThreadId, Timestamp},
     outbox::{ClaimRequest, EffectRow},
@@ -156,8 +157,9 @@ impl PreviewStore {
         let now = now();
         let template = provider_template(send, &now);
         let model = model();
-        let result = persist_first_send(
+        let result = persist_scoped_first_send(
             &self.db,
+            &ProjectId::new(send.project.to_string()),
             &send.command,
             request(send, &now, &template, &model),
             &mut IdAllocator::random(),

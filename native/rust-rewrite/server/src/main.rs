@@ -211,6 +211,13 @@ struct Args {
     /// Initialize a trusted local ACP agent and create a disposable session, then exit.
     #[arg(long, value_name = "ABSOLUTE_EXECUTABLE", conflicts_with_all = ["probe_codex_app_server", "probe_mock_codex_turn", "probe_mock_codex_interrupt", "test_thread_fixture", "test_turn_submit"])]
     probe_acp_agent: Option<PathBuf>,
+    /// Print only whitelisted startup metadata from the explicit ACP probe.
+    #[arg(
+        long,
+        requires = "probe_acp_agent",
+        conflicts_with = "enable_search_stream_fixture"
+    )]
+    probe_acp_json: bool,
     /// Read Git status from an app-generated disposable repository and exit.
     #[arg(long, conflicts_with_all = ["state_dir", "readiness_secret", "native_project_metadata", "test_thread_fixture", "test_turn_submit", "test_acp_drafts", "test_web_startup", "probe_codex_app_server", "probe_mock_codex_turn", "probe_mock_codex_interrupt", "probe_acp_agent", "workspace_root"])]
     probe_generated_git_status: bool,
@@ -417,8 +424,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     if let Some(executable) = args.probe_acp_agent {
-        acp_process::probe(&executable).await?;
-        println!("ACP initialization and session creation passed; no prompt was sent.");
+        let summary = acp_process::probe(&executable).await?;
+        if args.probe_acp_json {
+            println!("{}", serde_json::to_string(&summary)?);
+        } else {
+            println!("ACP initialization and session creation passed; no prompt was sent.");
+        }
         return Ok(());
     }
     if let Some(executable) = args.probe_codex_app_server {

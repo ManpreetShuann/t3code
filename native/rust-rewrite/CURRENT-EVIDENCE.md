@@ -1,0 +1,24 @@
+# Rust port: verified evidence snapshot
+
+Snapshot: Dec 7, 2026, at Rust revision `870e74fe2c757f817b42f6404723bc97b0948d64`.
+Reference: `manpreets-code` at `02d727552763da9f5440b9c96271f8152dae2454`.
+
+This is not a completion percentage. [Progress](PROGRESS.md) records tested
+increments; this snapshot separates what those checks prove from what the
+product still needs to demonstrate. The status column in [the UI acceptance
+ledger](UI-PARITY.md) is an older snapshot, not a current count of screens.
+
+| Axis | Evidence at this snapshot | What advances it |
+| --- | --- | --- |
+| Native workflow | The opt-in ordinary synthetic client exercises a local project/thread, send, provisional output, Stop and history. A fresh Rust listener and lease recover completed turns and the settled Stop receipt. The stopped request and reply stay out of history. Generated and wire lanes are separate fixtures. | Exercise the same workflow through the shared Rust orchestration path with representative interruption, reconnect and recovery cases. |
+| Original HTTP and WebSocket contracts | The static HTTP inventory matches **13 of 86** original method/path registrations; 73 are unmatched. It reports 40 Rust registrations overall, including native and fixture paths. A match establishes registration only, not default availability or behavior. The baseline's 245 WebSocket tags are a separate inventory; the single HTTP upgrade path does not measure them. Covered pinned codecs and Node resolver/session startup are fixture evidence, not an unchanged web or mobile app run. | Record scope requirements, default and opt-in availability, and original-client behavior for each method. Start the unchanged web and mobile clients and exercise reconnect and history. |
+| Live providers | **0 verified end-to-end live-provider flows**. The built-in synthetic peer and pinned wire tests establish selected protocol behavior only. | In an explicitly authorized isolated environment, verify one real provider through native open, send, stream, permission decision, Stop and reconnect/replay, then test others against their own capabilities. |
+| Native screens and visual parity | Native catalog Quick Switch and General, Appearance and Keybindings surfaces exist, but **0 actual original/native screen pairs have recorded scores**. The baseline's 47 renderer route files do not count panels, controls or states; headless tests and unpaired screenshots are not visual evidence. | Compare the same populated, empty, focused, busy and error states on a supported graphical host. Follow the capture rules and require at least 0.95 per representative pair plus interaction review. |
+| Release and cutover | Git/worktrees, terminal and attachments, unchanged clients, migration, packaging and performance still need workflow-level release evidence. | Verify against disposable repositories and migration copies, launch packaged builds, and benchmark the same workflows and hardware against the original. |
+
+When updating this ledger, name the revision, exact workflow and environment,
+and separate source inventory, bounded fixture checks, unchanged-client checks,
+authorized real-provider runs, and paired visual/interaction reviews. A test
+count is not a denominator for feature parity. See [parity gates](PARITY.md),
+[provider acceptance](PROVIDER-PARITY.md), [original client startup](CLIENT-STARTUP-PARITY.md),
+and [cutover roadmap](PORT-ROADMAP.md).

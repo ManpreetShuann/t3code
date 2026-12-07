@@ -9,7 +9,7 @@ use super::{
     command_replay_sqlite::read_early_thread_replay,
     first_send::{FirstSendIds, plan_first_send},
     first_send_pristine_sqlite::require_pristine_first_send,
-    ids::{IdAllocator, MessageId, ThreadId, Timestamp},
+    ids::{IdAllocator, MessageId, ProjectId, ThreadId, Timestamp},
     ordinary_text_dispatch::{OrdinaryTextDispatch, bind_ordinary_text_dispatch},
     project_first_send_prompt_sqlite::project_first_send_prompt,
     project_first_send_root_sqlite::project_first_send_root,
@@ -39,9 +39,33 @@ pub fn persist_first_send(
     request: FirstSendRequest<'_>,
     event_ids: &mut IdAllocator,
 ) -> Stored<SqliteCommitted> {
+    persist_intake(store, None, command, request, event_ids)
+}
+
+/// Persist or recover an exact first send for an independently trusted
+/// project selection. The current active thread ownership, scoped replay
+/// and durable admission are checked in their respective SQLite
+/// transactions. This is not an authentication or provider execution step.
+pub fn persist_scoped_first_send(
+    store: &Store,
+    expected_project: &ProjectId,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+    event_ids: &mut IdAllocator,
+) -> Stored<SqliteCommitted> {
+    persist_intake(store, Some(expected_project), command, request, event_ids)
+}
+
+fn persist_intake(
+    store: &Store,
+    project: Option<&ProjectId>,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+    event_ids: &mut IdAllocator,
+) -> Stored<SqliteCommitted> {
     let dispatch = bind_ordinary_text_dispatch(command, request.thread, request.message)
         .map_err(|_| conflict())?;
-    if let Some(sequence) = checked_replay(store, command, &dispatch, &request)? {
+    if let Some(sequence) = check_intake_replay(store, project, command, &dispatch, &request)? {
         return Ok(SqliteCommitted {
             result: Committed {
                 committed: false,
@@ -71,6 +95,17 @@ pub fn persist_first_send(
             cancel_unsettled: None,
         },
         |tx, events| {
+            // The writer owns BEGIN IMMEDIATE. A project change after the
+            // early read therefore rolls back the provisional receipt and
+            // events together, before any projection or effect is visible.
+            if let Some(project) = project {
+                outcome::require_first_send_project_scope(
+                    tx,
+                    project,
+                    request.thread,
+                    request.target.instance,
+                )?;
+            }
             require_pristine_first_send(tx, request.thread, request.target.instance)?;
             if events.len() != 7 {
                 return Err(conflict());
@@ -82,11 +117,44 @@ pub fn persist_first_send(
     )?;
 
     if !result.result.committed
-        && checked_replay(store, command, &dispatch, &request)? != Some(result.result.sequence)
+        && check_intake_replay(store, project, command, &dispatch, &request)?
+            != Some(result.result.sequence)
     {
         return Err(conflict());
     }
     Ok(result)
+}
+
+// Both the early receipt and the writer's duplicate branch must revalidate
+// ownership and the exact request on one read snapshot. In the duplicate
+// branch the writer only returned a sequence; it wrote no durable work.
+fn check_intake_replay(
+    store: &Store,
+    project: Option<&ProjectId>,
+    command: &ServerCommand,
+    dispatch: &OrdinaryTextDispatch<'_>,
+    request: &FirstSendRequest<'_>,
+) -> Stored<Option<u64>> {
+    let Some(project) = project else {
+        return checked_replay(store, command, dispatch, request);
+    };
+    let conn = store.connection();
+    let tx = if conn.is_autocommit() {
+        Some(conn.unchecked_transaction().map_err(|_| conflict())?)
+    } else {
+        None
+    };
+    outcome::require_first_send_project_scope(
+        conn,
+        project,
+        request.thread,
+        request.target.instance,
+    )?;
+    let sequence = checked_replay(store, command, dispatch, request)?;
+    if let Some(tx) = tx {
+        tx.commit().map_err(|_| conflict())?;
+    }
+    Ok(sequence)
 }
 
 // The receipt schema does not fingerprint arbitrary request bodies. Check
