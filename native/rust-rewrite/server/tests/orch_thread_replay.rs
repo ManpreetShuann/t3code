@@ -101,3 +101,72 @@ fn completion_marker_is_explicit_and_carries_no_sequence() {
         Some(json!({"kind": "synchronized"}))
     );
 }
+
+/// The pinned ws.ts rechecks pruning after loading a bounded replay. It can
+/// project fewer events than the original store range (e.g. unknown event
+/// types are skipped), but the continuation remains at the captured store
+/// high-water. The marker is a separate frame, not a projected replay event.
+/// This tests the planner boundary, not the upstream event decoder/socket.
+#[test]
+fn capped_sparse_replay_uses_store_high_water_and_excludes_completion_marker() {
+    let cursor = 12;
+    let high_water = 900;
+    let window = replay_window(Some(cursor), high_water).unwrap();
+    let stats = ReplayStats {
+        event_count: THREAD_RESUME_MAX_REPLAY_EVENTS,
+        raw_payload_bytes: THREAD_RESUME_MAX_RAW_PAYLOAD_BYTES,
+        ..STATS
+    };
+    let mut projected = (0..THREAD_RESUME_MAX_REPLAY_EVENTS)
+        .map(|index| {
+            json!({
+                "kind": "event",
+                "sequence": cursor + 2 + 2 * u64::try_from(index).unwrap(),
+                "event": {"type": "turn-item.updated", "payload": ""},
+            })
+        })
+        .collect::<Vec<_>>();
+    let encoded_bytes: usize = projected
+        .iter()
+        .map(|item| serde_json::to_vec(item).unwrap().len())
+        .sum();
+    let last = projected.last_mut().unwrap();
+    let last_sequence = last["sequence"].as_u64().unwrap();
+    assert!(last_sequence < high_water);
+    last["event"]["payload"] =
+        json!("x".repeat(THREAD_RESUME_MAX_REPLAY_ENCODED_BYTES - encoded_bytes));
+
+    assert!(window.admits_stored(cursor, stats));
+    assert_eq!(
+        window.finish(cursor, stats, &projected),
+        ThreadResumePlan::Replay {
+            after_sequence: cursor,
+            through_sequence: high_water,
+        }
+    );
+    // A sentinel inserted prematurely would trip the bounded replay budget.
+    projected.push(completion_marker(true).unwrap());
+    assert_eq!(
+        window.finish(cursor, stats, &projected),
+        ThreadResumePlan::Snapshot
+    );
+    assert_eq!(projected.pop(), Some(json!({"kind": "synchronized"})));
+
+    // A store row withheld upstream loses its projected frame, not its
+    // remembered high-water position. The planner never decodes the row.
+    projected.remove(1);
+    assert_eq!(
+        window.finish(cursor, stats, &projected),
+        ThreadResumePlan::Replay {
+            after_sequence: cursor,
+            through_sequence: high_water,
+        }
+    );
+
+    // If retention advances before the final check, the preflight success
+    // no longer authorizes these items; the caller must load a fresh snapshot.
+    assert_eq!(
+        window.finish(cursor + 1, stats, &projected),
+        ThreadResumePlan::Snapshot
+    );
+}

@@ -179,17 +179,18 @@ when the turn ends or is stopped. Neither partial text nor the plan goes
 into history. This mode also works with `--headless` to check the desktop
 client without a display.
 
-## Streaming Find diagnostic
+## Streaming Find rehearsal
 
-Run `bash tools/check_search_stream_fixture.sh` from this directory to
-exercise the Rust desktop client against the dedicated loopback search
-fixture. It starts a fresh in-memory server, then verifies provisional and
-final results, acknowledgement ordering, cancellation, and an empty result
-without opening a window. Use `--no-build` to check existing debug binaries.
+Run `bash tools/check_search_stream_fixture.sh --interactive` from this
+directory to open native Find on two fixed sample messages. The launcher
+starts a fresh in-memory loopback server. Only the fixed synthetic thread
+can be searched; there is no access to project files, existing chats, or
+providers. Enter a query, then use Previous and Next after counting ends.
 
-This is not the ordinary Find UI or a migration of existing search data.
-The diagnostic searches fixed examples only, doesn't read project files,
-and cannot connect to providers.
+Use `--display-check` instead for the headless selection/navigation check,
+or omit both flags to verify the underlying transport and cancellation.
+Use `--no-build` to reuse existing debug binaries. This does not replace
+the ordinary Find surface or migrate existing search data.
 
 ## Provider preview
 

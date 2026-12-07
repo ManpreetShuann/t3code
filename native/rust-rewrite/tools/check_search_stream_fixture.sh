@@ -8,11 +8,25 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
 build=1
 extra=()
+mode=--check-search-stream-fixture
 while (($#)); do
     case "$1" in
         --no-build) build=0 ;;
         --offline) extra=(--offline) ;;
-        *) echo 'Usage: bash tools/check_search_stream_fixture.sh [--offline] [--no-build]' >&2; exit 2 ;;
+        --display-check|--interactive)
+            if [[ $mode != --check-search-stream-fixture ]]; then
+                echo 'Choose either --display-check or --interactive.' >&2
+                exit 2
+            fi
+            if [[ $1 == --interactive ]]; then
+                mode=--run-search-stream-fixture
+            else
+                mode=--check-search-stream-display
+            fi ;;
+        -h|--help)
+            echo 'Usage: bash tools/check_search_stream_fixture.sh [--display-check | --interactive] [--offline] [--no-build]'
+            exit 0 ;;
+        *) echo 'Usage: bash tools/check_search_stream_fixture.sh [--display-check | --interactive] [--offline] [--no-build]' >&2; exit 2 ;;
     esac
     shift
 done
@@ -60,4 +74,4 @@ if [[ ! "$address" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]]; then
     exit 1
 fi
 
-T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" "$desktop" --server "$address" --check-search-stream-fixture
+T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" "$desktop" --server "$address" "$mode"

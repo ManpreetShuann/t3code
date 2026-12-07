@@ -1,6 +1,10 @@
 //! Headless native acceptance for the dedicated synthetic search fixture.
 //! This diagnostic has no caller-supplied query, thread, path, or provider.
 
+#[path = "search_fixture_client.rs"]
+mod client;
+pub(crate) use client::{SearchEvent, SearchExit, SearchFixtureClient, checked_query};
+
 use std::{
     io::{self, Read, Write},
     net::{SocketAddr, TcpStream},

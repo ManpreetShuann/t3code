@@ -407,3 +407,55 @@ fn authenticated_search_requires_typed_acks_and_closes_after_exit_or_interrupt()
     assert_eq!(opcode, 8, "legacy method cannot emit a search chunk");
     assert_eq!(bytes.get(..2), Some(1008u16.to_be_bytes().as_slice()));
 }
+
+#[test]
+fn parallel_fixture_sockets_keep_colliding_request_ids_and_auth_isolated() {
+    let scratch = tempfile::tempdir().unwrap();
+    let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let (_server, address) = launch(&scratch, &nonce, true);
+    let origin = format!("http://{address}");
+    let cookie = login(address, &nonce);
+    // Only one browser grant is allowed. Two separately minted tickets
+    // authorize two independent socket lanes under that same grant.
+    let mut stopped = open(address, &cookie);
+    let mut finishes = open(address, &cookie);
+    let id = json!("same-request-id");
+    for socket in [&mut stopped, &mut finishes] {
+        send_json(socket, request(id.clone(), THREAD, "résumé"));
+        assert_eq!(read_json(socket), chunk(id.clone(), false, 1, 0));
+    }
+
+    ack(&mut finishes, id.clone());
+    assert_eq!(read_json(&mut finishes), chunk(id.clone(), true, 3, 2));
+    barrier(&mut stopped); // The other socket's ACK did not advance this lane.
+
+    send_json(&mut stopped, json!({"_tag":"Interrupt","requestId":id}));
+    assert_eq!(
+        read_json(&mut stopped),
+        json!({"_tag":"Exit","requestId":id,
+               "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}})
+    );
+    assert_eq!(read_frame(&mut stopped).0, 8);
+
+    // Neither opening another search socket nor interrupting one creates a
+    // second browser session or relaxes anonymous ticket rules.
+    let replay = post(
+        address,
+        AUTH_BROWSER_SESSION_PATH,
+        &origin,
+        None,
+        &json!({"credential":nonce}).to_string(),
+    )
+    .0;
+    assert_eq!(replay.status, 401);
+    assert_eq!(replay.get("set-cookie"), None);
+    assert_eq!(post(address, TICKET, &origin, None, "").0.status, 401);
+
+    barrier(&mut finishes); // Still waiting for this socket's own final ACK.
+    ack(&mut finishes, id.clone());
+    assert_eq!(
+        read_json(&mut finishes),
+        json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Success","value":null}})
+    );
+    assert_eq!(read_frame(&mut finishes).0, 8);
+}

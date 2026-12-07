@@ -19,6 +19,9 @@ mod rpc;
 mod scripted_engine_fixture;
 mod scripted_stop_fixture;
 mod search_fixture_diagnostic;
+mod search_fixture_display_check;
+mod search_fixture_view;
+mod search_stream_view_state;
 mod sidebar;
 mod thread;
 mod thread_find;
@@ -52,6 +55,12 @@ struct Args {
     /// Check the disposable streaming Find transport without opening a window.
     #[arg(long)]
     check_search_stream_fixture: bool,
+    /// Check the synthetic native Find state and navigation without a window.
+    #[arg(long, conflicts_with_all = ["check_search_stream_fixture", "run_search_stream_fixture"])]
+    check_search_stream_display: bool,
+    /// Open a window for the isolated native Find rehearsal on seeded content.
+    #[arg(long, conflicts_with = "check_search_stream_fixture")]
+    run_search_stream_fixture: bool,
     /// Open the standalone native app-owned project and thread browser.
     #[arg(long, conflicts_with_all = ["check_native_projects", "check_appearance", "local_workspace", "check_local_workspace", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     native_projects: bool,
@@ -4255,21 +4264,57 @@ fn main() {
         .try_get_matches_from_mut(args)
         .unwrap_or_else(|error| error.exit());
     let args = Args::from_arg_matches(&arg_matches).unwrap_or_else(|error| error.exit());
-    if args.check_search_stream_fixture {
+    if args.check_search_stream_fixture
+        || args.check_search_stream_display
+        || args.run_search_stream_fixture
+    {
         if command.get_arguments().any(|argument| {
             let id = argument.get_id().as_str();
-            !matches!(id, "server" | "check_search_stream_fixture")
+            !matches!(
+                id,
+                "server"
+                    | "check_search_stream_fixture"
+                    | "check_search_stream_display"
+                    | "run_search_stream_fixture"
+            ) && !(id == "appearance" && args.run_search_stream_fixture)
                 && arg_matches.value_source(id) == Some(ValueSource::CommandLine)
         }) {
-            eprintln!("Use --check-search-stream-fixture with --server only.");
+            if args.check_search_stream_fixture {
+                eprintln!("Use --check-search-stream-fixture with --server only.");
+            } else {
+                eprintln!(
+                    "Use the selected Find fixture mode with --server only (or --appearance for its window)."
+                );
+            }
             std::process::exit(2);
         }
         let credential = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP").unwrap_or_default();
-        if let Err(error) = search_fixture_diagnostic::check(args.server, &credential) {
-            eprintln!("{error}");
-            std::process::exit(1);
+        if args.run_search_stream_fixture {
+            let client =
+                search_fixture_diagnostic::SearchFixtureClient::login(args.server, &credential)
+                    .unwrap_or_else(|error| {
+                        eprintln!("{error}");
+                        std::process::exit(1)
+                    });
+            search_fixture_view::run(client, args.appearance.unwrap_or_default());
+        } else {
+            let (result, message) = if args.check_search_stream_display {
+                (
+                    search_fixture_display_check::check(args.server, &credential),
+                    "Native streaming Find selection and navigation passed against the disposable fixture.",
+                )
+            } else {
+                (
+                    search_fixture_diagnostic::check(args.server, &credential),
+                    "Native streaming Find transport passed against the disposable fixture.",
+                )
+            };
+            if let Err(error) = result {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            println!("{message}");
         }
-        println!("Native streaming Find transport passed against the disposable fixture.");
         return;
     }
     let legacy_appearance = args.appearance.unwrap_or_default();

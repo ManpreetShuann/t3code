@@ -24,16 +24,16 @@ with tempfile.TemporaryDirectory(prefix="t3-search-cli-") as scratch:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         host, port = listener.getsockname()
-        base = [desktop, "--server", f"{host}:{port}", "--check-search-stream-fixture"]
+        base = [desktop, "--server", f"{host}:{port}"]
 
-        def check(extra, credential, status, marker):
+        def check(extra, credential, status, marker, mode="--check-search-stream-fixture"):
             # A disposable home and environment even if a bad CLI invokes an
             # ordinary mode. The listener must never receive a TCP connect.
             env = {"HOME": scratch, "TMPDIR": scratch}
             if credential is not None:
                 env[key] = credential
             run = subprocess.run(
-                [*base, *extra], env=env, cwd=scratch, timeout=6, capture_output=True,
+                [*base, mode, *extra], env=env, cwd=scratch, timeout=6, capture_output=True,
             )
             if select.select([listener], [], [], 0)[0]:
                 raise SystemExit(f"Unexpected network connection for {extra or 'invalid bootstrap'}.")
@@ -53,6 +53,14 @@ with tempfile.TemporaryDirectory(prefix="t3-search-cli-") as scratch:
         invalid = b"Use a fresh disposable loopback search fixture and bootstrap credential."
         for credential in [None, "", "short", "A" * 64, "0" * 64]:
             check([], credential, 1, invalid)
+        new_incompatible = b"Use the selected Find fixture mode with --server only"
+        for mode in ["--run-search-stream-fixture", "--check-search-stream-display"]:
+            for extra in [["--app"], ["--native-projects"], ["--local-workspace"]]:
+                check(extra, "a" * 64, 2, new_incompatible, mode)
+            for credential in [None, "0" * 64]:
+                check([], credential, 1, invalid, mode)
+        check(["--appearance", "dark"], "a" * 64, 2, new_incompatible, "--check-search-stream-display")
+        check(["--appearance", "dark"], None, 1, invalid, "--run-search-stream-fixture")
 
 print("Native streaming Find CLI isolation passed without a connection.")
 PY
