@@ -10,7 +10,7 @@ use super::{
     command_replay_sqlite::read_early_thread_replay,
     continuation_checkpoint_sqlite::cancel_fixture_checkpoint_in,
     continuation_plan::{ContinuationPredecessor, plan_continuation},
-    continuation_proof_sqlite::{ContinuationProof, prove_continuation, require_generated_scope},
+    continuation_proof_sqlite::{ContinuationProof, PreviewIdentity, prove_preview_continuation},
     event::StoredEvent,
     first_send::FirstSendIds,
     ids::{IdAllocator, MessageId, ProjectId, RunId, ThreadId, Timestamp},
@@ -38,7 +38,14 @@ pub fn persist_continuation(
     request: ContinuationRequest<'_>,
     event_ids: &mut IdAllocator,
 ) -> Stored<SqliteCommitted> {
-    persist_continuation_with_policy(store, command, request, event_ids, false)
+    persist_continuation_with_policy(
+        store,
+        command,
+        request,
+        event_ids,
+        false,
+        PreviewIdentity::Generated,
+    )
 }
 
 /// Opt-in no-file continuation admission. This is used only by the private
@@ -52,7 +59,36 @@ pub fn persist_generated_continuation(
     if request.prior_ordinal != 1 {
         return Err(refused());
     }
-    persist_continuation_with_policy(store, command, request, event_ids, true)
+    persist_continuation_with_policy(
+        store,
+        command,
+        request,
+        event_ids,
+        true,
+        PreviewIdentity::Generated,
+    )
+}
+
+/// Test-only until exact live session ownership and ordinal-two delivery
+/// are wired to the composer. Durable admission never opens a provider.
+#[cfg(test)]
+pub(super) fn persist_wire_preview_continuation(
+    store: &Store,
+    command: &ServerCommand,
+    request: ContinuationRequest<'_>,
+    event_ids: &mut IdAllocator,
+) -> Stored<SqliteCommitted> {
+    if request.prior_ordinal != 1 {
+        return Err(refused());
+    }
+    persist_continuation_with_policy(
+        store,
+        command,
+        request,
+        event_ids,
+        true,
+        PreviewIdentity::Wire,
+    )
 }
 
 fn persist_continuation_with_policy(
@@ -61,8 +97,9 @@ fn persist_continuation_with_policy(
     request: ContinuationRequest<'_>,
     event_ids: &mut IdAllocator,
     cancel_checkpoint: bool,
+    identity: PreviewIdentity,
 ) -> Stored<SqliteCommitted> {
-    require_generated_scope(
+    identity.require(
         request.project.as_str(),
         request.thread,
         request.target.instance,
@@ -76,7 +113,7 @@ fn persist_continuation_with_policy(
     // A competitor's receipt cannot become visible between the retry check
     // and the initial proof. A later race is handled by the write seam.
     let read = Transaction::new_unchecked(store.connection(), TransactionBehavior::Deferred)?;
-    if let Some(sequence) = checked_replay(store, command, &dispatch, &request)? {
+    if let Some(sequence) = checked_replay_for(store, command, &dispatch, &request, identity)? {
         read.commit()?;
         return Ok(SqliteCommitted {
             result: Committed {
@@ -88,7 +125,7 @@ fn persist_continuation_with_policy(
         });
     }
 
-    let proof = read_proof(&read, &request)?;
+    let proof = read_proof(&read, &request, identity)?;
     read.commit()?;
     let plan = plan_continuation(
         &dispatch,
@@ -114,7 +151,7 @@ fn persist_continuation_with_policy(
         |tx, rows| {
             // The claim gate uses this write transaction's snapshot, not the
             // preplanned read. At this point no outbox row has been inserted.
-            let fresh = read_proof(tx, &request)?;
+            let fresh = read_proof(tx, &request, identity)?;
             if fresh.provider_thread_raw != proof.provider_thread_raw
                 || fresh.item_ordinal != proof.item_ordinal
                 || rows.len() != 7
@@ -135,7 +172,9 @@ fn persist_continuation_with_policy(
                 return Err(refused());
             }
             if cancel_checkpoint {
-                cancelled = Some(cancel_fixture_checkpoint_in(tx, &request, &fresh, command)?);
+                cancelled = Some(cancel_fixture_checkpoint_in(
+                    tx, &request, &fresh, command, identity,
+                )?);
             }
             let (root, prompt) = rows.split_at(4);
             project_continuation_root(tx, &request, &fresh, root)?;
@@ -144,7 +183,9 @@ fn persist_continuation_with_policy(
     )?;
     if !result.result.committed {
         let read = Transaction::new_unchecked(store.connection(), TransactionBehavior::Deferred)?;
-        if checked_replay(store, command, &dispatch, &request)? != Some(result.result.sequence) {
+        if checked_replay_for(store, command, &dispatch, &request, identity)?
+            != Some(result.result.sequence)
+        {
             return Err(refused());
         }
         read.commit()?;
@@ -156,13 +197,15 @@ fn persist_continuation_with_policy(
 fn read_proof(
     conn: &rusqlite::Connection,
     request: &ContinuationRequest<'_>,
+    identity: PreviewIdentity,
 ) -> Stored<ContinuationProof> {
-    let proof = prove_continuation(
+    let proof = prove_preview_continuation(
         conn,
         request.project.as_str(),
         request.thread,
         request.target.instance,
         request.target.provider_thread,
+        identity,
     )?;
     if &proof.prior_run_id != request.prior_run || proof.prior_ordinal != request.prior_ordinal {
         return Err(refused());
@@ -187,6 +230,22 @@ pub(super) fn checked_replay(
     dispatch: &OrdinaryTextDispatch<'_>,
     request: &ContinuationRequest<'_>,
 ) -> Stored<Option<u64>> {
+    checked_replay_for(
+        store,
+        command,
+        dispatch,
+        request,
+        PreviewIdentity::Generated,
+    )
+}
+
+fn checked_replay_for(
+    store: &Store,
+    command: &ServerCommand,
+    dispatch: &OrdinaryTextDispatch<'_>,
+    request: &ContinuationRequest<'_>,
+    identity: PreviewIdentity,
+) -> Stored<Option<u64>> {
     let Some(replay) = read_early_thread_replay(store, command).map_err(|_| refused())? else {
         return Ok(None);
     };
@@ -198,7 +257,9 @@ pub(super) fn checked_replay(
         .checked_add(1)
         .filter(|n| *n > 1)
         .ok_or_else(refused)?;
-    if provider.event.payload["lastRunOrdinal"].as_u64() != Some(next) {
+    if provider.event.payload["lastRunOrdinal"].as_u64() != Some(next)
+        || !identity.matches_recorded_binding(request.thread, &provider.event.payload)
+    {
         return Err(refused());
     }
     let bound: bool = store.connection().query_row(

@@ -46,3 +46,22 @@ History reads reuse the durable outcomes; completed rows get dense ordinals,
 so a stopped first turn does not create an empty position before the second.
 The headless native client drives both orders (Complete then Stop, and Stop
 then Complete) using the same Send, Stop, and history routes as the desktop.
+
+## ACP wire continuation gates
+
+The opt-in wire composer still exposes one turn. Two independent test seams
+cover the next step without enabling a second Send on the desktop:
+
+- The in-memory ACP peer can accept a second prompt on the same owned
+  session after a natural end or an exact wire-confirmed cancel. Test turns
+  keep a strong native thread reference and explicit null native turn
+  references. The app turn IDs and reply IDs are distinct.
+- The disposable SQLite admission tests stage exactly one ordinal-two
+  Start behind a settled wire first turn. They prove the prior wire
+  identity, record its untouched checkpoint intent as cancelled, and
+  replay the second command receipt without writing or delivering a turn.
+
+The tests do not join these seams: claiming and delivering the second
+Start on the same live handle, settling the second turn, reading both exact
+outcomes and history, and running the native composer are still gates.
+Do not reconnect or reuse a saved session across process restart.

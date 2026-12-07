@@ -1,4 +1,4 @@
-//! Process-free, one-turn ACP peer for the explicitly enabled wire preview.
+//! Process-free, bounded ACP peer for the explicitly enabled wire preview.
 //! The generated reply never incorporates the submitted prompt.
 
 use std::{
@@ -30,18 +30,54 @@ const HANDSHAKE_LIMIT: Duration = Duration::from_secs(3);
 const REPLY_DELAY: Duration = Duration::from_secs(2);
 const FIXTURE_CWD: &str = "/fixture-not-executed";
 
+type Reader = AcpTransport<BufReader<ReadHalf<DuplexStream>>, Sink>;
+type Writer = AcpTransport<BufReader<Empty>, WriteHalf<DuplexStream>>;
+
 struct Peer {
-    read: AcpTransport<BufReader<ReadHalf<DuplexStream>>, Sink>,
-    write: AcpTransport<BufReader<Empty>, WriteHalf<DuplexStream>>,
+    read: Reader,
+    write: Writer,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PreviewPromptLimit {
+    One,
+    #[cfg(test)]
+    Two,
+}
+
+impl PreviewPromptLimit {
+    fn count(self) -> usize {
+        match self {
+            Self::One => 1,
+            #[cfg(test)]
+            Self::Two => 2,
+        }
+    }
 }
 
 /// The owned peer is created only when the adapter first opens a session.
-/// Dropping the adapter's stream ends a peer waiting for its one prompt.
+/// Dropping the adapter's stream ends a peer waiting for a prompt.
 pub(crate) fn open_preview_peer(
     instance: ProviderInstanceId,
     model: &str,
     generation: ProtocolGeneration,
     native_session_id: &str,
+) -> Adapted<AcpProviderAdapter> {
+    open_preview_peer_with_limit(
+        instance,
+        model,
+        generation,
+        native_session_id,
+        PreviewPromptLimit::One,
+    )
+}
+
+pub(crate) fn open_preview_peer_with_limit(
+    instance: ProviderInstanceId,
+    model: &str,
+    generation: ProtocolGeneration,
+    native_session_id: &str,
+    limit: PreviewPromptLimit,
 ) -> Adapted<AcpProviderAdapter> {
     if native_session_id.is_empty()
         || native_session_id.len() > 128
@@ -59,30 +95,36 @@ pub(crate) fn open_preview_peer(
             return Err(refused());
         }
         let (client, peer) = duplex(4096);
-        // The task exits on terminal or client disconnect.
-        drop(runtime.spawn(serve(peer, generation, session.clone())));
+        // The task exits when the selected prompt limit is reached or the client disconnects.
+        drop(runtime.spawn(serve(peer, generation, session.clone(), limit)));
         Ok(client)
     })
 }
 
-async fn serve(stream: DuplexStream, generation: ProtocolGeneration, session: String) {
+async fn serve(
+    stream: DuplexStream,
+    generation: ProtocolGeneration,
+    session: String,
+    limit: PreviewPromptLimit,
+) {
     let (read, write) = split(stream);
-    // A timed-out read poisons that AcpTransport. Use independent frame
-    // codecs so the terminal can still be written after the cancel window.
     let mut peer = Peer {
         read: AcpTransport::new(BufReader::new(read), sink()),
         write: AcpTransport::new(BufReader::new(empty()), write),
     };
-    if !matches!(
-        timeout(HANDSHAKE_LIMIT, handshake(&mut peer, generation, &session)).await,
-        Ok(Some(()))
-    ) {
+    let Ok(Some(handshake_ids)) =
+        timeout(HANDSHAKE_LIMIT, handshake(&mut peer, generation, &session)).await
+    else {
         return;
-    }
-    let _ = serve_prompt(&mut peer, generation, &session).await;
+    };
+    let _ = serve_prompts(&mut peer, generation, &session, handshake_ids, limit).await;
 }
 
-async fn handshake(peer: &mut Peer, generation: ProtocolGeneration, session: &str) -> Option<()> {
+async fn handshake(
+    peer: &mut Peer,
+    generation: ProtocolGeneration,
+    session: &str,
+) -> Option<[RequestId; 2]> {
     let (initialize, params) = request(peer, "initialize").await?;
     if params["protocolVersion"] != 2 {
         return None;
@@ -93,37 +135,91 @@ async fn handshake(peer: &mut Peer, generation: ProtocolGeneration, session: &st
             json!({"protocolVersion": 2, "info": {"name": "t3-wire-preview", "version": "1"}})
         }
     };
-    reply(peer, initialize.clone(), hello).await?;
+    reply(&mut peer.write, initialize.clone(), hello).await?;
     let (new_session, params) = request(peer, "session/new").await?;
     if initialize == new_session || params != json!({"cwd": FIXTURE_CWD, "mcpServers": []}) {
         return None;
     }
-    reply(peer, new_session, json!({"sessionId": session})).await
+    reply(
+        &mut peer.write,
+        new_session.clone(),
+        json!({"sessionId": session}),
+    )
+    .await?;
+    Some([initialize, new_session])
 }
 
-async fn serve_prompt(
+async fn serve_prompts(
     peer: &mut Peer,
     generation: ProtocolGeneration,
     session: &str,
+    handshake_ids: [RequestId; 2],
+    limit: PreviewPromptLimit,
 ) -> Option<()> {
-    let (prompt, params) = request(peer, "session/prompt").await?;
-    if !valid_prompt(&params, session) {
-        return None;
+    let mut seen = Vec::from(handshake_ids);
+    let mut next_frame = peer.read.read_frame().await.ok()??;
+    for ordinal in 1..=limit.count() {
+        let (prompt, params) = request_frame(next_frame, "session/prompt")?;
+        if seen.contains(&prompt) || !valid_prompt(&params, session) {
+            return None;
+        }
+        seen.push(prompt.clone());
+        drop(params);
+        if generation == ProtocolGeneration::V2 {
+            reply(&mut peer.write, prompt.clone(), json!({})).await?;
+        }
+
+        // Keep the same in-flight read alive past a natural terminal. Dropping it
+        // poisons the transport, and it may already own part of the next frame.
+        let pending_frame = {
+            let inbound = peer.read.read_frame();
+            tokio::pin!(inbound);
+            let cancelled = tokio::select! {
+                biased;
+                frame = &mut inbound => match frame.ok()?? {
+                    Frame::Notification { method, params: Some(params) }
+                        if method == "session/cancel" && params == json!({"sessionId": session}) =>
+                            true,
+                    _ => return None,
+                },
+                () = sleep(REPLY_DELAY) => false,
+            };
+            settle_prompt(
+                &mut peer.write,
+                generation,
+                session,
+                prompt,
+                ordinal,
+                cancelled,
+            )
+            .await?;
+            if ordinal == limit.count() {
+                return Some(());
+            }
+            // A completed cancel read can be dropped and replaced. An in-flight
+            // read after a natural terminal must be awaited, not replaced.
+            if cancelled {
+                None
+            } else {
+                Some(inbound.await.ok()??)
+            }
+        };
+        next_frame = match pending_frame {
+            Some(frame) => frame,
+            None => peer.read.read_frame().await.ok()??,
+        };
     }
-    drop(params);
-    if generation == ProtocolGeneration::V2 {
-        reply(peer, prompt.clone(), json!({})).await?;
-    }
-    let cancelled = tokio::select! {
-        biased;
-        frame = peer.read.read_frame() => match frame.ok()?? {
-            Frame::Notification { method, params: Some(params) }
-                if method == "session/cancel" && params == json!({"sessionId": session}) =>
-                    true,
-            _ => return None,
-        },
-        () = sleep(REPLY_DELAY) => false,
-    };
+    Some(())
+}
+
+async fn settle_prompt(
+    write: &mut Writer,
+    generation: ProtocolGeneration,
+    session: &str,
+    prompt: RequestId,
+    ordinal: usize,
+    cancelled: bool,
+) -> Option<()> {
     let reason = if cancelled {
         "cancelled"
     } else {
@@ -132,16 +228,20 @@ async fn serve_prompt(
             "content": {"type": "text", "text": WIRE_PREVIEW_REPLY}
         });
         if generation == ProtocolGeneration::V2 {
-            chunk["messageId"] = json!("t3-wire-preview-reply");
+            chunk["messageId"] = if ordinal == 1 {
+                json!("t3-wire-preview-reply")
+            } else {
+                json!("t3-wire-preview-reply-2")
+            };
         }
-        update(peer, session, chunk).await?;
+        update(write, session, chunk).await?;
         "end_turn"
     };
     match generation {
-        ProtocolGeneration::V1 => reply(peer, prompt, json!({"stopReason": reason})).await,
+        ProtocolGeneration::V1 => reply(write, prompt, json!({"stopReason": reason})).await,
         ProtocolGeneration::V2 => {
             update(
-                peer,
+                write,
                 session,
                 json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": reason}),
             )
@@ -164,7 +264,11 @@ fn valid_prompt(params: &Value, session: &str) -> bool {
 }
 
 async fn request(peer: &mut Peer, expected: &str) -> Option<(RequestId, Value)> {
-    match peer.read.read_frame().await.ok()?? {
+    request_frame(peer.read.read_frame().await.ok()??, expected)
+}
+
+fn request_frame(frame: Frame, expected: &str) -> Option<(RequestId, Value)> {
+    match frame {
         Frame::Request {
             id,
             method,
@@ -174,15 +278,12 @@ async fn request(peer: &mut Peer, expected: &str) -> Option<(RequestId, Value)> 
     }
 }
 
-async fn reply(peer: &mut Peer, id: RequestId, result: Value) -> Option<()> {
-    peer.write
-        .write_frame(&Frame::Success { id, result })
-        .await
-        .ok()
+async fn reply(write: &mut Writer, id: RequestId, result: Value) -> Option<()> {
+    write.write_frame(&Frame::Success { id, result }).await.ok()
 }
 
-async fn update(peer: &mut Peer, session: &str, update: Value) -> Option<()> {
-    peer.write
+async fn update(write: &mut Writer, session: &str, update: Value) -> Option<()> {
+    write
         .write_frame(&Frame::Notification {
             method: "session/update".into(),
             params: Some(json!({"sessionId": session, "update": update})),
@@ -197,3 +298,6 @@ fn refused() -> AdapterError {
         "The isolated ACP preview peer is unavailable.",
     )
 }
+
+#[cfg(test)]
+mod reuse_tests;

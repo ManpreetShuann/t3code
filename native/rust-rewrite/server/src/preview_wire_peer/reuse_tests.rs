@@ -1,0 +1,215 @@
+//! Exercise the exact bounded preview peer through the production adapter.
+//! These tests observe wire reuse, not SQLite settlement or process recovery.
+
+use serde_json::{Value, json};
+use tokio::sync::broadcast::{Receiver, error::TryRecvError};
+
+use crate::services::orch_engine::{
+    ids::{ProviderSessionId, ProviderTurnId, ThreadId},
+    provider::{
+        AdapterEvent, EnsureThreadInput, InterruptInput, OpenSessionInput, ProviderAdapter,
+        TurnInput,
+    },
+};
+
+use super::*;
+
+const SESSION: &str = "test-preview:one-live-session";
+const MODEL: &str = "test-model";
+
+async fn event(frames: &mut Receiver<AdapterEvent>, expected: &str) -> AdapterEvent {
+    let frame = frames.recv().await.expect("expected adapter frame");
+    assert_eq!(frame.kind.as_str(), expected);
+    frame
+}
+
+fn assert_turn(
+    frame: &AdapterEvent,
+    provider: &Value,
+    ordinal: i64,
+    status: &str,
+) -> ProviderTurnId {
+    let turn = frame.field("providerTurn").unwrap();
+    assert_eq!(turn["providerThreadId"], provider["id"]);
+    assert_eq!(turn["nativeThreadRef"], provider["nativeThreadRef"]);
+    assert_eq!(turn.get("nativeTurnRef"), Some(&Value::Null));
+    assert_eq!(turn["ordinal"], ordinal);
+    assert_eq!(turn["status"], status);
+    let expected_id = format!("acp-text-turn:reuse-attempt-{ordinal}:{ordinal}");
+    assert_eq!(turn["id"], expected_id);
+    ProviderTurnId::new(expected_id)
+}
+
+fn assert_terminal(
+    frame: &AdapterEvent,
+    provider: &Value,
+    turn: &ProviderTurnId,
+    ordinal: i64,
+    status: &str,
+    disposition: &str,
+) {
+    assert_eq!(frame.field("providerThreadId"), provider.get("id"));
+    assert_eq!(frame.str_field("providerTurnId"), Some(turn.as_str()));
+    assert_eq!(frame.field("runOrdinal"), Some(&json!(ordinal)));
+    assert_eq!(frame.str_field("status"), Some(status));
+    assert_eq!(frame.str_field("threadDisposition"), Some(disposition));
+}
+
+async fn verify_reuse(generation: ProtocolGeneration, stop_first: bool) {
+    let instance = ProviderInstanceId::new("test-preview-instance");
+    let thread = ThreadId::new("test-preview-thread");
+    let app_session = ProviderSessionId::new("test-preview-app-session");
+    let model = json!({"instanceId":instance,"model":MODEL})
+        .as_object()
+        .unwrap()
+        .clone();
+    let adapter = open_preview_peer_with_limit(
+        instance.clone(),
+        MODEL,
+        generation,
+        SESSION,
+        PreviewPromptLimit::Two,
+    )
+    .expect("construct preview adapter");
+    let open = || OpenSessionInput {
+        thread_id: thread.clone(),
+        provider_session_id: app_session.clone(),
+        model_selection: model.clone(),
+        runtime_policy: Default::default(),
+        rest: Default::default(),
+    };
+    let session = adapter.open_session(open()).await.unwrap();
+    assert!(!session.can_resume_after_restart());
+    assert_eq!(session.provider_session()["id"], app_session.as_str());
+    let provider = session
+        .ensure_thread(EnsureThreadInput {
+            thread_id: thread.clone(),
+            model_selection: model.clone(),
+            runtime_policy: Default::default(),
+            rest: Default::default(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(provider["providerSessionId"], app_session.as_str());
+    assert_eq!(
+        provider["nativeThreadRef"],
+        json!({"driver":"acp","nativeId":SESSION,"strength":"strong"})
+    );
+
+    let build_turn = |ordinal| {
+        let mut active = provider.clone();
+        active["status"] = json!("active");
+        active["firstRunOrdinal"] = json!(1);
+        active["lastRunOrdinal"] = json!(ordinal);
+        TurnInput {
+            thread_id: thread.clone(),
+            run_id: format!("reuse-run-{ordinal}").into(),
+            run_ordinal: ordinal,
+            provider_turn_ordinal: ordinal,
+            attempt_id: format!("reuse-attempt-{ordinal}").into(),
+            root_node_id: format!("reuse-root-{ordinal}").into(),
+            app_thread: json!({"id":thread,"providerInstanceId":instance,"activeProviderThreadId":provider["id"]}),
+            provider_thread: active,
+            message: json!({"messageId":format!("reuse-prompt-{ordinal}"),"text":format!("fixture input {ordinal}"),"attachments":[],"createdBy":"user","creationSource":"web"}),
+            model_selection: model.clone(),
+            runtime_policy: Default::default(),
+            rest: Default::default(),
+        }
+    };
+
+    let mut frames = session.subscribe();
+    let mut prior_turn = None;
+    let mut prior_reply: Option<String> = None;
+    for ordinal in [1, 2] {
+        let input = build_turn(ordinal);
+        let active_provider = input.provider_thread.clone();
+        session.start_turn(input).await.unwrap();
+        let running = event(&mut frames, "provider_turn.updated").await;
+        let turn = assert_turn(&running, &provider, ordinal, "running");
+
+        if let Some(old_turn) = prior_turn {
+            assert_ne!(turn, old_turn);
+            let obsolete_stop = InterruptInput {
+                provider_thread: active_provider.clone(),
+                provider_turn_id: old_turn,
+                rest: Default::default(),
+            };
+            assert!(session.interrupt_turn(obsolete_stop).await.is_err());
+        }
+
+        let status = if ordinal == 1 && stop_first {
+            let stop = InterruptInput {
+                provider_thread: active_provider,
+                provider_turn_id: turn.clone(),
+                rest: Default::default(),
+            };
+            session
+                .interrupt_turn(stop)
+                .await
+                .expect("wire-confirmed Stop");
+            "interrupted"
+        } else {
+            let message = event(&mut frames, "message.updated").await;
+            let reply = message.field("message").unwrap();
+            let expected_id = format!("acp-text-reply:{turn}");
+            assert_ne!(prior_reply.as_deref(), Some(expected_id.as_str()));
+            assert_eq!(reply["id"], expected_id);
+            assert_eq!(reply["runId"], format!("reuse-run-{ordinal}"));
+            assert_eq!(reply["threadId"], thread.as_str());
+            assert_eq!(reply["text"], WIRE_PREVIEW_REPLY);
+            assert_eq!(reply["streaming"], false);
+            prior_reply = Some(expected_id);
+            "completed"
+        };
+
+        let settled = event(&mut frames, "provider_turn.updated").await;
+        assert_eq!(assert_turn(&settled, &provider, ordinal, status), turn);
+        assert_eq!(
+            settled.body["providerTurn"]["startedAt"],
+            running.body["providerTurn"]["startedAt"]
+        );
+        let terminal = event(&mut frames, "turn.terminal").await;
+        assert_terminal(&terminal, &provider, &turn, ordinal, status, "reusable");
+        assert!(matches!(frames.try_recv(), Err(TryRecvError::Empty)));
+        prior_turn = Some(turn);
+    }
+
+    // The owner can locally admit a third Running frame, but the peer
+    // must never turn it into a reply, reusable outcome, or false Stop.
+    session.start_turn(build_turn(3)).await.unwrap();
+    let running = event(&mut frames, "provider_turn.updated").await;
+    let third = assert_turn(&running, &provider, 3, "running");
+    let rejected = event(&mut frames, "turn.terminal").await;
+    assert_terminal(&rejected, &provider, &third, 3, "failed", "broken");
+    assert!(session.start_turn(build_turn(4)).await.is_err());
+}
+
+#[tokio::test]
+async fn preview_peer_reuses_exact_session_after_completion() {
+    timeout(
+        Duration::from_secs(12),
+        verify_reuse(ProtocolGeneration::V2, false),
+    )
+    .await
+    .expect("bounded reuse after completion");
+}
+
+#[tokio::test]
+async fn preview_peer_reuses_exact_session_after_confirmed_stop() {
+    timeout(
+        Duration::from_secs(12),
+        verify_reuse(ProtocolGeneration::V2, true),
+    )
+    .await
+    .expect("bounded reuse after confirmed Stop");
+}
+
+#[tokio::test]
+async fn preview_peer_reuses_a_v1_session_after_confirmed_stop() {
+    timeout(
+        Duration::from_secs(12),
+        verify_reuse(ProtocolGeneration::V1, true),
+    )
+    .await
+    .expect("bounded v1 reuse after confirmed Stop");
+}

@@ -23,35 +23,97 @@ pub struct ContinuationProof {
     pub provider_thread_raw: String,
 }
 
+/// The wire variant is opt-in and fixture-only. It is not a looser check
+/// for the existing generated identity, and it is not provider resume.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum PreviewIdentity {
+    Generated,
+    #[cfg(test)]
+    Wire,
+}
+
+impl PreviewIdentity {
+    fn provider_thread(self, thread: &str) -> String {
+        match self {
+            Self::Generated => format!("fixture-project:provider-thread:{thread}"),
+            #[cfg(test)]
+            Self::Wire => format!("wire-acp:fixture-project:provider-session:{thread}"),
+        }
+    }
+
+    fn native_thread(self, thread: &str) -> String {
+        match self {
+            Self::Generated => thread.to_owned(),
+            #[cfg(test)]
+            Self::Wire => format!("wire-preview-native:{thread}"),
+        }
+    }
+
+    fn requires_exact_wire_turn(self, _turn: &Value, _turn_id: &str, _attempt: &str) -> bool {
+        match self {
+            Self::Generated => true,
+            #[cfg(test)]
+            Self::Wire => {
+                _turn.get("nativeTurnRef") == Some(&Value::Null)
+                    && _turn_id == format!("acp-text-turn:{_attempt}:1")
+            }
+        }
+    }
+
+    pub(super) fn matches_recorded_binding(self, _thread: &ThreadId, _record: &Value) -> bool {
+        match self {
+            Self::Generated => true,
+            #[cfg(test)]
+            Self::Wire => {
+                let thread = _thread.as_str();
+                _record["providerSessionId"] == format!("fixture-project:provider-session:{thread}")
+                    && _record["nativeThreadRef"]
+                        == json!({"driver":"acp","nativeId":self.native_thread(thread),"strength":"strong"})
+            }
+        }
+    }
+
+    pub(super) fn require(
+        self,
+        project: &str,
+        thread: &ThreadId,
+        instance: &ProviderInstanceId,
+        provider_thread: &ProviderThreadId,
+    ) -> Stored<()> {
+        let thread = thread.as_str();
+        if ![project, thread].into_iter().all(|raw| {
+            Uuid::try_parse(raw).is_ok_and(|id| {
+                id.get_version() == Some(Version::Random)
+                    && id.get_variant() == Variant::RFC4122
+                    && id.to_string() == raw
+            })
+        }) || instance.as_str() != PREVIEW_INSTANCE
+            || provider_thread.as_str() != self.provider_thread(thread)
+        {
+            return Err(refused());
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn require_generated_scope(
     project: &str,
     thread: &ThreadId,
     instance: &ProviderInstanceId,
     provider_thread: &ProviderThreadId,
 ) -> Stored<()> {
-    let thread = thread.as_str();
-    if ![project, thread].into_iter().all(|raw| {
-        Uuid::try_parse(raw).is_ok_and(|id| {
-            id.get_version() == Some(Version::Random)
-                && id.get_variant() == Variant::RFC4122
-                && id.to_string() == raw
-        })
-    }) || instance.as_str() != PREVIEW_INSTANCE
-        || provider_thread.as_str() != format!("fixture-project:provider-thread:{thread}")
-    {
-        return Err(refused());
-    }
-    Ok(())
+    PreviewIdentity::Generated.require(project, thread, instance, provider_thread)
 }
 
-pub fn prove_continuation(
+pub(super) fn prove_preview_continuation(
     conn: &Connection,
     project: &str,
     thread: &ThreadId,
     instance: &ProviderInstanceId,
     provider_thread: &ProviderThreadId,
+    identity: PreviewIdentity,
 ) -> Stored<ContinuationProof> {
-    require_generated_scope(project, thread, instance, provider_thread)?;
+    identity.require(project, thread, instance, provider_thread)?;
     let thread = thread.as_str();
     let instance = instance.as_str();
     let native = provider_thread.as_str();
@@ -171,7 +233,7 @@ pub fn prove_continuation(
         || provider_thread["firstRunOrdinal"].as_u64() != Some(1)
         || provider_thread["lastRunOrdinal"].as_u64() != Some(ordinal)
         || provider_thread["nativeThreadRef"]
-            != json!({"driver":"acp","nativeId":thread,"strength":"strong"})
+            != json!({"driver":"acp","nativeId":identity.native_thread(thread),"strength":"strong"})
         || utc(id(&provider_thread, "createdAt")?)? > settled
         || !required_null(
             &provider_thread,
@@ -215,6 +277,7 @@ pub fn prove_continuation(
     require_settled_projection(
         conn,
         Terminal {
+            identity,
             thread,
             native,
             instance,
@@ -252,6 +315,7 @@ pub fn prove_continuation(
 }
 
 struct Terminal<'a> {
+    identity: PreviewIdentity,
     thread: &'a str,
     native: &'a str,
     instance: &'a str,
@@ -265,6 +329,7 @@ struct Terminal<'a> {
 
 fn require_settled_projection(conn: &Connection, t: Terminal<'_>) -> Stored<()> {
     let Terminal {
+        identity,
         thread,
         native,
         instance,
@@ -347,6 +412,7 @@ fn require_settled_projection(conn: &Connection, t: Terminal<'_>) -> Stored<()> 
     ).map_err(|_| refused())?;
     let turn = decode(&turn_raw)?;
     if !entity(&turn_id)
+        || !identity.requires_exact_wire_turn(&turn, &turn_id, attempt)
         || [attempt_turn, node_turn]
             .iter()
             .flatten()

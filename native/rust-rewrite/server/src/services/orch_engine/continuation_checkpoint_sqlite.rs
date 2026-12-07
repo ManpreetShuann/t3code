@@ -8,7 +8,7 @@ use uuid::{Uuid, Variant, Version};
 use super::super::orchestration::db::{StoreError, Stored};
 use super::{
     command::ServerCommand,
-    continuation_proof_sqlite::{ContinuationProof, prove_continuation},
+    continuation_proof_sqlite::{ContinuationProof, PreviewIdentity, prove_preview_continuation},
     continuation_sqlite::ContinuationRequest,
     effect::EffectRequest,
     ids::EffectId,
@@ -22,6 +22,7 @@ pub(super) fn cancel_fixture_checkpoint_in(
     request: &ContinuationRequest<'_>,
     predecessor: &ContinuationProof,
     successor: &ServerCommand,
+    identity: PreviewIdentity,
 ) -> Stored<EffectId> {
     let thread = request.thread;
     let project = request.project.as_str();
@@ -42,7 +43,8 @@ pub(super) fn cancel_fixture_checkpoint_in(
         || prior == following
         || successor.type_tag() != "message.dispatch"
         || successor.thread_id() != thread
-        || &prove_continuation(tx, project, thread, instance, provider_thread)? != predecessor
+        || &prove_preview_continuation(tx, project, thread, instance, provider_thread, identity)?
+            != predecessor
     {
         return Err(refused());
     }
