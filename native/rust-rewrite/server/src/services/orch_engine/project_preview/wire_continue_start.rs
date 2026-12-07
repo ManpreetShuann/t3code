@@ -15,6 +15,7 @@ use super::super::{
         normalize_running_wire_continuation,
     },
     outbox::{ClaimRequest, EffectRow, Outbox},
+    provider::ProviderSession,
     provider_turn_sqlite::persist_claimed_running_wire_continuation,
     start_ack_sqlite::acknowledge_claimed_start,
     turn_start::{BoundTextTurn, TextTurnRequest, prepare_bound_wire_continuation_turn},

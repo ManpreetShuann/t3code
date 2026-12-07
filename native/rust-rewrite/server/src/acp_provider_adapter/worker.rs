@@ -39,6 +39,7 @@ type Reply = oneshot::Sender<Adapted<()>>;
 enum Command {
     Start(Box<TurnInput>, Reply),
     Interrupt(ProviderTurnId, Reply),
+    FixtureClose(String, Reply),
 }
 
 pub(super) struct WorkerHandle {
@@ -46,6 +47,7 @@ pub(super) struct WorkerHandle {
     events: broadcast::Sender<AdapterEvent>,
     abort: AbortHandle,
     native_session: String,
+    allow_fixture_close: bool,
     #[cfg(test)]
     progress: Option<ProgressReader>,
 }
@@ -81,6 +83,22 @@ impl WorkerHandle {
         self.submit(|reply| Command::Interrupt(id, reply)).await
     }
 
+    /// The actor only queues this after durable settlement. Keep the owning
+    /// handle alive until the receipt resolves; ordinary Drop still aborts.
+    pub(super) fn queue_fixture_close(
+        &self,
+        native_session: &str,
+    ) -> Adapted<oneshot::Receiver<Adapted<()>>> {
+        if !self.allow_fixture_close || native_session != self.native_session {
+            return Err(close_rejected());
+        }
+        let (reply, receive) = oneshot::channel();
+        self.queue
+            .try_send(Command::FixtureClose(native_session.to_owned(), reply))
+            .map_err(|_| unavailable())?;
+        Ok(receive)
+    }
+
     async fn submit(&self, build: impl FnOnce(Reply) -> Command) -> Adapted<()> {
         let (reply, receive) = oneshot::channel();
         self.queue
@@ -106,7 +124,7 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let (progress, _) = progress::channel();
-    launch_with_progress(reader, writer, client, cwd, expected, Some(progress)).await
+    launch_with_progress(reader, writer, client, cwd, expected, Some(progress), false).await
 }
 
 pub(super) async fn launch_with_progress<R, W>(
@@ -116,6 +134,7 @@ pub(super) async fn launch_with_progress<R, W>(
     cwd: &str,
     expected: ProtocolGeneration,
     progress: Option<Progress>,
+    allow_fixture_close: bool,
 ) -> Adapted<WorkerHandle>
 where
     R: AsyncBufRead + Unpin + Send + 'static,
@@ -133,12 +152,19 @@ where
     let (events, _) = broadcast::channel(EVENT_CAPACITY);
     #[cfg(test)]
     let progress_reader = progress.as_ref().map(Progress::test_reader);
-    let task = tokio::spawn(own(session, receiver, events.clone(), progress));
+    let task = tokio::spawn(own(
+        session,
+        receiver,
+        events.clone(),
+        progress,
+        allow_fixture_close,
+    ));
     Ok(WorkerHandle {
         queue,
         events,
         abort: task.abort_handle(),
         native_session,
+        allow_fixture_close,
         #[cfg(test)]
         progress: progress_reader,
     })
@@ -149,6 +175,7 @@ async fn own<R, W>(
     mut commands: mpsc::Receiver<Command>,
     events: broadcast::Sender<AdapterEvent>,
     progress: Option<Progress>,
+    allow_fixture_close: bool,
 ) where
     R: AsyncBufRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
@@ -157,11 +184,32 @@ async fn own<R, W>(
     let mut seen_runs = HashSet::new();
     let mut previous_run_ordinal = 0;
     while let Some(command) = commands.recv().await {
-        let Command::Start(input, reply) = command else {
-            if let Command::Interrupt(_, reply) = command {
+        let (input, reply) = match command {
+            Command::Start(input, reply) => (input, reply),
+            Command::Interrupt(_, reply) => {
                 let _ = reply.send(Err(inactive()));
+                continue;
             }
-            continue;
+            Command::FixtureClose(expected, reply) => {
+                if !allow_fixture_close
+                    || seen.is_empty()
+                    || expected != session.native_session_id()
+                {
+                    let _ = reply.send(Err(close_rejected()));
+                    continue;
+                }
+                // Returning to the idle loop means drive already published a
+                // confirmed terminal. Retire on either close result: a failed
+                // or ambiguous close is not a reusable live session.
+                let result = session.close_fixture_idle(&expected).await.map_err(|_| {
+                    AdapterError::new(
+                        "AcpWireCloseUnconfirmed",
+                        "ACP did not confirm fixture close.",
+                    )
+                });
+                let _ = reply.send(result);
+                return;
+            }
         };
         if reply.is_closed() {
             continue;
@@ -318,6 +366,9 @@ where
                         }
                     }
                     Some(Command::Interrupt(..)) => {}
+                    Some(Command::FixtureClose(_, reply)) => {
+                        let _ = reply.send(Err(close_rejected()));
+                    }
                     None => return false,
                 }
             }
@@ -380,6 +431,13 @@ fn unavailable() -> AdapterError {
 
 fn invalid() -> AdapterError {
     AdapterError::new("AcpWireInput", "The ACP turn does not match this session.")
+}
+
+fn close_rejected() -> AdapterError {
+    AdapterError::new(
+        "AcpWireCloseState",
+        "No matching idle ACP fixture session is available to close.",
+    )
 }
 
 fn inactive() -> AdapterError {
@@ -522,6 +580,108 @@ mod progress_observer_tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn fixture_close_rejects_premature_requests_and_retires_on_either_result() {
+        for confirmed in [true, false] {
+            timeout(Duration::from_secs(2), async {
+                let (client, peer) = duplex(4096);
+                let (release, held) = oneshot::channel();
+                let scripted = tokio::spawn(async move {
+                    let (read, write) = split(peer);
+                    let mut peer = AcpTransport::new(BufReader::new(read), write);
+                    let mut setup_ids = Vec::new();
+                    for (expected, result) in [
+                        ("initialize", json!({"protocolVersion":2,
+                            "info":{"name":"close-fixture","version":"1"},
+                            "capabilities":{"session":{}}})),
+                        ("session/new", json!({"sessionId":"in-memory"})),
+                    ] {
+                        let Some(Frame::Request { id, method, .. }) =
+                            peer.read_frame().await.unwrap()
+                        else {
+                            panic!("fixture setup missing");
+                        };
+                        assert_eq!(method, expected);
+                        setup_ids.push(id.clone());
+                        peer.write_frame(&Frame::Success { id, result }).await.unwrap();
+                    }
+                    let prompt_id = prompt(&mut peer).await;
+                    held.await.unwrap();
+                    peer.write_frame(&Frame::Success {
+                        id: prompt_id.clone(),
+                        result: json!({}),
+                    })
+                    .await
+                    .unwrap();
+                    chunk(&mut peer, "confirmed reply", Some("close-message")).await;
+                    update(
+                        &mut peer,
+                        json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+                    )
+                    .await;
+                    let Some(Frame::Request { id, method, params }) =
+                        peer.read_frame().await.unwrap()
+                    else {
+                        panic!("fixture close missing");
+                    };
+                    assert_ne!(id, prompt_id);
+                    assert!(!setup_ids.contains(&id));
+                    assert_eq!(method, "session/close");
+                    assert_eq!(params, Some(json!({"sessionId":"in-memory"})));
+                    let result = if confirmed { json!({}) } else { json!({"bad":true}) };
+                    peer.write_frame(&Frame::Success { id, result }).await.unwrap();
+                    assert!(peer.read_frame().await.unwrap().is_none());
+                });
+                let (read, write) = split(client);
+                let handle = launch_with_progress(
+                    BufReader::new(read),
+                    write,
+                    &ClientInfo {
+                        name: "close-client".to_owned(),
+                        version: "1".to_owned(),
+                        title: None,
+                    },
+                    "/fixture-not-executed",
+                    ProtocolGeneration::V2,
+                    None,
+                    true,
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    handle.queue_fixture_close("other").err(),
+                    Some(close_rejected())
+                );
+                assert_eq!(
+                    handle.queue_fixture_close("in-memory").unwrap().await.unwrap(),
+                    Err(close_rejected())
+                );
+                let mut events = handle.subscribe();
+                handle.start_turn(turn(1)).await.unwrap();
+                // The peer cannot send a confirmed terminal until this test
+                // releases it, so the worker must deny this while driving.
+                assert_eq!(
+                    handle.queue_fixture_close("in-memory").unwrap().await.unwrap(),
+                    Err(close_rejected())
+                );
+                release.send(()).unwrap();
+                terminal(&mut events, Duration::from_secs(1), "completed", 1).await;
+                let result = handle.queue_fixture_close("in-memory").unwrap().await.unwrap();
+                if confirmed {
+                    assert_eq!(result, Ok(()));
+                } else {
+                    assert_eq!(result.unwrap_err().tag, "AcpWireCloseUnconfirmed");
+                }
+                handle.queue.closed().await;
+                assert!(handle.queue_fixture_close("in-memory").is_err());
+                assert!(handle.start_turn(turn(2)).await.is_err());
+                scripted.await.unwrap();
+            })
+            .await
+            .expect("fixture close test stalled");
+        }
     }
 
     #[tokio::test]
@@ -751,6 +911,7 @@ mod progress_observer_tests {
             events,
             abort: detached.abort_handle(),
             native_session: "fixture".to_owned(),
+            allow_fixture_close: false,
             progress: Some(observed),
         };
         let turn = ProviderTurnId::new("active-turn");

@@ -2,12 +2,14 @@
 //! Both the in-memory wire peer and disposable SQLite store are private.
 use std::{sync::Arc, time::Duration};
 
+#[cfg(test)]
+use super::super::provider::ProviderAdapter;
 use serde_json::{Map, Value, json};
 use tokio::{sync::broadcast, time::timeout};
 use uuid::Uuid;
 
 use crate::{
-    acp_provider_adapter::{AcpProviderAdapter, FixtureProgressReader},
+    acp_provider_adapter::{AcpProviderAdapter, FixtureProgressReader, WireSession},
     acp_transport::ProtocolGeneration,
     preview_wire_peer::{PreviewPromptLimit, open_preview_peer},
 };
@@ -20,9 +22,7 @@ use super::super::{
         normalize_running_provider_turn,
     },
     outbox::Outbox,
-    provider::{
-        AdapterEvent, EnsureThreadInput, OpenSessionInput, ProviderAdapter, ProviderSession,
-    },
+    provider::{AdapterEvent, EnsureThreadInput, OpenSessionInput, ProviderSession},
     provider_turn_sqlite::persist_claimed_running_provider_turn,
     run_start::{ResolvedRootStart, RootStartScope},
     run_start_sqlite::{RunStartTarget, prepare_and_persist_claimed_ordinary_root_start},
@@ -42,7 +42,7 @@ pub(super) struct WireActive {
     pub(super) thread: ThreadId,
     pub(super) command: CommandId,
     pub(super) adapter: AcpProviderAdapter,
-    pub(super) session: Arc<dyn ProviderSession>,
+    pub(super) session: Arc<WireSession>,
     pub(super) frames: broadcast::Receiver<AdapterEvent>,
     pub(super) provider_turn: ProviderTurnId,
     pub(super) native_session: String,
@@ -52,6 +52,19 @@ pub(super) struct WireActive {
 }
 
 impl WireActive {
+    /// Queue one exact close outside the actor's response deadline. Hold the
+    /// session alive until the worker observes either acknowledgement or failure.
+    /// Durable settlement never depends on this disposable transport cleanup.
+    pub(super) fn retire_settled(self) {
+        if let Ok(closed) = self.session.queue_fixture_close(&self.native_session) {
+            let session = self.session;
+            tokio::spawn(async move {
+                let _ = closed.await;
+                drop(session);
+            });
+        }
+    }
+
     pub(super) fn provisional_text(&self) -> Option<String> {
         if !matches!(self.progress_ordinal, 1 | 2) {
             return None;
@@ -205,7 +218,7 @@ async fn start_inner(
     let native_session = send.wire_native_session_id();
     let model = model();
     let session = adapter
-        .open_session(OpenSessionInput {
+        .open_fixture_session(OpenSessionInput {
             thread_id: identity.thread.clone(),
             provider_session_id: identity.provider_session.clone(),
             model_selection: model.clone(),

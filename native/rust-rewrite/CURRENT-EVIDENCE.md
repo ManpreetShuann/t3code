@@ -16,6 +16,21 @@ ledger](UI-PARITY.md) is an older snapshot, not a current count of screens.
 | Native screens and visual parity | Native catalog Quick Switch and General, Appearance and Keybindings surfaces exist, but **0 actual original/native screen pairs have recorded scores**. The baseline's 47 renderer route files do not count panels, controls or states; headless tests and unpaired screenshots are not visual evidence. | Compare the same populated, empty, focused, busy and error states on a supported graphical host. Follow the capture rules and require at least 0.95 per representative pair plus interaction review. |
 | Release and cutover | Git/worktrees, terminal and attachments, unchanged clients, migration, packaging and performance still need workflow-level release evidence. | Verify against disposable repositories and migration copies, launch packaged builds, and benchmark the same workflows and hardware against the original. |
 
+## Verified on December 7, 2026: synthetic ACP session close
+
+The opt-in, in-memory ACP preview performs best-effort close of the exact
+owned session only after the final eligible turn has durably settled as
+completed or interrupted. In two-turn modes the first settled turn, including
+a confirmed interruption, retains the session for the second turn. The close
+exchange is separate from the durable turn receipt: failure to confirm close
+does not undo settlement or change the recorded result. This is not graceful
+shutdown of the preview actor or cleanup of a live provider process. No real
+provider or default route is enabled by this work.
+Both terminal outcomes, retained-session reuse, replay after SQLite reopen,
+and no Close after failed settlement are checked in the in-memory and
+loopback suites (1,029 selected server unit tests, 25 CLI and 13 integration
+tests passed; this does not verify a live ACP provider).
+
 When updating this ledger, name the revision, exact workflow and environment,
 and separate source inventory, bounded fixture checks, unchanged-client checks,
 authorized real-provider runs, and paired visual/interaction reviews. A test

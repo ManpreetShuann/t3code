@@ -894,14 +894,15 @@ impl Worker {
                 Ok(outcome) => {
                     // In particular complete_due retires Running below this
                     // call; a verified held session belongs in a separate slot.
-                    if self.mode.is_wire_two()
-                        && second.is_none()
-                        && matches!(
-                            &outcome,
-                            FirstSendOutcome::Completed { .. } | FirstSendOutcome::Interrupted
-                        )
-                    {
-                        slot.wire_reusable = Some(active);
+                    if matches!(
+                        &outcome,
+                        FirstSendOutcome::Completed { .. } | FirstSendOutcome::Interrupted
+                    ) {
+                        if self.mode.is_wire_two() && second.is_none() {
+                            slot.wire_reusable = Some(active);
+                        } else {
+                            active.retire_settled();
+                        }
                     }
                     Ok(outcome_status(outcome, false))
                 }

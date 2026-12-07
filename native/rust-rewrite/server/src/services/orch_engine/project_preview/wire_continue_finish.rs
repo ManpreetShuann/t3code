@@ -10,6 +10,7 @@ use super::super::{
         normalize_assistant_text, normalize_completed_root_terminal,
         normalize_completed_wire_continuation,
     },
+    provider::ProviderSession,
     run_completion::RootCompletionScope,
     run_completion_sqlite::{WireCompletionFacts, settle_wire_second_root_completion},
 };

@@ -1,7 +1,7 @@
 //! Bound text-only ProviderSession facade for the injected ACP transport.
 
 use serde_json::{Map, Value, json};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot};
 
 use super::worker::WorkerHandle;
 use crate::services::orch_engine::{
@@ -17,7 +17,7 @@ use crate::services::orch_engine::{
 
 const MAX_SAFE_ORDINAL: i64 = 9_007_199_254_740_991;
 
-pub(super) struct WireSession {
+pub(crate) struct WireSession {
     instance: ProviderInstanceId,
     thread: ThreadId,
     model_selection: ModelSelection,
@@ -78,6 +78,19 @@ impl WireSession {
             provider_thread,
             worker,
         })
+    }
+
+    /// Queue close on the actual wire owner rather than recreating a
+    /// transport or targeting an unrelated session. The receiver observes
+    /// wire completion only; it is not a persisted turn result.
+    pub(crate) fn queue_fixture_close(
+        &self,
+        native_session: &str,
+    ) -> Adapted<oneshot::Receiver<Adapted<()>>> {
+        if native_session != self.worker.native_session_id() {
+            return Err(invalid());
+        }
+        self.worker.queue_fixture_close(native_session)
     }
 
     fn bound_thread(&self, value: &Value) -> bool {

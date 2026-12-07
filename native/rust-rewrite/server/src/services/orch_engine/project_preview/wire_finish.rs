@@ -22,7 +22,7 @@ use super::super::{
     },
     outbox::ClaimRequest,
     project_active_interrupt_sqlite::project_active_interrupt_request,
-    provider::{AdapterEvent, ProviderAdapter},
+    provider::{AdapterEvent, ProviderAdapter, ProviderSession},
     provider_turn_sqlite::{persist_completed_provider_turn, persist_interrupted_provider_turn},
     run_completion::RootCompletionScope,
     run_completion_sqlite::{settle_ordinary_root_completion, settle_ordinary_root_interruption},

@@ -328,3 +328,251 @@ async fn wire_plan_restarts_its_revision_on_the_same_session_after_stop() {
     assert_eq!(history.turns[0].reply, WIRE_PREVIEW_REPLY);
     assert!(worker.history(sibling, None).unwrap().turns.is_empty());
 }
+
+async fn install_observed_first(
+    worker: &mut Worker,
+    thread: Uuid,
+    command: Uuid,
+    limit: PreviewPromptLimit,
+    close: crate::preview_wire_peer::ObservedCloseOutcome,
+) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    let send = PreviewSend::new_wire(worker.project, thread, command, "first").unwrap();
+    let (adapter, observations) = crate::preview_wire_peer::open_preview_peer_with_observed_close(
+        send.target().instance.clone(),
+        super::super::PREVIEW_MODEL,
+        crate::acp_transport::ProtocolGeneration::V2,
+        &send.wire_native_session_id(),
+        limit,
+        close,
+    )
+    .unwrap();
+    let active = wire_start::start_with_adapter(&worker.store, &send, adapter)
+        .await
+        .unwrap();
+    let slot = worker.threads.get_mut(&thread).unwrap();
+    assert!(slot.wire_first.is_none() && slot.running.is_none());
+    slot.wire_first = Some((command, send));
+    slot.running = Some(RunningTurn {
+        command,
+        active: RunningPreview::Wire(Box::new(active)),
+        deadline: None,
+    });
+    observations
+}
+
+async fn wait_for_exact_close(count: &std::sync::atomic::AtomicUsize) {
+    use std::sync::atomic::Ordering::Acquire;
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while count.load(Acquire) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(count.load(Acquire), 1);
+    })
+    .await
+    .expect("settled actor must deliver an exact close to its retained peer");
+}
+
+fn wire_effect_counts(worker: &Worker, thread: Uuid) -> (u64, u64, u64, u64) {
+    worker
+        .store
+        .db
+        .connection()
+        .query_row(
+            "SELECT COUNT(*),
+                    COUNT(CASE WHEN effect_type='provider-turn.start'
+                          AND status='succeeded' AND attempt_count=1 THEN 1 END),
+                    COUNT(CASE WHEN effect_type='provider-turn.interrupt'
+                          AND status='succeeded' AND attempt_count=1 THEN 1 END),
+                    COUNT(CASE WHEN effect_type='checkpoint.capture' THEN 1 END)
+               FROM orchestration_v2_effect_outbox WHERE thread_id=?1",
+            [thread.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rejected_wire_close_preserves_exact_completed_outcome_and_is_not_retried() {
+    use crate::preview_wire_peer::{ObservedCloseOutcome, WIRE_PREVIEW_REPLY};
+    use std::sync::atomic::Ordering::Acquire;
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let command = Uuid::new_v4();
+    let mut worker = Worker::new(project, vec![thread], Mode::WirePreview).unwrap();
+    let close = install_observed_first(
+        &mut worker,
+        thread,
+        command,
+        PreviewPromptLimit::One,
+        ObservedCloseOutcome::Reject,
+    )
+    .await;
+
+    assert_eq!(
+        worker.status(thread, command).unwrap(),
+        PreviewActorStatus::Running
+    );
+    assert_eq!(close.load(Acquire), 0);
+    let settled = worker
+        .settle(thread, command, PreviewFinish::Complete)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&settled, PreviewActorStatus::Completed { reply, .. } if reply == WIRE_PREVIEW_REPLY)
+    );
+    wait_for_exact_close(&close).await;
+    assert!(worker.threads[&thread].running.is_none());
+    assert!(worker.threads[&thread].wire_reusable.is_none());
+    let history = worker.history(thread, None).unwrap();
+    assert_eq!(history.turns.len(), 1);
+    assert_eq!(history.turns[0].command_id, command.to_string());
+    assert_eq!(history.turns[0].reply, WIRE_PREVIEW_REPLY);
+    assert_eq!(wire_effect_counts(&worker, thread), (2, 1, 0, 1));
+
+    worker.store.reopen().unwrap();
+    assert_eq!(worker.history(thread, None).unwrap(), history);
+    assert_eq!(worker.status(thread, command).unwrap(), settled);
+    assert_eq!(
+        worker.send(thread, command, "first").await.unwrap(),
+        settled
+    );
+    assert_eq!(
+        worker
+            .settle(thread, command, PreviewFinish::Stop)
+            .await
+            .unwrap(),
+        settled
+    );
+    assert_eq!(wire_effect_counts(&worker, thread), (2, 1, 0, 1));
+    assert_eq!(close.load(Acquire), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_wire_turns_keep_first_interrupted_session_and_close_after_final_completion() {
+    use crate::preview_wire_peer::ObservedCloseOutcome;
+    use std::sync::{Arc, atomic::Ordering::Acquire};
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let mut worker = Worker::new(project, vec![thread], Mode::WireTwo).unwrap();
+    let close = install_observed_first(
+        &mut worker,
+        thread,
+        first,
+        PreviewPromptLimit::Two,
+        ObservedCloseOutcome::Acknowledge,
+    )
+    .await;
+
+    assert_eq!(
+        worker
+            .settle(thread, first, PreviewFinish::Stop)
+            .await
+            .unwrap(),
+        PreviewActorStatus::Interrupted
+    );
+    let session = Arc::clone(
+        &worker.threads[&thread]
+            .wire_reusable
+            .as_ref()
+            .unwrap()
+            .session,
+    );
+    assert_eq!(close.load(Acquire), 0);
+
+    assert_eq!(
+        worker.send(thread, second, "second").await.unwrap(),
+        PreviewActorStatus::Running
+    );
+    let RunningPreview::Wire(active) = &worker.threads[&thread].running.as_ref().unwrap().active
+    else {
+        panic!("continuation must own the original wire session");
+    };
+    assert!(Arc::ptr_eq(&session, &active.session));
+    assert_eq!(close.load(Acquire), 0);
+    assert_eq!(
+        worker
+            .settle(thread, first, PreviewFinish::Stop)
+            .await
+            .unwrap(),
+        PreviewActorStatus::Interrupted
+    );
+    assert_eq!(close.load(Acquire), 0);
+
+    let settled = worker
+        .settle(thread, second, PreviewFinish::Complete)
+        .await
+        .unwrap();
+    assert!(matches!(&settled, PreviewActorStatus::Completed { .. }));
+    wait_for_exact_close(&close).await;
+    assert!(worker.threads[&thread].wire_reusable.is_none());
+    worker.store.reopen().unwrap();
+    assert_eq!(
+        worker.status(thread, first).unwrap(),
+        PreviewActorStatus::Interrupted
+    );
+    assert_eq!(
+        worker.send(thread, second, "second").await.unwrap(),
+        settled
+    );
+    let page = worker.history(thread, None).unwrap();
+    assert_eq!(page.turns.len(), 1);
+    assert_eq!(page.turns[0].command_id, second.to_string());
+    assert_eq!(wire_effect_counts(&worker, thread), (5, 2, 1, 2));
+    assert_eq!(close.load(Acquire), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_wire_settlement_never_closes_the_unproven_terminal_session() {
+    use crate::preview_wire_peer::ObservedCloseOutcome;
+    use std::sync::atomic::Ordering::Acquire;
+
+    let project = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let command = Uuid::new_v4();
+    let mut worker = Worker::new(project, vec![thread], Mode::WirePreview).unwrap();
+    let close = install_observed_first(
+        &mut worker,
+        thread,
+        command,
+        PreviewPromptLimit::One,
+        ObservedCloseOutcome::Acknowledge,
+    )
+    .await;
+
+    // Fail the durable terminal write after the peer has delivered completion.
+    // The actor must not convert a terminal-looking wire frame into cleanup authority.
+    worker
+        .store
+        .db
+        .connection()
+        .execute_batch(
+            "CREATE TRIGGER deny_terminal_run_update
+                BEFORE UPDATE ON orchestration_v2_projection_runs
+                WHEN NEW.status='completed'
+                BEGIN SELECT RAISE(ABORT, 'test terminal write failure'); END;",
+        )
+        .unwrap();
+    assert_eq!(
+        worker
+            .settle(thread, command, PreviewFinish::Complete)
+            .await
+            .unwrap(),
+        PreviewActorStatus::Failed
+    );
+    // A wrongly queued close would run on this same process-free event loop.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(close.load(Acquire), 0);
+    assert!(worker.threads[&thread].wire_reusable.is_none());
+    worker.store.reopen().unwrap();
+    assert_eq!(
+        worker.status(thread, command).unwrap(),
+        PreviewActorStatus::Failed
+    );
+    assert!(worker.history(thread, None).unwrap().turns.is_empty());
+    assert_eq!(wire_effect_counts(&worker, thread), (1, 1, 0, 0));
+}

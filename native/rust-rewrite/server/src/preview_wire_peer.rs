@@ -1,6 +1,8 @@
 //! Process-free, bounded ACP peer for the explicitly enabled wire preview.
 //! The generated reply never incorporates the submitted prompt.
 
+#[cfg(test)]
+use std::sync::{Arc, atomic::AtomicUsize};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -28,6 +30,7 @@ pub(crate) const WIRE_PREVIEW_REPLY: &str =
 pub(crate) const WIRE_PREVIEW_STAGED_PREFIX: &str = "Generated ACP preview reply.";
 
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(3);
+const FINAL_CLOSE_LIMIT: Duration = Duration::from_secs(12);
 const REPLY_DELAY: Duration = Duration::from_secs(2);
 const PLAN_STEP_DELAY: Duration = Duration::from_millis(750);
 const FIXTURE_CWD: &str = "/fixture-not-executed";
@@ -64,6 +67,8 @@ struct PeerScript {
     plan: bool,
     #[cfg(test)]
     held_second: Option<HeldSecondScript>,
+    #[cfg(test)]
+    observed_close: Option<(Arc<AtomicUsize>, ObservedCloseOutcome)>,
 }
 
 impl PeerScript {
@@ -74,6 +79,8 @@ impl PeerScript {
             plan: false,
             #[cfg(test)]
             held_second: None,
+            #[cfg(test)]
+            observed_close: None,
         }
     }
 
@@ -198,6 +205,7 @@ pub(crate) fn open_preview_peer_with_held_second(
             observed_cancel: cancel_tx,
             released,
         }),
+        observed_close: None,
     };
     let adapter =
         open_preview_peer_with_script(instance, model, generation, native_session_id, script)?;
@@ -210,6 +218,32 @@ pub(crate) fn open_preview_peer_with_held_second(
             release,
         },
     ))
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) enum ObservedCloseOutcome {
+    Acknowledge,
+    Reject,
+}
+
+#[cfg(test)]
+pub(crate) fn open_preview_peer_with_observed_close(
+    instance: ProviderInstanceId,
+    model: &str,
+    generation: ProtocolGeneration,
+    native_session_id: &str,
+    limit: PreviewPromptLimit,
+    outcome: ObservedCloseOutcome,
+) -> Adapted<(AcpProviderAdapter, Arc<AtomicUsize>)> {
+    let count = Arc::new(AtomicUsize::new(0));
+    let script = PeerScript {
+        observed_close: Some((Arc::clone(&count), outcome)),
+        ..PeerScript::stock(limit)
+    };
+    let adapter =
+        open_preview_peer_with_script(instance, model, generation, native_session_id, script)?;
+    Ok((adapter, count))
 }
 
 /// The owned peer is created only when the adapter first opens a session.
@@ -300,7 +334,8 @@ fn open_preview_peer_with_script(
             return Err(refused());
         }
         let (client, peer) = duplex(4096);
-        // The task exits when the selected prompt limit is reached or the client disconnects.
+        // After the selected prompt limit, wait only briefly for cleanup.
+        // Client disconnects end the peer in every receive state.
         drop(runtime.spawn(serve(peer, generation, session.clone(), script.clone())));
         Ok(client)
     })
@@ -335,9 +370,15 @@ async fn handshake(
         return None;
     }
     let hello = match generation {
-        ProtocolGeneration::V1 => json!({"protocolVersion": 1}),
+        ProtocolGeneration::V1 => json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {"sessionCapabilities": {"close": {}}}
+        }),
         ProtocolGeneration::V2 => {
-            json!({"protocolVersion": 2, "info": {"name": "t3-wire-preview", "version": "1"}})
+            json!({
+                "protocolVersion": 2, "info": {"name": "t3-wire-preview", "version": "1"},
+                "capabilities": {"session": {}}
+            })
         }
     };
     reply(&mut peer.write, initialize.clone(), hello).await?;
@@ -363,7 +404,28 @@ async fn serve_prompts(
 ) -> Option<()> {
     let mut seen = Vec::from(handshake_ids);
     let mut next_frame = peer.read.read_frame().await.ok()??;
-    for ordinal in 1..=script.limit.count() {
+    let prompt_limit = script.limit.count();
+    for ordinal in 1..=prompt_limit + 1 {
+        if let Frame::Request { method, .. } = &next_frame
+            && method == "session/close"
+        {
+            let (id, params) = request_frame(next_frame, "session/close")?;
+            if ordinal == 1 || seen.contains(&id) || params != json!({"sessionId": session}) {
+                return None;
+            }
+            #[cfg(test)]
+            if let Some((count, outcome)) = script.observed_close.as_ref() {
+                count.fetch_add(1, Ordering::AcqRel);
+                if matches!(outcome, ObservedCloseOutcome::Reject) {
+                    return None;
+                }
+            }
+            return reply(&mut peer.write, id, json!({})).await;
+        }
+        if ordinal > prompt_limit {
+            // A completed fixture does not admit an extra prompt or other work.
+            return None;
+        }
         let (prompt, params) = request_frame(next_frame, "session/prompt")?;
         if seen.contains(&prompt) || !valid_prompt(&params, session) {
             return None;
@@ -449,19 +511,22 @@ async fn serve_prompts(
                 (!cancelled).then_some(natural_reply),
             )
             .await?;
-            if ordinal == script.limit.count() {
-                return Some(());
-            }
             // A completed cancel read can be dropped and replaced. An in-flight
             // read after a natural terminal must be awaited, not replaced.
             if received_cancel {
                 None
+            } else if ordinal == prompt_limit {
+                Some(timeout(FINAL_CLOSE_LIMIT, inbound).await.ok()?.ok()??)
             } else {
                 Some(inbound.await.ok()??)
             }
         };
         next_frame = match pending_frame {
             Some(frame) => frame,
+            None if ordinal == prompt_limit => timeout(FINAL_CLOSE_LIMIT, peer.read.read_frame())
+                .await
+                .ok()?
+                .ok()??,
             None => peer.read.read_frame().await.ok()??,
         };
     }

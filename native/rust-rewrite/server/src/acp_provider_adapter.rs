@@ -7,6 +7,8 @@ mod events;
 mod session;
 mod worker;
 
+pub(crate) use session::WireSession;
+
 use std::sync::{Arc, Mutex};
 pub(crate) use worker::progress::FixtureProgressReader;
 use worker::progress::{Progress, fixture_channel, fixture_plan_channel};
@@ -144,44 +146,64 @@ impl ProviderAdapter for AcpProviderAdapter {
         input: OpenSessionInput,
     ) -> BoxFut<'_, Adapted<Arc<dyn ProviderSession>>> {
         Box::pin(async move {
-            if !entity(input.thread_id.as_str(), 256)
-                || !entity(input.provider_session_id.as_str(), 256)
-                || !self.matches_model(&input.model_selection)
-                || !input.rest.is_empty()
-                || !input.runtime_policy.is_empty()
-            {
-                return Err(invalid());
-            }
-
-            let (read, write) = split((self.transport)()?);
-            let progress = match &self.fixture_progress {
-                Some(progress) => Some(
-                    progress
-                        .lock()
-                        .map_err(|_| invalid())?
-                        .take()
-                        .ok_or_else(invalid)?,
-                ),
-                None => None,
-            };
-            let client = ClientInfo {
-                name: "t3-rust-acp".to_owned(),
-                version: env!("CARGO_PKG_VERSION").to_owned(),
-                title: None,
-            };
-            let worker = worker::launch_with_progress(
-                BufReader::new(read),
-                write,
-                &client,
-                FIXTURE_CWD,
-                self.generation,
-                progress,
-            )
-            .await?;
-            let session =
-                session::WireSession::new(self.instance.clone(), input, capabilities(), worker)?;
-            Ok(Arc::new(session) as Arc<dyn ProviderSession>)
+            Ok(self.open_bound_session(input, false).await? as Arc<dyn ProviderSession>)
         })
+    }
+}
+
+impl AcpProviderAdapter {
+    /// Only explicitly selected, process-free orchestration previews call
+    /// this entry point. Generic ProviderAdapter callers cannot close a session.
+    pub(crate) async fn open_fixture_session(
+        &self,
+        input: OpenSessionInput,
+    ) -> Adapted<Arc<WireSession>> {
+        self.open_bound_session(input, true).await
+    }
+
+    async fn open_bound_session(
+        &self,
+        input: OpenSessionInput,
+        allow_fixture_close: bool,
+    ) -> Adapted<Arc<WireSession>> {
+        if !entity(input.thread_id.as_str(), 256)
+            || !entity(input.provider_session_id.as_str(), 256)
+            || !self.matches_model(&input.model_selection)
+            || !input.rest.is_empty()
+            || !input.runtime_policy.is_empty()
+        {
+            return Err(invalid());
+        }
+
+        let (read, write) = split((self.transport)()?);
+        let progress = match &self.fixture_progress {
+            Some(progress) => Some(
+                progress
+                    .lock()
+                    .map_err(|_| invalid())?
+                    .take()
+                    .ok_or_else(invalid)?,
+            ),
+            None => None,
+        };
+        let client = ClientInfo {
+            name: "t3-rust-acp".to_owned(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            title: None,
+        };
+        let worker = worker::launch_with_progress(
+            BufReader::new(read),
+            write,
+            &client,
+            FIXTURE_CWD,
+            self.generation,
+            progress,
+            allow_fixture_close,
+        )
+        .await?;
+        let session =
+            session::WireSession::new(self.instance.clone(), input, capabilities(), worker)?;
+        Ok(Arc::new(session))
     }
 }
 

@@ -20,7 +20,7 @@ use super::super::{
     },
     outbox::ClaimRequest,
     project_active_interrupt_sqlite::project_active_interrupt_request,
-    provider::ProviderAdapter,
+    provider::{ProviderAdapter, ProviderSession},
     run_completion::RootCompletionScope,
     run_completion_sqlite::{WireInterruptionFacts, settle_wire_second_root_interruption},
     state::record_id,

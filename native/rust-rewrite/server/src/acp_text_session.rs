@@ -173,6 +173,25 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> AcpTextSession<R, W> {
         &self.session_id
     }
 
+    /// Consume an idle preview session after a proved terminal turn. Its
+    /// owner must check durable settlement before requesting protocol close.
+    /// An unsuccessful or dropped exchange never returns a reusable stream.
+    pub(crate) async fn close_fixture_idle(
+        mut self,
+        expected_session: &str,
+    ) -> Result<(), TextSessionError> {
+        if self.session_id != expected_session || self.started_turns == 0 {
+            return Err(TransportError::InvalidCloseRequest.into());
+        }
+        // The prompt path only restores this transport after a valid terminal
+        // and validated text; failed or cancelled exchanges leave it absent.
+        let mut transport = self.transport.take().ok_or(TextSessionError::Closed)?;
+        transport
+            .close_session(request_id(self.next_request_counter), expected_session)
+            .await?;
+        Ok(())
+    }
+
     /// Resume or load an already-known session without spawning a process.
     /// Only the typed, bounded pre-reply text replay is returned, never passed
     /// to a subsequent prompt callback. V1 has no guaranteed message IDs;

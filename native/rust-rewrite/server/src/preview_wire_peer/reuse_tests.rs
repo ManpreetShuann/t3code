@@ -289,7 +289,7 @@ async fn staged_plan_uses_exact_turn_identity_and_omits_completion_on_early_stop
             "init",
             "initialize",
             json!({"protocolVersion":2}),
-            json!({"protocolVersion":2,"info":{"name":"t3-wire-preview","version":"1"}}),
+            json!({"protocolVersion":2,"info":{"name":"t3-wire-preview","version":"1"},"capabilities":{"session":{}}}),
         ).await;
         staged_plan_wire_request(
             &mut peer,
@@ -347,9 +347,106 @@ async fn staged_plan_uses_exact_turn_identity_and_omits_completion_on_early_stop
                 json!({"sessionUpdate":"state_update","state":"idle","stopReason":reason})
             );
         }
+        staged_plan_wire_request(
+            &mut peer,
+            "close",
+            "session/close",
+            json!({"sessionId":SESSION}),
+            json!({}),
+        )
+        .await;
         task.await.unwrap();
         assert!(peer.read.read_frame().await.unwrap().is_none());
     })
     .await
     .expect("bounded synthetic plan peer");
+}
+
+async fn verify_v1_close(after_stop: bool, id: &str, params: Value, expect_success: bool) {
+    let (client, endpoint) = duplex(4096);
+    let task = tokio::spawn(serve(
+        endpoint,
+        ProtocolGeneration::V1,
+        SESSION.to_owned(),
+        PeerScript::stock(PreviewPromptLimit::Two),
+    ));
+    let (read, write) = split(client);
+    let mut peer = Peer {
+        read: AcpTransport::new(BufReader::new(read), sink()),
+        write: AcpTransport::new(BufReader::new(empty()), write),
+    };
+    staged_plan_wire_request(
+        &mut peer,
+        "init",
+        "initialize",
+        json!({"protocolVersion":2}),
+        json!({"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"close":{}}}}),
+    )
+    .await;
+    staged_plan_wire_request(
+        &mut peer,
+        "new",
+        "session/new",
+        json!({"cwd":FIXTURE_CWD,"mcpServers":[]}),
+        json!({"sessionId":SESSION}),
+    )
+    .await;
+    peer.write
+        .write_frame(&Frame::Request {
+            id: RequestId::String("one".into()),
+            method: "session/prompt".into(),
+            params: Some(json!({"sessionId":SESSION,"prompt":[{"type":"text","text":"test"}]})),
+        })
+        .await
+        .unwrap();
+    if after_stop {
+        peer.write
+            .write_frame(&Frame::Notification {
+                method: "session/cancel".into(),
+                params: Some(json!({"sessionId":SESSION})),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            peer.read.read_frame().await.unwrap(),
+            Some(Frame::Success { id: RequestId::String(id), result })
+                if id == "one" && result == json!({"stopReason":"cancelled"})
+        ));
+    }
+    let id = RequestId::String(id.to_owned());
+    peer.write
+        .write_frame(&Frame::Request {
+            id: id.clone(),
+            method: "session/close".into(),
+            params: Some(params),
+        })
+        .await
+        .unwrap();
+    if expect_success {
+        assert!(matches!(
+            peer.read.read_frame().await.unwrap(),
+            Some(Frame::Success { id: matched, result }) if matched == id && result == json!({})
+        ));
+    }
+    assert!(peer.read.read_frame().await.unwrap().is_none());
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn v1_peer_close_requires_exact_idle_session_and_a_fresh_request() {
+    timeout(Duration::from_secs(8), async {
+        verify_v1_close(true, "close", json!({"sessionId":SESSION}), true).await;
+        verify_v1_close(false, "close", json!({"sessionId":SESSION}), false).await;
+        verify_v1_close(true, "one", json!({"sessionId":SESSION}), false).await;
+        verify_v1_close(true, "close", json!({"sessionId":"foreign"}), false).await;
+        verify_v1_close(
+            true,
+            "close",
+            json!({"sessionId":SESSION,"extra":true}),
+            false,
+        )
+        .await;
+    })
+    .await
+    .expect("bounded synthetic close peer");
 }
