@@ -61,7 +61,7 @@ async fn exercise_selected() {
     let (wire, peer) = duplex(4096);
     let (allow_reply, gate) = oneshot::channel();
     let (observed, prompt_seen) = oneshot::channel();
-    let peer = tokio::spawn(synthetic_peer(peer, observed, gate));
+    let peer = tokio::spawn(synthetic_peer(peer, observed, Finish::Natural(gate)));
     let mut handed = None;
     let (router, owner) =
         provision_selected_bound_acp_app(host(address), catalog, selected, wire, |access| {
@@ -218,6 +218,129 @@ async fn exercise_selected() {
 }
 
 #[tokio::test]
+async fn selected_bound_stop_requires_the_same_peer_and_leaves_no_completed_pair() {
+    timeout(
+        TEST_LIMIT,
+        LocalSet::new().run_until(exercise_selected_stop()),
+    )
+    .await
+    .expect("selected ACP Stop test deadline");
+}
+
+async fn exercise_selected_stop() {
+    let catalog = SupervisorDisposableCatalog::new().unwrap();
+    let (project, thread) = create_pair(&catalog, PROJECT_TITLE, THREAD_TITLE);
+    let sibling = create_thread(&catalog, &project, "Never cancel this sibling");
+    let selected = catalog.select(&project, &thread).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (wire, peer) = duplex(4096);
+    let (observed, prompt_seen) = oneshot::channel();
+    let (cancel_observed, cancel_seen) = oneshot::channel();
+    let (confirm_stop, terminal_gate) = oneshot::channel();
+    let peer = tokio::spawn(synthetic_peer(
+        peer,
+        observed,
+        Finish::Stopped {
+            cancel_observed,
+            terminal_gate,
+        },
+    ));
+    let mut handed = None;
+    let (router, owner) =
+        provision_selected_bound_acp_app(host(address), catalog, selected, wire, |access| {
+            assert!(handed.replace(access).is_none());
+            Ok(())
+        })
+        .await
+        .expect("authorized selected scratch handoff");
+    let owner = tokio::task::spawn_local(owner);
+    let api = Api {
+        address,
+        router,
+        access: handed.unwrap(),
+    };
+    let catalog_view = api.read("/api/native-projects").await;
+    assert_eq!(catalog_view["threads"][0]["id"], thread);
+    assert_eq!(catalog_view["threads"][0]["projectId"], project);
+    let status = format!("/bound-acp/{}/status", api.access.command);
+    let history = format!("/bound-acp/{}/history", api.access.command);
+    let stop = format!("/bound-acp/{}/stop", api.access.command);
+    let send = json!({"commandId":api.access.command.as_str(),"text":PROMPT});
+    let started = body(
+        api.request("POST", "/bound-acp/send", Some(send.clone()), Access::Exact)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(started["phase"], "running");
+    prompt_seen.await.unwrap();
+    assert_eq!(
+        api.request(
+            "POST",
+            &format!("/bound-acp/{sibling}/stop"),
+            None,
+            Access::Exact
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND,
+    );
+    assert_eq!(
+        api.request("POST", &stop, None, Access::ForeignOrigin)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN,
+    );
+    assert_eq!(api.read(&status).await["phase"], "running");
+    assert_eq!(api.read(&history).await["turns"], json!([]));
+    let stopping = {
+        let stop_request = api.request("POST", &stop, None, Access::Exact);
+        tokio::pin!(stop_request);
+        tokio::select! {
+            observed = cancel_seen => observed.unwrap(),
+            _ = &mut stop_request => panic!("Stop completed without a correlated terminal reply"),
+        }
+        // Delivery of session/cancel alone cannot prove interruption.
+        assert!(
+            timeout(Duration::from_millis(25), &mut stop_request)
+                .await
+                .is_err(),
+            "local Stop receipt must wait for the exact wire acknowledgement"
+        );
+        confirm_stop.send(()).unwrap();
+        body(stop_request.await, StatusCode::OK).await
+    };
+    assert_eq!(stopping, json!({"phase":"stopping","text":"","turn":null}));
+    let stopped = json!({"phase":"stopped","text":"","turn":null});
+    loop {
+        let current = api.read(&status).await;
+        if current == stopped {
+            break;
+        }
+        assert_eq!(current, stopping);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let interrupted_history = json!({"phase":"stopped","turns":[],"before":null});
+    assert_eq!(api.read(&history).await, interrupted_history);
+    for (path, payload) in [("/bound-acp/send", Some(send)), (stop.as_str(), None)] {
+        assert_eq!(
+            api.request("POST", path, payload, Access::Exact)
+                .await
+                .status(),
+            StatusCode::CONFLICT,
+        );
+    }
+    assert_eq!(api.read(&status).await, stopped);
+    assert_eq!(api.read(&history).await, interrupted_history);
+    assert_eq!(api.read("/api/native-projects").await, catalog_view);
+    drop(api);
+    drop(listener);
+    owner.await.unwrap();
+    peer.await.unwrap();
+}
+
+#[tokio::test]
 async fn archived_selection_does_not_open_an_injected_peer_or_issue_access() {
     timeout(
         TEST_LIMIT,
@@ -362,11 +485,15 @@ async fn body(response: Response<Body>, expected: StatusCode) -> Value {
     serde_json::from_slice(&bytes).expect("selected fixture JSON")
 }
 
-async fn synthetic_peer(
-    stream: DuplexStream,
-    observed: oneshot::Sender<()>,
-    gate: oneshot::Receiver<()>,
-) {
+enum Finish {
+    Natural(oneshot::Receiver<()>),
+    Stopped {
+        cancel_observed: oneshot::Sender<()>,
+        terminal_gate: oneshot::Receiver<()>,
+    },
+}
+
+async fn synthetic_peer(stream: DuplexStream, observed: oneshot::Sender<()>, finish: Finish) {
     let (read, write) = split(stream);
     let mut peer = AcpTransport::new(BufReader::new(read), write);
     for (want, result) in [
@@ -409,20 +536,45 @@ async fn synthetic_peer(
             .unwrap();
     }
     observed.send(()).unwrap();
-    gate.await.unwrap();
-    for update in [
-        json!({"sessionUpdate":"agent_message_chunk","messageId":"selected-fixture-reply","content":{"type":"text","text":REPLY}}),
-        json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
-    ] {
-        peer.write_frame(&Frame::Notification {
-            method: "session/update".to_owned(),
-            params: Some(json!({"sessionId":PEER_SESSION,"update":update})),
-        })
-        .await
-        .unwrap();
-    }
+    let stop_reason = match finish {
+        Finish::Natural(gate) => {
+            gate.await.unwrap();
+            peer.write_frame(&Frame::Notification {
+                method: "session/update".to_owned(),
+                params: Some(json!({"sessionId":PEER_SESSION,"update":{
+                    "sessionUpdate":"agent_message_chunk","messageId":"selected-fixture-reply",
+                    "content":{"type":"text","text":REPLY}
+                }})),
+            })
+            .await
+            .unwrap();
+            "end_turn"
+        }
+        Finish::Stopped {
+            cancel_observed,
+            terminal_gate,
+        } => {
+            let Some(Frame::Notification { method, params }) = peer.read_frame().await.unwrap()
+            else {
+                panic!("the exact selected peer must receive one cancel notification");
+            };
+            assert_eq!(method, "session/cancel");
+            assert_eq!(params, Some(json!({"sessionId":PEER_SESSION})));
+            cancel_observed.send(()).unwrap();
+            terminal_gate.await.unwrap();
+            "cancelled"
+        }
+    };
+    peer.write_frame(&Frame::Notification {
+        method: "session/update".to_owned(),
+        params: Some(json!({"sessionId":PEER_SESSION,"update":{
+            "sessionUpdate":"state_update","state":"idle","stopReason":stop_reason
+        }})),
+    })
+    .await
+    .unwrap();
     assert!(
         peer.read_frame().await.unwrap().is_none(),
-        "duplicate Send must not reach the exact peer"
+        "duplicate Send or Stop must not reach the exact peer"
     );
 }

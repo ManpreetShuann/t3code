@@ -26,13 +26,27 @@ cargo run --locked --manifest-path desktop/Cargo.toml
 
 The GPUI window reads the actual server descriptor and shows the connection state, platform and version. Its independent Cargo lockfile keeps GUI dependencies out of the server build. On Linux GPUI requires system graphics/font development libraries and a graphical session. No Electron or Node is needed for these two Rust binaries. The server remains usable on a headless system.
 
-## Reopen a saved synthetic ACP transcript
+## Try one selected native chat thread
 
 On a Linux x86-64 or aarch64 graphical session, build the desktop and pass the
 absolute canonical path to your trusted build:
 
 ```sh
 cargo build --locked --manifest-path desktop/Cargo.toml
+cargo run --locked -p t3-native-server --example selected_bound_acp_desktop -- \
+  "$(realpath desktop/target/debug/t3-native-desktop)"
+```
+
+Open **Selected demo thread**, enter one plain-text prompt, and send it.
+The peer starts a canned reply and completes it after about four seconds.
+You can press Stop before then. Closing the window tears down the disposable
+project, session and localhost server. No real provider or workspace is used.
+
+## Reopen a saved synthetic ACP transcript
+
+With the same desktop build, run:
+
+```sh
 cargo run --locked -p t3-native-server --example bound_acp_local_session -- \
   --retained-viewer "$(realpath desktop/target/debug/t3-native-desktop)"
 ```
