@@ -770,7 +770,9 @@ pub fn routes(state: BrowserAuth) -> Router {
             .merge(project_metadata::routes(
                 state.project_metadata.is_some() && !state.synthetic_project_chat,
             ))
-            .merge(project_acp_drafts::routes())
+            .merge(project_acp_drafts::routes(
+                state.project_acp_drafts.is_some(),
+            ))
     };
     router
         .layer(axum::extract::DefaultBodyLimit::max(1024))

@@ -18,6 +18,9 @@ const RENAME_PATH: &str = "/api/native-projects/acp-drafts/rename";
 const COMMAND_PATH: &str = "/api/native-projects/acp-drafts/command";
 const REMOVE_PATH: &str = "/api/native-projects/acp-drafts/remove";
 const REGISTRY_PATH: &str = "/api/native-projects/acp-drafts/registry";
+const AVAILABILITY_REPLY_LIMIT: usize = 512;
+const INVALID_AVAILABILITY: &str = "The server returned an invalid ACP draft availability result.";
+const AVAILABILITY_UNAVAILABLE: &str = "Could not check this ACP draft's availability.";
 const INVALID_REGISTRY: &str = "The local server returned invalid bundled ACP catalog results.";
 const DISABLED: &str = "Native ACP draft storage is not enabled in this session.";
 const INVALID: &str = "Use a valid local ACP draft.";
@@ -138,6 +141,54 @@ fn validate_mutation(instance_id: &str, revision: &str) -> PreviewResult<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProjectDraftAvailability {
+    Disabled,
+    Missing,
+    Stale,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AvailabilityReceipt {
+    instance_id: String,
+    revision: String,
+    state: AvailabilityState,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum AvailabilityState {
+    Disabled,
+    Missing,
+    Stale,
+}
+
+fn decode_availability(
+    status: u16,
+    body: &[u8],
+    instance_id: &str,
+    revision: &str,
+) -> PreviewResult<ProjectDraftAvailability> {
+    if body.len() > AVAILABILITY_REPLY_LIMIT {
+        return Err(INVALID_AVAILABILITY);
+    }
+    let AvailabilityReceipt {
+        instance_id: read_id,
+        revision: read_revision,
+        state,
+    } = serde_json::from_slice(body).map_err(|_| INVALID_AVAILABILITY)?;
+    if read_id != instance_id || read_revision != revision {
+        return Err(INVALID_AVAILABILITY);
+    }
+    match (status, state) {
+        (200, AvailabilityState::Disabled) => Ok(ProjectDraftAvailability::Disabled),
+        (404, AvailabilityState::Missing) => Ok(ProjectDraftAvailability::Missing),
+        (409, AvailabilityState::Stale) => Ok(ProjectDraftAvailability::Stale),
+        _ => Err(INVALID_AVAILABILITY),
+    }
+}
+
 fn replace_command_body(
     instance_id: &str,
     expected_revision: &str,
@@ -247,6 +298,42 @@ impl Session {
             .read_json()
             .map_err(|_| INVALID_LIST)?;
         validate_list(list.drafts)
+    }
+
+    /// Read one exact saved, disabled draft revision. This is not a readiness
+    /// probe, and the response cannot enable, inspect, or run a provider.
+    pub(crate) fn project_draft_availability(
+        &self,
+        instance_id: &str,
+        revision: &str,
+    ) -> PreviewResult<ProjectDraftAvailability> {
+        let origin = self.project_draft_origin()?;
+        validate_mutation(instance_id, revision)?;
+        let mut response = http_agent()
+            .get(format!(
+                "{origin}{PATH}/{instance_id}/{revision}/availability"
+            ))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .call()
+            .map_err(|_| AVAILABILITY_UNAVAILABLE)?;
+        let status = response.status().as_u16();
+        if matches!(status, 401 | 403) {
+            return Err("This session cannot check native ACP draft availability.");
+        }
+        if !matches!(status, 200 | 404 | 409) {
+            return Err(AVAILABILITY_UNAVAILABLE);
+        }
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(AVAILABILITY_REPLY_LIMIT as u64)
+            .read_to_vec()
+            .map_err(|_| INVALID_AVAILABILITY)?;
+        decode_availability(status, &body, instance_id, revision)
     }
 
     pub fn project_draft_create(&self, wire: Value) -> PreviewResult<String> {
@@ -420,6 +507,82 @@ mod tests {
             remote.project_drafts(),
             Err("Use a loopback native metadata server.")
         );
+    }
+
+    #[test]
+    fn availability_is_exactly_bound_to_one_disabled_draft_revision() {
+        const OTHER: &str = "0ea1b8e3-3050-4d6b-b52a-ae35fa1078e8";
+        let receipt = json!({"instanceId":"local-preview","revision":REV,"state":"disabled"});
+        let decode = |value: Value| {
+            let bytes = serde_json::to_vec(&value).unwrap();
+            decode_availability(200, &bytes, "local-preview", REV)
+        };
+        assert_eq!(
+            decode(receipt.clone()),
+            Ok(ProjectDraftAvailability::Disabled)
+        );
+        for (key, value) in [
+            ("instanceId", json!("other-preview")),
+            ("revision", json!(OTHER)),
+            ("state", json!("ready")),
+            ("state", json!(null)),
+            ("commandPath", json!("private literal")),
+            ("capabilities", json!({})),
+        ] {
+            let mut wrong = receipt.clone();
+            wrong[key] = value;
+            assert_eq!(decode(wrong), Err(INVALID_AVAILABILITY));
+        }
+        let canonical = serde_json::to_string(&receipt).unwrap();
+        let duplicate = format!(r#"{{"state":"ready",{}"#, &canonical[1..]);
+        assert_eq!(
+            decode_availability(200, duplicate.as_bytes(), "local-preview", REV),
+            Err(INVALID_AVAILABILITY)
+        );
+        let oversized = format!("{}{}", canonical, " ".repeat(AVAILABILITY_REPLY_LIMIT));
+        assert_eq!(
+            decode_availability(200, oversized.as_bytes(), "local-preview", REV),
+            Err(INVALID_AVAILABILITY)
+        );
+    }
+
+    #[test]
+    fn availability_fails_closed_without_scope_and_preserves_read_only_conflicts() {
+        for (metadata, drafts) in [(false, true), (true, false), (false, false)] {
+            assert_eq!(
+                session(metadata, drafts).project_draft_availability("local", REV),
+                Err(DISABLED)
+            );
+        }
+        let active = session(true, true);
+        for (id, revision) in [("../local", REV), ("local?x=1", REV), ("local", "stale")] {
+            assert_eq!(
+                active.project_draft_availability(id, revision),
+                Err("This native ACP draft ID or revision is invalid.")
+            );
+        }
+        for (status, state, expected) in [
+            (404, "missing", ProjectDraftAvailability::Missing),
+            (409, "stale", ProjectDraftAvailability::Stale),
+        ] {
+            let receipt = json!({"instanceId":"local","revision":REV,"state":state});
+            let bytes = serde_json::to_vec(&receipt).unwrap();
+            assert_eq!(
+                decode_availability(status, &bytes, "local", REV),
+                Ok(expected)
+            );
+            for mismatch in [200, 301, 401, 500] {
+                assert_eq!(
+                    decode_availability(mismatch, &bytes, "local", REV),
+                    Err(INVALID_AVAILABILITY)
+                );
+            }
+            // A legacy or unmounted route's empty HTTP status is not evidence.
+            assert_eq!(
+                decode_availability(status, b"", "local", REV),
+                Err(INVALID_AVAILABILITY)
+            );
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     provider_ui::RegistryResults,
-    thread::{AcpDraftSource, Session},
+    thread::{AcpDraftSource, ProjectDraftAvailability, Session},
 };
 
 pub fn check(session: &Session) -> Result<(), &'static str> {
@@ -48,6 +48,11 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
         return Err("The native client did not reload the generated disabled local draft.");
     }
 
+    if session.project_draft_availability(&id, &draft.revision)?
+        != ProjectDraftAvailability::Disabled
+    {
+        return Err("The exact saved draft did not report disabled.");
+    }
     session.project_draft_rename(&id, &draft.revision, Some("Generated rename"))?;
     let renamed = session.project_drafts()?;
     let [new] = renamed.as_slice() else {
@@ -59,6 +64,12 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
         || !new.is_disabled()
     {
         return Err("The native client did not receive the exact renamed draft.");
+    }
+    if session.project_draft_availability(&id, &draft.revision)? != ProjectDraftAvailability::Stale
+        || session.project_draft_availability(&id, &new.revision)?
+            != ProjectDraftAvailability::Disabled
+    {
+        return Err("The availability read did not distinguish stale and current revisions.");
     }
     if session.project_draft_remove(&id, &draft.revision).is_ok()
         || session.project_drafts()? != renamed
@@ -89,6 +100,11 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
         return Err("Exact replacement replay or stale revision changed the draft.");
     }
     session.project_draft_remove(&id, &replacement.revision)?;
+    if session.project_draft_availability(&id, &replacement.revision)?
+        != ProjectDraftAvailability::Missing
+    {
+        return Err("The removed draft did not report missing.");
+    }
     if !session.project_drafts()?.is_empty() || session.project_snapshot()? != catalog {
         return Err("Draft removal did not preserve the original disposable catalog.");
     }

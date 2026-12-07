@@ -29,14 +29,15 @@ mod project_git_head_data;
 
 #[path = "project_provider_data.rs"]
 mod project_provider_data;
+pub(crate) use project_provider_data::ProjectDraftAvailability;
 
 #[path = "project_transcript_search_data.rs"]
 mod project_transcript_search_data;
 pub use project_transcript_search_data::{TranscriptSearchResults, TranscriptSearchRole};
-#[path = "project_thread_pin_data.rs"]
-mod project_thread_pin_data;
 #[path = "project_pin_data.rs"]
 pub(crate) mod project_pin_data;
+#[path = "project_thread_pin_data.rs"]
+mod project_thread_pin_data;
 #[cfg(test)]
 pub use project_thread_pin_data::ThreadPinRow;
 pub use project_thread_pin_data::{ThreadPinCommand, ThreadPinSnapshot};

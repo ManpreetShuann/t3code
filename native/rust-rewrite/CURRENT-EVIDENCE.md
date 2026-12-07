@@ -31,6 +31,19 @@ and no Close after failed settlement are checked in the in-memory and
 loopback suites (1,029 selected server unit tests, 25 CLI and 13 integration
 tests passed; this does not verify a live ACP provider).
 
+## Exact disabled ACP draft status
+
+The native provider Details view checks the selected saved instance and
+revision through the opt-in authenticated loopback API. It distinguishes
+disabled, changed, and removed drafts; an empty or unrecognized response
+does not count as a status. Reloading or changing details discards older
+results. The store reads only that draft's revision and source, without
+reading executable settings or starting a process. This is not installed,
+authenticated, or runnable-provider evidence. It does not change the
+composer's provider selection or the default server routes.
+The generated native client round trip exercised disabled, stale and missing
+against the Rust server; no graphical window or real provider was used.
+
 When updating this ledger, name the revision, exact workflow and environment,
 and separate source inventory, bounded fixture checks, unchanged-client checks,
 authorized real-provider runs, and paired visual/interaction reviews. A test

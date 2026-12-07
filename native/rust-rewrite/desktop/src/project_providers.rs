@@ -11,7 +11,9 @@ use crate::{
     acp_draft::{Draft, LocalCommand, MAX_ARGUMENTS, validate_command},
     appearance::{self, Palette},
     composer::Composer,
-    thread::{AcpDraftSource, SavedAcpDraft, Session, trim_acp_display_name},
+    thread::{
+        AcpDraftSource, ProjectDraftAvailability, SavedAcpDraft, Session, trim_acp_display_name,
+    },
 };
 
 #[path = "project_registry.rs"]
@@ -44,6 +46,72 @@ impl Target {
 
     fn still_exists(&self, rows: &[SavedAcpDraft]) -> bool {
         self.metadata(rows).is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DetailAvailability {
+    Loading,
+    Disabled,
+    Missing,
+    Stale,
+    Failed,
+}
+
+struct DraftDetails {
+    target: Target,
+    generation: u64,
+    availability: DetailAvailability,
+}
+
+impl DraftDetails {
+    fn new(target: Target, generation: u64) -> Self {
+        Self {
+            target,
+            generation,
+            availability: DetailAvailability::Loading,
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        target: &Target,
+        generation: u64,
+        result: Result<ProjectDraftAvailability, &'static str>,
+    ) -> bool {
+        if self.target != *target
+            || self.generation != generation
+            || self.availability != DetailAvailability::Loading
+        {
+            return false;
+        }
+        self.availability = match result {
+            Ok(ProjectDraftAvailability::Disabled) => DetailAvailability::Disabled,
+            Ok(ProjectDraftAvailability::Missing) => DetailAvailability::Missing,
+            Ok(ProjectDraftAvailability::Stale) => DetailAvailability::Stale,
+            Err(_) => DetailAvailability::Failed,
+        };
+        true
+    }
+
+    fn status(&self) -> (&'static str, bool) {
+        match self.availability {
+            DetailAvailability::Loading => ("Checking this saved draft…", false),
+            DetailAvailability::Disabled => {
+                ("State: Disabled draft. It cannot be launched.", false)
+            }
+            DetailAvailability::Missing => {
+                ("This draft is no longer saved. Reload the list.", true)
+            }
+            DetailAvailability::Stale => (
+                "This draft changed. Reload the list to see the current revision.",
+                true,
+            ),
+            DetailAvailability::Failed => (
+                "Could not check this draft. Reopen Details to try again.",
+                true,
+            ),
+        }
     }
 }
 
@@ -152,7 +220,7 @@ pub(super) struct View {
     registry_focus: FocusHandle,
     rows: Option<Vec<SavedAcpDraft>>,
     row_focus: BTreeMap<String, [FocusHandle; 4]>,
-    details: Option<Target>,
+    details: Option<DraftDetails>,
     label: Entity<Composer>,
     identity: Entity<Composer>,
     command: Entity<Composer>,
@@ -271,6 +339,7 @@ impl View {
         {
             return;
         }
+        self.details = None;
         self.registry_open = true;
         let return_focus = self.registry_focus.clone();
         let allowed = self.can_begin_local_draft();
@@ -328,7 +397,41 @@ impl View {
         {
             return;
         }
-        self.details = (self.details.as_ref() != Some(&target)).then_some(target);
+        self.generation = self.generation.wrapping_add(1);
+        if self
+            .details
+            .as_ref()
+            .is_some_and(|details| details.target == target)
+        {
+            self.details = None;
+            cx.notify();
+            return;
+        }
+
+        let generation = self.generation;
+        self.details = Some(DraftDetails::new(target.clone(), generation));
+        let session = self.session.clone();
+        let requested = target.clone();
+        let request = cx.background_executor().spawn(async move {
+            session.project_draft_availability(&requested.id, &requested.revision)
+        });
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.open
+                    && view.generation == generation
+                    && view
+                        .rows
+                        .as_deref()
+                        .is_some_and(|rows| target.still_exists(rows))
+                    && let Some(details) = &mut view.details
+                    && details.resolve(&target, generation, result)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -336,10 +439,11 @@ impl View {
         if !self.can_begin_local_draft() {
             return false;
         }
-        let Some(target) = self.details.take() else {
+        let Some(details) = self.details.take() else {
             return false;
         };
-        if let Some([focus, ..]) = self.row_focus.get(&target.id) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some([focus, ..]) = self.row_focus.get(&details.target.id) {
             focus.focus(window);
         }
         cx.notify();
@@ -367,7 +471,7 @@ impl View {
                 if self
                     .details
                     .as_ref()
-                    .is_some_and(|target| !target.still_exists(&rows))
+                    .is_some_and(|details| !details.target.still_exists(&rows))
                 {
                     self.details = None;
                 }
@@ -398,6 +502,7 @@ impl View {
             return;
         }
         self.reading = true;
+        self.details = None;
         self.error = None;
         self.notice = None;
         self.generation = self.generation.wrapping_add(1);
@@ -450,6 +555,7 @@ impl View {
             _ => return,
         }
         self.generation = self.generation.wrapping_add(1);
+        self.details = None;
         self.edit = Some(edit);
         self.error = None;
         self.notice = None;
@@ -1143,10 +1249,13 @@ impl Render for View {
                 let rename = target.clone();
                 let replace = target.clone();
                 let details_target = target.clone();
-                let details_open = controls_enabled
-                    && self.details.as_ref() == Some(&target)
-                    && row.is_disabled()
-                    && row.source == AcpDraftSource::Local;
+                let details = self.details.as_ref().filter(|details| {
+                    controls_enabled
+                        && details.target == target
+                        && row.is_disabled()
+                        && row.source == AcpDraftSource::Local
+                });
+                let details_open = details.is_some();
                 let [details_focus, rename_focus, replace_focus, remove_focus] =
                     &self.row_focus[&row.instance_id];
                 div()
@@ -1229,7 +1338,8 @@ impl Render for View {
                                 },
                             ))
                     }))
-                    .children(details_open.then(|| {
+                    .children(details.map(|details| {
+                        let (status, is_error) = details.status();
                         div()
                             .w_full()
                             .flex()
@@ -1239,7 +1349,16 @@ impl Render for View {
                             .rounded_md()
                             .bg(rgb(palette.canvas))
                             .child(div().text_sm().child("Saved local ACP settings"))
-                            .child(div().text_xs().child("State: Disabled draft"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(if is_error {
+                                        palette.error
+                                    } else {
+                                        palette.foreground
+                                    }))
+                                    .child(status),
+                            )
                             .child(
                                 div()
                                     .text_xs()
@@ -1357,6 +1476,58 @@ mod tests {
         registry.source = AcpDraftSource::Registry;
         assert_eq!(target.metadata(&[registry]), None);
         assert_eq!(target.metadata(&[]), None);
+    }
+
+    #[test]
+    fn detail_status_refuses_sibling_revision_old_generation_and_duplicate() {
+        let selected = Target::of(&draft("selected", "revision-one", false));
+        let sibling = Target::of(&draft("sibling", "revision-one", false));
+        let replace = Target::of(&draft("selected", "revision-two", false));
+        let mut details = DraftDetails::new(selected.clone(), 14);
+        assert!(!details.resolve(&sibling, 14, Ok(ProjectDraftAvailability::Disabled)));
+        assert!(!details.resolve(&replace, 14, Ok(ProjectDraftAvailability::Disabled)));
+        assert!(!details.resolve(&selected, 13, Ok(ProjectDraftAvailability::Disabled)));
+        assert_eq!(details.availability, DetailAvailability::Loading);
+        assert!(details.resolve(&selected, 14, Ok(ProjectDraftAvailability::Stale)));
+        assert!(!details.resolve(&selected, 14, Ok(ProjectDraftAvailability::Disabled)));
+        assert_eq!(details.availability, DetailAvailability::Stale);
+        assert!(details.status().0.contains("Reload"));
+        assert_eq!(details.target, selected);
+    }
+
+    #[test]
+    fn detail_status_never_claims_launch_readiness() {
+        let exact = Target::of(&draft("exact", "current", false));
+        for (result, status, shows_warning) in [
+            (
+                Ok(ProjectDraftAvailability::Disabled),
+                DetailAvailability::Disabled,
+                false,
+            ),
+            (
+                Ok(ProjectDraftAvailability::Missing),
+                DetailAvailability::Missing,
+                true,
+            ),
+            (
+                Ok(ProjectDraftAvailability::Stale),
+                DetailAvailability::Stale,
+                true,
+            ),
+            (
+                Err("Unexpected backend detail"),
+                DetailAvailability::Failed,
+                true,
+            ),
+        ] {
+            let mut details = DraftDetails::new(exact.clone(), 1);
+            assert!(details.resolve(&exact, 1, result));
+            assert_eq!(details.availability, status);
+            let (label, actual_warning) = details.status();
+            assert_eq!(actual_warning, shows_warning);
+            assert!(!label.contains("Ready"));
+            assert!(!label.contains("Unexpected backend detail"));
+        }
     }
 
     #[test]

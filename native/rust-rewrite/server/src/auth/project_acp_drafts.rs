@@ -2,6 +2,8 @@
 //! permanently here: no credentials, registry selection or runtime execution.
 //! The separate reference index is read-only and does not contact a registry.
 
+#[path = "project_acp_drafts/availability.rs"]
+mod availability;
 #[path = "project_acp_drafts/registry.rs"]
 mod registry;
 
@@ -24,6 +26,7 @@ use axum::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use uuid::Uuid;
 
 use super::{
     BrowserAuth,
@@ -44,13 +47,22 @@ const BODY_LIMIT: usize = 8192;
 const BODY_TIME: Duration = Duration::from_secs(3);
 const MAX_REQUESTS: usize = 4;
 
-pub(super) fn routes() -> Router<BrowserAuth> {
-    Router::new()
+pub(super) fn routes(enable_availability: bool) -> Router<BrowserAuth> {
+    let router = Router::new()
         .route(PATH, get(list).post(create))
         .route(RENAME_PATH, post(rename))
         .route(COMMAND_PATH, post(replace_command))
         .route(REMOVE_PATH, post(remove))
-        .route(REGISTRY_PATH, get(registry::get))
+        .route(REGISTRY_PATH, get(registry::get));
+    let router = if enable_availability {
+        router.route(
+            availability::PATH,
+            get(availability::get).head(availability::refuse_head),
+        )
+    } else {
+        router
+    };
+    router
         .layer(Extension(Arc::new(Semaphore::new(MAX_REQUESTS))))
         .layer(middleware::from_fn(no_cache))
 }
@@ -67,6 +79,13 @@ fn authorized(
     auth: &BrowserAuth,
     headers: &HeaderMap,
 ) -> Result<Arc<AcpInstanceStore>, StatusCode> {
+    authorized_scope(auth, headers).map(|(drafts, _)| drafts)
+}
+
+fn authorized_scope(
+    auth: &BrowserAuth,
+    headers: &HeaderMap,
+) -> Result<(Arc<AcpInstanceStore>, Uuid), StatusCode> {
     if !auth.local_request(headers)
         || unique_header(headers, ORIGIN) != Some(Some(&auth.shared.origin))
     {
@@ -86,7 +105,7 @@ fn authorized(
     if !session.project_metadata_write || !session.project_acp_drafts {
         return Err(StatusCode::FORBIDDEN);
     }
-    Ok(drafts)
+    Ok((drafts, session.id))
 }
 
 struct Access {

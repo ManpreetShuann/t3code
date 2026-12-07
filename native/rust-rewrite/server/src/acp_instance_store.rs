@@ -65,6 +65,13 @@ pub enum RenameDraftResult {
     Conflict,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProjectDraftAvailability {
+    Disabled,
+    Missing,
+    Stale,
+}
+
 pub struct AcpInstanceStore {
     path: PathBuf,
     project: Option<ProjectDirectory>,
@@ -526,6 +533,45 @@ impl AcpInstanceStore {
         Ok(RenameDraftResult::Renamed)
     }
 
+    /// Inspect only the selected revision in the private project draft store.
+    /// An exact match is a disabled draft, not evidence that an executable is
+    /// present or that a provider can launch. No command metadata is loaded.
+    pub fn project_draft_availability(
+        &self,
+        instance_id: &str,
+        revision: &str,
+    ) -> Result<ProjectDraftAvailability, StoreError> {
+        if self.project.is_none() || !valid_id(instance_id) || !valid_revision(revision) {
+            return Err(StoreError::InvalidDraft);
+        }
+        self.check_project_files(false)?;
+        self.check_project_header()?;
+        let conn = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        conn.busy_timeout(Duration::from_millis(150))?;
+        conn.pragma_update(None, "trusted_schema", false)?;
+        let tx = conn.unchecked_transaction()?;
+        self.check_identity(&tx)?;
+        require_project_schema(&tx)?;
+        let stored: Option<(String, String)> = tx
+            .query_row(
+                "SELECT source, revision FROM acp_drafts WHERE instance_id = ?1",
+                [instance_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match stored {
+            None => Ok(ProjectDraftAvailability::Missing),
+            Some((source, current)) if source != "local" || !valid_revision(&current) => {
+                Err(StoreError::Storage)
+            }
+            Some((_, current)) if current != revision => Ok(ProjectDraftAvailability::Stale),
+            Some(_) => Ok(ProjectDraftAvailability::Disabled),
+        }
+    }
+
     pub fn list(&self) -> Result<Vec<StoredAcpInstance>, StoreError> {
         let conn = self.connect(false)?;
         let mut query = conn.prepare(
@@ -752,7 +798,7 @@ fn valid_local_config(config: &serde_json::Map<String, Value>) -> bool {
             })
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let mut bytes = id.bytes();
     id.len() <= 64
         && bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
@@ -763,7 +809,7 @@ fn valid_display(name: Option<&str>) -> bool {
     name.is_none_or(|name| name.len() <= MAX_DISPLAY_BYTES && !name.chars().any(char::is_control))
 }
 
-fn valid_revision(revision: &str) -> bool {
+pub(crate) fn valid_revision(revision: &str) -> bool {
     revision.len() == 36
         && Uuid::try_parse(revision).is_ok_and(|id| {
             id.get_variant() == Variant::RFC4122
@@ -1450,6 +1496,121 @@ mod tests {
             persisted["instance"]["config"]
                 .get("authMethodId")
                 .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_availability_requires_exact_local_revision_and_rejects_aba() {
+        let state = project_tempdir();
+        let store = AcpInstanceStore::open_project(state.path()).unwrap();
+        store.create(local_project("Draft", vec![])).unwrap();
+        store.create(local_project("sibling", vec![])).unwrap();
+        let rows = store.list().unwrap();
+        let original = &rows[0].revision;
+        let sibling = &rows[1].revision;
+        let db = state.path().join(PROJECT_STORE_FILE);
+        let bytes_before_read = fs::read(&db).unwrap();
+        assert_eq!(
+            store.project_draft_availability("Draft", original),
+            Ok(ProjectDraftAvailability::Disabled)
+        );
+        assert_eq!(
+            store.project_draft_availability("Draft", sibling),
+            Ok(ProjectDraftAvailability::Stale)
+        );
+        assert_eq!(
+            store.project_draft_availability("draft", original),
+            Ok(ProjectDraftAvailability::Missing)
+        );
+        assert_eq!(
+            store.project_draft_availability("invalid/id", original),
+            Err(StoreError::InvalidDraft)
+        );
+        assert_eq!(
+            store.project_draft_availability("Draft", "00000000-0000-4000-8000-00000000000A"),
+            Err(StoreError::InvalidDraft)
+        );
+        assert_eq!(fs::read(&db).unwrap(), bytes_before_read);
+        assert!(!state.path().join(PROJECT_STORE_JOURNAL_FILE).exists());
+
+        let foreign = project_tempdir();
+        let foreign_store = AcpInstanceStore::open_project(foreign.path()).unwrap();
+        foreign_store
+            .create(local_project("Draft", vec![]))
+            .unwrap();
+        let foreign_revision = foreign_store.list().unwrap().remove(0).revision;
+        assert_eq!(
+            store.project_draft_availability("Draft", &foreign_revision),
+            Ok(ProjectDraftAvailability::Stale)
+        );
+        let scratch = AcpInstanceStore::open(&foreign).unwrap();
+        assert_eq!(
+            scratch.project_draft_availability("Draft", original),
+            Err(StoreError::InvalidDraft)
+        );
+
+        assert_eq!(
+            store.remove_disabled_draft_revision("Draft", original),
+            Ok(RenameDraftResult::Renamed)
+        );
+        assert_eq!(
+            store.project_draft_availability("Draft", original),
+            Ok(ProjectDraftAvailability::Missing)
+        );
+        store.create(local_project("Draft", vec![])).unwrap();
+        let replacement = store.list().unwrap().remove(0).revision;
+        assert_ne!(&replacement, original);
+        assert_eq!(
+            store.project_draft_availability("Draft", original),
+            Ok(ProjectDraftAvailability::Stale)
+        );
+        assert_eq!(
+            store.project_draft_availability("Draft", &replacement),
+            Ok(ProjectDraftAvailability::Disabled)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_availability_does_not_decode_command_or_accept_foreign_source() {
+        let state = project_tempdir();
+        let store = AcpInstanceStore::open_project(state.path()).unwrap();
+        store.create(local_project("exact", vec![])).unwrap();
+        store.create(local_project("sibling", vec![])).unwrap();
+        let rows = store.list().unwrap();
+        let exact = &rows[0].revision;
+        let sibling = &rows[1].revision;
+        let writer = store.connect(false).unwrap();
+        writer
+            .execute(
+                "UPDATE acp_drafts SET preview = 'not-json' WHERE instance_id = 'exact'",
+                [],
+            )
+            .unwrap();
+        writer
+            .execute(
+                "UPDATE acp_drafts SET source = 'registry' WHERE instance_id = 'sibling'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            store.project_draft_availability("exact", exact),
+            Ok(ProjectDraftAvailability::Disabled)
+        );
+        assert_eq!(
+            store.project_draft_availability("sibling", sibling),
+            Err(StoreError::Storage)
+        );
+        writer
+            .execute(
+                "UPDATE acp_drafts SET revision = 'invalid' WHERE instance_id = 'exact'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            store.project_draft_availability("exact", exact),
+            Err(StoreError::Storage)
         );
     }
 
