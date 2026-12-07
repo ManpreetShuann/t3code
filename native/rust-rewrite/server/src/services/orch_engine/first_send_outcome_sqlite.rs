@@ -1,10 +1,14 @@
 //! Durable read of a single, already-bound first Send. This is not a history
 //! enumerator, an authorization check, or proof that an active worker exists.
 
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde_json::{Map, Value};
 
-use super::super::{first_send::FirstSendIds, ordinary_text_dispatch::OrdinaryTextDispatch};
+use super::super::{
+    first_send::FirstSendIds,
+    ids::{ProjectId, ProviderInstanceId, ThreadId},
+    ordinary_text_dispatch::OrdinaryTextDispatch,
+};
 
 use super::{
     FirstSendRequest, ServerCommand, Store, Stored, bind_ordinary_text_dispatch, checked_replay,
@@ -13,6 +17,7 @@ use super::{
 
 const MAX_RECORD_BYTES: usize = 420 * 1024; // 64 KiB of text even with six-byte JSON escapes.
 const MAX_REPLY_BYTES: usize = 64 * 1024;
+const MAX_SCOPED_THREAD_BYTES: usize = 128 * 1024;
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum FirstSendOutcome {
@@ -35,6 +40,27 @@ pub fn read_first_send_outcome(
     command: &ServerCommand,
     request: FirstSendRequest<'_>,
 ) -> Stored<Option<FirstSendOutcome>> {
+    read_outcome(store, command, request, None)
+}
+
+/// Exact recovery with the independently selected project. This is not
+/// authorization; the caller must derive the project from its trusted scope,
+/// not from the wire body or a lookup by command ID.
+pub fn read_scoped_first_send_outcome(
+    store: &Store,
+    project: &ProjectId,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+) -> Stored<Option<FirstSendOutcome>> {
+    read_outcome(store, command, request, Some(project))
+}
+
+fn read_outcome(
+    store: &Store,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+    project: Option<&ProjectId>,
+) -> Stored<Option<FirstSendOutcome>> {
     let dispatch = bind_ordinary_text_dispatch(command, request.thread, request.message)
         .map_err(|_| conflict())?;
     let tx = if store.connection().is_autocommit() {
@@ -48,6 +74,14 @@ pub fn read_first_send_outcome(
         // A caller with an existing transaction owns its snapshot.
         None
     };
+    if let Some(project) = project {
+        require_recovery_scope(
+            store.connection(),
+            project,
+            request.thread,
+            request.target.instance,
+        )?;
+    }
     let outcome = if checked_replay(store, command, &dispatch, &request)?.is_some() {
         Some(project_bound_send_outcome(
             store,
@@ -63,6 +97,47 @@ pub fn read_first_send_outcome(
         tx.commit().map_err(|_| conflict())?;
     }
     Ok(outcome)
+}
+
+/// Scope and receipt stay on one snapshot; absent/mismatched scope is not a
+/// command miss. Check both the indexed row and its bounded persisted record.
+fn require_recovery_scope(
+    conn: &Connection,
+    project: &ProjectId,
+    thread: &ThreadId,
+    instance: &ProviderInstanceId,
+) -> Stored<()> {
+    let (project, thread, instance) = (project.as_str(), thread.as_str(), instance.as_str());
+    if [project, thread, instance].into_iter().any(|id| {
+        id.is_empty() || id.len() > 256 || id.trim() != id || id.chars().any(char::is_control)
+    }) {
+        return Err(conflict());
+    }
+    let payload: String = conn
+        .query_row(
+            "SELECT payload_json FROM orchestration_v2_projection_threads
+             WHERE thread_id=?1 AND project_id=?2 AND provider_instance_id=?3
+               AND deleted_at IS NULL AND archived_at IS NULL
+               AND typeof(payload_json)='text'
+               AND length(CAST(payload_json AS BLOB))<=?4",
+            params![thread, project, instance, MAX_SCOPED_THREAD_BYTES],
+            |row| row.get(0),
+        )
+        .map_err(|_| conflict())?;
+    let payload: Value = serde_json::from_str(&payload).map_err(|_| conflict())?;
+    if !matches_fields(
+        &payload,
+        &[
+            ("id", thread),
+            ("projectId", project),
+            ("providerInstanceId", instance),
+        ],
+    ) || payload.get("deletedAt") != Some(&Value::Null)
+        || payload.get("archivedAt") != Some(&Value::Null)
+    {
+        return Err(conflict());
+    }
+    Ok(())
 }
 
 /// Internal projection read. The caller must bind an exact intake receipt
@@ -241,4 +316,78 @@ fn matches_fields(payload: &Value, expected: &[(&str, &str)]) -> bool {
     expected
         .iter()
         .all(|(key, value)| payload[*key].as_str() == Some(*value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn project_recovery_requires_index_and_payload_to_match_on_the_same_connection() {
+        let store = Store::open_memory().unwrap();
+        let conn = store.connection();
+        let at = "2026-12-07T14:40:00.000Z";
+        let row = json!({
+            "id":"thread", "projectId":"project-a", "providerInstanceId":"fixture-acp",
+            "archivedAt":null, "deletedAt":null,
+        });
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads
+             (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+              created_at, updated_at, payload_json, provider_instance_id)
+             VALUES ('thread','project-a','Fixture','fixture-acp','approval-required','default',
+                     ?1,?1,?2,'fixture-acp')",
+            params![at, row.to_string()],
+        )
+        .unwrap();
+        let check = |project: &str, thread: &str, instance: &str| {
+            require_recovery_scope(
+                conn,
+                &ProjectId::new(project),
+                &ThreadId::new(thread),
+                &ProviderInstanceId::new(instance),
+            )
+        };
+        let changes = conn.total_changes();
+        assert!(check("project-a", "thread", "fixture-acp").is_ok());
+        for scope in [
+            ("project-b", "thread", "fixture-acp"),
+            ("project-a", "other", "fixture-acp"),
+            ("project-a", "thread", "fixture-other"),
+            (" project-a", "thread", "fixture-acp"),
+        ] {
+            assert_eq!(
+                check(scope.0, scope.1, scope.2).unwrap_err().0,
+                conflict().0
+            );
+        }
+        assert_eq!(conn.total_changes(), changes);
+
+        let mut changed = row.clone();
+        changed["projectId"] = json!("project-b");
+        conn.execute(
+            "UPDATE orchestration_v2_projection_threads SET payload_json=?1",
+            [changed.to_string()],
+        )
+        .unwrap();
+        assert!(check("project-a", "thread", "fixture-acp").is_err());
+        assert!(check("project-b", "thread", "fixture-acp").is_err());
+
+        conn.execute(
+            "UPDATE orchestration_v2_projection_threads SET payload_json=?1, archived_at=?2",
+            params![row.to_string(), at],
+        )
+        .unwrap();
+        assert!(check("project-a", "thread", "fixture-acp").is_err());
+
+        changed = row;
+        changed["unrecognized"] = json!("x".repeat(MAX_SCOPED_THREAD_BYTES));
+        conn.execute(
+            "UPDATE orchestration_v2_projection_threads SET payload_json=?1, archived_at=NULL",
+            [changed.to_string()],
+        )
+        .unwrap();
+        assert!(check("project-a", "thread", "fixture-acp").is_err());
+    }
 }

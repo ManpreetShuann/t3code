@@ -3,6 +3,13 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+- **Original chat request preflight:** The bounded original RPC envelope can
+  be decoded and checked against server-held scopes and exact thread/message
+  IDs without enabling `orchestration.dispatchCommand`. The pinned sign-out
+  privilege check does not grant support for slash commands. First-send
+  preview recovery also checks the exact project, thread and provider
+  against the indexed row and its durable projection in one read snapshot.
+  This does not admit real provider runs or add a public write route.
 - **Native Quick Switch selection:** A keyboard highlight follows the exact
   project or thread ID across catalog refreshes rather than following its
   former slot. If that result disappears, Enter opens nothing until the user

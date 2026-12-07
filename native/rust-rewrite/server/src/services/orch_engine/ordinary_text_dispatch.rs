@@ -2,18 +2,288 @@
 //!
 //! This does not authorize the actor, establish whether a thread is a root or
 //! can start immediately, check uniqueness, or touch durable/provider state.
-//! A caller must bind IDs from its trusted scope and separately enforce those
-//! state and authentication preconditions before making any writes or calls.
+//! The raw-frame preflight adds only a scope check against an already trusted
+//! connection context. Neither entry point checks live state or routes writes.
 
-use serde_json::Value;
+use std::fmt;
 
-use crate::services::orch_engine::{
-    command::{Origin, ServerCommand},
-    errors::{Decoded, Invalid},
-    ids::{CommandId, MessageId, ThreadId},
+use serde::{
+    Deserialize, Deserializer,
+    de::{Error as _, MapAccess, SeqAccess, Visitor},
+};
+use serde_json::{Map, Value};
+
+use crate::services::{
+    ServiceContext,
+    orch_engine::{
+        command::{Origin, ServerCommand},
+        errors::{Decoded, Invalid},
+        ids::{CommandId, MessageId, ThreadId},
+    },
 };
 
 pub const MAX_ORDINARY_TEXT_BYTES: usize = 64 * 1024;
+
+/// Bound raw input before asking the JSON decoder to materialize it. This is
+/// the existing original-service WebSocket limit, not a new listener limit.
+pub const MAX_ORDINARY_WIRE_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+const OPERATE: &str = "orchestration:operate";
+const MANAGE: &str = "providers:manage";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OrdinaryWirePreflightError {
+    InvalidFrame,
+    MissingScope(&'static str),
+    OutsideFixture,
+}
+
+/// The caller may inspect these admitted values, but this is not permission to
+/// write. No raw frame, client headers or unrelated options survive preflight.
+pub struct OrdinaryWirePreflight {
+    request_id: Value,
+    command_id: CommandId,
+    thread_id: ThreadId,
+    message_id: MessageId,
+    text: String,
+    source: OrdinaryTextSource,
+}
+
+impl fmt::Debug for OrdinaryWirePreflight {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("OrdinaryWirePreflight { .. }")
+    }
+}
+
+impl OrdinaryWirePreflight {
+    pub fn request_id(&self) -> &Value {
+        &self.request_id
+    }
+
+    pub fn command_id(&self) -> &CommandId {
+        &self.command_id
+    }
+
+    pub fn thread_id(&self) -> &ThreadId {
+        &self.thread_id
+    }
+
+    pub fn message_id(&self) -> &MessageId {
+        &self.message_id
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn source(&self) -> OrdinaryTextSource {
+        self.source
+    }
+}
+
+#[derive(Deserialize)]
+enum RequestKind {
+    Request,
+}
+
+#[derive(Deserialize)]
+enum RequestMethod {
+    #[serde(rename = "orchestration.dispatchCommand")]
+    DispatchCommand,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WireRequestId {
+    String(String),
+    Signed(i64),
+    Unsigned(u64),
+}
+
+impl WireRequestId {
+    fn into_validated_value(self) -> Option<Value> {
+        match self {
+            Self::String(id)
+                if !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control) =>
+            {
+                Some(id.into())
+            }
+            Self::String(_) => None,
+            Self::Signed(id) => Some(id.into()),
+            Self::Unsigned(id) => Some(id.into()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictRequest {
+    #[serde(rename = "_tag")]
+    _kind: RequestKind,
+    id: WireRequestId,
+    #[serde(rename = "tag")]
+    _method: RequestMethod,
+    payload: UniqueJson,
+    #[serde(default, rename = "headers")]
+    _headers: Vec<(String, String)>,
+    #[serde(rename = "traceId")]
+    _trace_id: Option<String>,
+    #[serde(rename = "spanId")]
+    _span_id: Option<String>,
+    #[serde(rename = "sampled")]
+    _sampled: Option<bool>,
+}
+
+/// Ordinary `Value` parsing collapses duplicate object keys. Reject them
+/// before the outer scope check rather than letting an earlier key disappear
+/// (particularly `text`, `attachments`, and the nested dispatch mode).
+struct UniqueJson(Value);
+
+impl<'de> Deserialize<'de> for UniqueJson {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct JsonVisitor;
+
+        impl<'de> Visitor<'de> for JsonVisitor {
+            type Value = UniqueJson;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("JSON without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(UniqueJson(value.into()))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(UniqueJson(value.into()))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(UniqueJson(value.into()))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
+                Ok(UniqueJson(value.into()))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(UniqueJson(value.into()))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(UniqueJson(Value::Null))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut values = Vec::new();
+                while let Some(UniqueJson(value)) = seq.next_element()? {
+                    values.push(value);
+                }
+                Ok(UniqueJson(Value::Array(values)))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut values = Map::new();
+                while let Some((key, UniqueJson(value))) = map.next_entry::<String, UniqueJson>()? {
+                    if values.insert(key, value).is_some() {
+                        return Err(A::Error::custom("duplicate command object key"));
+                    }
+                }
+                Ok(UniqueJson(Value::Object(values)))
+            }
+        }
+
+        deserializer.deserialize_any(JsonVisitor)
+    }
+}
+
+/// Decode the original request envelope and its client command before using
+/// scopes from the authenticated context. This dry-run seam does not register
+/// the RPC, look up a thread, check uniqueness, or access storage/providers.
+pub fn preflight_ordinary_wire_text(
+    raw: &str,
+    ctx: &ServiceContext,
+    expected_thread: &ThreadId,
+    expected_message: &MessageId,
+) -> Result<OrdinaryWirePreflight, OrdinaryWirePreflightError> {
+    use OrdinaryWirePreflightError::{InvalidFrame, MissingScope, OutsideFixture};
+
+    if raw.len() > MAX_ORDINARY_WIRE_FRAME_BYTES || !raw.trim_start().starts_with('{') {
+        return Err(InvalidFrame);
+    }
+    let frame: StrictRequest = serde_json::from_str(raw).map_err(|_| InvalidFrame)?;
+    let request_id = frame.id.into_validated_value().ok_or(InvalidFrame)?;
+    let command = ServerCommand::decode_client(&frame.payload.0).map_err(|_| InvalidFrame)?;
+    let logout_prompt = if command.type_tag() == "message.dispatch" {
+        let body = command.body();
+        let text = command.str_field("text").map_err(|_| InvalidFrame)?;
+        let attachments = body["attachments"].as_array().ok_or(InvalidFrame)?;
+        if command.str_field("messageId").is_err()
+            || !matches!(
+                body["createdBy"].as_str(),
+                Some("user" | "agent" | "system")
+            )
+            || !matches!(
+                body["creationSource"].as_str(),
+                Some("web" | "mobile" | "mcp" | "provider" | "server")
+            )
+            || !typed_dispatch_mode(&body["dispatchMode"])
+        {
+            return Err(InvalidFrame);
+        }
+        attachments.is_empty()
+            && text
+                .trim_matches(js_edge_whitespace)
+                .eq_ignore_ascii_case("/logout")
+    } else {
+        false
+    };
+    if !ctx.has_scope(OPERATE) {
+        return Err(MissingScope(OPERATE));
+    }
+    if logout_prompt && !ctx.has_scope(MANAGE) {
+        return Err(MissingScope(MANAGE));
+    }
+    let bound = bind_ordinary_text_dispatch(&command, expected_thread, expected_message)
+        .map_err(|_| OutsideFixture)?;
+    Ok(OrdinaryWirePreflight {
+        request_id,
+        command_id: bound.command_id().clone(),
+        thread_id: bound.thread_id().clone(),
+        message_id: bound.message_id().clone(),
+        text: bound.text().to_owned(),
+        source: bound.source(),
+    })
+}
+
+fn typed_dispatch_mode(value: &Value) -> bool {
+    let Some(mode) = value.as_object() else {
+        return false;
+    };
+    match mode.get("type").and_then(Value::as_str) {
+        Some("start_immediately" | "queue_after_active") => mode.len() == 1,
+        Some("steer_active" | "restart_active") => {
+            mode.len() == 2 && mode.get("targetRunId").and_then(Value::as_str).is_some()
+        }
+        Some("defer_start") => {
+            mode.len() == 1
+                || (mode.len() == 2 && mode.get("workspaceStrategy").is_some_and(Value::is_object))
+        }
+        _ => false,
+    }
+}
+
+// String.prototype.trim excludes Unicode NEL (U+0085) while including BOM.
+// Keep this exact pinned privilege test separate from the narrower binder's
+// deliberately conservative slash refusal.
+fn js_edge_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}'
+            | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}'
+            | '\u{205f}' | '\u{3000}' | '\u{feff}'
+    )
+}
 
 const REQUIRED: [&str; 8] = [
     "commandId",
