@@ -54,6 +54,8 @@ impl BoundAcpRetainedAccess {
 enum RetiredScope {
     Original(Box<BoundAcpRetainedArtifact>),
     Selected(Box<SelectedRetiredArtifact>),
+    #[cfg(unix)]
+    OriginalEventShell(Vec<u8>),
 }
 
 struct RetainedReadState {
@@ -111,6 +113,32 @@ pub fn provision_selected_retained_readonly(
     provision_readonly(
         bind,
         RetiredScope::Selected(Box::new(artifact)),
+        project,
+        thread,
+        expected,
+        deliver,
+    )
+}
+
+/// Serve only the sealed transcript from an exact generated Event Shell
+/// reopen. This gets a distinct bearer and listener after writer shutdown;
+/// it never accepts a database path, arbitrary DTO or provider handle.
+#[cfg(unix)]
+pub fn provision_reopened_event_shell_readonly(
+    bind: SocketAddr,
+    transcript: super::bound_acp_event_shell_reopen::EventShellReopenedTranscript,
+    expected: CommandId,
+    deliver: impl FnOnce(BoundAcpRetainedAccess) -> Stored<()>,
+) -> Stored<Router> {
+    require_bind(bind, &expected)?;
+    let view = transcript.into_view();
+    let project = view.project_id.clone();
+    let thread = view.thread_id.clone();
+    require_ids(&project, &thread)?;
+    let body = selected_body(view, &project, &thread, &expected)?;
+    provision_readonly(
+        bind,
+        RetiredScope::OriginalEventShell(body),
         project,
         thread,
         expected,
@@ -228,6 +256,8 @@ async fn read(State(state): State<Arc<RetainedReadState>>, request: Request) -> 
                     &state.thread,
                     &state.command,
                 ),
+                #[cfg(unix)]
+                RetiredScope::OriginalEventShell(body) => Ok(body.clone()),
             }
         }),
     )

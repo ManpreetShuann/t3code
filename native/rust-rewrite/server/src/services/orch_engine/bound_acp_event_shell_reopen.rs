@@ -21,13 +21,17 @@ use super::{
         BoundAcpNativeHistory, BoundAcpNativeHistoryScope, BoundAcpNativeTurn,
         read_bound_acp_native_history_in,
     },
+    bound_acp_selected_retained_snapshot::SelectedCompletedTranscript,
     bound_acp_start::BoundAcpStart,
     first_send::FirstSendIds,
     first_send_sqlite::FirstSendRequest,
-    ids::Timestamp,
+    ids::{MessageId, ProjectId, ThreadId, Timestamp},
     outbox_sqlite::SqliteOutbox,
 };
-use crate::services::orchestration::db::{DATABASE_FILE, Store, StoreError, Stored, manifest};
+use crate::services::orchestration::{
+    db::{DATABASE_FILE, Store, StoreError, Stored, manifest},
+    events::EventStore,
+};
 
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
@@ -60,6 +64,39 @@ pub(super) struct EventShellGenesis {
     directories: [FileIdentity; 3],
     file: FileIdentity,
     rows: [Birth; 2],
+}
+
+/// The one transcript proved against the same generated SQLite file after
+/// both live handles have closed. No path, writer or peer escapes. Only the
+/// exact read-only reopen can mint this sealed type.
+#[derive(PartialEq, Eq)]
+pub struct EventShellReopenedTranscript {
+    project: ProjectId,
+    thread: ThreadId,
+    user_message: MessageId,
+    assistant_message: MessageId,
+    sequence: u64,
+    turn: BoundAcpNativeTurn,
+}
+
+impl EventShellReopenedTranscript {
+    pub fn turn(&self) -> &BoundAcpNativeTurn {
+        &self.turn
+    }
+
+    pub(super) fn into_view(self) -> SelectedCompletedTranscript {
+        SelectedCompletedTranscript {
+            project_id: self.project,
+            thread_id: self.thread,
+            command_id: self.turn.command_id,
+            user_message_id: self.user_message,
+            assistant_message_id: self.assistant_message,
+            prompt: self.turn.text,
+            reply: self.turn.reply,
+            completed_at: self.turn.completed_at,
+            snapshot_sequence: self.sequence,
+        }
+    }
 }
 
 /// Exact actor handoff. Carry the original process-local accepted Send, never
@@ -212,7 +249,7 @@ impl EventShellGenesis {
     pub(super) fn reopen_after_peer_closed(
         self,
         input: EventShellClosedInput<'_>,
-    ) -> Stored<BoundAcpNativeTurn> {
+    ) -> Stored<EventShellReopenedTranscript> {
         let EventShellClosedInput {
             directory,
             store,
@@ -304,7 +341,7 @@ impl EventShellGenesis {
         binding: &BoundAcpStart,
         send: &BoundAcpOwnerSend,
         at: &Timestamp,
-    ) -> Stored<BoundAcpNativeTurn> {
+    ) -> Stored<EventShellReopenedTranscript> {
         let tx = store.connection().unchecked_transaction()?;
         if genesis_rows(&tx, binding)? != self.rows {
             return Err(refused());
@@ -356,14 +393,27 @@ impl EventShellGenesis {
             },
         };
         let target = request.target;
-        let (BoundAcpNativeHistory::Completed(turn), Some(_)) =
+        let (BoundAcpNativeHistory::Completed(turn), Some((user_message, assistant_message))) =
             read_bound_acp_native_history_in(store, &tx, scope, binding, &send.command, request)?
         else {
             return Err(refused());
         };
         prove_unclaimed_first_checkpoint(&tx, binding, &send.command, target, &turn.completed_at)?;
+        let sequence = u64::try_from(
+            EventStore::new(store).latest_agent_sequence(Some(binding.thread().as_str()))?,
+        )
+        .ok()
+        .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+        .ok_or_else(refused)?;
         tx.commit()?;
-        Ok(turn)
+        Ok(EventShellReopenedTranscript {
+            project: binding.project().clone(),
+            thread: binding.thread().clone(),
+            user_message,
+            assistant_message,
+            sequence,
+            turn,
+        })
     }
 }
 

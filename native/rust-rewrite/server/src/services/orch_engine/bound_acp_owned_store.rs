@@ -501,7 +501,7 @@ impl BoundAcpOwnedStore {
         binding: &super::bound_acp_start::BoundAcpStart,
         send: &super::bound_acp_actor::BoundAcpOwnerSend,
         accepted_at: &Timestamp,
-    ) -> Stored<super::bound_acp_native_history::BoundAcpNativeTurn> {
+    ) -> Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript> {
         genesis.reopen_after_peer_closed(
             super::bound_acp_event_shell_reopen::EventShellClosedInput {
                 directory: self._root,

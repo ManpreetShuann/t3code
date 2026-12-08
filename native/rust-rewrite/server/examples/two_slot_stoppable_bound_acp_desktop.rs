@@ -41,6 +41,9 @@ async fn main() -> std::process::ExitCode {
         (Some(flag), Some(path), None) if flag == "--headless-original-thread-stop-two" => {
             (path, demo::Mode::OriginalTwoStop)
         }
+        (Some(flag), Some(path), None) if flag == "--original-thread-reopen" => {
+            (path, demo::Mode::OriginalWindowReopen)
+        }
         _ => {
             usage();
             return ExitCode::FAILURE;
@@ -65,7 +68,7 @@ async fn main() -> std::process::ExitCode {
 ))]
 fn usage() {
     eprintln!(
-        "Usage: two_slot_stoppable_bound_acp_desktop [--original-thread | --headless | --headless-original-thread-stop | --headless-original-thread-history | --headless-original-thread-two | --headless-original-thread-stop-two] <absolute canonical freshly built t3-native-desktop executable>"
+        "Usage: two_slot_stoppable_bound_acp_desktop [--original-thread | --original-thread-reopen | --headless | --headless-original-thread-stop | --headless-original-thread-history | --headless-original-thread-two | --headless-original-thread-stop-two] <absolute canonical freshly built t3-native-desktop executable>"
     );
     eprintln!(
         "Send one message and wait for the canned reply. Send a second, click Stop, then close the window."
@@ -103,8 +106,9 @@ mod demo {
                 provision_generated_event_shell_two_slot_stoppable_app,
                 provision_two_slot_stoppable_bound_acp_app,
             },
-            bound_acp_native_history::BoundAcpNativeTurn,
-            ids::ProviderInstanceId,
+            bound_acp_event_shell_reopen::EventShellReopenedTranscript,
+            bound_acp_retained_http::provision_reopened_event_shell_readonly,
+            ids::{CommandId, ProviderInstanceId},
         },
     };
     use tokio::{
@@ -120,7 +124,7 @@ mod demo {
     };
 
     type Result<T> = std::result::Result<T, &'static str>;
-    type DemoOwner = Pin<Box<dyn Future<Output = Result<Option<BoundAcpNativeTurn>>>>>;
+    type DemoOwner = Pin<Box<dyn Future<Output = Result<Option<EventShellReopenedTranscript>>>>>;
     type PeerIn = AcpTransport<BufReader<ReadHalf<DuplexStream>>, Sink>;
     type PeerOut = AcpTransport<BufReader<Empty>, WriteHalf<DuplexStream>>;
     const MODEL: &str = "synthetic-two-slot-model";
@@ -134,6 +138,7 @@ mod demo {
         OriginalTwo,
         OriginalTwoStop,
         OriginalWindow,
+        OriginalWindowReopen,
     }
 
     impl Mode {
@@ -145,12 +150,13 @@ mod demo {
                     | Self::OriginalTwo
                     | Self::OriginalTwoStop
                     | Self::OriginalWindow
+                    | Self::OriginalWindowReopen
             )
         }
 
         pub(super) fn receipt(self) -> Option<&'static str> {
             match self {
-                Self::Manual | Self::OriginalWindow => None,
+                Self::Manual | Self::OriginalWindow | Self::OriginalWindowReopen => None,
                 Self::Headless => Some(HEADLESS_RECEIPT),
                 Self::OriginalStop
                 | Self::OriginalHistory
@@ -182,7 +188,7 @@ mod demo {
         let (send_eof, receive_eof) = oneshot::channel();
         let mut peer = tokio::spawn(async move {
             fake_peer(peer_side, mode).await?;
-            if matches!(mode, Mode::OriginalHistory) {
+            if matches!(mode, Mode::OriginalHistory | Mode::OriginalWindowReopen) {
                 send_eof
                     .send(())
                     .map_err(|_| "read-only reopen owner unavailable")?;
@@ -195,7 +201,7 @@ mod demo {
                 access = Some(granted);
                 Ok(())
             };
-            if matches!(mode, Mode::OriginalHistory) {
+            if matches!(mode, Mode::OriginalHistory | Mode::OriginalWindowReopen) {
                 provision_generated_event_shell_reopen_app(address, transport, receive_eof, deliver)
                     .await
                     .map(|(router, task)| {
@@ -207,12 +213,13 @@ mod demo {
                         (router, owner)
                     })
             } else {
-                let (router, task) = if matches!(mode, Mode::OriginalTwoStop) {
+                let (router, task) = if matches!(mode, Mode::OriginalTwoStop | Mode::OriginalWindow)
+                {
                     provision_generated_event_shell_two_slot_stoppable_app(
                         address, transport, deliver,
                     )
                     .await?
-                } else if matches!(mode, Mode::OriginalTwo | Mode::OriginalWindow) {
+                } else if matches!(mode, Mode::OriginalTwo) {
                     provision_generated_event_shell_two_slot_app(address, transport, deliver)
                         .await?
                 } else if mode.original() {
@@ -238,7 +245,9 @@ mod demo {
             }
         };
         let provisioned = match mode {
-            Mode::Manual | Mode::OriginalWindow => provision.await.ok(),
+            Mode::Manual | Mode::OriginalWindow | Mode::OriginalWindowReopen => {
+                provision.await.ok()
+            }
             _ => timeout(HEADLESS_STARTUP_LIMIT, provision)
                 .await
                 .ok()
@@ -275,7 +284,12 @@ mod demo {
                 })
                 .ok_or("desktop capability invalid")?;
             let second = access.second_command.as_ref().map(|id| id.as_str());
-            if second.is_some() == matches!(mode, Mode::OriginalStop | Mode::OriginalHistory) {
+            if second.is_some()
+                == matches!(
+                    mode,
+                    Mode::OriginalStop | Mode::OriginalHistory | Mode::OriginalWindowReopen
+                )
+            {
                 return Err("desktop slot scope");
             }
             let mut ids = vec![
@@ -315,15 +329,20 @@ mod demo {
                 second_command_id: second,
                 allow_second_stop: matches!(
                     mode,
-                    Mode::Manual | Mode::Headless | Mode::OriginalTwoStop
+                    Mode::Manual | Mode::Headless | Mode::OriginalTwoStop | Mode::OriginalWindow
                 )
                 .then_some(true),
             })
             .map_err(|_| "desktop handoff encoding")?;
+            let live_ids = (
+                access.project.as_str().to_owned(),
+                access.thread.as_str().to_owned(),
+                access.command.clone(),
+            );
             drop(access);
             let launched = run_desktop(&desktop, cwd.path(), &bytes, mode).await;
             bytes.fill(0);
-            launched
+            launched.map(|()| live_ids)
         }
         .await;
 
@@ -343,7 +362,7 @@ mod demo {
             peer.abort();
             let _ = peer.await;
         }
-        launch?;
+        let live_scope = launch?;
         if !server_ok || !peer_ok {
             return Err("synthetic demo did not finish cleanly");
         }
@@ -352,19 +371,171 @@ mod demo {
             .map_err(|_| "owner task did not finish")??;
         match (mode, retired) {
             (Mode::OriginalHistory, Some(turn))
-                if turn.ordinal == 1
-                    && turn.text == "Check the original thread."
-                    && turn.reply == "The original thread replied." =>
+                if turn.turn().ordinal == 1
+                    && turn.turn().text == "Check the original thread."
+                    && turn.turn().reply == "The original thread replied." =>
             {
+                run_reopened_viewer(&desktop, cwd.path(), turn, live_scope, true).await?;
                 println!(
                     "Verified the same original Rust database after closing its writer and peer."
                 );
             }
-            (Mode::OriginalHistory, _) => return Err("missing exact reopened original thread"),
+            (Mode::OriginalWindowReopen, Some(turn)) => {
+                run_reopened_viewer(&desktop, cwd.path(), turn, live_scope, false).await?;
+            }
+            (Mode::OriginalHistory | Mode::OriginalWindowReopen, _) => {
+                return Err("missing exact reopened original thread");
+            }
             (_, None) => {}
             (_, Some(_)) => return Err("unexpected read-only reopen"),
         }
         Ok(())
+    }
+
+    async fn run_reopened_viewer(
+        desktop: &Path,
+        cwd: &Path,
+        transcript: EventShellReopenedTranscript,
+        (project, thread, expected): (String, String, CommandId),
+        headless: bool,
+    ) -> Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| "saved transcript listener")?;
+        let bind = listener
+            .local_addr()
+            .map_err(|_| "saved transcript address")?;
+        let mut access = None;
+        let router =
+            provision_reopened_event_shell_readonly(bind, transcript, expected.clone(), |grant| {
+                access = Some(grant);
+                Ok(())
+            })
+            .map_err(|_| "saved transcript viewer scope")?;
+        let access = access.ok_or("saved transcript capability missing")?;
+        if access.origin != format!("http://{bind}")
+            || access.project.as_str() != project
+            || access.thread.as_str() != thread
+            || access.command != expected
+        {
+            return Err("saved transcript capability scope");
+        }
+        let token = access
+            .authorization()
+            .to_str()
+            .ok()
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .filter(|token| token.len() == 64 && access.authorization().is_sensitive())
+            .ok_or("saved transcript capability invalid")?;
+        let mut record = serde_json::to_vec(&json!({
+            "origin": access.origin, "token":token, "projectId":project,
+            "threadId":thread,"commandId":expected.as_str()
+        }))
+        .map_err(|_| "saved transcript handoff encoding")?;
+        drop(access);
+        let (stop, shutdown) = oneshot::channel();
+        let mut listener_task = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = shutdown.await;
+                })
+                .await
+        });
+        let result = run_saved_child(desktop, cwd, &record, headless).await;
+        record.fill(0);
+        let _ = stop.send(());
+        let clean = matches!(timeout(CLEANUP, &mut listener_task).await, Ok(Ok(Ok(()))));
+        if !clean && !listener_task.is_finished() {
+            listener_task.abort();
+            let _ = listener_task.await;
+        }
+        result?;
+        if clean {
+            Ok(())
+        } else {
+            Err("saved transcript listener shutdown")
+        }
+    }
+
+    async fn run_saved_child(
+        binary: &Path,
+        cwd: &Path,
+        record: &[u8],
+        headless: bool,
+    ) -> Result<()> {
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "viewer signal guard")?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(|_| "viewer signal guard")?;
+        let mut command = Command::new(trusted_binary(binary)?);
+        command
+            .current_dir(cwd)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let limit = if headless {
+            command
+                .arg("--private-original-reopened-viewer-check-stdin")
+                .stdout(Stdio::piped());
+            HEADLESS_LIMIT
+        } else {
+            command
+                .arg("--retained-bound-acp-stdin")
+                .stdout(Stdio::null());
+            for key in [
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "XDG_RUNTIME_DIR",
+                "XAUTHORITY",
+            ] {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
+            }
+            CHILD_LIMIT
+        };
+        let mut child = command.spawn().map_err(|_| "native saved viewer launch")?;
+        let result = timeout(limit, async {
+            let mut input = child.stdin.take().ok_or("viewer stdin pipe")?;
+            input
+                .write_all(record)
+                .await
+                .map_err(|_| "viewer handoff write")?;
+            drop(input);
+            let completed = async {
+                if headless {
+                    let stdout = child.stdout.take().ok_or("viewer stdout pipe")?;
+                    const RECEIPT: &[u8] =
+                        b"Native read-only viewer verified the original saved reply.\n";
+                    let mut buf = Vec::with_capacity(RECEIPT.len() + 1);
+                    stdout
+                        .take((RECEIPT.len() + 1) as u64)
+                        .read_to_end(&mut buf)
+                        .await
+                        .map_err(|_| "viewer receipt read")?;
+                    if buf.as_slice() != RECEIPT {
+                        return Err("viewer receipt mismatch");
+                    }
+                }
+                if child.wait().await.map_err(|_| "viewer exit")?.success() {
+                    Ok(())
+                } else {
+                    Err("native saved viewer failed")
+                }
+            };
+            tokio::select! {
+                outcome = completed => outcome,
+                _ = interrupt.recv() => Err("viewer interrupted"),
+                _ = terminate.recv() => Err("viewer interrupted"),
+            }
+        })
+        .await;
+        if !child.try_wait().is_ok_and(|status| status.is_some()) {
+            timeout(CLEANUP, child.kill())
+                .await
+                .map_err(|_| "viewer reap deadline")?
+                .map_err(|_| "viewer reap")?;
+        }
+        result.unwrap_or(Err("saved viewer deadline"))
     }
 
     fn trusted_binary(path: &Path) -> Result<PathBuf> {
@@ -403,7 +574,7 @@ mod demo {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         let limit = match mode {
-            Mode::Manual | Mode::OriginalWindow => {
+            Mode::Manual | Mode::OriginalWindow | Mode::OriginalWindowReopen => {
                 command
                     .args(["--native-projects", "--private-bound-acp-handoff-stdin"])
                     .stdout(Stdio::null());
@@ -433,7 +604,9 @@ mod demo {
                             "--private-bound-acp-original-thread-two-stop-check-stdin"
                         }
                         Mode::OriginalTwo => "--private-bound-acp-original-thread-two-check-stdin",
-                        Mode::Manual | Mode::OriginalWindow => unreachable!("manual handled above"),
+                        Mode::Manual | Mode::OriginalWindow | Mode::OriginalWindowReopen => {
+                            unreachable!("manual handled above")
+                        }
                     })
                     .stdout(Stdio::piped());
                 HEADLESS_LIMIT
@@ -464,7 +637,7 @@ mod demo {
                 let status = child.wait().await.map_err(|_| "desktop wait")?;
                 if !status.success() {
                     return Err(match mode {
-                        Mode::Manual | Mode::OriginalWindow => {
+                        Mode::Manual | Mode::OriginalWindow | Mode::OriginalWindowReopen => {
                             "desktop exit; a working Linux display is required"
                         }
                         _ => "headless desktop check failed",
@@ -542,19 +715,19 @@ mod demo {
 
         let Some((first_id, first)) = request(&mut input, "session/prompt").await? else {
             return match mode {
-                Mode::Manual | Mode::OriginalWindow => Ok(()),
+                Mode::Manual | Mode::OriginalWindow | Mode::OriginalWindowReopen => Ok(()),
                 _ => Err("headless first prompt missing"),
             };
         };
         let prompt = match mode {
-            Mode::Manual | Mode::OriginalWindow => None,
+            Mode::Manual | Mode::OriginalWindow | Mode::OriginalWindowReopen => None,
             Mode::Headless => Some(FIRST),
             _ => Some("Check the original thread."),
         };
         check_prompt(&first, prompt)?;
         acknowledge_prompt(&mut output, first_id.clone()).await?;
         let mut ready_second = None;
-        if matches!(mode, Mode::OriginalWindow) {
+        if matches!(mode, Mode::OriginalWindow | Mode::OriginalWindowReopen) {
             update(&mut output, json!({
                 "sessionUpdate": "agent_message_chunk", "messageId": "synthetic-first-reply",
                 "content": {"type":"text", "text":"The original thread is replying on the same local test session."}
@@ -601,7 +774,10 @@ mod demo {
                     id,
                     method,
                     params: Some(params),
-                }) if completed && method == "session/prompt" => {
+                }) if completed
+                    && !matches!(mode, Mode::OriginalWindowReopen)
+                    && method == "session/prompt" =>
+                {
                     ready_second = Some((id, params));
                 }
                 _ => return Err("unexpected input on the original first turn"),
@@ -670,7 +846,10 @@ mod demo {
             return Err("synthetic prompt IDs must be distinct");
         }
         acknowledge_prompt(&mut output, second_id).await?;
-        if matches!(mode, Mode::OriginalTwo | Mode::OriginalWindow) {
+        if matches!(mode, Mode::OriginalWindow) {
+            return finish_original_second_window(&mut input, &mut output).await;
+        }
+        if matches!(mode, Mode::OriginalTwo) {
             // This disposable peer models a reply that starts on a later
             // clock tick than Start. The production projection continues to
             // reject a terminal event that cannot advance its app clock.
@@ -723,6 +902,54 @@ mod demo {
         Ok(())
     }
 
+    async fn finish_original_second_window(input: &mut PeerIn, output: &mut PeerOut) -> Result<()> {
+        let (completed, next) = {
+            // Preserve the read even if the canned reply's timer wins.
+            let pending = input.read_frame();
+            tokio::pin!(pending);
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(3)) => {
+                    update(output, json!({
+                        "sessionUpdate":"agent_message_chunk","messageId":"synthetic-original-second-reply",
+                        "content":{"type":"text","text":"The same original thread replied again."}
+                    })).await?;
+                    update(output, json!({
+                        "sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"
+                    })).await?;
+                    (true, pending.await)
+                }
+                result = &mut pending => (false, result),
+            }
+        };
+        match next.map_err(|_| "synthetic second-turn input")? {
+            None => Ok(()),
+            Some(Frame::Notification { method, params })
+                if !completed
+                    && method == "session/cancel"
+                    && params == Some(json!({"sessionId": SESSION})) =>
+            {
+                update(
+                    output,
+                    json!({
+                        "sessionUpdate":"state_update","state":"idle","stopReason":"cancelled"
+                    }),
+                )
+                .await?;
+                if input
+                    .read_frame()
+                    .await
+                    .map_err(|_| "stopped peer shutdown")?
+                    .is_none()
+                {
+                    Ok(())
+                } else {
+                    Err("unexpected prompt after second-turn Stop")
+                }
+            }
+            _ => Err("unexpected input on the original second turn"),
+        }
+    }
+
     fn check_prompt(prompt: &Value, expected: Option<&str>) -> Result<()> {
         if prompt["sessionId"] != SESSION
             || !prompt["prompt"].as_array().is_some_and(|parts| {
@@ -757,9 +984,9 @@ mod demo {
         use super::*;
 
         #[tokio::test]
-        async fn manual_original_peer_preserves_a_pending_read_and_can_stop_first() {
-            timeout(Duration::from_secs(8), async {
-                for stop in [true, false] {
+        async fn manual_original_peer_preserves_pending_reads_and_can_stop_either_turn() {
+            timeout(Duration::from_secs(16), async {
+                for stop in [1, 2, 0] {
                     let (stream, wire) = duplex(4096);
                     let peer = tokio::spawn(fake_peer(wire, Mode::OriginalWindow));
                     let (read, write) = split(stream);
@@ -789,7 +1016,7 @@ mod demo {
                     assert!(matches!(client.read_frame().await.unwrap(),
                         Some(Frame::Notification { params: Some(params), .. })
                             if params["update"]["sessionUpdate"] == "agent_message_chunk"));
-                    if stop {
+                    if stop == 1 {
                         client
                             .write_frame(&Frame::Notification {
                                 method: "session/cancel".into(),
@@ -798,11 +1025,11 @@ mod demo {
                             .await
                             .unwrap();
                     }
-                    let reason = if stop { "cancelled" } else { "end_turn" };
+                    let reason = if stop == 1 { "cancelled" } else { "end_turn" };
                     assert!(matches!(client.read_frame().await.unwrap(),
                         Some(Frame::Notification { params: Some(params), .. })
                             if params["update"]["stopReason"] == reason));
-                    if !stop {
+                    if stop != 1 {
                         let id = RequestId::String("second".into());
                         client
                             .write_frame(&Frame::Request {
@@ -817,12 +1044,23 @@ mod demo {
                             .unwrap();
                         assert!(matches!(client.read_frame().await.unwrap(),
                             Some(Frame::Success {id: got, ..}) if got == id));
+                        if stop == 2 {
+                            client
+                                .write_frame(&Frame::Notification {
+                                    method: "session/cancel".into(),
+                                    params: Some(json!({"sessionId":SESSION})),
+                                })
+                                .await
+                                .unwrap();
+                        } else {
+                            assert!(matches!(client.read_frame().await.unwrap(),
+                                Some(Frame::Notification { params: Some(params), .. })
+                                    if params["update"]["sessionUpdate"] == "agent_message_chunk"));
+                        }
+                        let reason = if stop == 2 { "cancelled" } else { "end_turn" };
                         assert!(matches!(client.read_frame().await.unwrap(),
                             Some(Frame::Notification { params: Some(params), .. })
-                                if params["update"]["sessionUpdate"] == "agent_message_chunk"));
-                        assert!(matches!(client.read_frame().await.unwrap(),
-                            Some(Frame::Notification { params: Some(params), .. })
-                                if params["update"]["stopReason"] == "end_turn"));
+                                if params["update"]["stopReason"] == reason));
                     }
                     drop(client);
                     peer.await.unwrap().unwrap();

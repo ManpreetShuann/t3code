@@ -4306,6 +4306,23 @@ fn main() {
         }
         Ok(false) => {}
     }
+    match retained_acp_client::original_check_selected(args.get(1..).unwrap_or_default()) {
+        Ok(true) => {
+            match retained_acp_client::verify_original_saved_reply() {
+                Ok(()) => println!("{}", retained_acp_client::ORIGINAL_CHECK_OK),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Ok(false) => {}
+        Err(()) => {
+            eprintln!("Use --private-original-reopened-viewer-check-stdin by itself.");
+            std::process::exit(2);
+        }
+    }
     match retained_acp_client::startup_selected(args.get(1..).unwrap_or_default()) {
         Ok(true) => {
             match retained_acp_client::RetainedHandoff::load_stdin() {

@@ -500,7 +500,7 @@ pub(super) fn new_event_shell_reopen_owner(
     peer_eof: oneshot::Receiver<()>,
 ) -> Stored<(
     BoundAcpOwner,
-    impl Future<Output = Stored<BoundAcpNativeTurn>>,
+    impl Future<Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>>,
 )> {
     if owned.selected_enrollment().is_some()
         || owned.retention_enrolled()
@@ -550,7 +550,7 @@ pub(super) fn new_event_shell_reopen_owner(
 
         let (send, accepted_at, before) = witness?;
         let after = owned.reopen_event_shell(genesis, &binding, &send, &accepted_at)?;
-        if before != after {
+        if &before != after.turn() {
             return Err(unresolved());
         }
         Ok(after)

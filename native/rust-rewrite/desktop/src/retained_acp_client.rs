@@ -5,6 +5,31 @@ use std::{ffi::OsString, net::SocketAddr, time::Duration};
 
 use serde::Deserialize;
 
+const ORIGINAL_CHECK: &str = "--private-original-reopened-viewer-check-stdin";
+pub(crate) const ORIGINAL_CHECK_OK: &str =
+    "Native read-only viewer verified the original saved reply.";
+
+pub(crate) fn original_check_selected(args: &[OsString]) -> Result<bool, ()> {
+    if !args.iter().any(|arg| arg == ORIGINAL_CHECK) {
+        return Ok(false);
+    }
+    match args {
+        [only] if only == ORIGINAL_CHECK => Ok(true),
+        _ => Err(()),
+    }
+}
+
+pub(crate) fn verify_original_saved_reply() -> Result<(), &'static str> {
+    let handoff = RetainedHandoff::load_stdin()?;
+    let transcript = load(&handoff)?;
+    let [user, assistant] = transcript.turns;
+    if user.text != "Check the original thread." || assistant.text != "The original thread replied."
+    {
+        return Err(LOAD_FAILED);
+    }
+    Ok(())
+}
+
 const FLAG: &str = "--retained-bound-acp-stdin";
 #[cfg(any(
     test,
@@ -321,6 +346,18 @@ mod tests {
                 {"role":"assistant","messageId":"acp-text-reply:observed","text":"Exact saved answer"}
             ]
         })
+    }
+
+    #[test]
+    fn original_reopened_viewer_flag_is_explicit_and_exclusive() {
+        let mode = |args: &[&str]| {
+            original_check_selected(&args.iter().copied().map(OsString::from).collect::<Vec<_>>())
+        };
+        assert_eq!(mode(&[]), Ok(false));
+        assert_eq!(mode(&[FLAG]), Ok(false));
+        assert_eq!(mode(&[ORIGINAL_CHECK]), Ok(true));
+        assert_eq!(mode(&[ORIGINAL_CHECK, FLAG]), Err(()));
+        assert_eq!(mode(&[ORIGINAL_CHECK, "--app"]), Err(()));
     }
 
     #[test]

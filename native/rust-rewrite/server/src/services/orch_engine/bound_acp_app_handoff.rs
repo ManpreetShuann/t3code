@@ -57,8 +57,13 @@ type RetainedOwnerTask = Pin<Box<dyn Future<Output = Stored<BoundAcpRetainedArti
 type SelectedRetainedOwnerTask = Pin<Box<dyn Future<Output = Stored<SelectedRetiredArtifact>>>>;
 
 #[cfg(unix)]
-type EventShellReopenTask =
-    Pin<Box<dyn Future<Output = Stored<super::bound_acp_native_history::BoundAcpNativeTurn>>>>;
+type EventShellReopenTask = Pin<
+    Box<
+        dyn Future<
+            Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>,
+        >,
+    >,
+>;
 
 enum ProvisionedOwner {
     Temporary(OwnerTask),

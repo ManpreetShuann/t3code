@@ -82,17 +82,27 @@ cargo run --locked -p t3-native-server --example two_slot_stoppable_bound_acp_de
 For both completed Sends on one held peer, give the same command
 `--headless-original-thread-two`. To open this generated original thread in a
 native window on Linux instead, give it `--original-thread`. Type two test
-messages, waiting for each canned reply to finish. You can stop the first
-message instead of completing the pair. Closing the window tears down the
+messages, waiting for the first canned reply to finish before the second
+Send. You can stop either turn. Stopping the second keeps the first reply
+visible. The explicit headless check for that case is
+`--headless-original-thread-stop-two`. Closing the window tears down the
 session and deletes the disposable data.
+
+To use a second native window for the saved reply on Linux, run the same
+example with `--original-thread-reopen`. Send one test message, wait for its
+reply, then close the live window. The supervisor verifies a read-only reopen
+of the same generated SQLite file and opens the saved reply in a separate
+read-only window. A cancelled or unsent message does not open the viewer.
+No provider is restarted, and the disposable chat is not retained after the
+supervisor exits.
 
 The history check sends one message, verifies the completed reply, shuts down
 the generated session and its writer, then reads the same database with a new
 read-only connection. The Stop check waits for a live reply preview and verifies
 one cancellation on the same test peer. Each run uses fresh disposable data.
-These checks do not open a second window, persist data across runs, or exercise
-a real provider. For the interactive preview instead, use the selected-thread
-demo above.
+These checks do not display a window, persist data across runs, or exercise a
+real provider. The headless history check also reads the sealed reply through
+a separate native read-only client.
 
 ### Open the read-only native project sidebar
 
