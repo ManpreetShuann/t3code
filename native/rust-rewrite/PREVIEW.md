@@ -446,3 +446,14 @@ with `--copied-snapshot /absolute/private/copy.sqlite --project PROJECT_ID`
 and pipe its stdout into the native example with `--project-id PROJECT_ID`.
 Back and Forward navigate titles only. The graphical window still needs
 visual verification; this is not an original-client or provider migration.
+
+For one independently approved saved thread, pass `--thread THREAD_ID` to
+the same offline reader. It emits a different, scope-bound frame containing
+only literal user and assistant text from completed local turns. It does not
+follow forks or load tool cards, attachments, pending turns, or provider
+references. Build the optional `copied_thread_text` desktop example and pipe
+the text frame into it with matching `--project-id PROJECT_ID --thread-id
+THREAD_ID`. Its read-only view pages the saved items without starting a
+session. The generated smoke script accepts this viewer path as a third
+argument. No real database or graphical window interaction is tested by
+that smoke.
