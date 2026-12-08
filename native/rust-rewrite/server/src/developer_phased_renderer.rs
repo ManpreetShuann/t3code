@@ -50,12 +50,18 @@ enum Reopen {
 /// SIGUSR1 requests activation after the signed Create receipt. SIGINT or
 /// SIGTERM retires the listener after the client closes its last WebSocket.
 pub async fn run(bootstrap: &str, renderer_dist: &Path) -> io::Result<()> {
-    run_mode(bootstrap, renderer_dist, Mode::Natural).await
+    run_mode(bootstrap, renderer_dist, Mode::Natural, false).await
+}
+
+/// Exercise the pinned browser's same-origin cookie upgrade shape against
+/// this generated session. The regular runner still requires signed tickets.
+pub async fn run_stock_cookie_upgrade(bootstrap: &str, renderer_dist: &Path) -> io::Result<()> {
+    run_mode(bootstrap, renderer_dist, Mode::Natural, true).await
 }
 
 /// Run one generated Stop test, discarding all provisional assistant text.
 pub async fn run_discarded_stop(bootstrap: &str, renderer_dist: &Path) -> io::Result<()> {
-    run_mode(bootstrap, renderer_dist, Mode::DiscardedStop).await
+    run_mode(bootstrap, renderer_dist, Mode::DiscardedStop, false).await
 }
 
 enum Reopened {
@@ -65,20 +71,30 @@ enum Reopened {
     DiscardedStop(crate::services::orch_engine::bound_acp_stopped_reopen_proof::StoppedReopenProof),
 }
 
-async fn run_mode(bootstrap: &str, renderer_dist: &Path, mode: Mode) -> io::Result<()> {
+async fn run_mode(
+    bootstrap: &str,
+    renderer_dist: &Path,
+    mode: Mode,
+    stock_cookie_upgrade: bool,
+) -> io::Result<()> {
     if bootstrap.len() != 64 || !bootstrap.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let renderer = RendererDist::open(renderer_dist).map_err(|_| refused())?;
     timeout(
         CREATE_LIMIT + ACTIVATE_LIMIT + SEND_LIMIT + SHUTDOWN_LIMIT + REOPEN_LIMIT,
-        LocalSet::new().run_until(serve_once(bootstrap, renderer, mode)),
+        LocalSet::new().run_until(serve_once(bootstrap, renderer, mode, stock_cookie_upgrade)),
     )
     .await
     .map_err(|_| io::ErrorKind::TimedOut)?
 }
 
-async fn serve_once(bootstrap: &str, renderer: RendererDist, mode: Mode) -> io::Result<()> {
+async fn serve_once(
+    bootstrap: &str,
+    renderer: RendererDist,
+    mode: Mode,
+    stock_cookie_upgrade: bool,
+) -> io::Result<()> {
     // Register local-only controls before publishing the offered scope.
     let mut activate = signal(SignalKind::user_defined1())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -94,8 +110,12 @@ async fn serve_once(bootstrap: &str, renderer: RendererDist, mode: Mode) -> io::
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let address = listener.local_addr()?;
     let environment = Uuid::new_v4();
-    let (auth, supervisor, actor) = BrowserAuth::new(address, environment, Some(bootstrap))?
-        .with_private_discoverable_phased_client_thread_create(environment)?;
+    let auth = BrowserAuth::new(address, environment, Some(bootstrap))?;
+    let (auth, supervisor, actor) = if stock_cookie_upgrade {
+        auth.with_private_stock_cookie_phased_client_thread_create(environment)?
+    } else {
+        auth.with_private_discoverable_phased_client_thread_create(environment)?
+    };
     let offer = supervisor.scope().clone();
     if offer.model != phase_demo_peer::MODEL {
         return Err(refused());

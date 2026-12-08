@@ -16,6 +16,9 @@ mod thread_labels;
 #[cfg(unix)]
 #[path = "rpc/original_bound_startup.rs"]
 pub(super) mod original_bound_startup;
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[path = "rpc/original_cookie_upgrade_query.rs"]
+mod original_cookie_upgrade_query;
 #[cfg(unix)]
 #[path = "rpc/original_bound_thread_replay.rs"]
 mod original_bound_thread_replay;
@@ -454,6 +457,23 @@ async fn upgrade(
     if query.orchestration_protocol.as_deref() != Some("2") {
         return incompatible();
     }
+    // This branch never supplies a synthetic ticket or enables other
+    // ticket-only lanes. No request containing a ticket can use it.
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    let stock_cookie_upgrade = auth.private_stock_cookie_upgrade
+        && auth.phased_discovery.is_some()
+        && matches!(
+            auth.project_rpc_event_shell.as_deref(),
+            Some(super::EventShellLane::Phased(_))
+        )
+        && query.ws_ticket.is_none()
+        && original_cookie_upgrade_query::is_stock_cookie_upgrade_query(&uri)
+        && super::unique_header(&headers, header::ORIGIN)
+            == Some(Some(auth.shared.origin.as_str()))
+        && !headers.contains_key(header::AUTHORIZATION)
+        && !headers.contains_key("dpop");
+    #[cfg(not(all(target_os = "linux", feature = "private-first-message-fixture")))]
+    let stock_cookie_upgrade = false;
     if let Some(lane) = auth.project_rpc_event_shell.as_deref() {
         let query_allowed = match lane {
             #[cfg(unix)]
@@ -466,7 +486,7 @@ async fn upgrade(
             }
             _ => dormant_shell::allowed_upgrade_query(&uri),
         };
-        if !query_allowed {
+        if !query_allowed && !stock_cookie_upgrade {
             return no_store(StatusCode::BAD_REQUEST);
         }
     }
@@ -508,6 +528,8 @@ async fn upgrade(
                 .session
                 .as_ref()
                 .filter(|session| session.deadline > now)
+        } else if stock_cookie_upgrade {
+            authenticated_session(&state, &headers, &auth.shared.cookie_name, now)
         } else {
             web_fixture_cookie_session(&auth, &state, &headers, now)
         };
@@ -519,7 +541,19 @@ async fn upgrade(
                 let Some(active) = super::resolve_event_lane(outer, &state) else {
                     return denied();
                 };
-                if ticket_digest.is_none() || !active.allowed_session(session) {
+                if (ticket_digest.is_none() && !stock_cookie_upgrade)
+                    || !active.allowed_session(session)
+                {
+                    return denied();
+                }
+                #[cfg(unix)]
+                if stock_cookie_upgrade
+                    && !matches!(
+                        active.as_ref(),
+                        super::EventShellLane::ClientCreate(_)
+                            | super::EventShellLane::BoundDispatch { .. }
+                    )
+                {
                     return denied();
                 }
                 #[cfg(unix)]

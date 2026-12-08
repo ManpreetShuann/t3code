@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 const ADDRESS_CAP: usize = 16 * 1024;
 const FRAME_CAP: usize = 64 * 1024;
+const STOCK_TARGET: &str = "/ws?orchestrationProtocol=2&clientCapabilities=settingsSecretReferences%2ChttpUsageLimitSources&frameParts=1";
 const INDEX: &str =
     "<!doctype html><script type=\"module\" src=\"/assets/main-Abcd1234.js\"></script>";
 const SCRIPT: &str = "export const composed = true;";
@@ -28,7 +29,7 @@ type Socket = BufReader<TcpStream>;
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires an already-built phased_renderer_session example"]
 async fn actual_phased_renderer_serves_build_and_reopens_signed_saved_turn() {
-    timeout(Duration::from_secs(24), exercise(false))
+    timeout(Duration::from_secs(24), exercise(false, false))
         .await
         .expect("packaged phased renderer smoke completed within its deadline");
 }
@@ -36,12 +37,20 @@ async fn actual_phased_renderer_serves_build_and_reopens_signed_saved_turn() {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires an already-built phased_renderer_session example"]
 async fn actual_phased_renderer_discards_stopped_reply_and_reopens() {
-    timeout(Duration::from_secs(24), exercise(true))
+    timeout(Duration::from_secs(24), exercise(true, false))
         .await
         .expect("packaged stopped renderer smoke completed within its deadline");
 }
 
-async fn exercise(discarded_stop: bool) {
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires an already-built phased_renderer_session example"]
+async fn actual_phased_renderer_accepts_opted_in_stock_cookie_and_reopens() {
+    timeout(Duration::from_secs(24), exercise(false, true))
+        .await
+        .expect("packaged stock cookie smoke completed within its deadline");
+}
+
+async fn exercise(discarded_stop: bool, stock_cookie: bool) {
     let binary = PathBuf::from(
         std::env::var_os("T3_PRIVATE_PHASED_RENDERER_EXAMPLE")
             .expect("point the test at the built phased_renderer_session example"),
@@ -67,6 +76,9 @@ async fn exercise(discarded_stop: bool) {
     command.arg("--renderer-dist").arg(dist.path());
     if discarded_stop {
         command.arg("--discarded-stop");
+    }
+    if stock_cookie {
+        command.arg("--stock-cookie-upgrade");
     }
     let mut child = command
         .env_clear()
@@ -123,13 +135,50 @@ async fn exercise(discarded_stop: bool) {
     assert!(cookie.is_ascii() && !cookie.contains(['\r', '\n']));
     let (unsigned, _, _) = post(address, "/api/auth/websocket-ticket/rpc", origin, None, "").await;
     assert_eq!(unsigned, 401);
-    let first_ticket = mint(address, origin, cookie).await;
-    let (status, mut create_socket) = upgrade(address, origin, Some(&first_ticket), None).await;
-    assert_eq!(status, 101);
-    assert!(matches!(
-        upgrade(address, origin, Some(&first_ticket), None).await.0,
-        401 | 403
-    ));
+    let (first_ticket, mut create_socket) = if stock_cookie {
+        assert_stock_refusals(address, origin, cookie).await;
+        // Explicitly verify that enabling the stock cookie transport does not
+        // displace the existing one-use signed transport.
+        let ticket = mint(address, origin, cookie).await;
+        let (signed, mut signed_socket) = upgrade(address, origin, Some(&ticket), None).await;
+        assert_eq!(signed, 101);
+        write_frame(&mut signed_socket, 8, &1000_u16.to_be_bytes()).await;
+        drop(signed_socket);
+
+        let (status, socket) = browser_upgrade(
+            address,
+            STOCK_TARGET,
+            &address.to_string(),
+            Some(origin),
+            Some(cookie),
+            "",
+        )
+        .await;
+        assert_eq!(status, 101);
+        (None, socket)
+    } else {
+        let (refused, _) = browser_upgrade(
+            address,
+            STOCK_TARGET,
+            &address.to_string(),
+            Some(origin),
+            Some(cookie),
+            "",
+        )
+        .await;
+        assert!(
+            (400..500).contains(&refused),
+            "stock cookie must be off by default, got {refused}"
+        );
+        let ticket = mint(address, origin, cookie).await;
+        let (status, socket) = upgrade(address, origin, Some(&ticket), None).await;
+        assert_eq!(status, 101);
+        assert!(matches!(
+            upgrade(address, origin, Some(&ticket), None).await.0,
+            401 | 403
+        ));
+        (Some(ticket), socket)
+    };
 
     assert_server_probe(&mut create_socket, "probe-create").await;
     let created = rpc(&mut create_socket, json!({
@@ -141,8 +190,9 @@ async fn exercise(discarded_stop: bool) {
             "modelSelection":{"instanceId":ready["instanceId"],"model":ready["model"]}}
     })).await;
     let created_seq = assert_ack(&created, "create");
-    write_frame(&mut create_socket, 8, &1000_u16.to_be_bytes()).await;
-    drop(create_socket);
+    if !stock_cookie {
+        write_frame(&mut create_socket, 8, &1000_u16.to_be_bytes()).await;
+    }
     signal_child(&child, Signal::USR1);
     let bound = json_line(&mut stdout).await;
     assert_eq!(
@@ -150,12 +200,50 @@ async fn exercise(discarded_stop: bool) {
         if discarded_stop { 3 } else { 2 }
     );
     assert_eq!(bound["event"], "bound");
+    if stock_cookie {
+        // A browser cookie may reconnect, but its existing Create socket
+        // must not inherit the newly active owner.
+        write_frame(
+            &mut create_socket,
+            1,
+            br#"{"_tag":"Request","id":"stale","tag":"server.probe","payload":{}}"#,
+        )
+        .await;
+        let stale = timeout(Duration::from_secs(2), create_socket.read_u8())
+            .await
+            .expect("stale socket must not remain usable");
+        assert!(
+            matches!(stale, Ok(0x88))
+                || stale.as_ref().is_err_and(|err| {
+                    matches!(
+                        err.kind(),
+                        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+                    )
+                }),
+            "old phase must close rather than send data: {stale:?}"
+        );
+    }
+    drop(create_socket);
     let send_id = bound["sendCommandId"].as_str().unwrap();
     assert_ne!(send_id, ready["createCommandId"].as_str().unwrap());
 
-    let fresh = mint(address, origin, cookie).await;
-    assert_ne!(fresh, first_ticket);
-    let (status, mut socket) = upgrade(address, origin, Some(&fresh), None).await;
+    let (status, mut socket) = if let Some(first_ticket) = first_ticket {
+        let fresh = mint(address, origin, cookie).await;
+        assert_ne!(fresh, first_ticket);
+        upgrade(address, origin, Some(&fresh), None).await
+    } else {
+        // No mint between phases: the same browser cookie is checked afresh
+        // against the switched owner before admitting any Bound RPC.
+        browser_upgrade(
+            address,
+            STOCK_TARGET,
+            &address.to_string(),
+            Some(origin),
+            Some(cookie),
+            "",
+        )
+        .await
+    };
     assert_eq!(status, 101);
     assert_server_probe(&mut socket, "probe-bound").await;
     let thread = ready["threadId"].as_str().unwrap();
@@ -339,16 +427,163 @@ async fn upgrade(
     ticket: Option<&str>,
     cookie: Option<&str>,
 ) -> (u16, Socket) {
-    let cookie = cookie_header(cookie);
     let suffix = ticket.map_or_else(String::new, |ticket| format!("&wsTicket={ticket}"));
+    let target = format!("/ws?orchestrationProtocol=2{suffix}");
+    browser_upgrade(
+        address,
+        &target,
+        &address.to_string(),
+        Some(origin),
+        cookie,
+        "",
+    )
+    .await
+}
+
+async fn browser_upgrade(
+    address: SocketAddr,
+    target: &str,
+    host: &str,
+    origin: Option<&str>,
+    cookie: Option<&str>,
+    extra_headers: &str,
+) -> (u16, Socket) {
+    let origin = origin.map_or_else(String::new, |value| format!("Origin: {value}\r\n"));
+    let cookie = cookie_header(cookie);
     let mut socket = connect(address, &format!(
-        "GET /ws?orchestrationProtocol=2{suffix} HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{cookie}\r\n"
+        "GET {target} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{cookie}{extra_headers}\r\n"
     )).await;
     let (status, headers) = response_headers(&mut socket).await;
     if status == 101 {
         assert!(header(&headers, "sec-websocket-accept") == Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
     }
     (status, socket)
+}
+
+async fn assert_stock_refusals(address: SocketAddr, origin: &str, cookie: &str) {
+    let host = address.to_string();
+    let wrong_host = format!("localhost:{}", address.port());
+    let wrong_origin = format!("http://{wrong_host}");
+    let cookie_name = cookie.split_once('=').unwrap().0;
+    let wrong_cookie = format!("{cookie_name}=fixture-not-the-session");
+    let duplicate_origin = format!("Origin: {origin}\r\n");
+    let duplicate_cookie = format!("Cookie: {cookie}\r\n");
+    let duplicate_query = format!("{STOCK_TARGET}&frameParts=1");
+    let malformed_ticket = format!("{STOCK_TARGET}&wsTicket=malformed");
+    let unissued_ticket = format!("{STOCK_TARGET}&wsTicket={}", "a".repeat(64));
+
+    for (label, target, authority, supplied_origin, supplied_cookie, extra) in [
+        (
+            "missing Origin",
+            STOCK_TARGET,
+            host.as_str(),
+            None,
+            Some(cookie),
+            "",
+        ),
+        (
+            "wrong Origin",
+            STOCK_TARGET,
+            host.as_str(),
+            Some(wrong_origin.as_str()),
+            Some(cookie),
+            "",
+        ),
+        (
+            "wrong Host",
+            STOCK_TARGET,
+            wrong_host.as_str(),
+            Some(origin),
+            Some(cookie),
+            "",
+        ),
+        (
+            "duplicate Origin",
+            STOCK_TARGET,
+            host.as_str(),
+            Some(origin),
+            Some(cookie),
+            duplicate_origin.as_str(),
+        ),
+        (
+            "missing cookie",
+            STOCK_TARGET,
+            host.as_str(),
+            Some(origin),
+            None,
+            "",
+        ),
+        (
+            "wrong cookie",
+            STOCK_TARGET,
+            host.as_str(),
+            Some(origin),
+            Some(wrong_cookie.as_str()),
+            "",
+        ),
+        (
+            "duplicate cookie",
+            STOCK_TARGET,
+            host.as_str(),
+            Some(origin),
+            Some(cookie),
+            duplicate_cookie.as_str(),
+        ),
+        (
+            "Authorization",
+            STOCK_TARGET,
+            host.as_str(),
+            Some(origin),
+            Some(cookie),
+            "Authorization: Bearer fixture\r\n",
+        ),
+        (
+            "DPoP",
+            STOCK_TARGET,
+            host.as_str(),
+            Some(origin),
+            Some(cookie),
+            "DPoP: fixture\r\n",
+        ),
+        (
+            "duplicate query",
+            duplicate_query.as_str(),
+            host.as_str(),
+            Some(origin),
+            Some(cookie),
+            "",
+        ),
+        (
+            "malformed ticket",
+            malformed_ticket.as_str(),
+            host.as_str(),
+            Some(origin),
+            Some(cookie),
+            "",
+        ),
+        (
+            "unissued ticket",
+            unissued_ticket.as_str(),
+            host.as_str(),
+            Some(origin),
+            Some(cookie),
+            "",
+        ),
+    ] {
+        let (status, _) = browser_upgrade(
+            address,
+            target,
+            authority,
+            supplied_origin,
+            supplied_cookie,
+            extra,
+        )
+        .await;
+        assert!(
+            (400..500).contains(&status),
+            "{label} must be denied, got {status}"
+        );
+    }
 }
 
 fn cookie_header(cookie: Option<&str>) -> String {

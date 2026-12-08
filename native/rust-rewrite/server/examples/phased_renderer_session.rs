@@ -9,16 +9,23 @@ async fn main() -> std::process::ExitCode {
     use std::{path::PathBuf, process::ExitCode};
 
     let mut args = std::env::args_os().skip(1);
-    const USAGE: &str =
-        "Usage: phased_renderer_session --renderer-dist /absolute/dist [--discarded-stop]";
+    const USAGE: &str = "Usage: phased_renderer_session --renderer-dist /absolute/dist [--discarded-stop | --stock-cookie-upgrade]";
     let (Some(flag), Some(renderer_dist)) = (args.next(), args.next()) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
     let renderer_dist = PathBuf::from(renderer_dist);
-    let discarded_stop = match args.next() {
-        None => false,
-        Some(arg) if arg == "--discarded-stop" && args.next().is_none() => true,
+    enum Mode {
+        Signed,
+        DiscardedStop,
+        StockCookieUpgrade,
+    }
+    let mode = match args.next() {
+        None => Mode::Signed,
+        Some(arg) if arg == "--discarded-stop" && args.next().is_none() => Mode::DiscardedStop,
+        Some(arg) if arg == "--stock-cookie-upgrade" && args.next().is_none() => {
+            Mode::StockCookieUpgrade
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -32,11 +39,13 @@ async fn main() -> std::process::ExitCode {
         eprintln!("Set T3_NATIVE_DESKTOP_BOOTSTRAP to 64 random hexadecimal characters.");
         return ExitCode::from(2);
     };
-    let result = if discarded_stop {
-        t3_native_server::developer_phased_renderer::run_discarded_stop(&bootstrap, &renderer_dist)
-            .await
-    } else {
-        t3_native_server::developer_phased_renderer::run(&bootstrap, &renderer_dist).await
+    use t3_native_server::developer_phased_renderer as demo;
+    let result = match mode {
+        Mode::Signed => demo::run(&bootstrap, &renderer_dist).await,
+        Mode::DiscardedStop => demo::run_discarded_stop(&bootstrap, &renderer_dist).await,
+        Mode::StockCookieUpgrade => {
+            demo::run_stock_cookie_upgrade(&bootstrap, &renderer_dist).await
+        }
     };
     if result.is_err() {
         eprintln!("The phased renderer session did not complete.");

@@ -622,3 +622,10 @@ The same example supports an explicit `--discarded-stop` mode. The second
 ignored smoke drives the original Stop command with its offered ID and checks
 that the interrupted reply is absent after reopening. This one-turn developer
 mode does not expose a live partial reply and is not enabled by default.
+
+An explicit `--stock-cookie-upgrade` option accepts the pinned browser's
+ticketless WebSocket request only on this generated loopback listener, with the
+exact Host, Origin, startup query and authenticated browser cookie. The test
+checks Create, cookie-only reconnect and saved reply reopen without adding a
+ticket to that connection. Signed tickets remain the default. This does not
+build or verify the stock renderer or broaden access to other server services.

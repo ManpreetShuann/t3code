@@ -151,6 +151,8 @@ pub struct BrowserAuth {
     project_rpc_event_shell: Option<Arc<EventShellLane>>,
     #[cfg(unix)]
     phased_discovery: Option<EnvironmentDescriptor>,
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    private_stock_cookie_upgrade: bool,
     project_rpc_title_compat: bool,
     project_rpc_archive_compat: bool,
     project_rpc_pin_compat: bool,
@@ -596,6 +598,8 @@ impl BrowserAuth {
             project_rpc_event_shell: None,
             #[cfg(unix)]
             phased_discovery: None,
+            #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+            private_stock_cookie_upgrade: false,
             project_rpc_title_compat: false,
             project_rpc_archive_compat: false,
             project_rpc_pin_compat: false,
@@ -1063,6 +1067,23 @@ impl BrowserAuth {
         let (mut auth, supervisor, task) =
             self.with_private_phased_client_thread_create_inner(Some(descriptor.clone()))?;
         auth.phased_discovery = Some(descriptor);
+        Ok((auth, supervisor, task))
+    }
+
+    /// Developer example only. Still uses a fresh generated owner and an
+    /// explicit same-origin browser session; never composes with real services.
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(crate) fn with_private_stock_cookie_phased_client_thread_create(
+        self,
+        environment: Uuid,
+    ) -> io::Result<(
+        Self,
+        PhasedClientCreateSupervisor,
+        crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateTask,
+    )> {
+        let (mut auth, supervisor, task) =
+            self.with_private_discoverable_phased_client_thread_create(environment)?;
+        auth.private_stock_cookie_upgrade = true;
         Ok((auth, supervisor, task))
     }
 
