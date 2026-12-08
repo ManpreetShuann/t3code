@@ -660,9 +660,39 @@ impl BrowserAuth {
     #[cfg(unix)]
     #[doc(hidden)]
     pub fn with_private_original_bound_dispatch(
+        self,
+        owner: crate::services::orch_engine::bound_acp_actor::BoundAcpOwner,
+        scope: crate::services::orch_engine::bound_acp_app_handoff::OriginalDispatchScope,
+    ) -> io::Result<Self> {
+        self.install_original_bound_dispatch(owner, scope, None)
+    }
+
+    /// Explicit generated config opt-in. Preserve the original one-use
+    /// session ticket and bind the advertised descriptor to its actual UUID.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub fn with_private_original_bound_dispatch_configured(
+        self,
+        owner: crate::services::orch_engine::bound_acp_actor::BoundAcpOwner,
+        scope: crate::services::orch_engine::bound_acp_app_handoff::OriginalDispatchScope,
+        environment: t3_native_protocol::EnvironmentDescriptor,
+    ) -> io::Result<Self> {
+        let config = rpc::original_bound_startup::ConfigFixture::new(
+            environment,
+            scope.bind(),
+            scope.startup_shell(),
+        )
+        .filter(|config| config.matches_cookie(&self.shared.cookie_name))
+        .ok_or_else(Self::event_shell_refused)?;
+        self.install_original_bound_dispatch(owner, scope, Some(config))
+    }
+
+    #[cfg(unix)]
+    fn install_original_bound_dispatch(
         mut self,
         owner: crate::services::orch_engine::bound_acp_actor::BoundAcpOwner,
         scope: crate::services::orch_engine::bound_acp_app_handoff::OriginalDispatchScope,
+        config: Option<rpc::original_bound_startup::ConfigFixture>,
     ) -> io::Result<Self> {
         self.require_fresh_event_shell()?;
         if scope.bind().to_string() != self.shared.authority || owner.thread() != scope.thread() {
@@ -674,6 +704,10 @@ impl BrowserAuth {
             scope.command().clone(),
         );
         let lane = lane.with_startup_shell(scope.startup_shell().clone());
+        let lane = match config {
+            Some(config) => lane.with_startup_config(config),
+            None => lane,
+        };
         let lane = match scope.stop_command() {
             Some(stop) => lane.with_stop_command(stop.clone()),
             None => lane,

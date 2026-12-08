@@ -8,9 +8,14 @@ use std::time::{Duration, Instant};
 use axum::extract::ws::{Message, WebSocket};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use t3_native_protocol::AuthDescriptor;
 use tokio::time::{MissedTickBehavior, interval, timeout, timeout_at};
 
-use super::{chunk, failure, success};
+use super::{
+    chunk, failure,
+    original_bound_startup::{ConfigFixture, decode_config_request},
+    success,
+};
 use crate::services::orch_engine::{
     bound_acp_actor::BoundAcpOwner,
     bound_acp_app_handoff::OriginalDispatchStartupShell,
@@ -37,6 +42,7 @@ pub(in crate::auth) struct Lane {
     command: CommandId,
     stop_command: Option<CommandId>,
     startup_shell: Option<OriginalDispatchStartupShell>,
+    startup_config: Option<ConfigFixture>,
 }
 
 impl Lane {
@@ -47,6 +53,7 @@ impl Lane {
             command,
             stop_command: None,
             startup_shell: None,
+            startup_config: None,
         }
     }
 
@@ -67,6 +74,15 @@ impl Lane {
         self
     }
 
+    pub(in crate::auth) fn with_startup_config(mut self, config: ConfigFixture) -> Self {
+        self.startup_config = Some(config);
+        self
+    }
+
+    pub(in crate::auth) fn has_startup_config(&self) -> bool {
+        self.startup_config.is_some()
+    }
+
     pub(in crate::auth) fn startup_json(&self) -> Option<&[u8]> {
         self.startup_shell.as_ref()?.json_if_open()
     }
@@ -78,9 +94,10 @@ impl Lane {
         socket: &mut WebSocket,
         expiry: Instant,
         is_live: impl Fn() -> bool,
+        config_auth: impl Fn() -> Option<AuthDescriptor>,
     ) -> Option<&'static str> {
         let active = || Instant::now() < expiry && is_live();
-        timeout_at(expiry.into(), self.run(socket, &active))
+        timeout_at(expiry.into(), self.run(socket, &active, config_auth))
             .await
             .ok()
             .flatten()
@@ -90,8 +107,10 @@ impl Lane {
         &self,
         socket: &mut WebSocket,
         active: &impl Fn() -> bool,
+        config_auth: impl Fn() -> Option<AuthDescriptor>,
     ) -> Option<&'static str> {
         let mut watch: Option<Watch> = None;
+        let mut config: Option<ConfigSubscription> = None;
         let mut tick = interval(POLL_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         while active() {
@@ -125,14 +144,31 @@ impl Lane {
                 Message::Close(_) => return None,
                 Message::Binary(_) => return Some(MALFORMED),
             };
-            if frame
-                .request_id()
-                .is_some_and(|id| watch.as_ref().is_some_and(|pending| &pending.id == id))
-            {
+            if frame.request_id().is_some_and(|id| {
+                watch.as_ref().is_some_and(|pending| &pending.id == id)
+                    || config.as_ref().is_some_and(|pending| &pending.id == id)
+            }) {
                 return Some("RPC request ID is already active");
             }
             let reply = match frame {
                 Frame::Ping => json!({"_tag":"Pong"}),
+                Frame::Config(id) => {
+                    if config.is_some() {
+                        return Some("A config subscription is already active");
+                    }
+                    let Some(fixture) = &self.startup_config else {
+                        return Some(MALFORMED);
+                    };
+                    let auth = config_auth()?;
+                    let Some(reply) = fixture.snapshot_chunk(&id, auth) else {
+                        return Some("Generated server config is unavailable");
+                    };
+                    config = Some(ConfigSubscription {
+                        id,
+                        awaiting_ack: true,
+                    });
+                    reply
+                }
                 Frame::Subscribe(id, thread, marker) => {
                     if thread != self.thread || watch.is_some() {
                         projection_reply(&id, &thread, None)
@@ -142,10 +178,18 @@ impl Lane {
                     }
                 }
                 Frame::Ack(id) => {
+                    if let Some(stream) = config.as_mut().filter(|stream| stream.id == id) {
+                        stream.ack();
+                        continue;
+                    }
                     let Some(reply) = finish_watch(&mut watch, &id, false) else {
                         continue;
                     };
                     reply
+                }
+                Frame::Interrupt(id) if config.as_ref().is_some_and(|stream| stream.id == id) => {
+                    config = None;
+                    subscription_interrupted(&id)
                 }
                 Frame::Interrupt(id) => {
                     let Some(reply) = finish_watch(&mut watch, &id, true) else {
@@ -261,6 +305,26 @@ impl Watch {
     }
 }
 
+struct ConfigSubscription {
+    id: Value,
+    awaiting_ack: bool,
+}
+
+impl ConfigSubscription {
+    fn ack(&mut self) {
+        if self.awaiting_ack {
+            // Ready uses a live config stream. Do not send Exit or clear the
+            // ID after the first snapshot's Ack.
+            self.awaiting_ack = false;
+        }
+    }
+}
+
+fn subscription_interrupted(id: &Value) -> Value {
+    json!({"_tag":"Exit","requestId":id,
+        "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}})
+}
+
 fn finish_watch(watch: &mut Option<Watch>, id: &Value, interrupt: bool) -> Option<Value> {
     let current = watch.as_ref()?;
     if &current.id != id || (!interrupt && !current.awaiting_ack) {
@@ -268,8 +332,7 @@ fn finish_watch(watch: &mut Option<Watch>, id: &Value, interrupt: bool) -> Optio
     }
     *watch = None;
     Some(if interrupt {
-        json!({"_tag":"Exit","requestId":id,
-            "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}})
+        subscription_interrupted(id)
     } else {
         success(id, Value::Null)
     })
@@ -319,6 +382,7 @@ fn completed_watch_chunk(
 
 enum Frame {
     Ping,
+    Config(Value),
     Dispatch(Value, ServerCommand),
     Stop(Value, ServerCommand),
     Projection(Value, ThreadId),
@@ -330,7 +394,8 @@ enum Frame {
 impl Frame {
     fn request_id(&self) -> Option<&Value> {
         match self {
-            Self::Dispatch(id, _)
+            Self::Config(id)
+            | Self::Dispatch(id, _)
             | Self::Stop(id, _)
             | Self::Projection(id, _)
             | Self::Subscribe(id, _, _) => Some(id),
@@ -462,6 +527,9 @@ fn decode(raw: &str) -> Result<Frame, ()> {
     }
     if serde_json::from_str::<Ping>(raw).is_ok() {
         return Ok(Frame::Ping);
+    }
+    if let Some(id) = decode_config_request(raw) {
+        return Ok(Frame::Config(id));
     }
     if let Ok(control) = serde_json::from_str::<Control>(raw) {
         return match control {

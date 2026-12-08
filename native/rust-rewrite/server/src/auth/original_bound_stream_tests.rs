@@ -73,9 +73,18 @@ async fn exercise() {
     let command = scope.command().as_str().to_owned();
     let observer = owner.clone();
     let actor = spawn_local(actor);
-    let auth = BrowserAuth::new(address, Uuid::new_v4(), Some(&nonce))
+    let environment_id = Uuid::new_v4();
+    let environment = t3_native_protocol::EnvironmentDescriptor {
+        environment_id: environment_id.to_string(),
+        label: "Generated server startup".to_owned(),
+        platform: t3_native_protocol::Platform::current(),
+        server_version: "0-rust-preview".to_owned(),
+        capabilities: t3_native_protocol::Capabilities::default(),
+        orchestration_protocol_version: Some(2),
+    };
+    let auth = BrowserAuth::new(address, environment_id, Some(&nonce))
         .unwrap()
-        .with_private_original_bound_dispatch(owner, scope)
+        .with_private_original_bound_dispatch_configured(owner, scope, environment.clone())
         .unwrap();
     let router = routes(auth);
     let cookie = sign_in(&router, address, &origin, &nonce).await;
@@ -110,6 +119,31 @@ async fn exercise() {
     let (shutdown, server) = serve(listener, router.clone());
     let (status, mut socket) = upgrade(address, &origin, Some(&ticket), None).await;
     assert_eq!(status, 101);
+
+    send_json(
+        &mut socket,
+        json!({
+            "_tag":"Request","id":"config","tag":"subscribeServerConfig",
+            "headers":[],"payload":{"workspaceSnapshotsOnDemand":true}
+        }),
+    )
+    .await;
+    let config_chunk = frame_json(&mut socket).await;
+    assert_eq!(config_chunk["_tag"], "Chunk");
+    assert_eq!(config_chunk["requestId"], "config");
+    let config = &config_chunk["values"][0]["config"];
+    assert_eq!(config_chunk["values"][0]["type"], "snapshot");
+    assert_eq!(
+        config["environment"],
+        serde_json::to_value(environment).unwrap()
+    );
+    assert_eq!(
+        config["auth"]["sessionCookieName"],
+        cookie.split_once('=').unwrap().0
+    );
+    assert_eq!(config["providers"], json!([]));
+    send_json(&mut socket, json!({"_tag":"Ack","requestId":"config"})).await;
+    ping_barrier(&mut socket).await;
 
     let message = Uuid::new_v4().to_string();
     send_json(
@@ -428,7 +462,7 @@ async fn upgrade(
     let suffix = ticket.map_or_else(String::new, |ticket| format!("&wsTicket={ticket}"));
     let cookie = cookie.map_or_else(String::new, |cookie| format!("Cookie: {cookie}\r\n"));
     let request = format!(
-        "GET /ws?orchestrationProtocol=2{suffix} HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{cookie}\r\n"
+        "GET /ws?orchestrationProtocol=2&frameParts=1{suffix} HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{cookie}\r\n"
     );
     tcp.write_all(request.as_bytes()).await.unwrap();
     let mut socket = BufReader::new(tcp);

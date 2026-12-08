@@ -1,0 +1,332 @@
+//! Isolated, static initial config for a generated signed original socket.
+//! Never reads host configuration, registers routes, or mints authorization.
+
+use std::{net::SocketAddr, path::Path};
+
+use axum::{extract::Query, http::Uri};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Value, json};
+use t3_native_protocol::{AuthDescriptor, EnvironmentDescriptor};
+use uuid::Uuid;
+
+use crate::services::orch_engine::bound_acp_app_handoff::OriginalDispatchStartupShell;
+
+const MAX_REQUEST_BYTES: usize = 4 * 1024;
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+#[derive(Deserialize)]
+enum Kind {
+    Request,
+}
+
+#[derive(Deserialize)]
+enum Method {
+    #[serde(rename = "subscribeServerConfig")]
+    Config,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    #[serde(rename = "_tag")]
+    _kind: Kind,
+    #[serde(rename = "tag")]
+    _method: Method,
+    id: Value,
+    #[serde(rename = "payload")]
+    _payload: Options,
+    #[serde(default, rename = "headers")]
+    _headers: Vec<(String, String)>,
+    #[serde(rename = "traceId")]
+    _trace: Option<String>,
+    #[serde(rename = "spanId")]
+    _span: Option<String>,
+    #[serde(rename = "sampled")]
+    _sampled: Option<bool>,
+}
+
+// These are preferences only. A generated config has no provider/keybinding
+// deltas or machine catalogs to omit, and it must not advertise those streams.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Options {
+    #[serde(default, rename = "omitKeybindings", deserialize_with = "present_bool")]
+    _omit_keybindings: bool,
+    #[serde(
+        default,
+        rename = "environmentThemes",
+        deserialize_with = "present_bool"
+    )]
+    _environment_themes: bool,
+    #[serde(
+        default,
+        rename = "usageLimitSources",
+        deserialize_with = "present_bool"
+    )]
+    _usage_limit_sources: bool,
+    #[serde(default, rename = "hostPressure", deserialize_with = "present_bool")]
+    _host_pressure: bool,
+    #[serde(
+        default,
+        rename = "usageLimitsCommand",
+        deserialize_with = "present_bool"
+    )]
+    _usage_limits_command: bool,
+    #[serde(
+        default,
+        rename = "workspaceSnapshotsOnDemand",
+        deserialize_with = "present_bool"
+    )]
+    _workspace_snapshots_on_demand: bool,
+    #[serde(
+        default,
+        rename = "providerCatalogsOnDemand",
+        deserialize_with = "present_bool"
+    )]
+    _provider_catalogs_on_demand: bool,
+    #[serde(
+        default,
+        rename = "providerCatalogDigests",
+        deserialize_with = "present_bool"
+    )]
+    _provider_catalog_digests: bool,
+    #[serde(
+        default,
+        rename = "providerStatusDeltas",
+        deserialize_with = "present_bool"
+    )]
+    _provider_status_deltas: bool,
+}
+
+fn present_bool<'de, D: Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    bool::deserialize(de)
+}
+
+fn valid_request_id(id: &Value) -> bool {
+    id.as_str().is_some_and(|text| {
+        !text.is_empty() && text.len() <= 128 && !text.chars().any(char::is_control)
+    }) || id
+        .as_i64()
+        .is_some_and(|number| number.unsigned_abs() <= MAX_SAFE_INTEGER)
+}
+
+pub(in crate::auth) fn decode_config_request(raw: &str) -> Option<Value> {
+    if raw.len() > MAX_REQUEST_BYTES || !raw.trim_start().starts_with('{') {
+        return None;
+    }
+    let frame: Request = serde_json::from_str(raw).ok()?;
+    valid_request_id(&frame.id).then_some(frame.id)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SignedUpgrade {
+    orchestration_protocol: String,
+    ws_ticket: String,
+    frame_parts: Option<String>,
+}
+
+/// The unchanged session factory advertises frameParts=1. Treat it only as
+/// a bounded capability hint: never as authentication or ticket exemption.
+pub(in crate::auth) fn allowed_configured_upgrade_query(uri: &Uri) -> bool {
+    let Ok(Query(query)) = Query::<SignedUpgrade>::try_from_uri(uri) else {
+        return false;
+    };
+    query.orchestration_protocol == "2"
+        && query.frame_parts.as_deref().is_none_or(|hint| hint == "1")
+        && query.ws_ticket.len() == 64
+        && query
+            .ws_ticket
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[derive(Clone)]
+pub(in crate::auth) struct ConfigFixture {
+    environment: EnvironmentDescriptor,
+    cwd: String,
+    keybindings_path: String,
+    logs_path: String,
+    cookie_name: String,
+}
+
+impl ConfigFixture {
+    /// The startup shell is sealed from the generated owner's verified data.
+    /// Store paths are diagnostic strings beside that workspace, never opened.
+    pub(in crate::auth) fn new(
+        environment: EnvironmentDescriptor,
+        bind: SocketAddr,
+        startup_shell: &OriginalDispatchStartupShell,
+    ) -> Option<Self> {
+        let view: Value = serde_json::from_slice(startup_shell.json_if_open()?).ok()?;
+        let [project] = view["projects"].as_array()?.as_slice() else {
+            return None;
+        };
+        Self::from_generated_workspace(environment, bind, project["workspaceRoot"].as_str()?)
+    }
+
+    fn from_generated_workspace(
+        environment: EnvironmentDescriptor,
+        bind: SocketAddr,
+        workspace: &str,
+    ) -> Option<Self> {
+        let id = Uuid::parse_str(&environment.environment_id).ok()?;
+        if id.is_nil()
+            || id.hyphenated().to_string() != environment.environment_id
+            || environment.orchestration_protocol_version != Some(2)
+            || environment.capabilities.repository_identity
+            || !bind.ip().is_loopback()
+            || bind.port() == 0
+            || workspace.len() > 4096
+            || workspace.trim() != workspace
+            || workspace.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let workspace_path = Path::new(workspace);
+        if !workspace_path.is_absolute() || workspace_path.file_name()?.to_str()? != "workspace" {
+            return None;
+        }
+        let state = workspace_path.parent()?.join("state");
+        Some(Self {
+            environment,
+            cwd: workspace.to_owned(),
+            keybindings_path: state.join("keybindings.json").to_str()?.to_owned(),
+            logs_path: state.join("logs").to_str()?.to_owned(),
+            cookie_name: format!("t3_native_{}_{}", id.simple(), bind.port()),
+        })
+    }
+
+    pub(in crate::auth) fn matches_cookie(&self, cookie_name: &str) -> bool {
+        self.cookie_name == cookie_name
+    }
+
+    /// Call only within the existing signed session. The caller must keep
+    /// the config stream open after the snapshot; this produces no Exit.
+    pub(in crate::auth) fn snapshot_chunk(
+        &self,
+        id: &Value,
+        auth: AuthDescriptor,
+    ) -> Option<Value> {
+        if !valid_request_id(id)
+            || auth.session_cookie_name != self.cookie_name
+            || auth.policy != "desktop-managed-local"
+            || auth.session_methods != ["browser-session-cookie"]
+            || !auth.bootstrap_methods.is_empty()
+        {
+            return None;
+        }
+        Some(super::chunk(
+            id,
+            vec![json!({"version":1,"type":"snapshot","config":{
+                "environment":self.environment,
+                "auth":auth,
+                "cwd":self.cwd,
+                "keybindingsConfigPath":self.keybindings_path,
+                "keybindings":[],
+                "issues":[],
+                "providers":[],
+                "availableEditors":[],
+                "observability":{
+                    "logsDirectoryPath":self.logs_path,
+                    "localTracingEnabled":false,
+                    "otlpTracesEnabled":false,
+                    "otlpMetricsEnabled":false,
+                    "otlpLogsEnabled":false,
+                },
+                "settings":{},
+            }})],
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_config_request_is_exact_and_bounded() {
+        let raw = r#"{"_tag":"Request","id":"startup","tag":"subscribeServerConfig",
+            "headers":[],"payload":{"workspaceSnapshotsOnDemand":true,"omitKeybindings":false}}"#;
+        assert_eq!(decode_config_request(raw), Some(json!("startup")));
+        for invalid in [
+            raw.replace("subscribeServerConfig", "server.getConfig"),
+            raw.replace(r#""startup""#, "9007199254740992"),
+            raw.replace("true", "null"),
+            raw.replace("true", "true,\"workspaceSnapshotsOnDemand\":true"),
+            raw.replace("omitKeybindings", "hostPath"),
+            format!("{}{raw}", " ".repeat(MAX_REQUEST_BYTES)),
+        ] {
+            assert_eq!(decode_config_request(&invalid), None);
+        }
+    }
+
+    #[test]
+    fn configured_query_adds_only_the_pinned_capability_to_an_exact_ticket() {
+        let ticket = "a".repeat(64);
+        let exact = format!("/ws?orchestrationProtocol=2&wsTicket={ticket}");
+        for suffix in ["", "&frameParts=1"] {
+            let uri = format!("{exact}{suffix}").parse().unwrap();
+            assert!(allowed_configured_upgrade_query(&uri));
+        }
+        for malformed in [
+            "/ws?orchestrationProtocol=2&frameParts=1".to_owned(),
+            format!("{exact}&frameParts=0"),
+            format!("{exact}&frameParts=1&frameParts=1"),
+            format!("{exact}&frameParts=1&bogus=1"),
+            format!("{exact}&wsTicket={ticket}"),
+        ] {
+            assert!(!allowed_configured_upgrade_query(
+                &malformed.parse().unwrap()
+            ));
+        }
+    }
+
+    #[test]
+    fn generated_config_chunk_binds_the_same_environment_cookie_and_scratch_paths() {
+        let id = Uuid::new_v4();
+        let environment = EnvironmentDescriptor {
+            environment_id: id.to_string(),
+            label: "Generated signed fixture".to_owned(),
+            platform: t3_native_protocol::Platform::current(),
+            server_version: "0-rust-preview".to_owned(),
+            capabilities: t3_native_protocol::Capabilities::default(),
+            orchestration_protocol_version: Some(2),
+        };
+        let bind = "127.0.0.1:43125".parse().unwrap();
+        let workspace = "/synthetic/private/workspace"; // Pure literals; no files are accessed.
+        let fixture = ConfigFixture::from_generated_workspace(environment.clone(), bind, workspace)
+            .expect("valid generated fixture shape");
+        let auth = |cookie| AuthDescriptor {
+            policy: "desktop-managed-local",
+            bootstrap_methods: &[],
+            session_methods: &["browser-session-cookie"],
+            session_cookie_name: cookie,
+        };
+        assert!(
+            fixture
+                .snapshot_chunk(&json!("ready"), auth("foreign-cookie".into()))
+                .is_none()
+        );
+        let cookie = format!("t3_native_{}_43125", id.simple());
+        let event = fixture
+            .snapshot_chunk(&json!("ready"), auth(cookie.clone()))
+            .unwrap();
+        assert_eq!(event["_tag"], "Chunk");
+        assert_eq!(event["requestId"], "ready");
+        assert_eq!(
+            event["values"],
+            json!([{"version":1,"type":"snapshot","config":{
+                "environment":environment,"cwd":workspace,
+                "auth":{"policy":"desktop-managed-local","bootstrapMethods":[],
+                    "sessionMethods":["browser-session-cookie"],"sessionCookieName":cookie},
+                "keybindingsConfigPath":"/synthetic/private/state/keybindings.json",
+                "keybindings":[],"issues":[],"providers":[],"availableEditors":[],
+                "observability":{"logsDirectoryPath":"/synthetic/private/state/logs",
+                    "localTracingEnabled":false,"otlpTracesEnabled":false,
+                    "otlpMetricsEnabled":false,"otlpLogsEnabled":false},
+                "settings":{},
+            }}])
+        );
+    }
+}

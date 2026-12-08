@@ -8,6 +8,9 @@ pub(super) mod native_metadata;
 pub(super) mod native_shell;
 #[cfg(unix)]
 pub(super) mod original_bound_dispatch;
+#[cfg(unix)]
+#[path = "rpc/original_bound_startup.rs"]
+pub(super) mod original_bound_startup;
 #[path = "rpc/search_lane_fixture.rs"]
 mod search_lane_fixture;
 #[path = "rpc/search_lane_socket.rs"]
@@ -339,8 +342,17 @@ async fn upgrade(
     if query.orchestration_protocol.as_deref() != Some("2") {
         return incompatible();
     }
-    if auth.project_rpc_event_shell.is_some() && !dormant_shell::allowed_upgrade_query(&uri) {
-        return no_store(StatusCode::BAD_REQUEST);
+    if let Some(lane) = auth.project_rpc_event_shell.as_deref() {
+        let query_allowed = match lane {
+            #[cfg(unix)]
+            super::EventShellLane::BoundDispatch { lane, .. } if lane.has_startup_config() => {
+                original_bound_startup::allowed_configured_upgrade_query(&uri)
+            }
+            _ => dormant_shell::allowed_upgrade_query(&uri),
+        };
+        if !query_allowed {
+            return no_store(StatusCode::BAD_REQUEST);
+        }
     }
     let Ok(socket) = socket else {
         return denied();
@@ -499,9 +511,19 @@ async fn upgrade(
                                     })
                                 })
                             };
+                            let config_auth = || {
+                                let state = shared.state.lock().ok()?;
+                                let session = state.session.as_ref()?;
+                                let now = Instant::now();
+                                (session.id == session_parent
+                                    && session.deadline == expiry
+                                    && session.deadline > now
+                                    && lane.allowed_session(session))
+                                .then(|| descriptor(&state, &shared.cookie_name, now))
+                            };
                             tokio::time::timeout_at(
                                 expiry.into(),
-                                dispatch.serve(&mut socket, expiry, is_live),
+                                dispatch.serve(&mut socket, expiry, is_live, config_auth),
                             )
                             .await
                         }
