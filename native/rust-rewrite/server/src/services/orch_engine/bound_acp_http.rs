@@ -12,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 
 use crate::services::orchestration::db::{StoreError, Stored};
@@ -248,6 +248,14 @@ fn build_router(
         router
             .route("/api/projects", get(original_project_snapshot))
             .route(
+                "/api/orchestration/threads/{threadId}",
+                get(original_detail),
+            )
+            .route(
+                "/api/orchestration/threads/{threadId}/transcript",
+                get(original_transcript),
+            )
+            .route(
                 "/api/orchestration/threads/{threadId}/history",
                 get(original_history),
             )
@@ -283,29 +291,97 @@ async fn original_project_snapshot(
     }
 }
 
-/// Exact original bounded snapshot for the opt-in, completed owned thread.
-/// This lane does not advertise compact fields or accept query options.
+/// The private proof permits one complete, local, settled turn, with the same
+/// scoped snapshot as the bounded reader. It is not a general thread export.
+#[derive(Clone, Copy)]
+enum OriginalThreadView {
+    Detail,
+    Transcript,
+    Bounded,
+}
+
+impl OriginalThreadView {
+    fn path(self, owned_thread_id: &str) -> String {
+        let suffix = match self {
+            Self::Detail => "",
+            Self::Transcript => "/transcript",
+            Self::Bounded => "/bounded",
+        };
+        format!("/api/orchestration/threads/{owned_thread_id}{suffix}")
+    }
+
+    fn project(self, mut bounded: Value, owned_thread_id: &str) -> Option<Value> {
+        if matches!(self, Self::Bounded) {
+            return Some(bounded);
+        }
+        // Never describe a partial page as the full detail/transcript.
+        if bounded.get("hasMoreHistory") != Some(&Value::Bool(false))
+            || bounded.get("historyCursor") != Some(&Value::Null)
+        {
+            return None;
+        }
+        let projection = bounded.get_mut("projection")?.take();
+        if projection["thread"]["id"].as_str()? != owned_thread_id {
+            return None;
+        }
+        if matches!(self, Self::Detail) {
+            // The pinned original sends only these top-level fields.
+            let sequence = bounded["snapshotSequence"].as_u64()?;
+            return Some(json!({"snapshotSequence": sequence, "projection": projection}));
+        }
+        // Same title, update timestamp, and ordered visible items as the
+        // original transcript. No provider state or cwd is exposed.
+        let updated_at = projection["updatedAt"].as_str()?;
+        let title = projection["thread"]["title"].as_str()?;
+        let items = projection["visibleTurnItems"].as_array()?;
+        Some(json!({
+            "threadId": owned_thread_id,
+            "title": title,
+            "updatedAt": updated_at,
+            "items": items,
+        }))
+    }
+}
+
+async fn original_detail(State(state): State<Arc<HttpState>>, request: Request) -> Response {
+    original_thread_view(state, request, OriginalThreadView::Detail).await
+}
+
+async fn original_transcript(State(state): State<Arc<HttpState>>, request: Request) -> Response {
+    original_thread_view(state, request, OriginalThreadView::Transcript).await
+}
+
 async fn original_bounded(State(state): State<Arc<HttpState>>, request: Request) -> Response {
+    original_thread_view(state, request, OriginalThreadView::Bounded).await
+}
+
+async fn original_thread_view(
+    state: Arc<HttpState>,
+    request: Request,
+    view: OriginalThreadView,
+) -> Response {
     if !authorized(&state, &request) {
         return rejected(StatusCode::FORBIDDEN);
     }
     if request.method() != Method::GET {
         return private((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]).into_response());
     }
-    if state.original_projects.is_none()
-        || request.uri().path()
-            != format!(
-                "/api/orchestration/threads/{}/bounded",
-                state.owner.thread().as_str()
-            )
-    {
+    // Compare the complete raw path before polling the body or addressing
+    // the actor. Encoded aliases and all other thread IDs are refused.
+    let owned_thread = state.owner.thread().as_str();
+    if state.original_projects.is_none() || request.uri().path() != view.path(owned_thread) {
         return rejected(StatusCode::NOT_FOUND);
     }
     if let Err(response) = require_empty(request).await {
         return response;
     }
     match state.owner.original_bounded().await {
-        Ok(BoundAcpOriginalBounded::Completed(snapshot)) => private(Json(snapshot).into_response()),
+        Ok(BoundAcpOriginalBounded::Completed(snapshot)) => {
+            match view.project(*snapshot, owned_thread) {
+                Some(snapshot) => private(Json(snapshot).into_response()),
+                None => rejected(StatusCode::CONFLICT),
+            }
+        }
         Ok(BoundAcpOriginalBounded::Absent) => rejected(StatusCode::NOT_FOUND),
         Ok(BoundAcpOriginalBounded::Pending | BoundAcpOriginalBounded::Interrupted) | Err(_) => {
             rejected(StatusCode::CONFLICT)
@@ -832,4 +908,69 @@ fn private(mut response: Response) -> Response {
         HeaderValue::from_static("nosniff"),
     );
     response
+}
+
+#[cfg(test)]
+mod original_thread_view_tests {
+    use super::*;
+
+    const THREAD: &str = "00000000-0000-4000-8000-000000000001";
+
+    fn bounded() -> Value {
+        json!({
+            "snapshotSequence": 7,
+            "projection": {
+                "thread":{"id":THREAD,"title":"Generated title"},
+                "visibleTurnItems":[{"position":0},{"position":1}],
+                "providerSessions":[{"id":"not-for-export"}],
+                "updatedAt":"2026-12-08T03:00:00.000Z",
+            },
+            "historyCursor":null,
+            "hasMoreHistory":false,
+            "latestLocalTurnOrdinal":1,
+        })
+    }
+
+    #[test]
+    fn exact_detail_and_export_from_one_full_scoped_projection() {
+        let original = bounded();
+        assert_eq!(
+            OriginalThreadView::Detail.project(original.clone(), THREAD),
+            Some(json!({"snapshotSequence":7,"projection":original["projection"]}))
+        );
+        assert_eq!(
+            OriginalThreadView::Transcript.project(original.clone(), THREAD),
+            Some(json!({
+                "threadId":THREAD,
+                "title":"Generated title",
+                "items":[{"position":0},{"position":1}],
+                "updatedAt":"2026-12-08T03:00:00.000Z",
+            }))
+        );
+        assert_eq!(
+            OriginalThreadView::Bounded.project(original.clone(), THREAD),
+            Some(original)
+        );
+        assert_eq!(
+            OriginalThreadView::Detail.path(THREAD),
+            format!("/api/orchestration/threads/{THREAD}")
+        );
+        assert_eq!(
+            OriginalThreadView::Transcript.path(THREAD),
+            format!("/api/orchestration/threads/{THREAD}/transcript")
+        );
+    }
+
+    #[test]
+    fn neither_full_view_accepts_other_threads_or_partial_history() {
+        for view in [OriginalThreadView::Detail, OriginalThreadView::Transcript] {
+            assert!(view.project(bounded(), "not-the-owner").is_none());
+            let mut partial = bounded();
+            partial["hasMoreHistory"] = Value::Bool(true);
+            assert!(view.project(partial, THREAD).is_none());
+            let mut cursor = bounded();
+            cursor["historyCursor"] = Value::String("a-page".to_owned());
+            assert!(view.project(cursor, THREAD).is_none());
+        }
+    }
 }

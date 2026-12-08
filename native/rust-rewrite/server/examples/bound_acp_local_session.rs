@@ -450,7 +450,13 @@ mod demo {
             return Err("original project snapshot differs from the private scope");
         }
         let original_history = format!("/api/orchestration/threads/{}/history", access.thread);
-        let bounded_path = format!("/api/orchestration/threads/{}/bounded", access.thread);
+        let detail_path = format!("/api/orchestration/threads/{}", access.thread);
+        let bounded_path = format!("{detail_path}/bounded");
+        let export_path = format!("{detail_path}/transcript");
+        for path in [&detail_path, &export_path] {
+            require_code(http(bind, access, false, "GET", path, None).await?, 403)?;
+            require_code(http(bind, access, true, "GET", path, None).await?, 404)?;
+        }
         require_code(
             http(bind, access, false, "GET", &bounded_path, None).await?,
             403,
@@ -572,6 +578,28 @@ mod demo {
             || projection["visibleTurnItems"] != original["items"]
         {
             return Err("original bounded snapshot differs from durable local history");
+        }
+        let detail = require_code(
+            http(bind, access, true, "GET", &detail_path, None).await?,
+            200,
+        )?;
+        if detail != json!({"snapshotSequence":bounded["snapshotSequence"],"projection":projection})
+        {
+            return Err("original detail differs from the full durable snapshot");
+        }
+        let export = require_code(
+            http(bind, access, true, "GET", &export_path, None).await?,
+            200,
+        )?;
+        if export
+            != json!({
+                "threadId":access.thread.as_str(),
+                "title":projection["thread"]["title"],
+                "updatedAt":projection["updatedAt"],
+                "items":original["items"],
+            })
+        {
+            return Err("original transcript differs from the scoped durable history");
         }
         for (source, position, ordinal, items) in [
             (assistant_item.as_str(), 1, 2, json!([original["items"][0]])),

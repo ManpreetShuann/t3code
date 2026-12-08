@@ -2,12 +2,13 @@
 //! This window mounts no composer, mutation, workspace or provider controls.
 
 use gpui::{
-    App, Application, Bounds, Context, Div, FocusHandle, KeyDownEvent, ScrollHandle, SharedString,
-    Task, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
+    App, Application, Bounds, Context, Div, Entity, FocusHandle, KeyDownEvent, ScrollHandle,
+    SharedString, Task, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
 };
 
 use crate::{
     appearance::{self, Appearance, Palette},
+    composer::{self, Composer},
     thread::{EventShellSnapshot, EventShellThread, EventShellUpdate, EventShellViewerSession},
 };
 
@@ -61,6 +62,7 @@ enum Detail {
 struct Sidebar {
     verified: Option<Snapshot>,
     selected: Option<String>,
+    query: String,
     status: Status,
     detail: Detail,
     open_generation: u64,
@@ -77,14 +79,8 @@ impl Sidebar {
             return false;
         }
         let old_selected = self.selected().cloned();
-        if !self
-            .selected
-            .as_ref()
-            .is_some_and(|selected| next.rows.iter().any(|row| &row.id == selected))
-        {
-            self.selected = next.rows.first().map(|row| row.id.clone());
-        }
         self.verified = Some(next);
+        self.reconcile_selection();
         if self.selected() != old_selected.as_ref() {
             self.detail = Detail::NotOpened;
         }
@@ -98,19 +94,45 @@ impl Sidebar {
             .map_or(&[], |snapshot| snapshot.rows.as_slice())
     }
 
-    fn selected_index(&self) -> Option<usize> {
+    fn visible_rows(&self) -> impl Iterator<Item = &EventShellThread> {
         self.rows()
             .iter()
+            .filter(|row| self.query.is_empty() || row.title.to_lowercase().contains(&self.query))
+    }
+
+    fn reconcile_selection(&mut self) {
+        if self.selected().is_none() {
+            let fallback = self.visible_rows().next().map(|row| row.id.clone());
+            self.selected = fallback;
+        }
+    }
+
+    fn set_filter(&mut self, raw: &str) -> bool {
+        let query = raw.trim().to_lowercase();
+        if query == self.query {
+            return false;
+        }
+        let old_selected = self.selected().cloned();
+        self.query = query;
+        self.reconcile_selection();
+        if self.selected() != old_selected.as_ref() {
+            self.detail = Detail::NotOpened;
+        }
+        true
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        self.visible_rows()
             .position(|row| Some(&row.id) == self.selected.as_ref())
     }
 
     fn selected(&self) -> Option<&EventShellThread> {
-        self.selected_index()
-            .and_then(|index| self.rows().get(index))
+        self.visible_rows()
+            .find(|row| Some(&row.id) == self.selected.as_ref())
     }
 
     fn select(&mut self, id: &str) -> Option<usize> {
-        let index = self.rows().iter().position(|row| row.id == id)?;
+        let index = self.visible_rows().position(|row| row.id == id)?;
         if self.selected.as_deref() != Some(id) {
             self.selected = Some(id.to_owned());
             self.detail = Detail::NotOpened;
@@ -148,7 +170,7 @@ impl Sidebar {
     }
 
     fn move_selection(&mut self, down: bool) -> Option<usize> {
-        let last = self.rows().len().checked_sub(1)?;
+        let last = self.visible_rows().count().checked_sub(1)?;
         let next = self.selected_index().map_or(0, |index| {
             if down {
                 index.saturating_add(1).min(last)
@@ -156,7 +178,7 @@ impl Sidebar {
                 index.saturating_sub(1)
             }
         });
-        let id = self.rows()[next].id.clone();
+        let id = self.visible_rows().nth(next)?.id.clone();
         self.select(&id)
     }
 }
@@ -165,6 +187,7 @@ struct EventShellView {
     session: EventShellViewerSession,
     expected_project: String,
     state: Sidebar,
+    filter: Entity<Composer>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     refreshing: bool,
@@ -182,10 +205,22 @@ impl EventShellView {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window);
+        let filter = cx.new(|cx| Composer::with_placeholder("Filter threads…", true, cx));
+        cx.observe(&filter, |view: &mut Self, field, cx| {
+            let field = field.read(cx);
+            if !field.is_composing() && view.state.set_filter(field.draft()) {
+                view.cancel_unselected_open();
+                view.scroll
+                    .scroll_to_item(view.state.selected_index().unwrap_or(0));
+                cx.notify();
+            }
+        })
+        .detach();
         let mut view = Self {
             session,
             expected_project: project,
             state: Sidebar::default(),
+            filter,
             focus,
             scroll: ScrollHandle::new(),
             refreshing: false,
@@ -360,7 +395,7 @@ impl EventShellView {
     }
 
     fn thread_list(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let rows = self.state.rows();
+        let has_visible = self.state.visible_rows().next().is_some();
         let title = self
             .state
             .verified
@@ -379,6 +414,7 @@ impl EventShellView {
             .bg(rgb(palette.sidebar))
             .text_color(rgb(palette.sidebar_foreground))
             .child(div().min_w_0().truncate().text_sm().child(title.to_owned()))
+            .child(div().flex().flex_shrink_0().child(self.filter.clone()))
             .child(
                 div()
                     .id("event-shell-thread-list")
@@ -386,7 +422,7 @@ impl EventShellView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .children(rows.iter().map(|row| {
+                    .children(self.state.visible_rows().map(|row| {
                         let id = row.id.clone();
                         let is_selected = self.state.selected.as_ref() == Some(&id);
                         div()
@@ -411,11 +447,17 @@ impl EventShellView {
                                 }
                             }))
                     }))
-                    .children((rows.is_empty() && self.state.verified.is_some()).then(|| {
+                    .children((!has_visible && self.state.verified.is_some()).then(|| {
                         div()
                             .text_sm()
                             .text_color(rgb(palette.sidebar_muted))
-                            .child("No threads yet.")
+                            .child(
+                                if self.state.query.is_empty() || self.state.rows().is_empty() {
+                                    "No threads yet."
+                                } else {
+                                    "No matching threads."
+                                },
+                            )
                     })),
             )
     }
@@ -484,8 +526,55 @@ impl Render for EventShellView {
             .track_focus(&self.focus)
             .bg(rgb(palette.canvas))
             .text_color(rgb(palette.foreground))
-            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.modifiers.number_of_modifiers() != 0 {
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                let input = view.filter.read(cx);
+                if input.is_composing() {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                let modifiers = event.keystroke.modifiers;
+                if !event.is_held
+                    && modifiers.secondary()
+                    && modifiers.number_of_modifiers() == 1
+                    && key == "f"
+                {
+                    view.filter
+                        .update(cx, |input, cx| input.select_for_find(cx));
+                    view.filter.read(cx).focus(window);
+                    cx.stop_propagation();
+                    return;
+                }
+                if !input.is_focused(window) || modifiers.number_of_modifiers() != 0 {
+                    return;
+                }
+                match key {
+                    "up" | "down" => {
+                        if let Some(index) = view.state.move_selection(key == "down") {
+                            view.cancel_unselected_open();
+                            view.scroll.scroll_to_item(index);
+                            cx.notify();
+                        }
+                    }
+                    "enter" if !event.is_held => {
+                        if view.open_selected(cx) {
+                            view.focus.focus(window);
+                        }
+                    }
+                    "escape" if !event.is_held => {
+                        if input.draft().is_empty() {
+                            view.focus.focus(window);
+                        } else {
+                            view.filter.update(cx, |input, cx| input.set_draft("", cx));
+                        }
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if view.filter.read(cx).is_focused(window)
+                    || event.keystroke.modifiers.number_of_modifiers() != 0
+                {
                     return;
                 }
                 match event.keystroke.key.as_str() {
@@ -560,6 +649,7 @@ impl Render for EventShellView {
 pub(crate) fn run(session: EventShellViewerSession, project: String) {
     Application::new().run(move |cx: &mut App| {
         appearance::install(cx, Appearance::System);
+        composer::bind(cx);
         let bounds = Bounds::centered(None, size(px(850.), px(570.)), cx);
         let opened = cx.open_window(
             WindowOptions {
@@ -617,6 +707,42 @@ mod tests {
         assert!(sidebar.replace("project", snapshot(3, "project", &[])));
         assert!(sidebar.selected().is_none());
         assert_eq!(sidebar.move_selection(true), None);
+    }
+
+    #[test]
+    fn filter_navigates_only_verified_matching_ids_and_cancels_hidden_open() {
+        let mut sidebar = Sidebar::default();
+        let mut first = snapshot(1, "project", &["a", "b", "c"]);
+        first.rows[0].title = "Server migration".into();
+        first.rows[1].title = "Native Composer".into();
+        first.rows[2].title = "Native sidebar".into();
+        assert!(sidebar.replace("project", first));
+        let old = sidebar.begin_open().unwrap();
+
+        assert!(sidebar.set_filter("  NATIVE "));
+        assert_eq!(sidebar.selected().unwrap().id, "b");
+        assert_eq!(sidebar.selected_index(), Some(0));
+        assert_eq!(sidebar.detail, Detail::NotOpened);
+        assert!(!sidebar.finish_open(&old, Some(old.selected.clone())));
+        assert_eq!(sidebar.select("a"), None);
+        assert_eq!(sidebar.move_selection(true), Some(1));
+        assert_eq!(sidebar.selected().unwrap().id, "c");
+
+        let mut next = snapshot(2, "project", &["d", "c"]);
+        next.rows[0].title = "Native Files".into();
+        next.rows[1].title = "Native sidebar".into();
+        assert!(sidebar.replace("project", next));
+        assert_eq!(sidebar.selected().unwrap().id, "c");
+        assert_eq!(sidebar.move_selection(false), Some(0));
+        assert_eq!(sidebar.selected().unwrap().id, "d");
+        assert!(!sidebar.set_filter("native"));
+
+        assert!(sidebar.set_filter("unavailable"));
+        assert!(sidebar.selected().is_none());
+        assert!(sidebar.begin_open().is_none());
+        assert!(sidebar.set_filter(""));
+        assert_eq!(sidebar.visible_rows().count(), 2);
+        assert_eq!(sidebar.selected().unwrap().id, "d");
     }
 
     #[test]

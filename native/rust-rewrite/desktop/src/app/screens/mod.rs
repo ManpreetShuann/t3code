@@ -10,6 +10,7 @@ crate::app::registry::screens! {
     settings_general,
     settings_appearance,
     settings_keybindings,
+    settings_source_control,
     settings_worktrees,
     settings_maintenance,
 }
