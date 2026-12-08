@@ -6,10 +6,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
-use uuid::Uuid;
+use uuid::{Uuid, Variant, Version};
 
 use crate::native_project_store::{
     OriginalCreationSource, OriginalDormantRoot, OriginalThreadActor, ProjectStore,
+    ProviderInstanceKey, ProviderRuntimeMode,
 };
 
 pub(in crate::auth) struct DormantLane {
@@ -53,6 +54,71 @@ impl DormantLane {
         let projection = Projection::from_root(&root).map_err(|_| not_found())?;
         serde_json::to_value(projection).map_err(|_| not_found())
     }
+}
+
+/// Read the exact authored facts from the dedicated ThreadCreate scratch
+/// catalog. Only trusted provisioning supplies the project/model scope.
+/// The caller separately enforces the scoped ticket and raw RPC shape.
+pub(super) fn read_thread_create_projection(
+    store: &ProjectStore,
+    thread_id: &str,
+    project_id: &str,
+    instance: &ProviderInstanceKey,
+    model: &str,
+) -> Result<Value, Value> {
+    let not_found = || {
+        projection_error(
+            thread_id,
+            "The requested thread is not in the dormant create preview.",
+        )
+    };
+    if !canonical_created_scope_uuid(thread_id)
+        || !canonical_created_scope_uuid(project_id)
+        || thread_id == project_id
+    {
+        return Err(not_found());
+    }
+    // One read snapshot applies the existing fail-closed no-turn/no-session
+    // checks and reads the persisted creation facts. No catalog version or
+    // dispatch receipt is used as a transcript cursor or fabricated event.
+    let root = store
+        .original_dormant_root(thread_id)
+        .map_err(|_| not_found())?;
+    if root.thread.id != thread_id
+        || root.thread.project_id != project_id
+        || root.facts.actor != OriginalThreadActor::User
+        || !matches!(
+            root.facts.source,
+            OriginalCreationSource::Web | OriginalCreationSource::Mobile
+        )
+        || &root.facts.instance != instance
+        || root.facts.model() != model
+        || root.facts.runtime_mode != ProviderRuntimeMode::ApprovalRequired
+    {
+        return Err(not_found());
+    }
+    let projection = Projection::from_root(&root).map_err(|_| not_found())?;
+    let mut wire = serde_json::to_value(projection).map_err(|_| not_found())?;
+    let thread = wire
+        .get_mut("thread")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(not_found)?;
+    // The pinned client-created thread starts with these explicitly null.
+    // This isolated lane has no visit or settlement writers, so no values
+    // can be observed or inferred from receipt sequence or creation time.
+    for name in ["settledOverride", "settledAt", "lastVisitedAt"] {
+        thread.insert(name.to_owned(), Value::Null);
+    }
+    Ok(wire)
+}
+
+fn canonical_created_scope_uuid(id: &str) -> bool {
+    id.len() == 36
+        && Uuid::try_parse(id).is_ok_and(|uuid| {
+            uuid.get_variant() == Variant::RFC4122
+                && uuid.get_version() == Some(Version::Random)
+                && uuid.hyphenated().to_string() == id
+        })
 }
 
 #[derive(Deserialize)]
@@ -213,8 +279,8 @@ mod tests {
 
     use super::*;
     use crate::native_project_store::{
-        Command, OriginalDormantRootFacts, ProviderInstanceKey, ProviderInteractionMode,
-        ProviderRuntimeMode, ThreadPinCommand,
+        Command, OpaqueProviderSessionKey, OriginalDormantRootFacts, ProviderInteractionMode,
+        ThreadPinCommand,
     };
 
     fn id() -> String {
@@ -347,6 +413,93 @@ mod tests {
         assert_eq!(lane.read(input(untrusted)).unwrap_err(), denied);
         assert_eq!(denied["_tag"], "OrchestrationV2GetThreadProjectionError");
         assert_eq!(denied["threadId"], untrusted.to_string());
+    }
+
+    #[test]
+    fn created_projection_uses_only_exact_client_authored_dormant_facts() {
+        let (_dir, lane, system, web, project) = roots();
+        let instance = ProviderInstanceKey::parse("disposable-acp").unwrap();
+        let read = |thread: &str| {
+            read_thread_create_projection(&lane.store, thread, &project, &instance, "test-model")
+        };
+        let web = web.to_string();
+        let first = read(&web).unwrap();
+        let expected = lane.store.original_dormant_root(&web).unwrap();
+        assert_eq!(
+            first,
+            serde_json::to_value(Projection::from_root(&expected).unwrap()).unwrap()
+        );
+        assert_eq!(first["thread"]["createdBy"], "user");
+        assert_eq!(first["thread"]["creationSource"], "web");
+        assert_eq!(first["thread"]["interactionMode"], "plan");
+        assert_eq!(first["messages"], json!([]));
+        assert_eq!(first["providerSessions"], json!([]));
+        assert_eq!(first["providerTurns"], json!([]));
+        assert!(first.get("cursor").is_none());
+
+        let mobile = id();
+        let facts = OriginalDormantRootFacts::new(
+            OriginalThreadActor::User,
+            OriginalCreationSource::Mobile,
+            instance.clone(),
+            "test-model",
+            ProviderRuntimeMode::ApprovalRequired,
+            ProviderInteractionMode::Default,
+        )
+        .unwrap();
+        lane.store
+            .create_original_dormant_root(
+                id(),
+                mobile.clone(),
+                project.clone(),
+                "Dormant mobile root".into(),
+                &facts,
+            )
+            .unwrap();
+        let mobile_projection = read(&mobile).unwrap();
+        assert_eq!(mobile_projection["thread"]["creationSource"], "mobile");
+        assert_eq!(mobile_projection["thread"]["interactionMode"], "default");
+        assert_eq!(mobile_projection["thread"]["title"], "Dormant mobile root");
+
+        // Scope, source and dormant eligibility are independent: exact
+        // client-created facts don't grant admission under a different
+        // prototype or after a provider identity exists in the catalog.
+        for denied in [&project, &system.to_string(), &format!(" {mobile}"), &id()] {
+            let error = read(denied).unwrap_err();
+            assert_eq!(error["_tag"], "OrchestrationV2GetThreadProjectionError");
+            assert_eq!(error["threadId"], denied.as_str());
+        }
+        for (other_project, other_instance, model) in [
+            (id(), instance.clone(), "test-model"),
+            (
+                project.clone(),
+                ProviderInstanceKey::parse("not-this-instance").unwrap(),
+                "test-model",
+            ),
+            (project.clone(), instance.clone(), "not-this-model"),
+        ] {
+            assert!(
+                read_thread_create_projection(
+                    &lane.store,
+                    &mobile,
+                    &other_project,
+                    &other_instance,
+                    model,
+                )
+                .is_err()
+            );
+        }
+        let session = lane
+            .store
+            .prepare_provider_session(&mobile, &instance)
+            .unwrap();
+        lane.store
+            .record_opened_provider_session(
+                &session,
+                OpaqueProviderSessionKey::for_opened_session(),
+            )
+            .unwrap();
+        assert!(read(&mobile).is_err());
     }
 
     #[test]

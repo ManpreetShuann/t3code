@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use uuid::{Uuid, Variant, Version};
 
+use super::dormant_projection::read_thread_create_projection;
 use super::{failure, rpc_id, success};
 use crate::native_project_store::{
     CompatThreadArchive, CompatThreadRename, MAX_SELECTED_THREAD_LABELS, OriginalCreationSource,
@@ -18,6 +19,7 @@ use crate::native_project_store::{
 const METHOD: &str = "orchestration.dispatchCommand";
 const READ_TITLES: &str = "orchestration.getThreadTitles";
 const READ_LINKS: &str = "orchestration.getThreadLinkMetadata";
+const READ_CREATED_PROJECTION: &str = "orchestration.getThreadProjection";
 const CREATE: &str = "thread.create";
 const TITLE: &str = "thread.metadata.update";
 const ARCHIVE: &str = "thread.archive";
@@ -28,6 +30,7 @@ const WRITE_LIMIT: usize = 4;
 const READ_LIMIT: usize = 4;
 const MAX_LABEL_REQUEST_BYTES: usize = 24 * 1024;
 const MAX_CREATE_REQUEST_BYTES: usize = 8 * 1024;
+const MAX_PROJECTION_REQUEST_BYTES: usize = 4 * 1024;
 
 pub(crate) struct Lane {
     store: Arc<ProjectStore>,
@@ -53,6 +56,18 @@ enum LabelMethod {
     Titles,
     #[serde(rename = "orchestration.getThreadLinkMetadata")]
     Links,
+}
+
+#[derive(Deserialize)]
+enum CreatedProjectionMethod {
+    #[serde(rename = "orchestration.getThreadProjection")]
+    Get,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreatedProjectionInput {
+    thread_id: String,
 }
 
 #[derive(Deserialize)]
@@ -301,6 +316,9 @@ impl ConnectionLane {
             return None;
         }
         match frame["tag"].as_str() {
+            Some(READ_CREATED_PROJECTION) if self.lane.thread_create.is_some() => {
+                Some(self.read_created_projection(raw, &frame, can_read).await)
+            }
             Some(READ_TITLES) if self.lane.thread_create.is_some() => {
                 Some(self.read_labels(raw, &frame, can_read).await)
             }
@@ -310,6 +328,50 @@ impl ConnectionLane {
             Some(METHOD) => Some(self.dispatch(raw, &frame).await),
             _ => None,
         }
+    }
+
+    async fn read_created_projection(
+        &self,
+        raw: &str,
+        frame: &Value,
+        can_read: bool,
+    ) -> Result<Value, ()> {
+        let id = bounded_rpc_id(frame)?;
+        // Decode the raw request before touching the store. The loose routing
+        // view alone cannot attest to the absence of duplicate fields.
+        let input = decode_created_projection(raw)?;
+        let thread = input.thread_id;
+        if !can_read || Instant::now() >= self.expiry {
+            return Ok(created_projection_error(id, &thread));
+        }
+        let Ok(permit) = self.lane.reads.clone().try_acquire_owned() else {
+            return Ok(created_projection_error(id, &thread));
+        };
+        let lane = self.lane.clone();
+        let requested = thread.clone();
+        let expiry = self.expiry;
+        let result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let scope = lane.thread_create.as_ref()?;
+            if Instant::now() >= expiry {
+                return None;
+            }
+            read_thread_create_projection(
+                &lane.store,
+                &requested,
+                &scope.project,
+                &scope.instance,
+                &scope.model,
+            )
+            .ok()
+        })
+        .await;
+        // Use one pinned typed error for missing, foreign, busy and expired
+        // reads; the thread ID was parsed as canonical, never raw evidence.
+        Ok(match result {
+            Ok(Some(value)) if Instant::now() < expiry => success(id, value),
+            _ => created_projection_error(id, &thread),
+        })
     }
 
     async fn read_labels(&self, raw: &str, frame: &Value, can_read: bool) -> Result<Value, ()> {
@@ -473,6 +535,29 @@ fn bounded_rpc_id(frame: &Value) -> Result<&Value, ()> {
     Ok(id)
 }
 
+fn decode_created_projection(raw: &str) -> Result<CreatedProjectionInput, ()> {
+    if raw.len() > MAX_PROJECTION_REQUEST_BYTES {
+        return Err(());
+    }
+    let frame: StrictFrame<CreatedProjectionInput, CreatedProjectionMethod> =
+        serde_json::from_str(raw).map_err(|_| ())?;
+    if !canonical_uuid(&frame.payload.thread_id) {
+        return Err(());
+    }
+    Ok(frame.payload)
+}
+
+fn created_projection_error(id: &Value, thread_id: &str) -> Value {
+    failure(
+        id,
+        json!({
+            "_tag": "OrchestrationV2GetThreadProjectionError",
+            "threadId": thread_id,
+            "message": "The requested dormant thread projection is unavailable.",
+        }),
+    )
+}
+
 fn decode_labels(raw: &str) -> Result<StrictFrame<LabelSelection, LabelMethod>, ()> {
     if raw.len() > MAX_LABEL_REQUEST_BYTES {
         return Err(());
@@ -601,6 +686,28 @@ mod tests {
                 &format!(r#""{unsupported}":null,"branch":null"#),
             );
             assert!(scope.decode(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn created_projection_accepts_only_one_exact_canonical_thread_request() {
+        let request = r#"{"_tag":"Request","id":42,"tag":"orchestration.getThreadProjection","headers":[],"payload":{"threadId":"8af174af-8f7f-42fa-9fe7-fd369a565b1e"}}"#;
+        assert_eq!(
+            decode_created_projection(request).unwrap().thread_id,
+            "8af174af-8f7f-42fa-9fe7-fd369a565b1e"
+        );
+        for invalid in [
+            request.replace("8af174af", "8AF174AF"),
+            request.replace("8af174af", " 8af174af"),
+            request.replace("42fa", "12fa"),
+            request.replace(r#""id":42"#, r#""id":21,"id":42"#),
+            request.replace(r#""threadId":"#, r#""threadId":null,"threadId":"#),
+            request.replace(r#""threadId":"#, r#""cursor":null,"threadId":"#),
+            request.replace(r#""threadId":"#, r#""projectId":"forged","threadId":"#),
+            request.replace(READ_CREATED_PROJECTION, READ_TITLES),
+            format!("{}{request}", " ".repeat(MAX_PROJECTION_REQUEST_BYTES)),
+        ] {
+            assert!(decode_created_projection(&invalid).is_err());
         }
     }
 

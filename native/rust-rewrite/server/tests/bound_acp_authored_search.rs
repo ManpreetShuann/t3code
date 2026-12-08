@@ -1,4 +1,4 @@
-//! Real loopback authored Find over an exact read-only retained ACP artifact.
+//! Real loopback authored Find and item reads over an exact retained ACP artifact.
 //! The only ACP peer is injected duplex data; no provider process or credentials.
 
 #![cfg(unix)]
@@ -38,6 +38,7 @@ const NATIVE_SESSION: &str = "authored-fixture-peer-session";
 const PROMPT: &str = "Show the isolated fixture reply.";
 const REPLY: &str = "A persisted résumé matches once.";
 const QUERY: &str = "résumé";
+const GET_ITEM: &str = "orchestration.getTurnItem";
 const TICKET: &str = "/api/auth/websocket-ticket/rpc";
 const HTTP_LIMIT: u64 = 16 * 1024;
 
@@ -203,7 +204,20 @@ async fn exercise() {
     let other = CommandId::new(Uuid::new_v4().to_string());
     assert!(read_retained_bound_acp_completed_snapshot(&artifact, &other).is_err());
     let snapshot = read_retained_bound_acp_completed_snapshot(&artifact, &command).unwrap();
+    let durable = snapshot["projection"]["turnItems"].as_array().unwrap();
+    let [saved_user, saved_assistant] = durable.as_slice() else {
+        panic!("expected one persisted user item and one final assistant item");
+    };
+    assert_eq!(saved_user["type"], "user_message");
+    assert_eq!(saved_user["text"], PROMPT);
+    assert_eq!(saved_assistant["type"], "assistant_message");
+    assert_eq!(saved_assistant["text"], REPLY);
+    for item in durable {
+        assert_eq!(item["threadId"], thread.as_str());
+        assert!(item["id"].as_str().is_some_and(|id| !id.is_empty()));
+    }
     let expected = &snapshot["projection"]["visibleTurnItems"][1]["item"];
+    assert_eq!(expected, saved_assistant);
     assert_eq!(expected["type"], "assistant_message");
     assert_eq!(expected["text"], REPLY);
     let entry_id = expected["messageId"].as_str().unwrap();
@@ -222,24 +236,7 @@ async fn exercise() {
     let router = routes(authored);
     let anonymous = browser_post(&router, address, &origin, TICKET, None, None).await;
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
-    let session = browser_post(
-        &router,
-        address,
-        &origin,
-        AUTH_BROWSER_SESSION_PATH,
-        None,
-        Some(json!({"credential":nonce})),
-    )
-    .await;
-    assert_eq!(session.status(), StatusCode::OK);
-    let cookie = session
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
-    let cookie = cookie.split(';').next().unwrap().to_owned();
+    let cookie = sign_in(&router, address, &origin, &nonce).await;
     let fixture = browser_post(
         &router,
         address,
@@ -252,23 +249,55 @@ async fn exercise() {
     assert_eq!(fixture.status(), StatusCode::NOT_FOUND);
     let ticket = mint(&router, address, &origin, &cookie).await;
     let sibling_ticket = mint(&router, address, &origin, &cookie).await;
+    let user_ticket = mint(&router, address, &origin, &cookie).await;
+    let assistant_ticket = mint(&router, address, &origin, &cookie).await;
+    let missing_ticket = mint(&router, address, &origin, &cookie).await;
+    let crossed_ticket = mint(&router, address, &origin, &cookie).await;
 
     // A fresh non-opted listener may serve original RPC, but must not accept
     // an authored ticket or consult the retained scratch artifact.
     let default_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let default_address = default_listener.local_addr().unwrap();
-    let default_auth = BrowserAuth::new(default_address, Uuid::new_v4(), None).unwrap();
-    let (stop_default, default_job) = serve(default_listener, routes(default_auth));
+    let default_origin = format!("http://{default_address}");
+    let default_nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let default_auth =
+        BrowserAuth::new(default_address, Uuid::new_v4(), Some(&default_nonce)).unwrap();
+    let default_router = routes(default_auth);
+    let default_cookie = sign_in(
+        &default_router,
+        default_address,
+        &default_origin,
+        &default_nonce,
+    )
+    .await;
+    let default_ticket = mint(
+        &default_router,
+        default_address,
+        &default_origin,
+        &default_cookie,
+    )
+    .await;
+    let (stop_default, default_job) = serve(default_listener, default_router);
     assert_eq!(
-        upgrade(
-            default_address,
-            &format!("http://{default_address}"),
-            &ticket
-        )
-        .await
-        .0,
+        upgrade(default_address, &default_origin, &ticket).await.0,
         401
     );
+    let (code, mut unscoped) = upgrade(default_address, &default_origin, &default_ticket).await;
+    assert_eq!(code, 101);
+    send_json(
+        &mut unscoped,
+        item_request(
+            "default-denied",
+            thread.as_str(),
+            saved_user["id"].as_str().unwrap(),
+            None,
+        ),
+    )
+    .await;
+    let (opcode, close) = read_frame(&mut unscoped).await;
+    assert_eq!(opcode, 8);
+    assert_eq!(close.get(..2), Some(1008_u16.to_be_bytes().as_slice()));
+    drop(unscoped);
     stop_default.send(()).unwrap();
     default_job.await.unwrap().unwrap();
 
@@ -335,8 +364,104 @@ async fn exercise() {
     );
     assert_eq!(read_frame(&mut sibling).await.0, 8);
     drop(sibling);
+
+    // This optional exact-wire evidence contains only freshly generated test
+    // item data. No credential, transport header, path, or nonce is captured.
+    let mut witness = (std::env::var("T3_TEST_PINNED_TURN_ITEM_WITNESS").as_deref() == Ok("1"))
+        .then(|| Vec::with_capacity(3));
+    for (ticket, id, wanted, revision, label) in [
+        (
+            &user_ticket,
+            saved_user["id"].as_str().unwrap(),
+            saved_user,
+            None,
+            "saved-user",
+        ),
+        (
+            &assistant_ticket,
+            saved_assistant["id"].as_str().unwrap(),
+            saved_assistant,
+            Some("ignored-client-cache-marker"),
+            "saved-assistant",
+        ),
+    ] {
+        let (status, mut socket) = upgrade(address, &origin, ticket).await;
+        assert_eq!(status, 101);
+        let request = item_request(label, thread.as_str(), id, revision);
+        send_json(&mut socket, request.clone()).await;
+        let reply = frame_json(&mut socket).await;
+        assert_eq!(
+            reply,
+            json!({
+                "_tag":"Exit", "requestId":label,
+                "exit":{"_tag":"Success","value":{"item":wanted}},
+            })
+        );
+        if let Some(witness) = &mut witness {
+            witness.push(json!({"input":request["payload"],"result":reply["exit"]["value"]}));
+        }
+        // Unary replies cannot be followed by a second request on this
+        // socket, and the consumed ticket cannot open another socket.
+        assert_eq!(read_frame(&mut socket).await.0, 8);
+        assert_eq!(upgrade(address, &origin, ticket).await.0, 401);
+    }
+    let (status, mut missing) = upgrade(address, &origin, &missing_ticket).await;
+    assert_eq!(status, 101);
+    let request = item_request(
+        "missing-item",
+        thread.as_str(),
+        &Uuid::new_v4().to_string(),
+        Some("also-ignored"),
+    );
+    send_json(&mut missing, request.clone()).await;
+    let reply = frame_json(&mut missing).await;
+    assert_eq!(
+        reply,
+        json!({
+            "_tag":"Exit","requestId":"missing-item","exit":{"_tag":"Success","value":{"item":null}},
+        })
+    );
+    if let Some(witness) = &mut witness {
+        witness.push(json!({"input":request["payload"],"result":reply["exit"]["value"]}));
+    }
+    assert_eq!(read_frame(&mut missing).await.0, 8);
+    drop(missing);
+
+    let crossed = Uuid::new_v4().to_string();
+    let (status, mut wrong) = upgrade(address, &origin, &crossed_ticket).await;
+    assert_eq!(status, 101);
+    let request = item_request(
+        "crossed-item",
+        &crossed,
+        saved_assistant["id"].as_str().unwrap(),
+        None,
+    );
+    send_json(&mut wrong, request.clone()).await;
+    let reply = frame_json(&mut wrong).await;
+    assert_eq!(
+        reply,
+        json!({
+            "_tag":"Exit","requestId":"crossed-item","exit":{"_tag":"Failure","cause":[{
+                "_tag":"Fail","error":{
+                    "_tag":"OrchestrationV2GetThreadProjectionError",
+                    "threadId":crossed,"message":"Failed to load turn item",
+                },
+            }]},
+        })
+    );
+    assert_eq!(read_frame(&mut wrong).await.0, 8);
+    drop(wrong);
     shutdown.send(()).unwrap();
     server.await.unwrap().unwrap();
+    if let Some(success) = witness {
+        println!(
+            "T3_PINNED_TURN_ITEM_WITNESS {}",
+            json!({
+                "success":success,
+                "failure":{"input":request["payload"],"error":reply["exit"]["cause"][0]["error"]},
+            }),
+        );
+    }
 }
 
 async fn retain_fixture() -> (BoundAcpRetainedArtifact, CommandId, ThreadId) {
@@ -496,6 +621,27 @@ async fn browser_post(
         .unwrap()
 }
 
+async fn sign_in(router: &Router, address: SocketAddr, origin: &str, nonce: &str) -> String {
+    let session = browser_post(
+        router,
+        address,
+        origin,
+        AUTH_BROWSER_SESSION_PATH,
+        None,
+        Some(json!({"credential":nonce})),
+    )
+    .await;
+    assert_eq!(session.status(), StatusCode::OK);
+    let cookie = session
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+    cookie.split(';').next().unwrap().to_owned()
+}
+
 async fn mint(router: &Router, address: SocketAddr, origin: &str, cookie: &str) -> String {
     let response = browser_post(router, address, origin, TICKET, Some(cookie), None).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -572,6 +718,14 @@ async fn upgrade(address: SocketAddr, origin: &str, ticket: &str) -> (u16, BufRe
 fn search_request(id: &str, thread: &str) -> Value {
     json!({"_tag":"Request","id":id,"tag":"orchestration.searchThreadStream",
         "payload":{"threadId":thread,"query":QUERY,"theme":"dark","skills":[]}})
+}
+
+fn item_request(request_id: &str, thread_id: &str, item_id: &str, revision: Option<&str>) -> Value {
+    let mut payload = json!({"threadId":thread_id,"itemId":item_id});
+    if let Some(revision) = revision {
+        payload["revision"] = json!(revision);
+    }
+    json!({"_tag":"Request","id":request_id,"tag":GET_ITEM,"payload":payload,"headers":[]})
 }
 
 async fn send_json(socket: &mut BufReader<TcpStream>, value: Value) {

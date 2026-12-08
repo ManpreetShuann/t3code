@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing, contextmanager
+from datetime import datetime
 import http.client
 import json
 from pathlib import Path
@@ -9,6 +10,8 @@ import secrets
 import subprocess
 import tempfile
 from uuid import uuid4
+
+from websockets.exceptions import ConnectionClosedError
 
 from smoke_local_workspace import DEFAULT_READY, listener
 from smoke_native_projects import CATALOG, expect
@@ -30,6 +33,12 @@ DORMANT = "--enable-project-rpc-dormant-create"
 INSTANCE = "dormant-create-scratch"
 MODEL = "inert-dormant-model"
 TYPE = "thread.create"
+PROJECTION = "orchestration.getThreadProjection"
+EMPTY_COLLECTIONS = (
+    "runs", "attempts", "nodes", "subagents", "providerSessions", "providerThreads",
+    "providerTurns", "runtimeRequests", "messages", "plans", "turnItems", "checkpointScopes",
+    "checkpoints", "contextHandoffs", "contextTransfers", "visibleTurnItems",
+)
 
 # Import the untouched pinned contract, not a smoke-local approximation.
 CHECK_CODEC = r"""
@@ -42,7 +51,8 @@ const contracts = join(process.argv[1], 'packages/contracts');
 const require = createRequire(join(contracts, 'package.json'));
 const Schema = await import(pathToFileURL(require.resolve('effect/Schema')).href);
 const {
-  OrchestrationV2DispatchCommandError, OrchestrationV2RpcSchemas: schemas,
+  OrchestrationV2DispatchCommandError, OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2RpcSchemas: schemas,
 } = await import(pathToFileURL(join(contracts, 'src/orchestrationV2.ts')).href);
 const wire = JSON.parse(readFileSync(0, 'utf8'));
 function exact(schema, value) {
@@ -55,6 +65,9 @@ exact(schemas.dispatchCommand.output, wire.ack);
 exact(schemas.getThreadTitles.input, wire.titleRequest);
 exact(schemas.getThreadTitles.output, wire.titles);
 exact(OrchestrationV2DispatchCommandError, wire.error);
+exact(schemas.getThreadProjection.input, wire.projectionRequest);
+exact(schemas.getThreadProjection.output, wire.projection);
+exact(OrchestrationV2GetThreadProjectionError, wire.projectionError);
 """
 
 
@@ -132,6 +145,53 @@ def create(project, thread):
     }
 
 
+def denied_method(socket, method, payload):
+    try:
+        call(socket, method, payload, "method-denied")
+        raise AssertionError("A method outside the disposable scope reached dispatch.")
+    except ConnectionClosedError as error:
+        assert error.rcvd is not None and error.rcvd.code == 1008
+
+
+def projection_error(reply, expected_id):
+    assert reply["_tag"] == "Failure" and len(reply["cause"]) == 1
+    cause, = reply["cause"]
+    assert cause["_tag"] == "Fail"
+    error = cause["error"]
+    assert set(error) == {"_tag", "threadId", "message"}
+    assert error["_tag"] == "OrchestrationV2GetThreadProjectionError"
+    assert error["threadId"] == expected_id
+    assert isinstance(error["message"], str) and error["message"] and error["message"].isprintable()
+    return error
+
+
+def authored_empty_projection(value, start):
+    # Exact envelope intentionally disallows cursors, replay position,
+    # history pagination fields, or a synthetic provider/session placeholder.
+    assert set(value) == {"thread", "updatedAt", *EMPTY_COLLECTIONS}
+    assert all(value[field] == [] for field in EMPTY_COLLECTIONS)
+    thread = value["thread"]
+    assert thread["id"] == start["threadId"]
+    assert thread["providerInstanceId"] == start["modelSelection"]["instanceId"]
+    for key in (
+        "projectId", "title", "modelSelection", "runtimeMode", "interactionMode",
+        "createdBy", "creationSource", "branch", "worktreePath",
+    ):
+        assert thread[key] == start[key]
+    assert thread["historyOrigin"] == "native"
+    assert thread["lineage"] == {
+        "parentThreadId": None, "relationshipToParent": None, "rootThreadId": start["threadId"],
+    }
+    assert all(thread[key] is None for key in (
+        "activeProviderThreadId", "forkedFrom", "archivedAt", "deletedAt",
+        "settledOverride", "settledAt", "lastVisitedAt",
+    ))
+    assert "pinnedAt" not in thread and "pinOrderKey" not in thread
+    assert value["updatedAt"] == thread["updatedAt"] == thread["createdAt"]
+    timestamp = datetime.fromisoformat(thread["createdAt"].replace("Z", "+00:00"))
+    assert timestamp.utcoffset() is not None and timestamp.utcoffset().total_seconds() == 0
+
+
 def smoke(server, scratch):
     thread, absent, foreign_project = (str(uuid4()) for _ in range(3))
     with launch(server, scratch, False) as (request, nonce, origin):
@@ -139,6 +199,8 @@ def smoke(server, scratch):
         before = expect(request("GET", CATALOG, headers=cookie), 200)
         with open_socket(mint(request, cookie, origin), origin) as socket:
             expect_policy_closed(socket, create(foreign_project, thread))
+        with open_socket(mint(request, cookie, origin), origin) as socket:
+            denied_method(socket, PROJECTION, {"threadId": thread})
         assert expect(request("GET", CATALOG, headers=cookie), 200) == before
 
     with launch(server, scratch, True) as (request, nonce, origin):
@@ -150,6 +212,7 @@ def smoke(server, scratch):
         project = scoped_project["id"]
         start = create(project, thread)
         lookup = {"threadIds": [thread, absent]}
+        projection_request = {"threadId": thread}
         ticket_url = mint(request, cookie, origin)
         bare_url = ticket_url.split("&wsTicket=", 1)[0]
         expect_upgrade_denied(bare_url, origin, 401, additional_headers=cookie)
@@ -157,6 +220,7 @@ def smoke(server, scratch):
         expect_upgrade_denied(ticket_url, "https://outside.invalid", 403)
         with open_socket(ticket_url, origin) as socket:
             assert call(socket, TITLES, lookup, "before") == {"_tag": "Success", "value": {}}
+            projection_error(call(socket, PROJECTION, projection_request, "not-created"), thread)
             for label, fields in (
                 ("foreign", {"projectId": foreign_project}),
                 ("branch", {"branch": "refs/heads/generated-only"}),
@@ -178,6 +242,12 @@ def smoke(server, scratch):
             error = typed_error(write(socket, changed, "changed-replay"), changed)
             labels = call(socket, TITLES, lookup, "after")
             assert labels == {"_tag": "Success", "value": {thread: start["title"]}}
+            projection = call(socket, PROJECTION, projection_request, "created-projection")
+            assert projection["_tag"] == "Success"
+            authored_empty_projection(projection["value"], start)
+            missing = projection_error(
+                call(socket, PROJECTION, {"threadId": absent}, "unknown-projection"), absent,
+            )
             after = expect(request("GET", CATALOG, headers=cookie), 200)
             assert after["sequence"] == first["value"]["sequence"]
             assert after["projects"] == before["projects"]
@@ -188,10 +258,15 @@ def smoke(server, scratch):
         with open_socket(mint(request, cookie, origin), origin) as socket:
             assert write(socket, start, "new-ticket-replay") == first
             assert call(socket, TITLES, lookup, "new-ticket-labels") == labels
+            assert call(socket, PROJECTION, projection_request, "new-ticket-projection") == projection
+        for method in ("orchestration.subscribeThread", "orchestration.subscribeShell"):
+            with open_socket(mint(request, cookie, origin), origin) as socket:
+                denied_method(socket, method, projection_request)
         assert expect(request("GET", CATALOG, headers=cookie), 200) == after
 
     return {"input": start, "ack": first["value"], "titleRequest": lookup,
-            "titles": labels["value"], "error": error}
+            "titles": labels["value"], "error": error, "projectionRequest": projection_request,
+            "projection": projection["value"], "projectionError": missing}
 
 
 if __name__ == "__main__":
@@ -204,4 +279,4 @@ if __name__ == "__main__":
         scratch.mkdir(mode=0o700)
         facts = smoke(args.server.resolve(strict=True), scratch)
     verify(args.pinned_source.resolve(strict=True), facts)
-    print("Pinned original dormant thread creation, replay, and title lookup verified on disposable loopback.")
+    print("Pinned original dormant creation, replay, titles, and empty point-in-time projection verified on disposable loopback.")

@@ -1,5 +1,5 @@
-//! One finite search on a dedicated authenticated socket. The authored lane
-//! accepts only a retained completed transcript, never the fixed fixture.
+//! One finite read on a dedicated authenticated socket. Only the retained
+//! authored lane may read exact turn-item details; the fixed fixture is search-only.
 use axum::{
     Json, Router,
     extract::{
@@ -15,10 +15,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
+use uuid::{Uuid, Variant, Version};
 
 use super::{
     BrowserAuth, denied, failure, incompatible, no_store, search_lane_fixture::SearchFixture,
-    search_lane_state::SearchLaneState,
+    search_lane_state::SearchLaneState, success,
 };
 use crate::services::{
     orch_engine::{
@@ -28,6 +29,7 @@ use crate::services::{
 };
 
 const METHOD: &str = "orchestration.searchThreadStream";
+const GET_TURN_ITEM: &str = "orchestration.getTurnItem";
 const MESSAGE_LIMIT: usize = 4 * 1024;
 const LIFETIME: Duration = Duration::from_secs(15);
 const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
@@ -143,6 +145,101 @@ enum Frame {
     Ping,
 }
 
+#[derive(Deserialize)]
+enum TurnItemRequestKind {
+    Request,
+}
+
+#[derive(Deserialize)]
+enum TurnItemMethod {
+    #[serde(rename = "orchestration.getTurnItem")]
+    Get,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurnItemFrame {
+    #[serde(rename = "_tag")]
+    _kind: TurnItemRequestKind,
+    id: Value,
+    #[serde(rename = "tag")]
+    _method: TurnItemMethod,
+    payload: TurnItemInput,
+    #[serde(default, rename = "headers")]
+    _headers: Vec<(String, String)>,
+    #[serde(rename = "traceId")]
+    _trace_id: Option<String>,
+    #[serde(rename = "spanId")]
+    _span_id: Option<String>,
+    #[serde(rename = "sampled")]
+    _sampled: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TurnItemInput {
+    thread_id: String,
+    item_id: String,
+    // Like the pinned reader, revision is an advisory string. It grants no
+    // authority and does not change the lookup or durable proof.
+    #[serde(default, rename = "revision", deserialize_with = "present_revision")]
+    _revision: Option<String>,
+}
+
+fn present_revision<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(decoder).map(Some)
+}
+
+fn decode_turn_item(raw: &str) -> Result<TurnItemFrame, ()> {
+    if raw.len() > MESSAGE_LIMIT {
+        return Err(());
+    }
+    let frame: TurnItemFrame = serde_json::from_str(raw).map_err(|_| ())?;
+    if !valid_id(&frame.id)
+        || frame
+            .id
+            .as_str()
+            .is_some_and(|id| id.chars().any(char::is_control))
+        || !Uuid::try_parse(&frame.payload.thread_id).is_ok_and(|id| {
+            id.get_variant() == Variant::RFC4122
+                && id.get_version() == Some(Version::Random)
+                && id.hyphenated().to_string() == frame.payload.thread_id
+        })
+        || frame.payload.item_id.is_empty()
+        || frame.payload.item_id.trim() != frame.payload.item_id
+        || frame.payload.item_id.chars().any(char::is_control)
+    {
+        return Err(());
+    }
+    Ok(frame)
+}
+
+async fn read_turn_item(raw: &str, authority: &Arc<RetainedAuthoredSearch>) -> Result<Value, ()> {
+    // Decode the original frame, not the intermediary routing value: JSON
+    // duplicate payload keys must not end up selecting a different item.
+    let frame = decode_turn_item(raw)?;
+    let TurnItemInput {
+        thread_id, item_id, ..
+    } = frame.payload;
+    let requested = thread_id.clone();
+    let authority = authority.clone();
+    let result =
+        tokio::task::spawn_blocking(move || authority.turn_item(&requested, &item_id)).await;
+    Ok(match result {
+        Ok(Ok(item)) => success(&frame.id, item),
+        _ => failure(
+            &frame.id,
+            json!({
+                "_tag":"OrchestrationV2GetThreadProjectionError",
+                "threadId":thread_id,
+                "message":"Failed to load turn item",
+            }),
+        ),
+    })
+}
+
 fn valid_id(id: &Value) -> bool {
     id.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 128)
         || id
@@ -229,6 +326,13 @@ async fn serve(
         let frame: Frame = serde_json::from_str(text.as_str()).map_err(|_| ())?;
         let reply = match frame {
             Frame::Ping => Some(json!({"_tag":"Pong"})),
+            Frame::Request { tag, .. } if tag == GET_TURN_ITEM => {
+                if accepted {
+                    return Err(());
+                }
+                let authority = authored.as_ref().ok_or(())?;
+                Some(read_turn_item(text.as_str(), authority).await?)
+            }
             Frame::Request { id, tag, payload } => {
                 if accepted || tag != METHOD || !valid_id(&id) {
                     return Err(());
@@ -268,6 +372,39 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_item_unary_uses_original_shape_and_rejects_ambiguous_selection() {
+        let raw = r#"{"_tag":"Request","id":"item","tag":"orchestration.getTurnItem","headers":[],"payload":{"threadId":"8af174af-8f7f-42fa-9fe7-fd369a565b1e","itemId":"turn-item:message:example"}}"#;
+        let decoded = decode_turn_item(raw).unwrap();
+        assert_eq!(decoded.payload.item_id, "turn-item:message:example");
+        assert!(decoded.payload._revision.is_none());
+        let revised = raw.replace(r#""itemId":"#, r#""revision":"old-hint","itemId":"#);
+        assert_eq!(
+            decode_turn_item(&revised)
+                .unwrap()
+                .payload
+                ._revision
+                .as_deref(),
+            Some("old-hint")
+        );
+        for invalid in [
+            raw.replace(r#""itemId":"#, r#""itemId":"other","itemId":"#),
+            raw.replace(r#""threadId":"#, r#""threadId":null,"threadId":"#),
+            raw.replace(r#""id":"item""#, r#""id":"other","id":"item""#),
+            raw.replace(r#""itemId":"#, r#""revision":null,"itemId":"#),
+            raw.replace(
+                r#""itemId":"#,
+                r#""revision":"old","revision":"new","itemId":"#,
+            ),
+            raw.replace(r#""itemId":"#, r#""cursor":"guess","itemId":"#),
+            raw.replace("8af174af", "8AF174AF"),
+            raw.replace("turn-item:message:example", " turn-item:message:example"),
+            raw.replace(GET_TURN_ITEM, METHOD),
+        ] {
+            assert!(decode_turn_item(&invalid).is_err());
+        }
+    }
 
     #[test]
     fn authored_search_accepts_original_plain_navigation_and_rejects_unproved_options() {
