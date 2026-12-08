@@ -181,7 +181,7 @@ mod demo {
                 BoundAcpAppHost, EventShellPreviewTitle,
                 provision_generated_event_shell_bound_acp_app,
                 provision_generated_event_shell_reopen_app,
-                provision_generated_event_shell_two_slot_app,
+                provision_generated_event_shell_two_slot_history_app,
                 provision_generated_event_shell_two_slot_stoppable_app,
                 provision_titled_event_shell_bound_acp_app,
                 provision_titled_event_shell_two_slot_stoppable_app,
@@ -407,8 +407,10 @@ mod demo {
                     )
                     .await?
                 } else if matches!(mode, Mode::OriginalTwo) {
-                    provision_generated_event_shell_two_slot_app(address, transport, deliver)
-                        .await?
+                    provision_generated_event_shell_two_slot_history_app(
+                        address, transport, deliver,
+                    )
+                    .await?
                 } else if mode.original() {
                     provision_generated_event_shell_bound_acp_app(address, transport, deliver)
                         .await?

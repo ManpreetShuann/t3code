@@ -155,6 +155,20 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
         {
             return Err(());
         }
+        if matches!(mode, SameStoreCheck::Two) {
+            let (BoundRun::Completed(first_turn), BoundRun::Completed(second_turn)) =
+                (&expected, &result)
+            else {
+                return Err(());
+            };
+            step(by, || {
+                client.verify_original_two_turn_history(
+                    by,
+                    &handoff.thread,
+                    [first_turn, second_turn],
+                )
+            })?;
+        }
     }
     Ok(())
 }

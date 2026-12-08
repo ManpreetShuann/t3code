@@ -2,7 +2,10 @@
 //! It has no bootstrap, global configuration, ordinary project fallback or
 //! mutation retry. An ambiguous write must be reconciled by a read.
 
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
 use ureq::{Agent, Body, http::Response};
@@ -10,9 +13,9 @@ use ureq::{Agent, Body, http::Response};
 use crate::project_data::{self, Snapshot};
 
 use super::bound_acp_project_wire::{
-    BoundRun, decode_bound_history, decode_bound_history_slot, decode_bound_history_with_stop,
-    decode_bound_run, decode_bound_run_slot, decode_bound_run_with_stop, valid_command_id,
-    valid_prompt,
+    BoundRun, BoundTurn, decode_bound_history, decode_bound_history_slot,
+    decode_bound_history_with_stop, decode_bound_run, decode_bound_run_slot,
+    decode_bound_run_with_stop, valid_command_id, valid_prompt,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(4);
@@ -258,6 +261,43 @@ impl BoundAcpProjectClient {
         decode_catalog(&bytes, project, thread)
     }
 
+    /// Private OriginalTwo diagnostic only. Read the exact native pair
+    /// before addressing the same thread's original-format history.
+    pub(crate) fn verify_original_two_turn_history(
+        &self,
+        by: Instant,
+        thread: &str,
+        expected: [&BoundTurn; 2],
+    ) -> Result<(), &'static str> {
+        let [first, second] = expected;
+        if ![thread, &first.command_id, &second.command_id]
+            .into_iter()
+            .all(valid_command_id)
+            || first.command_id == second.command_id
+            || self.second_stop_command.is_some()
+            || Instant::now() >= by
+        {
+            return Err(ORIGINAL_HISTORY_FAILED);
+        }
+        let pair: NativePair = self
+            .get(&format!(
+                "/bound-acp/{}/two-turn-history",
+                second.command_id
+            ))
+            .and_then(|body| serde_json::from_slice(&body).ok())
+            .filter(|pair: &NativePair| pair.matches(expected))
+            .filter(|_| Instant::now() < by)
+            .ok_or(ORIGINAL_HISTORY_FAILED)?;
+        let page: OriginalTwoTurnPage = self
+            .get(&pair.original_path(thread))
+            .and_then(|body| serde_json::from_slice(&body).ok())
+            .ok_or(ORIGINAL_HISTORY_FAILED)?;
+        if !pair.matches_original(thread, &page) || Instant::now() >= by {
+            return Err(ORIGINAL_HISTORY_FAILED);
+        }
+        Ok(())
+    }
+
     fn read(
         &self,
         route: ReadRoute,
@@ -306,6 +346,181 @@ impl BoundAcpProjectClient {
             .ok()
             .and_then(|response| read_json_limit(response, limit))
     }
+}
+
+const ORIGINAL_HISTORY_FAILED: &str = "The scoped original two-turn history was not verified.";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NativePair {
+    snapshot_sequence: u64,
+    turns: [NativePairTurn; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NativePairTurn {
+    ordinal: u64,
+    command_id: String,
+    user_message_id: String,
+    assistant_message_id: String,
+    user_item_id: String,
+    assistant_item_id: String,
+    user_item_ordinal: u64,
+    assistant_item_ordinal: u64,
+    text: String,
+    reply: String,
+    completed_at: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OriginalTwoTurnPage {
+    snapshot_sequence: u64,
+    items: [OriginalHistoryRow; 4],
+    #[serde(rename = "nextCursor")]
+    _no_next_cursor: (),
+    has_more_history: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OriginalHistoryRow {
+    position: u64,
+    visibility: String,
+    source_thread_id: String,
+    source_item_id: String,
+    item: OriginalHistoryItem,
+}
+
+// Select what the private diagnostic verifies. Other original TurnItem
+// protocol metadata is neither surfaced nor used to build requests.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OriginalHistoryItem {
+    id: String,
+    thread_id: String,
+    message_id: String,
+    ordinal: u64,
+    #[serde(rename = "type")]
+    kind: String,
+    text: String,
+}
+
+impl NativePair {
+    fn matches(&self, expected: [&BoundTurn; 2]) -> bool {
+        const MAX_SAFE_SEQUENCE: u64 = 9_007_199_254_740_991;
+        let mut items = Vec::with_capacity(4);
+        let mut messages = Vec::with_capacity(4);
+        (1..=MAX_SAFE_SEQUENCE).contains(&self.snapshot_sequence)
+            && self
+                .turns
+                .iter()
+                .zip(expected)
+                .enumerate()
+                .all(|(i, (turn, proof))| {
+                    turn.ordinal == (i + 1) as u64
+                        && turn.ordinal == proof.ordinal
+                        && turn.command_id == proof.command_id
+                        && turn.text == proof.text
+                        && turn.reply == proof.reply
+                        && turn.completed_at == proof.completed_at
+                        && turn.user_item_ordinal == (i * 2 + 1) as u64
+                        && turn.assistant_item_ordinal == (i * 2 + 2) as u64
+                        && [
+                            (&turn.user_item_id, &turn.user_message_id),
+                            (&turn.assistant_item_id, &turn.assistant_message_id),
+                        ]
+                        .into_iter()
+                        .all(|(item, message)| {
+                            let valid = item.starts_with("turn-item:message:")
+                                && item.len() <= 512
+                                && !message.is_empty()
+                                && message.len() <= 512
+                                && item.bytes().all(|b| b.is_ascii_graphic())
+                                && message.bytes().all(|b| b.is_ascii_graphic())
+                                && !items.contains(&item)
+                                && !messages.contains(&message);
+                            items.push(item);
+                            messages.push(message);
+                            valid
+                        })
+                })
+    }
+
+    fn original_path(&self, thread: &str) -> String {
+        let last = &self.turns[1];
+        // These are the pinned subset's zero-based visible position and
+        // persisted item ordinal. The cursor identifies the last item itself.
+        let cursor = serde_json::json!({
+            "v": 1,
+            "seq": self.snapshot_sequence,
+            "st": thread,
+            "si": last.assistant_item_id,
+            "p": 3,
+            "o": last.assistant_item_ordinal,
+            "inclusive": true,
+        });
+        let encoded = base64url_no_pad(cursor.to_string().as_bytes());
+        format!("/api/orchestration/threads/{thread}/history?cursor={encoded}")
+    }
+
+    fn matches_original(&self, thread: &str, page: &OriginalTwoTurnPage) -> bool {
+        page.snapshot_sequence == self.snapshot_sequence
+            && !page.has_more_history
+            && page.items.iter().enumerate().all(|(index, row)| {
+                let turn = &self.turns[index / 2];
+                let (id, message, text, kind) = if index % 2 == 0 {
+                    (
+                        &turn.user_item_id,
+                        &turn.user_message_id,
+                        &turn.text,
+                        "user_message",
+                    )
+                } else {
+                    (
+                        &turn.assistant_item_id,
+                        &turn.assistant_message_id,
+                        &turn.reply,
+                        "assistant_message",
+                    )
+                };
+                row.position == index as u64
+                    && row.visibility == "local"
+                    && row.source_thread_id == thread
+                    && &row.source_item_id == id
+                    && &row.item.id == id
+                    && row.item.thread_id == thread
+                    && &row.item.message_id == message
+                    && row.item.ordinal == index as u64 + 1
+                    && row.item.kind == kind
+                    && &row.item.text == text
+            })
+    }
+}
+
+// The desktop has no base64 dependency. This fixed, URL-safe alphabet
+// emits only unpadded cursor characters from validated bounded input.
+fn base64url_no_pad(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut encoded = String::with_capacity((bytes.len() * 8).div_ceil(6));
+    for block in bytes.chunks(3) {
+        let a = block[0];
+        let b = *block.get(1).unwrap_or(&0);
+        let c = *block.get(2).unwrap_or(&0);
+        for digit in [
+            a >> 2,
+            (a << 4 | b >> 4) & 63,
+            (b << 2 | c >> 6) & 63,
+            c & 63,
+        ]
+        .into_iter()
+        .take(block.len() + 1)
+        {
+            encoded.push(char::from(ALPHABET[usize::from(digit)]));
+        }
+    }
+    encoded
 }
 
 fn decode_eligibility(bytes: &[u8]) -> Result<bool, &'static str> {
@@ -712,6 +927,85 @@ mod tests {
         assert_eq!(client.send(COMMAND, PROMPT), Err(UNCONFIRMED));
         assert_eq!(client.stop(COMMAND, Some(PROMPT)), Err(UNCONFIRMED));
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn original_two_turn_proof_rejects_wrong_scope_watermark_and_order() {
+        use serde_json::json;
+
+        let completed_at = "2026-12-07T12:00:01.000Z";
+        let expected = [COMMAND, SECOND].map(|command| BoundTurn {
+            ordinal: if command == COMMAND { 1 } else { 2 },
+            command_id: command.into(),
+            text: PROMPT.into(),
+            reply: "Done".into(),
+            completed_at: completed_at.into(),
+        });
+        let ids = [
+            "turn-item:message:one",
+            "turn-item:message:two",
+            "turn-item:message:three",
+            "turn-item:message:four",
+        ];
+        let messages = ["one", "two", "three", "four"];
+        let rows = std::array::from_fn::<_, 4, _>(|i| {
+            json!({
+                "position": i, "visibility": "local", "sourceThreadId": THREAD,
+                "sourceItemId": ids[i], "item": {"id":ids[i], "threadId":THREAD,
+                    "messageId":messages[i], "ordinal":i + 1,
+                    "type": if i % 2 == 0 {"user_message"} else {"assistant_message"},
+                    "text": if i % 2 == 0 {PROMPT} else {"Done"}
+                },
+            })
+        });
+        let pair: NativePair = serde_json::from_value(json!({
+            "snapshotSequence": 30,
+            "turns": expected.each_ref().map(|turn| {
+                let i = (turn.ordinal as usize - 1) * 2;
+                json!({"ordinal":turn.ordinal, "commandId":turn.command_id,
+                    "userMessageId":messages[i],"assistantMessageId":messages[i+1],
+                    "userItemId":ids[i],"assistantItemId":ids[i+1],
+                    "userItemOrdinal":i + 1, "assistantItemOrdinal":i + 2,
+                    "text":turn.text,"reply":turn.reply,"completedAt":turn.completed_at})
+            }),
+        }))
+        .unwrap();
+        assert!(pair.matches(expected.each_ref()));
+        assert!(!pair.matches([&expected[1], &expected[0]]));
+        let original = json!({"snapshotSequence":30,"items":rows,
+            "nextCursor":null,"hasMoreHistory":false});
+        let verify = |page| {
+            serde_json::from_value::<OriginalTwoTurnPage>(page)
+                .is_ok_and(|page| pair.matches_original(THREAD, &page))
+        };
+        assert!(verify(original.clone()));
+        for (path, wrong) in [
+            ("/snapshotSequence", json!(29)),
+            ("/items/2/sourceThreadId", json!(PROJECT)),
+            ("/items/2/item/ordinal", json!(2)),
+            ("/items/2/item/text", json!("not the persisted prompt")),
+            ("/nextCursor", json!("unexpected")),
+        ] {
+            let mut tampered = original.clone();
+            *tampered.pointer_mut(path).unwrap() = wrong;
+            assert!(!verify(tampered));
+        }
+        let mut shuffled = original;
+        shuffled["items"].as_array_mut().unwrap().swap(1, 2);
+        assert!(!verify(shuffled));
+    }
+
+    #[test]
+    fn cursor_base64_emits_unpadded_url_safe_bytes() {
+        for (input, encoded) in [
+            (b"".as_slice(), ""),
+            (b"f", "Zg"),
+            (b"fo", "Zm8"),
+            (b"foo", "Zm9v"),
+            (&[251, 255], "-_8"),
+        ] {
+            assert_eq!(base64url_no_pad(input), encoded);
+        }
     }
 
     fn json_reply(stream: &mut TcpStream, response: &str) {
