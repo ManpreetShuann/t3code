@@ -118,7 +118,7 @@ mod tests {
         let record = parse_record(
             br#"{
             "formatVersion":1,"title":"Titled preview","prompt":"<user>",
-            "reply":"**literal**","completedAt":"2026-12-08T04:00:00Z"
+            "reply":"**literal**","completedAt":"2026-12-08T04:00:00.000Z"
         }"#,
         )
         .unwrap();
@@ -134,7 +134,7 @@ mod tests {
             parse_record(
                 br#"{
             "formatVersion":1,"title":"Preview","prompt":"Hi","reply":"Hello",
-            "completedAt":"2026-12-08T04:00:00Z","token":"not allowed"
+            "completedAt":"2026-12-08T04:00:00.000Z","token":"not allowed"
         }"#
             )
             .is_err()
@@ -143,7 +143,7 @@ mod tests {
             parse_record(
                 br#"{
             "formatVersion":1,"title":"Preview","prompt":"Hi","reply":"Hello",
-            "completedAt":"2026-12-08T04:00:00Z"
+            "completedAt":"2026-12-08T04:00:00.000Z"
         }{}"#
             )
             .is_err()

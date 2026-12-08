@@ -258,7 +258,7 @@ mod tests {
         os::unix::fs::{PermissionsExt, symlink},
     };
 
-    const STAMP: &str = "2026-12-08T04:01:04Z";
+    const STAMP: &str = "2026-12-08T04:01:04.000Z";
     const PROMPT: &str = "Exactly one preview message.";
 
     fn transcript() -> RetainedPreviewTranscript {
