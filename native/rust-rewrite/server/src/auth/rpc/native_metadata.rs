@@ -9,13 +9,16 @@ use uuid::{Uuid, Variant, Version};
 
 use super::{failure, rpc_id, success};
 use crate::native_project_store::{
-    CompatThreadArchive, CompatThreadRename, MAX_SELECTED_THREAD_LABELS, ProjectStore, Receipt,
-    SelectedThreadLabel, StoreError, ThreadPinCommand,
+    CompatThreadArchive, CompatThreadRename, MAX_SELECTED_THREAD_LABELS, OriginalCreationSource,
+    OriginalDormantRootFacts, OriginalThreadActor, ProjectStore, ProviderInstanceKey,
+    ProviderInteractionMode, ProviderRuntimeMode, Receipt, SelectedThreadLabel, StoreError,
+    ThreadPinCommand,
 };
 
 const METHOD: &str = "orchestration.dispatchCommand";
 const READ_TITLES: &str = "orchestration.getThreadTitles";
 const READ_LINKS: &str = "orchestration.getThreadLinkMetadata";
+const CREATE: &str = "thread.create";
 const TITLE: &str = "thread.metadata.update";
 const ARCHIVE: &str = "thread.archive";
 const UNARCHIVE: &str = "thread.unarchive";
@@ -24,11 +27,13 @@ const UNPIN: &str = "thread.unpin";
 const WRITE_LIMIT: usize = 4;
 const READ_LIMIT: usize = 4;
 const MAX_LABEL_REQUEST_BYTES: usize = 24 * 1024;
+const MAX_CREATE_REQUEST_BYTES: usize = 8 * 1024;
 
 pub(crate) struct Lane {
     store: Arc<ProjectStore>,
     writes: Arc<Semaphore>,
     reads: Arc<Semaphore>,
+    thread_create: Option<ThreadCreateScope>,
 }
 
 #[derive(Deserialize)]
@@ -78,13 +83,163 @@ struct StrictFrame<T, M = Method> {
     _sampled: Option<bool>,
 }
 
+struct ThreadCreateScope {
+    project: String,
+    instance: ProviderInstanceKey,
+    model: String,
+}
+
+#[derive(Deserialize)]
+enum CreateKind {
+    #[serde(rename = "thread.create")]
+    Create,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum UserActor {
+    User,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ClientSource {
+    Web,
+    Mobile,
+}
+
+#[derive(Deserialize)]
+enum InertRuntime {
+    #[serde(rename = "approval-required")]
+    ApprovalRequired,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ClientInteraction {
+    Default,
+    Plan,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateModel {
+    instance_id: String,
+    model: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ThreadCreate {
+    #[serde(rename = "type")]
+    _kind: CreateKind,
+    command_id: String,
+    project_id: String,
+    thread_id: String,
+    title: String,
+    #[serde(rename = "createdBy")]
+    _actor: UserActor,
+    creation_source: ClientSource,
+    model_selection: CreateModel,
+    #[serde(rename = "runtimeMode")]
+    _runtime_mode: InertRuntime,
+    interaction_mode: ClientInteraction,
+    // A unit value decodes only the explicit JSON null used by the original
+    // for the branchless/worktree-free path. Neither field may be omitted.
+    #[serde(rename = "branch")]
+    _branch: (),
+    #[serde(rename = "worktreePath")]
+    _worktree_path: (),
+}
+
+struct ScopedThreadCreate {
+    command: ThreadCreate,
+    facts: OriginalDormantRootFacts,
+}
+
+impl ThreadCreateScope {
+    fn decode(&self, raw: &str) -> Result<ScopedThreadCreate, ()> {
+        if raw.len() > MAX_CREATE_REQUEST_BYTES {
+            return Err(());
+        }
+        let frame: StrictFrame<ThreadCreate> = serde_json::from_str(raw).map_err(|_| ())?;
+        let command = frame.payload;
+        if !canonical_uuid(&command.command_id)
+            || !canonical_uuid(&command.thread_id)
+            || command.project_id != self.project
+            || command.thread_id == self.project
+            || command.command_id == command.thread_id
+            || command.command_id == self.project
+            || command.title.is_empty()
+            || command.title.trim() != command.title
+            || command.model_selection.instance_id != self.instance.as_str()
+            || command.model_selection.model != self.model
+        {
+            return Err(());
+        }
+        let facts = OriginalDormantRootFacts::new(
+            OriginalThreadActor::User,
+            match command.creation_source {
+                ClientSource::Web => OriginalCreationSource::Web,
+                ClientSource::Mobile => OriginalCreationSource::Mobile,
+            },
+            self.instance.clone(),
+            &self.model,
+            ProviderRuntimeMode::ApprovalRequired,
+            match command.interaction_mode {
+                ClientInteraction::Default => ProviderInteractionMode::Default,
+                ClientInteraction::Plan => ProviderInteractionMode::Plan,
+            },
+        )
+        .map_err(|_| ())?;
+        Ok(ScopedThreadCreate { command, facts })
+    }
+}
+
 impl Lane {
     pub(crate) fn new(store: Arc<ProjectStore>) -> Self {
         Self {
             store,
             writes: Arc::new(Semaphore::new(WRITE_LIMIT)),
             reads: Arc::new(Semaphore::new(READ_LIMIT)),
+            thread_create: None,
         }
+    }
+
+    /// Only dedicated disposable provisioning may call this constructor.
+    /// The exact project must already exist; no request can change this
+    /// project or the allowed inert ACP model.
+    pub(crate) fn new_thread_create(
+        store: Arc<ProjectStore>,
+        project: Uuid,
+        instance: ProviderInstanceKey,
+        model: &str,
+    ) -> Result<Self, StoreError> {
+        let project = project.to_string();
+        if !canonical_uuid(&project)
+            || !store
+                .snapshot()?
+                .projects
+                .iter()
+                .any(|row| row.id == project)
+        {
+            return Err(StoreError::Invalid);
+        }
+        let facts = OriginalDormantRootFacts::new(
+            OriginalThreadActor::User,
+            OriginalCreationSource::Web,
+            instance.clone(),
+            model,
+            ProviderRuntimeMode::ApprovalRequired,
+            ProviderInteractionMode::Default,
+        )?;
+        let mut lane = Self::new(store);
+        lane.thread_create = Some(ThreadCreateScope {
+            project,
+            instance,
+            model: facts.model().to_owned(),
+        });
+        Ok(lane)
     }
 }
 
@@ -100,6 +255,7 @@ enum Mutation {
     Rename(CompatThreadRename),
     Archive(CompatThreadArchive),
     Pin(ThreadPinCommand),
+    Create(ScopedThreadCreate),
 }
 
 impl Mutation {
@@ -108,6 +264,14 @@ impl Mutation {
             Self::Rename(command) => command.dispatch(store),
             Self::Archive(command) => command.dispatch(store),
             Self::Pin(command) => store.dispatch_thread_pin(command),
+            Self::Create(ScopedThreadCreate { command, facts }) => store
+                .create_original_dormant_root(
+                    command.command_id,
+                    command.thread_id,
+                    command.project_id,
+                    command.title,
+                    &facts,
+                ),
         }
     }
 }
@@ -137,7 +301,10 @@ impl ConnectionLane {
             return None;
         }
         match frame["tag"].as_str() {
-            Some(READ_TITLES | READ_LINKS) if self.title => {
+            Some(READ_TITLES) if self.lane.thread_create.is_some() => {
+                Some(self.read_labels(raw, &frame, can_read).await)
+            }
+            Some(READ_TITLES | READ_LINKS) if self.title && self.lane.thread_create.is_none() => {
                 Some(self.read_labels(raw, &frame, can_read).await)
             }
             Some(METHOD) => Some(self.dispatch(raw, &frame).await),
@@ -163,14 +330,20 @@ impl ConnectionLane {
         let Ok(permit) = self.lane.reads.clone().try_acquire_owned() else {
             return Ok(label_error(id, method));
         };
-        let store = self.lane.store.clone();
+        let lane = self.lane.clone();
         let expiry = self.expiry;
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             if Instant::now() >= expiry {
                 return Err(StoreError::Storage);
             }
-            store.selected_thread_labels(&frame.payload.thread_ids)
+            let mut labels = lane
+                .store
+                .selected_thread_labels(&frame.payload.thread_ids)?;
+            if let Some(scope) = &lane.thread_create {
+                labels.retain(|_, label| label.project_id == scope.project);
+            }
+            Ok::<_, StoreError>(labels)
         })
         .await;
         // A result waiting for this socket after expiry must not disclose
@@ -182,12 +355,16 @@ impl ConnectionLane {
     }
 
     async fn dispatch(&self, raw: &str, frame: &Value) -> Result<Value, ()> {
-        let command_type = match frame["payload"]["type"].as_str() {
-            Some(TITLE) if self.title => TITLE,
-            Some(ARCHIVE) if self.archive => ARCHIVE,
-            Some(UNARCHIVE) if self.archive => UNARCHIVE,
-            Some(PIN) if self.pin => PIN,
-            Some(UNPIN) if self.pin => UNPIN,
+        let command_type = match (
+            self.lane.thread_create.as_ref(),
+            frame["payload"]["type"].as_str(),
+        ) {
+            (Some(_), Some(CREATE)) => CREATE,
+            (None, Some(TITLE)) if self.title => TITLE,
+            (None, Some(ARCHIVE)) if self.archive => ARCHIVE,
+            (None, Some(UNARCHIVE)) if self.archive => UNARCHIVE,
+            (None, Some(PIN)) if self.pin => PIN,
+            (None, Some(UNPIN)) if self.pin => UNPIN,
             _ => return Err(()),
         };
         let id = bounded_rpc_id(frame)?;
@@ -196,19 +373,31 @@ impl ConnectionLane {
             return Err(());
         }
         let (payload, invalid_shape) = match command_type {
+            CREATE => (
+                self.lane
+                    .thread_create
+                    .as_ref()
+                    .ok_or(())?
+                    .decode(raw)
+                    .map(Mutation::Create),
+                "This disposable listener accepts only a scoped dormant thread creation.",
+            ),
             TITLE => (
                 serde_json::from_str::<StrictFrame<CompatThreadRename>>(raw)
-                    .map(|frame| Mutation::Rename(frame.payload)),
+                    .map(|frame| Mutation::Rename(frame.payload))
+                    .map_err(|_| ()),
                 "This native preview accepts only a thread title update.",
             ),
             ARCHIVE | UNARCHIVE => (
                 serde_json::from_str::<StrictFrame<CompatThreadArchive>>(raw)
-                    .map(|frame| Mutation::Archive(frame.payload)),
+                    .map(|frame| Mutation::Archive(frame.payload))
+                    .map_err(|_| ()),
                 "This native preview accepts only thread archive or unarchive metadata.",
             ),
             PIN | UNPIN => (
                 serde_json::from_str::<StrictFrame<ThreadPinCommand>>(raw)
-                    .map(|frame| Mutation::Pin(frame.payload)),
+                    .map(|frame| Mutation::Pin(frame.payload))
+                    .map_err(|_| ()),
                 "This native preview accepts only thread pin or unpin metadata.",
             ),
             _ => return Err(()),
@@ -345,6 +534,75 @@ fn command_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CREATE_FRAME: &str = r#"{"_tag":"Request","id":"create","tag":"orchestration.dispatchCommand","headers":[],"payload":{"type":"thread.create","commandId":"089b3477-88fc-4a46-bb6d-d7b662ab2a3e","projectId":"11fb2271-8b6c-405c-8f5c-878fd62b3ec7","threadId":"8af174af-8f7f-42fa-9fe7-fd369a565b1e","title":"Dormant scratch title","createdBy":"user","creationSource":"web","modelSelection":{"instanceId":"fixture-create","model":"inert-model"},"runtimeMode":"approval-required","interactionMode":"default","branch":null,"worktreePath":null}}"#;
+
+    #[test]
+    fn create_decodes_only_the_scoped_inert_original_request() {
+        let scope = ThreadCreateScope {
+            project: "11fb2271-8b6c-405c-8f5c-878fd62b3ec7".into(),
+            instance: ProviderInstanceKey::parse("fixture-create").unwrap(),
+            model: "inert-model".into(),
+        };
+        let create = scope.decode(CREATE_FRAME).unwrap();
+        assert_eq!(create.command.title, "Dormant scratch title");
+        assert_eq!(create.facts.actor.as_str(), "user");
+        assert_eq!(create.facts.source.as_str(), "web");
+        let mobile = scope
+            .decode(
+                &CREATE_FRAME
+                    .replace(r#""web""#, r#""mobile""#)
+                    .replace(r#""default""#, r#""plan""#),
+            )
+            .unwrap();
+        assert_eq!(mobile.facts.source.as_str(), "mobile");
+        assert_eq!(mobile.facts.interaction_mode.as_str(), "plan");
+        for invalid in [
+            CREATE_FRAME.replace(&scope.project, "d4c85405-4d93-4c16-b865-0ee3865babc3"),
+            CREATE_FRAME.replace("8af174af", "8AF174AF"),
+            CREATE_FRAME.replace("inert-model", "other-model"),
+            CREATE_FRAME.replace("fixture-create", "other-instance"),
+            CREATE_FRAME.replace(r#""user""#, r#""system""#),
+            CREATE_FRAME.replace(r#""web""#, r#""server""#),
+            CREATE_FRAME.replace("approval-required", "full-access"),
+            CREATE_FRAME.replace(r#","branch":null"#, ""),
+            CREATE_FRAME.replace(r#","worktreePath":null"#, ""),
+            CREATE_FRAME.replace(r#""branch":null"#, r#""branch":"main""#),
+            CREATE_FRAME.replace(
+                r#""worktreePath":null"#,
+                r#""worktreePath":"/tmp/worktree""#,
+            ),
+            CREATE_FRAME.replace(r#""branch":null"#, r#""branch":null,"branch":null"#),
+            CREATE_FRAME.replace(
+                r#""model":"inert-model""#,
+                r#""model":"inert-model","options":null"#,
+            ),
+            CREATE_FRAME.replace(
+                r#""model":"inert-model""#,
+                r#""model":"inert-model","model":"inert-model""#,
+            ),
+            CREATE_FRAME.replace(r#""id":"create""#, r#""id":"different","id":"create""#),
+            CREATE_FRAME.replace("Dormant scratch title", " Dormant scratch title"),
+            format!("{}{CREATE_FRAME}", " ".repeat(MAX_CREATE_REQUEST_BYTES)),
+        ] {
+            assert!(scope.decode(&invalid).is_err());
+        }
+        for unsupported in [
+            "initialMessage",
+            "toolOverrides",
+            "importedNativeThread",
+            "linkOrigin",
+            "delegatedFrom",
+            "workflowRun",
+            "titleRenamed",
+        ] {
+            let invalid = CREATE_FRAME.replace(
+                r#""branch":null"#,
+                &format!(r#""{unsupported}":null,"branch":null"#),
+            );
+            assert!(scope.decode(&invalid).is_err());
+        }
+    }
 
     #[test]
     fn checks_exact_original_rpc_shape_before_mutation() {

@@ -157,6 +157,25 @@ struct Args {
         "workspace_file", "workspace_git_compare",
     ])]
     enable_search_stream_fixture: bool,
+    /// Serve only scoped original dormant thread creation in a new disposable catalog.
+    #[arg(long, conflicts_with_all = [
+        "state_dir", "native_project_metadata", "enable_synthetic_project_chat",
+        "enable_generated_project_composer", "enable_shared_project_history",
+        "enable_wire_project_composer", "enable_wire_two_project_composer",
+        "enable_wire_stream_project_composer", "enable_wire_plan_project_composer",
+        "enable_search_stream_fixture", "enable_project_acp_drafts",
+        "enable_project_rpc_title_compat", "enable_project_rpc_archive_compat",
+        "enable_project_rpc_pin_compat", "enable_project_rpc_shell_compat",
+        "enable_project_git_index", "enable_project_git_head", "readiness_secret",
+        "test_thread_fixture", "test_dormant_projection", "test_turn_submit",
+        "test_acp_drafts", "test_web_startup", "probe_codex_app_server",
+        "probe_mock_codex_turn", "probe_mock_codex_interrupt", "probe_acp_agent",
+        "probe_acp_json", "probe_generated_git_status", "probe_generated_git_diff",
+        "link_native_project_workspace", "unlink_native_project_workspace",
+        "native_project_workspace_path", "workspace_root", "workspace_services",
+        "native_keybindings_scratch", "workspace_file", "workspace_git_compare",
+    ])]
+    enable_project_rpc_dormant_create: bool,
     /// Manage disabled custom ACP configuration drafts, without launching an executable.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_acp_drafts: bool,
@@ -319,6 +338,9 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
+    if args.enable_project_rpc_dormant_create {
+        return serve_project_rpc_dormant_create(args.listen).await;
+    }
     if args.enable_shared_project_history && !args.enable_generated_project_composer {
         return Err("Shared history requires the disposable generated composer.".into());
     }
@@ -666,6 +688,40 @@ async fn serve_search_stream_fixture(listen: SocketAddr) -> Result<(), Box<dyn E
         readiness_secret: None,
     };
     eprintln!("Listening on http://{address} (search stream fixture, loopback only)");
+    axum::serve(listener, router(state).merge(auth_routes(auth)))
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    Ok(())
+}
+
+async fn serve_project_rpc_dormant_create(listen: SocketAddr) -> Result<(), Box<dyn Error>> {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return Err("The dormant create fixture is supported on Linux and macOS.".into());
+    }
+    let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
+        .map_err(|_| "Dormant create requires an explicit fresh bootstrap credential.")?;
+    if nonce.bytes().all(|byte| byte == b'0') {
+        return Err("Dormant create requires a random bootstrap credential.".into());
+    }
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let id = uuid::Uuid::new_v4();
+    let auth = BrowserAuth::new(listener.local_addr()?, id, Some(&nonce))?
+        .with_project_rpc_dormant_create()?;
+    let state = AppState {
+        descriptor: EnvironmentDescriptor {
+            environment_id: id.to_string(),
+            label: "T3 dormant thread create fixture".into(),
+            platform: Platform::current(),
+            server_version: format!("{}-rust-preview", env!("CARGO_PKG_VERSION")),
+            capabilities: Capabilities::default(),
+            orchestration_protocol_version: None,
+        },
+        readiness_secret: None,
+    };
+    eprintln!(
+        "Listening on http://{} (Rust preview, loopback only)",
+        listener.local_addr()?
+    );
     axum::serve(listener, router(state).merge(auth_routes(auth)))
         .with_graceful_shutdown(shutdown())
         .await?;
@@ -1134,6 +1190,37 @@ mod project_mode_tests {
                 Args::try_parse_from(args).err().unwrap().kind(),
                 ErrorKind::ArgumentConflict,
                 "{flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn dormant_create_owns_its_generated_scope_and_excludes_other_modes() {
+        const CREATE: &str = "--enable-project-rpc-dormant-create";
+        let args = Args::try_parse_from(["app", CREATE, "--listen", "127.0.0.1:0"]).unwrap();
+        assert!(args.enable_project_rpc_dormant_create && args.state_dir.is_none());
+        assert!(
+            !Args::try_parse_from(["app"])
+                .unwrap()
+                .enable_project_rpc_dormant_create
+        );
+        assert!(Args::try_parse_from(["app", CREATE, "--listen", "0.0.0.0:0"]).is_err());
+        for other in [
+            &["--enable-generated-project-composer"][..],
+            &["--enable-search-stream-fixture"],
+            &["--enable-wire-two-project-composer"],
+            &["--native-project-metadata", "--state-dir", "/unused"],
+            &["--test-dormant-projection", "--state-dir", "/unused"],
+            &["--workspace-services", "/unused", "--state-dir", "/unused"],
+            &["--state-dir", "/unused"],
+            &["--probe-acp-agent", "/unused"],
+        ] {
+            let mut argv = vec!["app", CREATE];
+            argv.extend_from_slice(other);
+            assert_eq!(
+                Args::try_parse_from(argv).err().unwrap().kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{other:?}"
             );
         }
     }

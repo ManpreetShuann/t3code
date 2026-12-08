@@ -32,7 +32,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use crate::{
-    native_project_store::ProjectStore,
+    native_project_store::{Command as CatalogCommand, ProjectStore, ProviderInstanceKey},
     services::orch_engine::{
         bound_acp_owned_store::BoundAcpRetainedArtifact,
         bound_acp_retained_snapshot::RetainedAuthoredSearch, ids::CommandId,
@@ -43,6 +43,8 @@ use crate::{
 const BOOTSTRAP_TTL: Duration = Duration::from_secs(300);
 const SEARCH_TICKET_TTL: Duration = Duration::from_secs(30);
 const MAX_SEARCH_TICKETS: usize = 8;
+const DORMANT_CREATE_INSTANCE: &str = "dormant-create-scratch";
+const DORMANT_CREATE_MODEL: &str = "inert-dormant-model";
 const SESSION_TTL: Duration = Duration::from_secs(3600);
 const COOKIE_METHOD: &str = "browser-session-cookie";
 const SCOPES: &[&str] = &["orchestration:read"];
@@ -104,6 +106,7 @@ pub struct BrowserAuth {
     generated_project_composer: Option<Arc<GeneratedProjectComposer>>,
     shared_project_history: bool,
     project_rpc_metadata_lane: Option<Arc<rpc::native_metadata::Lane>>,
+    project_rpc_dormant_create: Option<Arc<tempfile::TempDir>>,
     project_rpc_title_compat: bool,
     project_rpc_archive_compat: bool,
     project_rpc_pin_compat: bool,
@@ -245,6 +248,7 @@ impl BrowserAuth {
             generated_project_composer: None,
             shared_project_history: false,
             project_rpc_metadata_lane: None,
+            project_rpc_dormant_create: None,
             project_rpc_title_compat: false,
             project_rpc_archive_compat: false,
             project_rpc_pin_compat: false,
@@ -530,6 +534,7 @@ impl BrowserAuth {
             || self.config.is_some()
             || self.test_dormant_projection.is_some()
             || self.generated_project_composer.is_some()
+            || self.project_rpc_dormant_create.is_some()
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -537,6 +542,67 @@ impl BrowserAuth {
             ));
         }
         self.project_metadata = Some(Arc::new(store));
+        Ok(self)
+    }
+
+    /// Generate and own an isolated catalog for one original create-only
+    /// admission. The caller cannot supply a catalog, project, model or path.
+    pub fn with_project_rpc_dormant_create(mut self) -> io::Result<Self> {
+        let fresh = {
+            let state = self
+                .shared
+                .state
+                .lock()
+                .map_err(|_| dormant_create_refused())?;
+            state.session.is_none()
+                && state
+                    .bootstrap
+                    .as_ref()
+                    .is_some_and(|entry| entry.deadline > Instant::now())
+        };
+        if !fresh
+            || self.search_fixture
+            || self.config.is_some()
+            || self.test_thread.is_some()
+            || self.test_dormant_projection.is_some()
+            || self.test_acp_drafts.is_some()
+            || self.test_acp_chat.is_some()
+            || self.test_web_startup
+            || self.project_metadata.is_some()
+            || self.generated_project_composer.is_some()
+            || self.workspace_services.is_some()
+            || self.native_keybindings_scratch.is_some()
+            || self.project_rpc_metadata_lane.is_some()
+            || self.project_rpc_dormant_create.is_some()
+        {
+            return Err(dormant_create_refused());
+        }
+        let directory = tempfile::Builder::new()
+            .prefix("t3-dormant-create-")
+            .tempdir()
+            .map_err(|_| dormant_create_refused())?;
+        let store =
+            Arc::new(ProjectStore::open(directory.path()).map_err(|_| dormant_create_refused())?);
+        let project = Uuid::new_v4();
+        store
+            .dispatch(CatalogCommand::ProjectCreate {
+                command_id: Uuid::new_v4().to_string(),
+                project_id: project.to_string(),
+                title: "Dormant create scratch project".into(),
+            })
+            .map_err(|_| dormant_create_refused())?;
+        let provider = ProviderInstanceKey::parse(DORMANT_CREATE_INSTANCE)
+            .map_err(|_| dormant_create_refused())?;
+        let lane = rpc::native_metadata::Lane::new_thread_create(
+            store.clone(),
+            project,
+            provider,
+            DORMANT_CREATE_MODEL,
+        )
+        .map_err(|_| dormant_create_refused())?;
+        self.project_metadata = Some(store);
+        self.project_rpc_metadata_lane = Some(Arc::new(lane));
+        self.project_rpc_dormant_create = Some(Arc::new(directory));
         Ok(self)
     }
 
@@ -552,6 +618,7 @@ impl BrowserAuth {
             || self.test_acp_chat.is_some()
             || self.test_web_startup
             || self.config.is_some()
+            || self.project_rpc_dormant_create.is_some()
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -875,6 +942,10 @@ pub fn routes(state: BrowserAuth) -> Router {
         } else {
             router
         }
+    } else if state.project_rpc_dormant_create.is_some() {
+        router
+            .route("/api/native-projects", get(dormant_create_catalog))
+            .merge(rpc::ticket_routes())
     } else if state.test_dormant_projection.is_some() {
         router.merge(rpc::ticket_routes())
     } else {
@@ -893,6 +964,41 @@ pub fn routes(state: BrowserAuth) -> Router {
     router
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .with_state(state)
+}
+
+fn dormant_create_refused() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "Dormant create requires a fresh, dedicated loopback bootstrap.",
+    )
+}
+
+async fn dormant_create_catalog(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
+    if !auth.local_request(&headers)
+        || unique_header(&headers, header::ORIGIN) != Some(Some(auth.shared.origin.as_str()))
+    {
+        return no_store(StatusCode::FORBIDDEN);
+    }
+    let Some(store) = auth.project_metadata.as_ref().cloned() else {
+        return no_store(StatusCode::NOT_FOUND);
+    };
+    let session = || {
+        let state = auth.shared.state.lock().ok()?;
+        authenticated_session(&state, &headers, &auth.shared.cookie_name, Instant::now())
+            .filter(|entry| entry.project_metadata_write)
+            .map(|entry| entry.id)
+    };
+    let Some(before) = session() else {
+        return denied();
+    };
+    let snapshot = tokio::task::spawn_blocking(move || store.snapshot()).await;
+    if session() != Some(before) {
+        return denied();
+    }
+    match snapshot {
+        Ok(Ok(snapshot)) => no_store(Json(snapshot)),
+        _ => no_store(StatusCode::SERVICE_UNAVAILABLE),
+    }
 }
 
 fn no_store<T: IntoResponse>(body: T) -> Response {
@@ -1157,6 +1263,37 @@ mod tests {
             &lane,
             combined.project_rpc_metadata_lane.as_ref().unwrap()
         ));
+    }
+
+    #[test]
+    fn dormant_create_builds_its_own_scope_without_normal_metadata_authority() {
+        let fresh = || {
+            BrowserAuth::new(
+                "127.0.0.1:43322".parse().unwrap(),
+                Uuid::new_v4(),
+                Some(&"a".repeat(64)),
+            )
+            .unwrap()
+        };
+        let no_bootstrap =
+            BrowserAuth::new("127.0.0.1:43322".parse().unwrap(), Uuid::new_v4(), None).unwrap();
+        assert!(no_bootstrap.with_project_rpc_dormant_create().is_err());
+        let auth = fresh().with_project_rpc_dormant_create().unwrap();
+        let store = auth.project_metadata.as_ref().unwrap();
+        let snapshot = store.snapshot().unwrap();
+        assert_eq!(snapshot.projects.len(), 1);
+        assert!(snapshot.threads.is_empty());
+        assert!(auth.project_rpc_metadata_lane.is_some());
+        assert!(
+            !auth.project_rpc_title_compat
+                && !auth.project_rpc_archive_compat
+                && !auth.project_rpc_pin_compat
+        );
+        assert!(auth.clone().with_project_rpc_dormant_create().is_err());
+        assert!(auth.clone().with_project_rpc_title_compat().is_err());
+        let other = fresh().with_project_rpc_dormant_create().unwrap();
+        let other = other.project_metadata.as_ref().unwrap().snapshot().unwrap();
+        assert_ne!(snapshot.projects[0].id, other.projects[0].id);
     }
 
     fn search_fixture_bootstrap() -> (BrowserAuth, String, HeaderMap) {

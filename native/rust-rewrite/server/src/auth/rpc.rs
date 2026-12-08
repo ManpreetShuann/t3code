@@ -237,7 +237,7 @@ async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
         return denied();
     };
     if (auth.project_rpc_metadata_lane.is_some() && !session.project_metadata_write)
-        || (auth.test_dormant_projection.is_some()
+        || ((auth.test_dormant_projection.is_some() || auth.project_rpc_dormant_create.is_some())
             && !session.response().scopes.contains(&"orchestration:read"))
     {
         return no_store(StatusCode::FORBIDDEN);
@@ -373,15 +373,19 @@ async fn upgrade(
             return denied();
         };
         let metadata_compat = if let Some(lane) = auth.project_rpc_metadata_lane.as_ref() {
-            if ticket_digest.is_none() || !session.project_metadata_write {
+            let scoped_create = auth.project_rpc_dormant_create.is_some();
+            if ticket_digest.is_none()
+                || !session.project_metadata_write
+                || (scoped_create && !session.response().scopes.contains(&"orchestration:read"))
+            {
                 return denied();
             }
             Some(native_metadata::ConnectionLane::new(
                 lane.clone(),
                 session.deadline,
-                auth.project_rpc_title_compat,
-                auth.project_rpc_archive_compat && !auth.synthetic_project_chat,
-                auth.project_rpc_pin_compat && !auth.synthetic_project_chat,
+                !scoped_create && auth.project_rpc_title_compat,
+                !scoped_create && auth.project_rpc_archive_compat && !auth.synthetic_project_chat,
+                !scoped_create && auth.project_rpc_pin_compat && !auth.synthetic_project_chat,
             ))
         } else {
             None
