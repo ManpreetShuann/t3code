@@ -12,6 +12,7 @@ use super::{
     },
     bound_acp_continuation_proof::BoundAcpContinuationInput,
     bound_acp_run_outcome::{require_bound_running, require_bound_snapshot},
+    bound_acp_second_owner::SecondGenesis,
     bound_acp_start::BoundAcpStart,
     bound_acp_stop_begin::{ConfirmedBoundAcpStop, ConfirmedBoundSecondStop},
     completion_snapshot_sqlite::{
@@ -269,6 +270,20 @@ pub(super) fn settle_bound_acp_second_interruption(
     if !observed_running {
         return Err(conflict());
     }
+    let genesis = held.genesis();
+    let selected = match (genesis, held.selected_local_start()) {
+        (SecondGenesis::SelectedStoppable(witness), Some(local_start)) => {
+            // The Start projection clock is not the provider Running time.
+            // Reprove the enrolled app at its owner-retained local clock
+            // under the same write lock, before the ACK or terminal writes.
+            witness.verify_local_start_scope_in(&tx, start, local_start)?;
+            Some(witness)
+        }
+        (SecondGenesis::SelectedStoppable(_) | SecondGenesis::Selected(_), _) | (_, Some(_)) => {
+            return Err(conflict());
+        }
+        (_, None) => None,
+    };
     // The acknowledgement rechecks Store/route/start/claim generation and
     // clock ordering while the exact projected provider turn is still Running.
     acknowledge_claimed_bound_second_interrupt_in(
@@ -281,8 +296,7 @@ pub(super) fn settle_bound_acp_second_interruption(
     )?;
     let provider =
         persist_interrupted_provider_turn_in(&tx, &held.binding(), scope.attempt, &provider)?;
-    let snapshot =
-        load_bound_second_interrupted_snapshot(store, &tx, input, &scope, held.genesis())?;
+    let snapshot = load_bound_second_interrupted_snapshot(store, &tx, input, &scope, genesis)?;
     let plan = plan_bound_second_interrupted_root_run(
         &snapshot,
         scope,
@@ -301,6 +315,11 @@ pub(super) fn settle_bound_acp_second_interruption(
         &plan,
         start,
     )?);
+    if let Some(witness) = selected {
+        // Recheck the selected enrollment, not the pre-root proof: root
+        // settlement has now legitimately queued this turn's capture.
+        witness.verify_completed_scope_in(&tx, start, completed_at.as_str())?;
+    }
     tx.commit()?;
     Ok(events)
 }

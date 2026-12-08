@@ -187,7 +187,7 @@ fn prove_bound_second_terminal_for(
             witness.verify_activated_in_transaction(tx, bound)?;
             1
         }
-        SecondGenesis::Selected(witness) => {
+        SecondGenesis::Selected(witness) | SecondGenesis::SelectedStoppable(witness) => {
             witness.verify_immutable_creation_in(tx)?;
             1
         }
@@ -469,7 +469,7 @@ fn prove_bound_second_terminal_for(
     {
         return Err(refused());
     }
-    if let SecondGenesis::Selected(witness) = genesis {
+    if let SecondGenesis::Selected(witness) | SecondGenesis::SelectedStoppable(witness) = genesis {
         // The prior projector may advance only the clock of the exact
         // enrolled thread. Recheck the whole scope at the terminal clock.
         witness.verify_completed_scope_in(tx, bound, &ended)?;

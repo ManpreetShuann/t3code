@@ -11,6 +11,7 @@ use super::{
     bound_acp_continuation_checkpoint::CANCELLED_BOUND_ACP_CHECKPOINT_REASON,
     bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
     bound_acp_second_owner::SecondGenesis,
+    bound_acp_selected_enrollment::{SelectedEnrollmentProof, SelectedLocalStart},
     bound_acp_start::BoundAcpStart,
     effect::EffectStatus,
     event::StoredEvent,
@@ -188,6 +189,13 @@ pub(super) struct BoundSecondInterruptScope<'a> {
     running: &'a StoredEvent,
     genesis: SecondGenesis<'a>,
     start_ack: &'a Timestamp,
+    selected: Option<SelectedStopAuthority<'a>>,
+}
+
+struct SelectedStopAuthority<'a> {
+    input: &'a BoundAcpContinuationInput<'a>,
+    facts: &'a [StoredEvent],
+    local_start: SelectedLocalStart,
 }
 
 #[allow(dead_code, reason = "consumed only by the private second Stop owner")]
@@ -225,12 +233,113 @@ impl<'a> BoundSecondInterruptScope<'a> {
     }
 
     pub(super) fn require_original_genesis(&self, tx: &Transaction<'_>) -> Stored<()> {
+        require_interrupt_store_transaction(self.owner, tx)?;
+        if let SecondGenesis::SelectedStoppable(witness) = self.genesis {
+            let selected = self.selected.as_ref().ok_or_else(conflict)?;
+            let input = selected.input;
+            require_bound_predecessor_terminal(
+                self.owner,
+                tx,
+                self.native,
+                input.first_command,
+                &input.first,
+                self.live,
+            )?;
+            return require_selected_second_stop_local_start(
+                self.owner,
+                tx,
+                self.native,
+                self.root,
+                witness,
+                selected.facts,
+                &selected.local_start,
+            );
+        }
         verify_second_stop_genesis(self.genesis, tx, self.native)
+    }
+
+    #[allow(dead_code, reason = "consumed by selected terminal settlement")]
+    pub(super) fn selected_local_start(&self) -> Option<&SelectedLocalStart> {
+        self.selected.as_ref().map(|selected| &selected.local_start)
     }
 
     pub(super) fn command(&self) -> &'a CommandId {
         self.stop
     }
+}
+
+fn require_interrupt_store_transaction(store: &Store, tx: &Transaction<'_>) -> Stored<()> {
+    if !std::ptr::eq(store.connection(), &**tx) || tx.is_autocommit() {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+/// Recheck the selected app clock from the exact local Start facts,
+/// never from the Running or ACK observations.
+fn require_selected_second_stop_local_start(
+    store: &Store,
+    tx: &Transaction<'_>,
+    binding: &BoundAcpStart,
+    root: RootCompletionScope<'_>,
+    enrollment: &SelectedEnrollmentProof,
+    committed_local_start: &[StoredEvent],
+    local_start: &SelectedLocalStart,
+) -> Stored<()> {
+    require_interrupt_store_transaction(store, tx)?;
+    let [_, _, run, attempt, node] = committed_local_start else {
+        return Err(conflict());
+    };
+    if root.driver != "acp"
+        || root.thread != binding.thread()
+        || root.instance != binding.instance()
+        || root.provider_thread != binding.provider_thread()
+        || run.event.base.run_id.as_ref() != Some(root.run)
+        || run.event.base.node_id.as_ref() != Some(root.root_node)
+        || run.event.payload["id"].as_str() != Some(root.run.as_str())
+        || run.event.payload["activeAttemptId"].as_str() != Some(root.attempt.as_str())
+        || attempt.event.payload["id"].as_str() != Some(root.attempt.as_str())
+        || attempt.event.payload["runId"].as_str() != Some(root.run.as_str())
+        || node.event.payload["id"].as_str() != Some(root.root_node.as_str())
+    {
+        return Err(conflict());
+    }
+    for fact in committed_local_start {
+        let base = &fact.event.base;
+        let sequence = i64::try_from(fact.sequence).map_err(|_| conflict())?;
+        let exact: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM orchestration_events
+              WHERE sequence=?1 AND event_id=?2 AND aggregate_kind='thread' AND stream_id=?3
+                AND command_id IS NULL AND actor_kind='server' AND application_event_version=2
+                AND event_type=?4 AND occurred_at=?5 AND payload_json=?6
+                AND CASE WHEN octet_length(metadata_json)<=?7 AND json_valid(metadata_json)
+                  THEN json_extract(metadata_json,'$.runId') IS ?8
+                   AND json_extract(metadata_json,'$.nodeId') IS ?9
+                   AND json_extract(metadata_json,'$.driver') IS ?10
+                   AND json_extract(metadata_json,'$.providerInstanceId') IS ?11
+                   AND json_type(metadata_json,'$.rawEventId') IS NULL
+                  ELSE 0 END)",
+            params![
+                sequence,
+                base.id.as_str(),
+                root.thread.as_str(),
+                fact.event.kind.as_str(),
+                base.occurred_at.as_str(),
+                fact.event.payload.to_string(),
+                MAX_RECORD_BYTES,
+                base.run_id.as_ref().map(|id| id.as_str()),
+                base.node_id.as_ref().map(|id| id.as_str()),
+                base.driver.as_deref(),
+                root.instance.as_str(),
+            ],
+            |row| row.get(0),
+        )?;
+        if !exact {
+            return Err(conflict());
+        }
+    }
+    enrollment.verify_local_start_scope_in(tx, binding, local_start)?;
+    require_current_running_attempt(tx, root.thread, root.run, root.attempt)
 }
 
 fn verify_second_stop_genesis(
@@ -242,7 +351,7 @@ fn verify_second_stop_genesis(
         SecondGenesis::Native(_) => Ok(()),
         #[cfg(unix)]
         SecondGenesis::EventShell(witness) => witness.verify_activated_in_transaction(tx, binding),
-        SecondGenesis::Selected(_) => Err(conflict()),
+        SecondGenesis::Selected(_) | SecondGenesis::SelectedStoppable(_) => Err(conflict()),
     }
 }
 
@@ -252,14 +361,14 @@ fn verify_second_stop_genesis(
 #[allow(dead_code, reason = "consumed only by the private second Stop owner")]
 pub(super) fn authorize_bound_second_interrupt<'a>(
     store: &'a Store,
-    input: &BoundAcpContinuationInput<'a>,
+    input: &'a BoundAcpContinuationInput<'a>,
     provider_turn: &'a ProviderTurnId,
     running: &'a StoredEvent,
     start_lease: &EffectRow,
     start_ack: &'a Timestamp,
-    authority: (&'a CommandId, SecondGenesis<'a>),
+    authority: (&'a CommandId, SecondGenesis<'a>, Option<&'a [StoredEvent]>),
 ) -> Stored<BoundSecondInterruptScope<'a>> {
-    let (stop_command_id, genesis) = authority;
+    let (stop_command_id, genesis, local_start) = authority;
     let b = input.binding;
     let ids = input.second.target;
     if !genesis.allows_stop()
@@ -278,23 +387,16 @@ pub(super) fn authorize_bound_second_interrupt<'a>(
         start_lease,
         start_ack,
     )?;
-    let tx = store.connection().unchecked_transaction()?;
-    verify_second_stop_genesis(genesis, &tx, b)?;
-    let occupied: bool = tx.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM orchestration_command_receipts WHERE command_id=?1
-            UNION ALL SELECT 1 FROM orchestration_v2_command_receipts WHERE command_id=?1
-            UNION ALL SELECT 1 FROM orchestration_events WHERE command_id=?1
-            UNION ALL SELECT 1 FROM orchestration_v2_effect_outbox WHERE command_id=?1
-        )",
-        [stop_command_id.as_str()],
-        |row| row.get(0),
-    )?;
-    if occupied {
-        return Err(conflict());
-    }
-    tx.commit()?;
-    Ok(BoundSecondInterruptScope {
+    let selected = match (genesis, local_start) {
+        (SecondGenesis::SelectedStoppable(_), Some(facts)) => Some(SelectedStopAuthority {
+            input,
+            facts,
+            local_start: SelectedLocalStart::from_committed_start(facts)?,
+        }),
+        (SecondGenesis::SelectedStoppable(_), None) | (_, Some(_)) => return Err(conflict()),
+        (_, None) => None,
+    };
+    let scope = BoundSecondInterruptScope {
         owner: store,
         live: input.live,
         root: RootCompletionScope {
@@ -314,7 +416,25 @@ pub(super) fn authorize_bound_second_interrupt<'a>(
         running,
         start_ack,
         genesis,
-    })
+        selected,
+    };
+    let tx = store.connection().unchecked_transaction()?;
+    scope.require_original_genesis(&tx)?;
+    let occupied: bool = tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM orchestration_command_receipts WHERE command_id=?1
+            UNION ALL SELECT 1 FROM orchestration_v2_command_receipts WHERE command_id=?1
+            UNION ALL SELECT 1 FROM orchestration_events WHERE command_id=?1
+            UNION ALL SELECT 1 FROM orchestration_v2_effect_outbox WHERE command_id=?1
+        )",
+        [stop_command_id.as_str()],
+        |row| row.get(0),
+    )?;
+    if occupied {
+        return Err(conflict());
+    }
+    tx.commit()?;
+    Ok(scope)
 }
 
 /// Validate the exact first-generation lease and its original Stop fact.
@@ -324,10 +444,7 @@ pub(super) fn require_claimed_bound_second_interrupt(
     claim: &InterruptDeliveryClaim<'_>,
     scope: &BoundSecondInterruptScope<'_>,
 ) -> Stored<()> {
-    if !std::ptr::eq(scope.owner.connection(), &**tx)
-        || tx.is_autocommit()
-        || !exact_bound_second_interrupt_claim(claim, scope.stop, scope.root.provider_turn)
-    {
+    if !exact_bound_second_interrupt_claim(claim, scope.stop, scope.root.provider_turn) {
         return Err(conflict());
     }
     scope.require_original_genesis(tx)?;
@@ -939,6 +1056,15 @@ mod bound_second_start_tests {
     use crate::services::orch_engine::ids::{
         NodeId, ProviderInstanceId, ProviderThreadId, RunId, ThreadId,
     };
+
+    #[test]
+    fn second_interrupt_transaction_requires_the_origin_store() {
+        let originating = Store::open_memory().unwrap();
+        let unrelated = Store::open_memory().unwrap();
+        let tx = originating.connection().unchecked_transaction().unwrap();
+        assert!(require_interrupt_store_transaction(&originating, &tx).is_ok());
+        assert!(require_interrupt_store_transaction(&unrelated, &tx).is_err());
+    }
 
     #[test]
     fn bound_second_stop_claim_requires_its_server_id_turn_worker_and_first_generation() {

@@ -53,8 +53,13 @@ pub(super) fn settle_bound_continuation_with_genesis(
     selected_start: Option<&Timestamp>,
 ) -> Stored<Vec<StoredEvent>> {
     let selected = match (genesis, selected_start) {
-        (SecondGenesis::Selected(witness), Some(started)) => Some((witness, started)),
-        (SecondGenesis::Selected(_), None) | (_, Some(_)) => return Err(conflict()),
+        (
+            SecondGenesis::Selected(witness) | SecondGenesis::SelectedStoppable(witness),
+            Some(started),
+        ) => Some((witness, started)),
+        (SecondGenesis::Selected(_) | SecondGenesis::SelectedStoppable(_), None) | (_, Some(_)) => {
+            return Err(conflict());
+        }
         (_, None) => None,
     };
     let predecessor = preparation.predecessor;

@@ -18,7 +18,8 @@ use t3_native_server::{
     services::orch_engine::{
         bound_acp_app_handoff::{
             BoundAcpAppAccess, BoundAcpAppHost, activate_selected_bound_acp_app,
-            activate_selected_natural_two_slot_bound_acp_app, prepare_selected_bound_acp_app,
+            activate_selected_natural_two_slot_bound_acp_app,
+            activate_selected_second_stoppable_bound_acp_app, prepare_selected_bound_acp_app,
             provision_selected_bound_acp_app, provision_selected_retained_bound_acp_app,
         },
         bound_acp_retained_http::{BoundAcpRetainedAccess, provision_selected_retained_readonly},
@@ -538,6 +539,311 @@ async fn exercise_selected_two() {
     peer.await.unwrap();
 }
 
+#[tokio::test]
+async fn exact_selected_second_stop_cancels_only_the_running_second_turn() {
+    timeout(
+        TEST_LIMIT,
+        LocalSet::new().run_until(exercise_selected_second_stop()),
+    )
+    .await
+    .expect("selected ACP second Stop loopback deadline");
+}
+
+async fn exercise_selected_second_stop() {
+    let catalog = SupervisorDisposableCatalog::new().unwrap();
+    let (project, thread) = create_pair(&catalog, PROJECT_TITLE, THREAD_TITLE);
+    let sibling = create_thread(&catalog, &project, "Not the selected thread");
+    let selected = catalog.select(&project, &thread).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut prepared = prepare_selected_bound_acp_app(host(address), catalog, selected).unwrap();
+    let witness = prepared.activation_witness().unwrap();
+    let expected_cwd = prepared.cwd().to_path_buf();
+    let (wire, peer) = duplex(4096);
+    let (first_observed, first_seen) = oneshot::channel();
+    let (finish_first, first_gate) = oneshot::channel();
+    let (second_observed, second_seen) = oneshot::channel();
+    let (cancel_observed, cancel_seen) = oneshot::channel();
+    let (acknowledge, ack_gate) = oneshot::channel();
+    let peer = tokio::spawn(async move {
+        let mut peer = start_selected_peer(peer, Some(expected_cwd)).await;
+        let first_call = selected_prompt(&mut peer, PROMPT).await;
+        first_observed.send(()).unwrap();
+        first_gate.await.unwrap();
+        selected_complete(&mut peer, "selected-untouched-first-reply", REPLY).await;
+        let second_call = selected_prompt(&mut peer, SECOND_PROMPT).await;
+        assert_ne!(first_call, second_call);
+        second_observed.send(()).unwrap();
+        let Some(Frame::Notification { method, params }) = peer.read_frame().await.unwrap() else {
+            panic!("the owning selected peer must receive exactly one cancel");
+        };
+        assert_eq!(method, "session/cancel");
+        assert_eq!(params, Some(json!({"sessionId":PEER_SESSION})));
+        cancel_observed.send(()).unwrap();
+        ack_gate.await.unwrap();
+        selected_terminal(&mut peer, "cancelled").await;
+        assert!(
+            peer.read_frame().await.unwrap().is_none(),
+            "denied or replayed Send/Stop must not reach the selected session"
+        );
+    });
+    let mut handed = None;
+    let (router, owner) =
+        activate_selected_second_stoppable_bound_acp_app(prepared, witness, wire, |access| {
+            assert!(handed.replace(access).is_none());
+            Ok(())
+        })
+        .await
+        .expect("one trusted selected second-only Stop handoff");
+    let access = handed.unwrap();
+    assert!(access.authorization().is_sensitive());
+    assert_eq!(access.project.as_str(), project);
+    assert_eq!(access.thread.as_str(), thread);
+    assert_eq!(access.origin, format!("http://{address}"));
+    let first = &access.command;
+    let second = access
+        .second_command
+        .as_ref()
+        .expect("preissued second slot");
+    assert_ne!(first, second);
+
+    let owner = tokio::task::spawn_local(owner);
+    let (shutdown, shut) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = shut.await;
+            })
+            .await
+            .unwrap();
+    });
+    let request = |method, path, payload, auth, wrong_token| {
+        raw_loopback_request(
+            address,
+            &access.origin,
+            access.authorization(),
+            method,
+            path,
+            payload,
+            auth,
+            wrong_token,
+        )
+    };
+    let first_status = format!("/bound-acp/{first}/status");
+    let second_status = format!("/bound-acp/{second}/status");
+    let first_history = format!("/bound-acp/{first}/history");
+    let second_history = format!("/bound-acp/{second}/history");
+    let first_stop = format!("/bound-acp/{first}/stop");
+    let second_stop = format!("/bound-acp/{second}/stop");
+    let sibling_stop = format!("/bound-acp/{sibling}/stop");
+    let other_stop = format!("/bound-acp/{}/stop", identifier());
+    let query_stop = format!("{second_stop}?ignored=1");
+    let pair_path = format!("/bound-acp/{second}/two-turn-history");
+    let catalog_path = "/api/native-projects";
+    let original_history = format!("/api/orchestration/threads/{thread}/history");
+
+    // All targets live across the test, so the request closure can be reused.
+    for absent in ["/api/projects", original_history.as_str()] {
+        request("GET", absent, None, Access::Exact, false)
+            .await
+            .assert_code(404);
+    }
+    let catalog_view = request("GET", catalog_path, None, Access::Exact, false)
+        .await
+        .json();
+    let threads = catalog_view["threads"].as_array().unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0]["id"], thread);
+    assert_eq!(threads[0]["projectId"], project);
+    assert_eq!(threads[0]["title"], THREAD_TITLE);
+    request("POST", &second_stop, None, Access::Exact, false)
+        .await
+        .assert_code(409);
+    let first_send = json!({"commandId":first,"text":PROMPT});
+    let second_send = json!({"commandId":second,"text":SECOND_PROMPT});
+    assert_eq!(
+        request(
+            "POST",
+            "/bound-acp/send",
+            Some(first_send.clone()),
+            Access::Exact,
+            false
+        )
+        .await
+        .json()["phase"],
+        "running",
+    );
+    first_seen.await.unwrap();
+    request("POST", &first_stop, None, Access::Exact, false)
+        .await
+        .assert_code(404);
+    request("POST", &second_stop, None, Access::Exact, false)
+        .await
+        .assert_code(409);
+    finish_first.send(()).unwrap();
+    let first_finished = loop {
+        let result = request("GET", &first_status, None, Access::Exact, false)
+            .await
+            .json();
+        if result["phase"] == "completed" {
+            break result;
+        }
+        assert_eq!(result["phase"], "running");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_selected_turn(&first_finished["turn"], first, 1, PROMPT, REPLY);
+    let first_saved = request("GET", &first_history, None, Access::Exact, false)
+        .await
+        .json();
+    assert_eq!(first_saved["turns"], json!([first_finished["turn"]]));
+    assert_eq!(
+        request(
+            "POST",
+            "/bound-acp/send",
+            Some(second_send.clone()),
+            Access::Exact,
+            false
+        )
+        .await
+        .json(),
+        json!({"phase":"unconfirmed","text":"","turn":null}),
+    );
+    second_seen.await.unwrap();
+    loop {
+        let result = request("GET", &second_status, None, Access::Exact, false)
+            .await
+            .json();
+        if result["phase"] == "running" {
+            assert_eq!(result, json!({"phase":"running","text":"","turn":null}));
+            break;
+        }
+        assert_eq!(result, json!({"phase":"unconfirmed","text":"","turn":null}));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    for denied in [&first_stop, &sibling_stop, &other_stop] {
+        request("POST", denied, None, Access::Exact, false)
+            .await
+            .assert_code(404);
+    }
+    for (auth, wrong_token) in [
+        (Access::Anonymous, false),
+        (Access::ForeignOrigin, false),
+        (Access::Exact, true),
+    ] {
+        request("POST", &second_stop, None, auth, wrong_token)
+            .await
+            .assert_code(403);
+    }
+    request("POST", &query_stop, None, Access::Exact, false)
+        .await
+        .assert_code(403);
+    request(
+        "POST",
+        &second_stop,
+        Some(json!({"commandId":second})),
+        Access::Exact,
+        false,
+    )
+    .await
+    .assert_code(400);
+    assert_eq!(
+        request("GET", &second_status, None, Access::Exact, false)
+            .await
+            .json()["phase"],
+        "running",
+    );
+
+    let stop = request("POST", &second_stop, None, Access::Exact, false);
+    tokio::pin!(stop);
+    let stopping = json!({"phase":"stopping","text":"","turn":null});
+    let mut cancel_seen = cancel_seen;
+    // A queued receipt may report Stopping, but the owned peer alone can
+    // establish Stopped by releasing the matching terminal acknowledgement.
+    let early_reply = tokio::select! {
+        result = &mut cancel_seen => {
+            result.unwrap();
+            timeout(Duration::from_millis(25), &mut stop).await.ok()
+        },
+        reply = &mut stop => {
+            cancel_seen.await.unwrap();
+            Some(reply)
+        },
+    };
+    if let Some(reply) = &early_reply {
+        assert_eq!(reply.json(), stopping);
+    }
+    assert_eq!(
+        request("GET", &second_status, None, Access::Exact, false)
+            .await
+            .json(),
+        stopping,
+    );
+    acknowledge.send(()).unwrap();
+    if early_reply.is_none() {
+        assert_eq!(stop.await.json(), stopping);
+    }
+    let stopped = json!({"phase":"stopped","text":"","turn":null});
+    loop {
+        let result = request("GET", &second_status, None, Access::Exact, false)
+            .await
+            .json();
+        if result == stopped {
+            break;
+        }
+        assert_eq!(result, stopping);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    for (path, payload) in [
+        (second_stop.as_str(), None),
+        ("/bound-acp/send", Some(first_send)),
+        ("/bound-acp/send", Some(second_send)),
+    ] {
+        request("POST", path, payload, Access::Exact, false)
+            .await
+            .assert_code(409);
+    }
+    request("GET", &pair_path, None, Access::Exact, false)
+        .await
+        .assert_code(409);
+    request("GET", &original_history, None, Access::Exact, false)
+        .await
+        .assert_code(404);
+    assert_eq!(
+        request("GET", &second_history, None, Access::Exact, false)
+            .await
+            .json(),
+        json!({"phase":"stopped","turns":[],"before":null}),
+    );
+    assert_eq!(
+        request("GET", &second_status, None, Access::Exact, false)
+            .await
+            .json(),
+        stopped
+    );
+    assert_eq!(
+        request("GET", &first_status, None, Access::Exact, false)
+            .await
+            .json(),
+        first_finished
+    );
+    assert_eq!(
+        request("GET", &first_history, None, Access::Exact, false)
+            .await
+            .json(),
+        first_saved
+    );
+    assert_eq!(
+        request("GET", catalog_path, None, Access::Exact, false)
+            .await
+            .json(),
+        catalog_view
+    );
+    shutdown.send(()).unwrap();
+    server.await.unwrap();
+    owner.await.unwrap();
+    peer.await.unwrap();
+}
+
 fn assert_selected_turn(
     turn: &Value,
     command: &CommandId,
@@ -836,6 +1142,18 @@ struct ViewerReply {
     payload: Vec<u8>,
 }
 
+impl ViewerReply {
+    fn assert_code(&self, expected: u16) {
+        assert_eq!(self.code, expected);
+    }
+
+    fn json(&self) -> Value {
+        self.assert_code(200);
+        assert!(self.no_store);
+        serde_json::from_slice(&self.payload).expect("private loopback fixture JSON")
+    }
+}
+
 async fn viewer_request(
     bind: SocketAddr,
     access: &BoundAcpRetainedAccess,
@@ -844,11 +1162,35 @@ async fn viewer_request(
     auth: Access,
     wrong_token: bool,
 ) -> ViewerReply {
+    raw_loopback_request(
+        bind,
+        &access.origin,
+        access.authorization(),
+        method,
+        path,
+        None,
+        auth,
+        wrong_token,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn raw_loopback_request(
+    bind: SocketAddr,
+    expected_origin: &str,
+    authorization: &header::HeaderValue,
+    method: &str,
+    path: &str,
+    payload: Option<Value>,
+    auth: Access,
+    wrong_token: bool,
+) -> ViewerReply {
     let mut socket = TcpStream::connect(bind).await.unwrap();
     let origin = if matches!(auth, Access::ForeignOrigin) {
         "http://foreign.invalid"
     } else {
-        access.origin.as_str()
+        expected_origin
     };
     let mut request = format!(
         "{method} {path} HTTP/1.1\r\nHost: {bind}\r\nOrigin: {origin}\r\nConnection: close\r\n"
@@ -857,7 +1199,7 @@ async fn viewer_request(
     if !matches!(auth, Access::Anonymous) {
         request.extend_from_slice(b"Authorization: ");
         let token_start = request.len() + "Bearer ".len();
-        request.extend_from_slice(access.authorization().as_bytes());
+        request.extend_from_slice(authorization.as_bytes());
         if wrong_token {
             request[token_start] = if request[token_start] == b'0' {
                 b'1'
@@ -867,7 +1209,20 @@ async fn viewer_request(
         }
         request.extend_from_slice(b"\r\n");
     }
+    let payload = payload.map(|value| value.to_string());
+    if let Some(payload) = &payload {
+        request.extend_from_slice(
+            format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                payload.len()
+            )
+            .as_bytes(),
+        );
+    }
     request.extend_from_slice(b"\r\n");
+    if let Some(payload) = payload {
+        request.extend_from_slice(payload.as_bytes());
+    }
     socket.write_all(&request).await.unwrap();
     let mut reply = Vec::new();
     let limit = 32 * 1024;

@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, named_params, params};
+use rusqlite::{
+    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, named_params, params,
+};
 use serde::Deserialize;
 use tokio::sync::watch;
 
@@ -49,6 +51,11 @@ const REQUEUED: &str = "Requeued after the previous server process ended.";
 // Local changes wake waiters immediately. The bounded fallback also sees changes
 // committed by other SQLite connections without a shared in-memory signal bus.
 const EXTERNAL_CHANGE_POLL: Duration = Duration::from_millis(250);
+const SCOPED_SCOPE: &str = "
+candidate.effect_id=:effect
+AND candidate.command_id=:command
+AND candidate.thread_id=:thread
+AND candidate.effect_type=:kind";
 const FRESH_CANDIDATE: &str = "
 AND typeof(candidate.attempt_count) = 'integer'
 AND candidate.attempt_count = 0
@@ -132,6 +139,142 @@ struct ScopedInterruptRequest<'a> {
     provider_thread_id: std::borrow::Cow<'a, str>,
     #[serde(borrow)]
     provider_turn_id: std::borrow::Cow<'a, str>,
+}
+
+struct ScopedClaim<'a> {
+    request: &'a ClaimRequest,
+    effect_id: &'a EffectId,
+    command_id: &'a CommandId,
+    thread_id: &'a ThreadId,
+    kind: ScopedKind,
+    fresh_run: Option<&'a RunId>,
+}
+
+impl ScopedClaim<'_> {
+    fn failure(&self) -> StoreError {
+        StoreError(format!("outbox {} failed", self.kind.operation()))
+    }
+
+    fn validate(&self) -> Stored<()> {
+        let Self {
+            request,
+            effect_id,
+            command_id,
+            thread_id,
+            fresh_run,
+            ..
+        } = *self;
+        if ![
+            request.worker_id.as_str(),
+            effect_id.as_str(),
+            command_id.as_str(),
+            thread_id.as_str(),
+        ]
+        .into_iter()
+        .all(scoped_entity)
+            || fresh_run.is_some_and(|run| {
+                !scoped_entity(run.as_str())
+                    || effect_id.as_str()
+                        != format!("effect:{command_id}:provider-turn.start:{run}")
+            })
+        {
+            return Err(self.failure());
+        }
+        Ok(())
+    }
+
+    fn claim_in(&self, tx: &Transaction<'_>, now: &str) -> rusqlite::Result<Option<EffectRow>> {
+        let Self {
+            request,
+            effect_id,
+            command_id,
+            thread_id,
+            kind,
+            fresh_run,
+        } = *self;
+        let fresh = fresh_run.is_some();
+        let candidate_guard = if fresh { FRESH_CANDIDATE } else { "" };
+        let leased_guard = if fresh {
+            "AND lease_expires_at IS NULL"
+        } else {
+            ""
+        };
+        let changed = tx.execute(
+            &format!(
+                "UPDATE orchestration_v2_effect_outbox
+                 SET status='running',
+                     attempt_count=CASE WHEN typeof(attempt_count)='integer'
+                         AND attempt_count BETWEEN 0 AND 4294967294
+                         THEN attempt_count+1 END,
+                     lease_owner=:worker, lease_expires_at=NULL,
+                     updated_at=:now, last_error=NULL
+                 WHERE status='pending' AND effect_id=(
+                     SELECT candidate.effect_id
+                     FROM orchestration_v2_effect_outbox AS candidate
+                     WHERE {SCOPED_SCOPE} AND {CANDIDATE} {candidate_guard})"
+            ),
+            named_params! {
+                ":worker": request.worker_id, ":now": now,
+                ":effect": effect_id.as_str(), ":command": command_id.as_str(),
+                ":thread": thread_id.as_str(),
+                ":kind": kind.tag(),
+                ":exclude": request.exclude_restart_continuations,
+                ":titles": request.max_running_title_generations,
+            },
+        )?;
+        let answer = if changed == 0 {
+            None
+        } else {
+            let row = tx.query_row(
+                &format!(
+                    "SELECT {ROW_COLUMNS} FROM orchestration_v2_effect_outbox
+                     WHERE effect_id=?1 AND typeof(payload_json)='text'
+                       AND octet_length(payload_json)<=?2 {leased_guard}"
+                ),
+                params![effect_id.as_str(), kind.payload_limit()],
+                |row| {
+                    // The passive delivery fences recognize only
+                    // the exact duplicate-free request shapes.
+                    let raw = row
+                        .get_ref(4)?
+                        .as_str()
+                        .map_err(|_| invalid(4, "invalid scoped effect request"))?;
+                    if !kind.validate_request(raw, effect_id, command_id) {
+                        return Err(invalid(4, "invalid scoped effect request"));
+                    }
+                    let effect = decode(row)?;
+                    if fresh_run.is_some_and(|run| {
+                        effect
+                            .request
+                            .arguments
+                            .get("runId")
+                            .and_then(|id| id.as_str())
+                            != Some(run.as_str())
+                    }) {
+                        return Err(invalid(4, "wrong scoped Start run"));
+                    }
+                    Ok(effect)
+                },
+            )?;
+            if &row.id != effect_id
+                || &row.command_id != command_id
+                || &row.thread_id != thread_id
+                || row.status != EffectStatus::Running
+                || row.attempt_count == 0
+                || (fresh && (row.attempt_count != 1 || row.updated_at.as_str() != now))
+                || row.lease_owner.as_deref() != Some(request.worker_id.as_str())
+                || row.completed_at.is_some()
+                || row.last_error.is_some()
+            {
+                return Err(invalid(5, "invalid scoped effect lease"));
+            }
+            parse_at(row.available_at.as_str())?;
+            parse_at(row.created_at.as_str())?;
+            parse_at(row.updated_at.as_str())?;
+            Some(row)
+        };
+        Ok(answer)
+    }
 }
 
 #[derive(Clone)]
@@ -257,129 +400,121 @@ impl SqliteOutbox {
         kind: ScopedKind,
         fresh_run: Option<&RunId>,
     ) -> Stored<Option<EffectRow>> {
-        let fail = || StoreError(format!("outbox {} failed", kind.operation()));
-        if ![
-            request.worker_id.as_str(),
-            effect_id.as_str(),
-            command_id.as_str(),
-            thread_id.as_str(),
-        ]
-        .into_iter()
-        .all(scoped_entity)
-            || fresh_run.is_some_and(|run| {
-                !scoped_entity(run.as_str())
-                    || effect_id.as_str()
-                        != format!("effect:{command_id}:provider-turn.start:{run}")
-            })
-        {
-            return Err(fail());
-        }
+        let scope = ScopedClaim {
+            request,
+            effect_id,
+            command_id,
+            thread_id,
+            kind,
+            fresh_run,
+        };
+        scope.validate()?;
         let request = request.clone();
         let effect_id = effect_id.clone();
         let command_id = command_id.clone();
         let thread_id = thread_id.clone();
         let fresh_run = fresh_run.cloned();
-        let fresh = fresh_run.is_some();
-        let candidate_guard = if fresh { FRESH_CANDIDATE } else { "" };
-        let leased_guard = if fresh {
-            "AND lease_expires_at IS NULL"
-        } else {
-            ""
-        };
         let now = stamp((self.clock)());
         let answer = self
             .sql(kind.operation(), move |db| {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let changed = tx.execute(
-                    &format!(
-                        "UPDATE orchestration_v2_effect_outbox
-                         SET status='running',
-                             attempt_count=CASE WHEN typeof(attempt_count)='integer'
-                                 AND attempt_count BETWEEN 0 AND 4294967294
-                                 THEN attempt_count+1 END,
-                             lease_owner=:worker, lease_expires_at=NULL,
-                             updated_at=:now, last_error=NULL
-                         WHERE status='pending' AND effect_id=(
-                             SELECT candidate.effect_id
-                             FROM orchestration_v2_effect_outbox AS candidate
-                             WHERE candidate.effect_id=:effect
-                               AND candidate.command_id=:command
-                               AND candidate.thread_id=:thread
-                               AND candidate.effect_type=:kind
-                               AND {CANDIDATE}
-                               {candidate_guard})"
-                    ),
-                    named_params! {
-                        ":worker": request.worker_id, ":now": now,
-                        ":effect": effect_id.as_str(), ":command": command_id.as_str(),
-                        ":thread": thread_id.as_str(),
-                        ":kind": kind.tag(),
-                        ":exclude": request.exclude_restart_continuations,
-                        ":titles": request.max_running_title_generations,
-                    },
-                )?;
-                let answer = if changed == 0 {
-                    None
-                } else {
-                    let row = tx.query_row(
-                        &format!(
-                            "SELECT {ROW_COLUMNS} FROM orchestration_v2_effect_outbox
-                             WHERE effect_id=?1 AND typeof(payload_json)='text'
-                               AND octet_length(payload_json)<=?2 {leased_guard}"
-                        ),
-                        params![effect_id.as_str(), kind.payload_limit()],
-                        |row| {
-                            // The passive delivery fences recognize only
-                            // the exact duplicate-free request shapes.
-                            let raw = row
-                                .get_ref(4)?
-                                .as_str()
-                                .map_err(|_| invalid(4, "invalid scoped effect request"))?;
-                            if !kind.validate_request(raw, &effect_id, &command_id) {
-                                return Err(invalid(4, "invalid scoped effect request"));
-                            }
-                            let effect = decode(row)?;
-                            if fresh_run.as_ref().is_some_and(|run| {
-                                effect
-                                    .request
-                                    .arguments
-                                    .get("runId")
-                                    .and_then(|id| id.as_str())
-                                    != Some(run.as_str())
-                            }) {
-                                return Err(invalid(4, "wrong scoped Start run"));
-                            }
-                            Ok(effect)
-                        },
-                    )?;
-                    if row.id != effect_id
-                        || row.command_id != command_id
-                        || row.thread_id != thread_id
-                        || row.status != EffectStatus::Running
-                        || row.attempt_count == 0
-                        || (fresh && (row.attempt_count != 1 || row.updated_at.as_str() != now))
-                        || row.lease_owner.as_deref() != Some(request.worker_id.as_str())
-                        || row.completed_at.is_some()
-                        || row.last_error.is_some()
-                    {
-                        return Err(invalid(5, "invalid scoped effect lease"));
-                    }
-                    parse_at(row.available_at.as_str())?;
-                    parse_at(row.created_at.as_str())?;
-                    parse_at(row.updated_at.as_str())?;
-                    Some(row)
+                let scope = ScopedClaim {
+                    request: &request,
+                    effect_id: &effect_id,
+                    command_id: &command_id,
+                    thread_id: &thread_id,
+                    kind,
+                    fresh_run: fresh_run.as_ref(),
                 };
+                let answer = scope.claim_in(&tx, &now)?;
                 tx.commit()?;
                 Ok(answer)
             })
             .await
-            .map_err(|_| fail())?;
-        if let Some(row) = &answer
+            .map_err(|_| scope.failure())?;
+        self.record_scoped_claim(&answer);
+        Ok(answer)
+    }
+
+    /// Claim exactly one selected Interrupt on the origin Store connection.
+    /// `pending_generation` is the attempt count before the lease is acquired.
+    /// The synchronous, read-only verifier is trusted owner-supplied code, never
+    /// user-controlled. It runs only for an eligible exact candidate of the
+    /// expected generation, on the same immediate transaction as the update.
+    /// The second verifier sees the exact provisional leased row. Either
+    /// rejection leaves the original pending lease unchanged.
+    #[allow(dead_code, clippy::too_many_arguments)] // Reserved for the private selected Stop owner.
+    pub(crate) fn claim_scoped_interrupt_verified(
+        &self,
+        origin: &Connection,
+        request: &ClaimRequest,
+        effect_id: &EffectId,
+        command_id: &CommandId,
+        thread_id: &ThreadId,
+        pending_generation: u32,
+        verify: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<bool>,
+        verify_claim: impl FnOnce(&Transaction<'_>, &EffectRow) -> rusqlite::Result<bool>,
+    ) -> Stored<Option<EffectRow>> {
+        let scope = ScopedClaim {
+            request,
+            effect_id,
+            command_id,
+            thread_id,
+            kind: ScopedKind::Interrupt,
+            fresh_run: None,
+        };
+        scope.validate()?;
+        let now = stamp((self.clock)());
+        let next_generation = pending_generation
+            .checked_add(1)
+            .ok_or_else(|| scope.failure())?;
+        let answer = (|| {
+            // The origin Store exposes a shared connection reference. This
+            // constructor rejects nested transactions at runtime.
+            let tx = Transaction::new_unchecked(origin, TransactionBehavior::Immediate)?;
+            let eligible = tx
+                .query_row(
+                    &format!(
+                    "SELECT candidate.attempt_count FROM orchestration_v2_effect_outbox AS candidate
+                     WHERE {SCOPED_SCOPE} AND {CANDIDATE}"
+                ),
+                    named_params! {
+                        ":now": now,
+                        ":effect": effect_id.as_str(), ":command": command_id.as_str(),
+                        ":thread": thread_id.as_str(), ":kind": scope.kind.tag(),
+                        ":exclude": request.exclude_restart_continuations,
+                        ":titles": request.max_running_title_generations,
+                    },
+                    |row| row.get::<_, u32>(0),
+                )
+                .optional()?;
+            if eligible != Some(pending_generation) || !verify(&tx)? {
+                return Ok(None);
+            }
+            let answer = scope.claim_in(&tx, &now)?;
+            let Some(claimed) = answer
+                .as_ref()
+                .filter(|row| row.attempt_count == next_generation)
+            else {
+                return Err(invalid(6, "wrong scoped Interrupt generation"));
+            };
+            if !verify_claim(&tx, claimed)? {
+                return Ok(None);
+            }
+            tx.commit()?;
+            Ok(answer)
+        })()
+        .map_err(|_: rusqlite::Error| scope.failure())?;
+        self.record_scoped_claim(&answer);
+        Ok(answer)
+    }
+
+    fn record_scoped_claim(&self, answer: &Option<EffectRow>) {
+        if let Some(row) = answer
             && let Ok(mut ids) = self.cancelled.lock()
         {
             ids.insert(row.id.clone(), false);
         }
-        Ok(answer)
     }
 
     /// Insert effects on the caller's transaction, but never notify before a commit.
@@ -888,6 +1023,122 @@ mod scoped_interrupt_tests {
             .unwrap(),
             available_at: None,
         }
+    }
+
+    #[tokio::test]
+    async fn verified_interrupt_refusal_keeps_the_exact_lease_and_generation_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let origin = store.connection();
+        let out = SqliteOutbox::with_clock(
+            Connection::open(dir.path().join(DATABASE_FILE)).unwrap(),
+            || "2026-12-08T00:00:00Z".parse().unwrap(),
+        );
+        let request = ClaimRequest {
+            worker_id: "scoped-worker".into(),
+            ..Default::default()
+        };
+        let target = interrupt("stop-target", "thread-target", "turn-target");
+        let unrelated = interrupt("stop-unrelated", "thread-unrelated", "turn-unrelated");
+        out.enqueue(&[unrelated.clone(), target.clone()])
+            .await
+            .unwrap();
+
+        let lease = |conn: &Connection, effect: &PendingEffect| {
+            conn.query_row(
+                "SELECT status, attempt_count, lease_owner, lease_expires_at, updated_at,
+                        completed_at, last_error
+                 FROM orchestration_v2_effect_outbox WHERE effect_id=?1",
+                [effect.id.as_str()],
+                |row| {
+                    (0..7)
+                        .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                },
+            )
+            .unwrap()
+        };
+        let target_before = lease(origin, &target);
+        let unrelated_before = lease(origin, &unrelated);
+        let refused = out
+            .claim_scoped_interrupt_verified(
+                origin,
+                &request,
+                &target.id,
+                &target.command_id,
+                &target.thread_id,
+                0,
+                |tx| {
+                    assert!(std::ptr::eq(origin, &**tx));
+                    assert!(!tx.is_autocommit());
+                    assert_eq!(lease(tx, &target), target_before);
+                    Ok(false)
+                },
+                |_, _| panic!("preclaim refusal must not reach the lease verifier"),
+            )
+            .unwrap();
+        assert!(refused.is_none());
+
+        for (command, pending_generation) in [(&unrelated.command_id, 0), (&target.command_id, 1)] {
+            assert!(
+                out.claim_scoped_interrupt_verified(
+                    origin,
+                    &request,
+                    &target.id,
+                    command,
+                    &target.thread_id,
+                    pending_generation,
+                    |_| panic!("wrong scope or generation must not reach the verifier"),
+                    |_, _| panic!("wrong scope or generation must not acquire a lease"),
+                )
+                .unwrap()
+                .is_none()
+            );
+        }
+        assert_eq!(lease(origin, &target), target_before);
+        assert_eq!(lease(origin, &unrelated), unrelated_before);
+
+        let refused_after_claim = out
+            .claim_scoped_interrupt_verified(
+                origin,
+                &request,
+                &target.id,
+                &target.command_id,
+                &target.thread_id,
+                0,
+                |_| Ok(true),
+                |tx, row| {
+                    assert!(std::ptr::eq(origin, &**tx));
+                    assert!(!tx.is_autocommit());
+                    assert_ne!(lease(tx, &target), target_before);
+                    assert_eq!(row.id, target.id);
+                    assert_eq!(row.attempt_count, 1);
+                    Ok(false)
+                },
+            )
+            .unwrap();
+        assert!(refused_after_claim.is_none());
+        assert_eq!(lease(origin, &target), target_before);
+        assert_eq!(lease(origin, &unrelated), unrelated_before);
+
+        let claimed = out
+            .claim_scoped_interrupt_verified(
+                origin,
+                &request,
+                &target.id,
+                &target.command_id,
+                &target.thread_id,
+                0,
+                |_| Ok(true),
+                |_, pending| Ok(pending.id == target.id && pending.attempt_count == 1),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.id, target.id);
+        assert_eq!(claimed.status, EffectStatus::Running);
+        assert_eq!(claimed.attempt_count, 1);
+        assert_eq!(claimed.lease_owner.as_deref(), Some("scoped-worker"));
+        assert_eq!(lease(origin, &unrelated), unrelated_before);
     }
 
     #[tokio::test]

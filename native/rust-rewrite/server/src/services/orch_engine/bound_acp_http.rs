@@ -72,6 +72,7 @@ struct SecondHttpSlot {
 enum OriginalSurface {
     None,
     SelectedNaturalOnly,
+    SelectedSecondStoppable,
     Projects(BoundAcpOriginalProjectSnapshot),
     #[cfg(unix)]
     GeneratedTwoTurnHistory,
@@ -142,6 +143,21 @@ pub(super) fn bound_acp_selected_natural_two_slot_router(
     )
 }
 
+pub(super) fn bound_acp_selected_second_stoppable_two_slot_router(
+    owner: BoundAcpOwner,
+    config: BoundAcpTwoSlotStoppableHttpConfig,
+    catalog: BoundAcpCatalog,
+) -> Stored<Router> {
+    build_router(
+        owner,
+        config.two_slot.first,
+        Some(catalog),
+        OriginalSurface::SelectedSecondStoppable,
+        Some(config.two_slot.second_command),
+        Some(config.second_stop_command),
+    )
+}
+
 pub(super) fn bound_acp_two_slot_stoppable_http_router_with_catalog(
     owner: BoundAcpOwner,
     config: BoundAcpTwoSlotStoppableHttpConfig,
@@ -201,8 +217,9 @@ fn build_router(
     second_command: Option<CommandId>,
     second_stop_command: Option<CommandId>,
 ) -> Stored<Router> {
+    let selected_second_stoppable = matches!(original, OriginalSurface::SelectedSecondStoppable);
     let (original_projects, generated_two_turn_history, selected_natural_only) = match original {
-        OriginalSurface::None => (None, false, false),
+        OriginalSurface::None | OriginalSurface::SelectedSecondStoppable => (None, false, false),
         OriginalSurface::SelectedNaturalOnly => (None, false, true),
         OriginalSurface::Projects(snapshot) => (Some(snapshot), false, false),
         #[cfg(unix)]
@@ -218,6 +235,9 @@ fn build_router(
     };
     if !exact_owner_slots
         || selected_natural_only != owner.selected_natural_only()
+        || selected_second_stoppable != owner.selected_second_stoppable()
+        || (selected_second_stoppable
+            && (catalog.is_none() || second_command.is_none() || second_stop_command.is_none()))
         || (selected_natural_only
             && (catalog.is_none() || second_command.is_none() || second_stop_command.is_some()))
         || (generated_two_turn_history
@@ -292,6 +312,17 @@ fn build_router(
         .route("/bound-acp/{command}/history", get(history));
     let router = if selected_natural_only {
         router
+    } else if selected_second_stoppable {
+        let second = state
+            .second
+            .as_ref()
+            .ok_or_else(|| StoreError("missing selected second slot".into()))?;
+        // Only the canonical second Send URL exists. The distinct Stop
+        // receipt is kept private and cannot address a different slot.
+        router.route(
+            &format!("/bound-acp/{}/stop", second.command),
+            post(selected_second_stop),
+        )
     } else {
         router.route("/bound-acp/{command}/stop", post(stop))
     };
@@ -618,6 +649,37 @@ async fn send(State(state): State<Arc<HttpState>>, request: Request) -> Response
     }
 }
 
+async fn selected_second_stop(State(state): State<Arc<HttpState>>, request: Request) -> Response {
+    let Some(slot) = state.second.as_ref().filter(|slot| {
+        state.owner.selected_second_stoppable()
+            && request.uri().path() == format!("/bound-acp/{}/stop", slot.command)
+    }) else {
+        return unauthorized_or_missing(&state, &request);
+    };
+    let Some(stop) = slot.stop_command.as_ref() else {
+        return unauthorized_or_missing(&state, &request);
+    };
+    stop_second(&state, slot, stop, request).await
+}
+
+async fn stop_second(
+    state: &HttpState,
+    slot: &SecondHttpSlot,
+    stop_command: &CommandId,
+    request: Request,
+) -> Response {
+    if !authorized(state, &request) {
+        return rejected(StatusCode::FORBIDDEN);
+    }
+    if let Err(response) = require_empty(request).await {
+        return response;
+    }
+    let Ok(trusted) = state.config.intake.stop(stop_command, &slot.run) else {
+        return rejected(StatusCode::CONFLICT);
+    };
+    projected_second_status(state, &slot.command, state.owner.stop(trusted).await).await
+}
+
 async fn stop(
     State(state): State<Arc<HttpState>>,
     Path(command): Path<String>,
@@ -632,17 +694,7 @@ async fn stop(
             .filter(|_| slot.command.as_str() == command)
             .map(|stop| (slot, stop))
     }) {
-        if !authorized(&state, &request) {
-            return rejected(StatusCode::FORBIDDEN);
-        }
-        if let Err(response) = require_empty(request).await {
-            return response;
-        }
-        let Ok(trusted) = state.config.intake.stop(stop_command, &slot.run) else {
-            return rejected(StatusCode::CONFLICT);
-        };
-        return projected_second_status(&state, &slot.command, state.owner.stop(trusted).await)
-            .await;
+        return stop_second(&state, slot, stop_command, request).await;
     }
     if let Err(response) = authorize_empty(&state, &command, request).await {
         return response;

@@ -63,6 +63,9 @@ pub(super) enum SecondGenesis<'a> {
     EventShell(&'a super::bound_acp_event_shell_reopen::EventShellGenesis),
     #[allow(dead_code, reason = "selected two-slot owner is not provisioned yet")]
     Selected(&'a SelectedEnrollmentProof),
+    /// Explicitly provisioned for exactly one Stop of the second sibling.
+    #[allow(dead_code, reason = "requires private actor provisioning")]
+    SelectedStoppable(&'a SelectedEnrollmentProof),
 }
 
 impl SecondGenesis<'_> {
@@ -117,7 +120,7 @@ pub(super) async fn start_bound_acp_second_send<'a>(
         }
         let mut frames = live.subscribe();
         match genesis {
-            SecondGenesis::Selected(witness) => {
+            SecondGenesis::Selected(witness) | SecondGenesis::SelectedStoppable(witness) => {
                 admit_selected_bound_acp_second_send(store, input, ids, witness)
             }
             _ => admit_bound_acp_second_send(store, input, ids),
@@ -148,7 +151,7 @@ pub(super) async fn start_bound_acp_second_send<'a>(
             .map_err(|_| unresolved())?
             .ok_or_else(unresolved)?;
         let started_at = Timestamp::now();
-        match genesis {
+        let local_start = match genesis {
             SecondGenesis::Native(_) => {
                 prepare_bound_acp_continuation_start(store, input, &lease, &started_at, ids)
             }
@@ -158,7 +161,7 @@ pub(super) async fn start_bound_acp_second_send<'a>(
                     store, input, &lease, &started_at, ids, witness,
                 )
             }
-            SecondGenesis::Selected(witness) => {
+            SecondGenesis::Selected(witness) | SecondGenesis::SelectedStoppable(witness) => {
                 prepare_selected_continuation_start(store, input, &lease, &started_at, ids, witness)
             }
         }.map_err(|_| unresolved())?;
@@ -235,7 +238,14 @@ pub(super) async fn start_bound_acp_second_send<'a>(
             deadline,
             progress_seen: false,
             suffix: Vec::with_capacity(3),
-            selected_start: matches!(genesis, SecondGenesis::Selected(_)).then_some(started_at),
+            selected_start: matches!(
+                genesis,
+                SecondGenesis::Selected(_) | SecondGenesis::SelectedStoppable(_)
+            )
+            .then_some(started_at),
+            selected_stop_start: matches!(genesis, SecondGenesis::SelectedStoppable(_))
+                .then_some(local_start),
+            selected_stop_consumed: false,
             genesis,
         })
     })
@@ -262,6 +272,8 @@ pub(super) struct BoundAcpSecondRunning<'a> {
     suffix: Vec<AdapterEvent>,
     genesis: SecondGenesis<'a>,
     selected_start: Option<Timestamp>,
+    selected_stop_start: Option<Vec<StoredEvent>>,
+    selected_stop_consumed: bool,
 }
 
 impl BoundAcpSecondRunning<'_> {
@@ -288,6 +300,15 @@ impl BoundAcpSecondRunning<'_> {
         if !self.genesis.allows_stop() || !self.is_running() {
             return Err(unresolved());
         }
+        let selected = matches!(self.genesis, SecondGenesis::SelectedStoppable(_));
+        if selected {
+            if self.selected_stop_consumed {
+                return Err(unresolved());
+            }
+            // Never retry a selected stop after proof, a commit, or an
+            // ambiguous delivery. The actor prechecks the preissued ID.
+            self.selected_stop_consumed = true;
+        }
         let scope = authorize_bound_second_interrupt(
             store,
             self.input,
@@ -295,7 +316,11 @@ impl BoundAcpSecondRunning<'_> {
             &self.persisted,
             &self.lease,
             &self.acknowledged_at,
-            (command.command_id(), self.genesis),
+            (
+                command.command_id(),
+                self.genesis,
+                self.selected_stop_start.as_deref(),
+            ),
         )
         .map_err(|_| unresolved())?;
         let prepared = begin_bound_second_acp_stop(outbox, &scope, adapter, command, ids)
@@ -398,7 +423,10 @@ impl BoundAcpSecondRunning<'_> {
                 terminal,
             },
             ids,
-            self.genesis,
+            match self.genesis {
+                SecondGenesis::SelectedStoppable(witness) => SecondGenesis::Selected(witness),
+                other => other,
+            },
             self.selected_start.as_ref(),
         )
         .map_err(|_| unresolved())?;

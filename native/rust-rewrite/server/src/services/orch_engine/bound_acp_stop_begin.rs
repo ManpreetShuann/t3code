@@ -477,20 +477,71 @@ pub(super) async fn begin_bound_second_acp_stop<'scope, 'a>(
         return Err(refused());
     }
     outbox.notify_committed();
-    let lease = outbox
-        .claim_scoped_interrupt(
-            &ClaimRequest {
-                worker_id: BOUND_SECOND_STOP_WORKER.to_owned(),
-                exclude_restart_continuations: true,
-                ..Default::default()
-            },
+    let request = ClaimRequest {
+        worker_id: BOUND_SECOND_STOP_WORKER.to_owned(),
+        exclude_restart_continuations: true,
+        ..Default::default()
+    };
+    let lease = if scope.selected_local_start().is_some() {
+        let [signal] = committed.result.stored_events.as_slice() else {
+            return Err(refused());
+        };
+        let accepted = signal.event.base.occurred_at.as_str();
+        let sequence = i64::try_from(signal.sequence).map_err(|_| refused())?;
+        let signal_payload = signal.event.payload.to_string();
+        let request_payload = pending.request.to_wire().to_string();
+        outbox.claim_scoped_interrupt_verified(
+            store.connection(),
+            &request,
             &pending.id,
             scope.command(),
             route.thread,
+            0,
+            |tx| {
+                if scope.require_original_genesis(tx).is_err() {
+                    return Ok(false);
+                }
+                // Bind the candidate to the exact just-committed signal,
+                // its receipt and its original generation-zero wire intent.
+                tx.query_row(
+                    "SELECT EXISTS(
+                       SELECT 1 FROM orchestration_v2_effect_outbox AS pending
+                       JOIN orchestration_command_receipts AS receipt
+                         ON receipt.command_id=pending.command_id
+                       JOIN orchestration_events AS event ON event.sequence=receipt.result_sequence
+                       WHERE pending.effect_id=?1 AND pending.command_id=?2 AND pending.thread_id=?3
+                         AND pending.status='pending' AND pending.attempt_count=0
+                         AND pending.lease_owner IS NULL AND pending.lease_expires_at IS NULL
+                         AND pending.completed_at IS NULL AND pending.last_error IS NULL
+                         AND pending.created_at=?4 AND pending.updated_at=?4 AND pending.available_at=?4
+                         AND pending.payload_json=?5
+                         AND receipt.status='accepted' AND receipt.error IS NULL
+                         AND receipt.aggregate_kind='thread' AND receipt.aggregate_id=?3
+                         AND receipt.command_type='run.interrupt' AND receipt.accepted_at=?4
+                         AND receipt.result_sequence=?6
+                         AND event.event_id=?7 AND event.command_id=?2 AND event.stream_id=?3
+                         AND event.occurred_at=?4 AND event.payload_json=?8
+                     )",
+                    params![
+                        pending.id.as_str(), scope.command().as_str(), route.thread.as_str(),
+                        accepted, request_payload, sequence, signal.event.base.id.as_str(),
+                        signal_payload,
+                    ],
+                    |row| row.get(0),
+                )
+            },
+            |tx, leased| {
+                Ok(leased.request == pending.request
+                    && require_second_stop_lease_in(tx, scope, leased).is_ok())
+            },
         )
-        .await
-        .map_err(|_| refused())?
-        .ok_or_else(refused)?;
+    } else {
+        outbox
+            .claim_scoped_interrupt(&request, &pending.id, scope.command(), route.thread)
+            .await
+    }
+    .map_err(|_| refused())?
+    .ok_or_else(refused)?;
     if lease.id != pending.id
         || &lease.command_id != scope.command()
         || &lease.thread_id != route.thread
@@ -522,17 +573,42 @@ fn require_second_stop_lease(
     lease: &EffectRow,
 ) -> Stored<()> {
     let tx = scope.store().connection().unchecked_transaction()?;
-    require_claimed_bound_second_interrupt(&tx, &second_stop_claim(lease), scope)?;
-    let exact: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox
-           WHERE effect_id=?1 AND updated_at=?2)",
-        params![lease.id.as_str(), lease.updated_at.as_str()],
-        |row| row.get(0),
-    )?;
+    require_second_stop_lease_in(&tx, scope, lease)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn require_second_stop_lease_in(
+    tx: &Transaction<'_>,
+    scope: &BoundSecondInterruptScope<'_>,
+    lease: &EffectRow,
+) -> Stored<()> {
+    require_claimed_bound_second_interrupt(tx, &second_stop_claim(lease), scope)?;
+    let exact: bool = if scope.selected_local_start().is_some() {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox
+               WHERE effect_id=?1 AND updated_at=?2 AND payload_json=?3
+                 AND created_at=?4 AND available_at=?5)",
+            params![
+                lease.id.as_str(),
+                lease.updated_at.as_str(),
+                lease.request.to_wire().to_string(),
+                lease.created_at.as_str(),
+                lease.available_at.as_str(),
+            ],
+            |row| row.get(0),
+        )?
+    } else {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox
+               WHERE effect_id=?1 AND updated_at=?2)",
+            params![lease.id.as_str(), lease.updated_at.as_str()],
+            |row| row.get(0),
+        )?
+    };
     if !exact {
         return Err(refused());
     }
-    tx.commit()?;
     Ok(())
 }
 
