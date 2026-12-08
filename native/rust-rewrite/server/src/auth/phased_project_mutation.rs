@@ -1,4 +1,4 @@
-//! Original project.delete for the explicitly admitted ClientCreate SQLite owner.
+//! Original empty-project deletion and title update on the admitted ClientCreate SQLite owner.
 //! Never falls back to the separate workspace catalog or activates a provider.
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use uuid::Uuid;
+use uuid::{Uuid, Variant, Version};
 
 use super::{
     BrowserAuth, EventShellLane, authenticated_session, denied, event_phase_is_current, no_store,
@@ -28,28 +28,46 @@ const MAX_BODY: usize = 4 * 1024;
 const LIMIT: Duration = Duration::from_secs(4);
 
 #[derive(Deserialize)]
-enum DeleteTag {
+#[serde(tag = "type", rename_all_fields = "camelCase", deny_unknown_fields)]
+enum Mutation {
     #[serde(rename = "project.delete")]
-    Delete,
+    Delete {
+        project_id: ProjectId,
+        command_id: CommandId,
+        // Pinned optional boolean. Empty-only deletion has the same effect either way.
+        #[serde(default, rename = "force")]
+        _force: bool,
+    },
+    #[serde(rename = "project.update")]
+    UpdateTitle {
+        project_id: ProjectId,
+        command_id: CommandId,
+        title: String,
+    },
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DeleteRequest {
-    #[serde(rename = "type")]
-    _kind: DeleteTag,
-    project_id: ProjectId,
-    command_id: CommandId,
-    // Pinned optional boolean. Empty-only deletion has the same effect either way.
-    #[serde(default, rename = "force")]
-    _force: bool,
+impl Mutation {
+    fn identity(&self) -> (&ProjectId, &CommandId) {
+        match self {
+            Self::Delete {
+                project_id,
+                command_id,
+                ..
+            }
+            | Self::UpdateTitle {
+                project_id,
+                command_id,
+                ..
+            } => (project_id, command_id),
+        }
+    }
 }
 
 pub(super) fn routes() -> Router<BrowserAuth> {
-    Router::new().route(PATH, post(delete_project))
+    Router::new().route(PATH, post(mutate_project))
 }
 
-async fn delete_project(State(auth): State<BrowserAuth>, request: Request) -> Response {
+async fn mutate_project(State(auth): State<BrowserAuth>, request: Request) -> Response {
     let headers = request.headers();
     if request.uri().scheme().is_some()
         || request.uri().authority().is_some()
@@ -95,42 +113,80 @@ async fn delete_project(State(auth): State<BrowserAuth>, request: Request) -> Re
     if request.uri().path() != PATH || request.uri().query().is_some() {
         return invalid();
     }
-    let live = || {
-        auth.shared.state.lock().is_ok_and(|state| {
-            event_phase_is_current(&state, outer, &phase)
-                && state.session.as_ref().is_some_and(|session| {
-                    session.id == session_id
-                        && session.deadline == expiry
-                        && expiry > Instant::now()
-                        && phase.allowed_session(session)
-                })
-        })
+    let live = {
+        let shared = auth.shared.clone();
+        let outer = outer.clone();
+        let phase = phase.clone();
+        move || {
+            shared.state.lock().is_ok_and(|state| {
+                event_phase_is_current(&state, &outer, &phase)
+                    && state.session.as_ref().is_some_and(|session| {
+                        session.id == session_id
+                            && session.deadline == expiry
+                            && expiry > Instant::now()
+                            && phase.allowed_session(session)
+                    })
+            })
+        }
     };
     let deadline = expiry.min(Instant::now() + LIMIT);
     let result = tokio::time::timeout_at(deadline.into(), async {
         let Ok(body) = to_bytes(request.into_body(), MAX_BODY).await else {
             return invalid();
         };
-        let Ok(input) = serde_json::from_slice::<DeleteRequest>(&body) else {
+        let Ok(input) = serde_json::from_slice::<Mutation>(&body) else {
             return invalid();
         };
-        let command = input.command_id.as_str();
-        if input.project_id.as_str() != outer.project_id()
-            || input.project_id != lane.scope().project
-            || command.len() != 36
-            || !Uuid::parse_str(command).is_ok_and(|id| id.to_string() == command)
+        let (project, command) = input.identity();
+        let command_text = command.as_str();
+        if project.as_str() != outer.project_id()
+            || project != &lane.scope().project
+            || command_text.len() != 36
+            || !Uuid::parse_str(command_text).is_ok_and(|id| {
+                id.to_string() == command_text
+                    && (matches!(input, Mutation::Delete { .. })
+                        || (id.get_variant() == Variant::RFC4122
+                            && id.get_version() == Some(Version::Random)))
+            })
         {
             return invalid();
         }
         if !live() {
             return denied();
         }
-        match lane
-            .delete_project(input.project_id, input.command_id, deadline)
-            .await
-        {
-            Ok(receipt) => no_store(Json(receipt.project)),
-            Err(EmptyProjectDeleteError::NotEmpty | EmptyProjectDeleteError::Refused) => invalid(),
+        match input {
+            Mutation::Delete {
+                project_id,
+                command_id,
+                ..
+            } => match lane.delete_project(project_id, command_id, deadline).await {
+                Ok(receipt) => no_store(Json(receipt.project)),
+                Err(EmptyProjectDeleteError::NotEmpty | EmptyProjectDeleteError::Refused) => {
+                    invalid()
+                }
+            },
+            Mutation::UpdateTitle {
+                project_id,
+                command_id,
+                title,
+            } => {
+                if command_id == lane.scope().command || command_id == lane.scope().launch_command {
+                    return invalid();
+                }
+                match lane
+                    .update_project_title(
+                        project_id,
+                        command_id,
+                        title,
+                        deadline,
+                        Box::new(live.clone()),
+                    )
+                    .await
+                {
+                    Ok(receipt) => no_store(Json(receipt.project)),
+                    Err(_) => invalid(),
+                }
+            }
         }
     })
     .await;
@@ -158,4 +214,37 @@ fn failed() -> Response {
             "reason": "project_mutation_failed", "traceId": Uuid::new_v4().to_string(),
         })),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_mutation_parser_keeps_delete_and_accepts_only_title_update() {
+        let delete = r#"{"type":"project.delete","projectId":"project","commandId":"command"}"#;
+        for body in [delete.into(), delete.replace('}', ",\"force\":true}")] {
+            assert!(matches!(
+                serde_json::from_str::<Mutation>(&body).unwrap(),
+                Mutation::Delete { .. }
+            ));
+        }
+        let update = delete
+            .replace("project.delete", "project.update")
+            .replace('}', ",\"title\":\"Renamed\"}");
+        assert!(matches!(
+            serde_json::from_str::<Mutation>(&update).unwrap(),
+            Mutation::UpdateTitle { title, .. } if title == "Renamed"
+        ));
+        for bad in [
+            update.replace('}', ",\"workspaceRoot\":\"/not-allowed\"}"),
+            update.replace('}', ",\"title\":\"duplicate\"}"),
+            update.replace('}', ",\"type\":\"project.delete\"}"),
+            update.replace("\"Renamed\"", "null"),
+            delete.replace("project.delete", "project.update"),
+            delete.replace('}', ",\"title\":\"not-delete\"}"),
+        ] {
+            assert!(serde_json::from_str::<Mutation>(&bad).is_err(), "{bad}");
+        }
+    }
 }

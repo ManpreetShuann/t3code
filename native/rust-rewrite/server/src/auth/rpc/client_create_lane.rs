@@ -21,14 +21,18 @@ use tokio::time::timeout_at;
 use super::{
     chunk, dormant_shell, failure,
     original_bound_startup::{
-        ConfigFixture, decode_config_request, decode_probe_request, probe_exit,
+        ConfigFixture, decode_config_request, decode_lifecycle_request, decode_probe_request,
+        probe_exit,
     },
     success,
 };
 use crate::services::orch_engine::{
     client_thread_create_intake::{ClientThreadCreateIntake, ClientThreadCreateScope},
     command::ServerCommand,
-    dormant_shell_owner::dormant_project_delete::{EmptyProjectDelete, EmptyProjectDeleteError},
+    dormant_shell_owner::{
+        dormant_project_delete::{EmptyProjectDelete, EmptyProjectDeleteError},
+        dormant_project_title::EmptyProjectTitleUpdate,
+    },
     ids::{CommandId, ProjectId},
 };
 
@@ -82,6 +86,20 @@ impl Lane {
             return Err(EmptyProjectDeleteError::Refused);
         }
         self.intake.delete_project(project, command, expiry).await
+    }
+
+    /// The HTTP caller supplies a live-owner check for the serialized writer.
+    pub(in crate::auth) async fn update_project_title(
+        &self,
+        project: ProjectId,
+        command: CommandId,
+        title: String,
+        expiry: Instant,
+        live: Box<dyn FnOnce() -> bool + Send>,
+    ) -> crate::services::orchestration::db::Stored<EmptyProjectTitleUpdate> {
+        self.intake
+            .update_project_title(project, command, title, expiry, live)
+            .await
     }
 
     /// Called only after validating the original HTTP protocol and session.
@@ -156,6 +174,7 @@ impl Lane {
     ) -> Option<&'static str> {
         let mut pending: Option<Value> = None;
         let mut config: Option<Value> = None;
+        let mut lifecycle = Vec::new();
         while active(expiry, is_live) {
             let Some(Ok(message)) = socket.recv().await else {
                 return None;
@@ -167,6 +186,8 @@ impl Lane {
                 Message::Text(raw) => {
                     if let Some(id) = decode_config_request(raw.as_str()) {
                         Frame::Config(id)
+                    } else if let Some(id) = decode_lifecycle_request(raw.as_str()) {
+                        Frame::Lifecycle(id)
                     } else if let Some(id) = decode_probe_request(raw.as_str()) {
                         Frame::Probe(id)
                     } else if let Some(frame) = decode(raw.as_str()) {
@@ -185,12 +206,15 @@ impl Lane {
                 | Frame::Labels(id, _, _)
                 | Frame::Snapshot(id, _)
                 | Frame::Config(id)
-                | Frame::Probe(id) => Some(id),
+                | Frame::Probe(id)
+                | Frame::Lifecycle(id) => Some(id),
                 _ => None,
             };
-            if initial_id
-                .is_some_and(|id| pending.as_ref() == Some(id) || config.as_ref() == Some(id))
-            {
+            if initial_id.is_some_and(|id| {
+                pending.as_ref() == Some(id)
+                    || config.as_ref() == Some(id)
+                    || lifecycle.contains(id)
+            }) {
                 return Some("RPC request ID is already active");
             }
             let reply = match frame {
@@ -222,6 +246,33 @@ impl Lane {
                     config = Some(id);
                     reply
                 }
+                Frame::Lifecycle(id) => {
+                    let Some((environment, bind)) = self.startup.as_deref() else {
+                        return Some("Unsupported or malformed client thread-create frame");
+                    };
+                    if lifecycle.len() >= super::MAX_LIFECYCLE_SUBSCRIPTIONS {
+                        return Some("Too many lifecycle subscriptions");
+                    }
+                    let Ok(projects) = self.original_projects(expiry).await else {
+                        return Some("Generated project welcome is unavailable");
+                    };
+                    if !active(expiry, is_live)
+                        || projects.project_id() != self.scope().project.as_str()
+                    {
+                        return None;
+                    }
+                    let Some(reply) = ConfigFixture::generated_lifecycle_chunk(
+                        &id,
+                        environment.clone(),
+                        *bind,
+                        &projects,
+                        config_auth()?,
+                    ) else {
+                        return Some("Generated project welcome is unavailable");
+                    };
+                    lifecycle.push(id);
+                    reply
+                }
                 Frame::Create(id, command) => self.admit(&id, command, expiry, is_live).await?,
                 Frame::Launch(id, input) => self.launch(&id, &input, expiry, is_live).await?,
                 Frame::Labels(id, kind, ids) => {
@@ -247,6 +298,12 @@ impl Lane {
                         }
                         None => snapshot_error(&id),
                     }
+                }
+                Frame::Ack(id) if lifecycle.contains(&id) => continue,
+                Frame::Interrupt(id) if lifecycle.contains(&id) => {
+                    lifecycle.retain(|pending| pending != &id);
+                    json!({"_tag":"Exit","requestId":id,
+                        "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}})
                 }
                 // Acknowledging the snapshot does not complete this stream.
                 Frame::Ack(id) if config.as_ref() == Some(&id) => continue,
@@ -382,6 +439,7 @@ enum Frame {
     Ping,
     Config(Value),
     Probe(Value),
+    Lifecycle(Value),
     Create(Value, ServerCommand),
     Launch(Value, Box<LaunchPayload>),
     Snapshot(Value, bool),

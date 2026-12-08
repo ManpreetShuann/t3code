@@ -15,7 +15,9 @@ use uuid::{Uuid, Variant, Version};
 
 use super::{
     dormant_shell_owner::{
-        DormantShellOwner, MAX_DORMANT_THREADS, dormant_thread_payload, dormant_title_payload,
+        DormantShellOwner, MAX_DORMANT_THREADS,
+        dormant_project_title::verified_project_title_update, dormant_thread_payload,
+        dormant_title_payload,
     },
     shell_replay_sqlite::read_shell_replay,
     subscribe_shell::ShellResumePlan,
@@ -23,13 +25,13 @@ use super::{
 use crate::services::orchestration::db::{StoreError, Stored};
 
 pub(super) const MAX_DORMANT_RENAMES: usize = 32;
-const MAX_EVENTS: usize = MAX_DORMANT_THREADS + MAX_DORMANT_RENAMES + 1;
+const MAX_EVENTS: usize = MAX_DORMANT_THREADS + MAX_DORMANT_RENAMES + 2;
 const MAX_SAFE_SEQUENCE: i64 = 9_007_199_254_740_991;
 
 pub(crate) fn read_dormant_shell(owner: &DormantShellOwner) -> Stored<Value> {
     with_verified_shell(owner, |_, shell| {
         let project_identities = match &shell.project {
-            VerifiedProject::Active(_) => project_identity_digest(owner.project_id().as_str())?,
+            VerifiedProject::Active { .. } => project_identity_digest(owner.project_id().as_str())?,
             VerifiedProject::Removed { .. } => URL_SAFE_NO_PAD.encode(Sha256::digest([])),
         };
         let mut snapshot = shell.into_snapshot();
@@ -196,6 +198,16 @@ pub(super) fn read_verified_dormant_shell(
                 created_sequence,
                 sequence: deletion.sequence,
                 id: scope.project.to_owned(),
+                update: deletion.rename.map(|rename| SequencedShellRow {
+                    sequence: rename.sequence,
+                    shell: project_value(
+                        &scope,
+                        &rename.title,
+                        &rename.created_at,
+                        &rename.updated_at,
+                        true,
+                    ),
+                }),
             },
             history: Vec::new(),
             latest: BTreeMap::new(),
@@ -229,11 +241,15 @@ struct SequencedThread {
 }
 
 enum VerifiedProject {
-    Active(SequencedShellRow),
+    Active {
+        genesis: SequencedShellRow,
+        update: Option<SequencedShellRow>,
+    },
     Removed {
         created_sequence: u64,
         sequence: u64,
         id: String,
+        update: Option<SequencedShellRow>,
     },
 }
 
@@ -282,10 +298,12 @@ impl VerifiedShell {
 
     fn event_head(&self) -> u64 {
         match &self.project {
-            VerifiedProject::Active(project) => self
+            VerifiedProject::Active { genesis, update } => self
                 .history
                 .last()
-                .map_or(project.sequence, |row| row.sequence),
+                .map_or(update.as_ref().unwrap_or(genesis).sequence, |row| {
+                    row.sequence
+                }),
             VerifiedProject::Removed { sequence, .. } => *sequence,
         }
     }
@@ -293,7 +311,9 @@ impl VerifiedShell {
     fn into_snapshot(self) -> Value {
         let head = self.event_head();
         let projects = match &self.project {
-            VerifiedProject::Active(project) => vec![&project.shell],
+            VerifiedProject::Active { genesis, update } => {
+                vec![&update.as_ref().unwrap_or(genesis).shell]
+            }
             VerifiedProject::Removed { .. } => Vec::new(),
         };
         // Historical events are never returned as duplicate snapshot rows.
@@ -326,12 +346,20 @@ impl VerifiedShell {
         // holds this scratch store's rows. Neither is a future sequence or
         // zero: the real startup snapshot always includes ProjectCreated.
         let known_project_sequence = match &self.project {
-            VerifiedProject::Active(project) => after == project.sequence,
+            VerifiedProject::Active { genesis, update } => {
+                after == genesis.sequence
+                    || update.as_ref().is_some_and(|row| after == row.sequence)
+            }
             VerifiedProject::Removed {
                 created_sequence,
                 sequence,
+                update,
                 ..
-            } => after == *created_sequence || after == *sequence,
+            } => {
+                after == *created_sequence
+                    || after == *sequence
+                    || update.as_ref().is_some_and(|row| after == row.sequence)
+            }
         };
         if !known_project_sequence && !self.history.iter().any(|row| row.sequence == after) {
             return Ok(None);
@@ -356,8 +384,21 @@ impl VerifiedShell {
             }
             _ => None,
         };
-        let count = u64::try_from(rows.clone().count() + usize::from(removal.is_some()))
-            .map_err(|_| refused())?;
+        let update = match &self.project {
+            VerifiedProject::Active {
+                update: Some(row), ..
+            }
+            | VerifiedProject::Removed {
+                update: Some(row), ..
+            } if row.sequence > after => Some(
+                json!({"kind":"project.updated", "sequence":row.sequence, "project":row.shell}),
+            ),
+            _ => None,
+        };
+        let count = u64::try_from(
+            rows.clone().count() + usize::from(removal.is_some()) + usize::from(update.is_some()),
+        )
+        .map_err(|_| refused())?;
         match admission.evidence {
             None if after == head && count == 0 => {}
             Some(evidence) if after < head && count > 0 && evidence.event_count == count => {}
@@ -366,14 +407,16 @@ impl VerifiedShell {
         // Each delta retains its own proved historical state, not the latest row.
         // A project tombstone only occurs on the empty owner (no thread deltas).
         Ok(Some(
-            rows.map(|row| {
-                json!({
-                    "kind":"thread.updated", "sequence":row.sequence,
-                    "location":"active", "thread":row.shell
-                })
-            })
-            .chain(removal)
-            .collect(),
+            update
+                .into_iter()
+                .chain(rows.map(|row| {
+                    json!({
+                        "kind":"thread.updated", "sequence":row.sequence,
+                        "location":"active", "thread":row.shell
+                    })
+                }))
+                .chain(removal)
+                .collect(),
         ))
     }
 }
@@ -407,6 +450,9 @@ fn read_projection(tx: &Transaction<'_>, scope: &ShellScope<'_>) -> Stored<Verif
     )?;
     let mut rows = statement.query([MAX_EVENTS + 1])?;
     let mut project = None;
+    let mut project_update = None;
+    let verified_update =
+        verified_project_title_update(tx, scope.project, scope.workspace, scope.project_command)?;
     let mut history: Vec<SequencedThread> = Vec::new();
     let mut latest: BTreeMap<String, usize> = BTreeMap::new();
     let mut commands = HashSet::new();
@@ -430,13 +476,18 @@ fn read_projection(tx: &Transaction<'_>, scope: &ShellScope<'_>) -> Stored<Verif
         let cause: Option<&str> = row.get_ref(10)?.as_str_or_null().map_err(|_| refused())?;
         let correlation: Option<&str> = row.get_ref(11)?.as_str_or_null().map_err(|_| refused())?;
         let stream_version: i64 = row.get(8)?;
+        let actor = if event.kind == "project" && event.event_type == "project.meta-updated" {
+            "client"
+        } else {
+            "server"
+        };
         if !(1..=MAX_SAFE_SEQUENCE).contains(&event.sequence)
             || !valid_stamp(&event.stamp)
             || !commands.insert(event.command.clone())
             || row.get::<_, i64>(9)? != 2
             || cause.is_some()
             || correlation != Some(event.command.as_str())
-            || row.get_ref(12)?.as_str().map_err(|_| refused())? != "server"
+            || row.get_ref(12)?.as_str().map_err(|_| refused())? != actor
         {
             return Err(refused());
         }
@@ -446,6 +497,31 @@ fn read_projection(tx: &Transaction<'_>, scope: &ShellScope<'_>) -> Stored<Verif
                 project = Some(SequencedShellRow {
                     sequence,
                     shell: project_shell(tx, scope, &event)?,
+                });
+            }
+            // This read lane admits exactly one project rename before any
+            // thread event, so historic project deltas precede thread replay.
+            "project" if seen == 2 && stream_version == 1 && project.is_some() => {
+                let proved = verified_update.as_ref().ok_or_else(refused)?;
+                if proved.sequence != sequence
+                    || proved.command_id != event.command
+                    || proved.updated_at != event.stamp
+                {
+                    return Err(refused());
+                }
+                let genesis = project.as_ref().ok_or_else(refused)?;
+                if genesis.shell["createdAt"].as_str() != Some(proved.created_at.as_str()) {
+                    return Err(refused());
+                }
+                project_update = Some(SequencedShellRow {
+                    sequence,
+                    shell: project_value(
+                        scope,
+                        &proved.title,
+                        &proved.created_at,
+                        &proved.updated_at,
+                        true,
+                    ),
                 });
             }
             "thread" if project.is_some() => {
@@ -504,8 +580,16 @@ fn read_projection(tx: &Transaction<'_>, scope: &ShellScope<'_>) -> Stored<Verif
     for (id, &index) in &latest {
         verify_latest_thread(tx, scope, id, &history[index].app_thread)?;
     }
+    let genesis = project.ok_or_else(refused)?;
+    if verified_update.is_some() != project_update.is_some() {
+        return Err(refused());
+    }
+    require_project_projection(tx, scope, &genesis, project_update.as_ref())?;
     Ok(VerifiedShell {
-        project: VerifiedProject::Active(project.ok_or_else(refused)?),
+        project: VerifiedProject::Active {
+            genesis,
+            update: project_update,
+        },
         history,
         latest,
         renames,
@@ -559,27 +643,60 @@ fn project_shell(tx: &Transaction<'_>, scope: &ShellScope<'_>, event: &EventRow)
         return Err(refused());
     }
     require_receipt(tx, event, "project.create")?;
-    let valid: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM projection_projects
-          WHERE project_id=?1 AND title=?2 AND workspace_root=?3 AND scripts_json='[]'
-            AND created_at=?4 AND updated_at=?4 AND archived_at IS NULL AND deleted_at IS NULL
-            AND default_model_selection_json IS NULL AND default_thread_env_mode IS NULL
-            AND favicon_path IS NULL AND auto_pull=0 AND project_icon_json IS NULL
-            AND pinned_at IS NULL AND has_custom_title=0 AND tracked_folders_json='[]')",
-        params![scope.project, scope.title, scope.workspace, event.stamp],
-        |row| row.get(0),
-    )?;
-    if !valid {
-        return Err(refused());
-    }
-    Ok(json!({
-        "id":scope.project, "title":scope.title, "workspaceRoot":scope.workspace,
-        "hasCustomTitle":false, "repositoryIdentity":null,
+    Ok(project_value(
+        scope,
+        scope.title,
+        &event.stamp,
+        &event.stamp,
+        false,
+    ))
+}
+
+fn project_value(
+    scope: &ShellScope<'_>,
+    title: &str,
+    created_at: &str,
+    updated_at: &str,
+    custom: bool,
+) -> Value {
+    json!({
+        "id":scope.project, "title":title, "workspaceRoot":scope.workspace,
+        "hasCustomTitle":custom, "repositoryIdentity":null,
         "defaultModelSelection":null, "defaultThreadEnvMode":null,
         "autoPull":false, "faviconPath":null, "projectIcon":null, "scripts":[],
         "trackedFolders":[], "pinnedAt":null, "archivedAt":null,
-        "createdAt":event.stamp, "updatedAt":event.stamp
-    }))
+        "createdAt":created_at, "updatedAt":updated_at
+    })
+}
+
+fn require_project_projection(
+    tx: &Transaction<'_>,
+    scope: &ShellScope<'_>,
+    genesis: &SequencedShellRow,
+    update: Option<&SequencedShellRow>,
+) -> Stored<()> {
+    let current = update.unwrap_or(genesis);
+    let title = current.shell["title"].as_str().ok_or_else(refused)?;
+    let created_at = genesis.shell["createdAt"].as_str().ok_or_else(refused)?;
+    let updated_at = current.shell["updatedAt"].as_str().ok_or_else(refused)?;
+    let valid: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projection_projects
+          WHERE project_id=?1 AND title=?2 AND workspace_root=?3 AND scripts_json='[]'
+            AND created_at=?4 AND updated_at=?5 AND archived_at IS NULL AND deleted_at IS NULL
+            AND default_model_selection_json IS NULL AND default_thread_env_mode IS NULL
+            AND favicon_path IS NULL AND auto_pull=0 AND project_icon_json IS NULL
+            AND pinned_at IS NULL AND has_custom_title=?6 AND tracked_folders_json='[]')",
+        params![
+            scope.project,
+            title,
+            scope.workspace,
+            created_at,
+            updated_at,
+            i64::from(update.is_some())
+        ],
+        |row| row.get(0),
+    )?;
+    valid.then_some(()).ok_or_else(refused)
 }
 
 fn verify_thread_identity(scope: &ShellScope<'_>, event: &EventRow) -> Stored<()> {

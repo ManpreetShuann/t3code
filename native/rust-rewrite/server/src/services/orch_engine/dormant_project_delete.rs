@@ -15,6 +15,16 @@ pub(crate) struct EmptyProjectDelete {
     /// The original Project wire response, built only from the verified row
     /// and receipt inside their transaction. No live workspace enrichment.
     pub(crate) project: serde_json::Value,
+    pub(crate) rename: Option<DeletedProjectRename>,
+}
+
+/// The exact historical title update, retained for ordered shell replay.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct DeletedProjectRename {
+    pub(crate) sequence: u64,
+    pub(crate) title: String,
+    pub(crate) updated_at: String,
+    pub(crate) created_at: String,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -162,18 +172,23 @@ impl DormantShellOwner {
         }
         let sequence = safe_sequence(receipt.result_sequence).map_err(|_| Refused)?;
         let root = self.workspace.to_str().ok_or(Refused)?;
-        let (creation_sequence, created, created_payload, deleted_payload): (i64, String, String, String) = tx
+        let (creation_sequence, created, created_payload, deleted_payload, title, renamed): (
+            i64, String, String, String, String, bool,
+        ) = tx
             .query_row(
-                "SELECT c.sequence, p.created_at, c.payload_json, d.payload_json
+                "SELECT c.sequence, p.created_at, c.payload_json, d.payload_json,
+                        p.title, p.has_custom_title=1
                  FROM projection_projects p
                  JOIN orchestration_command_receipts r ON r.command_id=?3
                  JOIN orchestration_events c ON c.sequence=r.result_sequence
                  JOIN orchestration_events d ON d.sequence=?6
-                 WHERE p.project_id=?1 AND p.workspace_root=?2 AND p.title=?7
+                 WHERE p.project_id=?1 AND p.workspace_root=?2 AND octet_length(p.title)<=8192
+                   AND ((p.has_custom_title=0 AND p.title=?7)
+                        OR (p.has_custom_title=1 AND p.title<>?7))
                    AND p.archived_at IS NULL AND p.deleted_at=?5 AND p.updated_at=?5
                    AND p.pinned_at IS NULL AND p.project_icon_json IS NULL AND p.favicon_path IS NULL
                    AND p.default_model_selection_json IS NULL AND p.default_thread_env_mode IS NULL
-                   AND p.auto_pull=0 AND p.has_custom_title=0
+                   AND p.auto_pull=0
                    AND p.scripts_json='[]' AND p.tracked_folders_json='[]'
                    AND p.created_at<=?5 AND r.accepted_at=p.created_at
                    AND r.aggregate_kind='project' AND r.aggregate_id=?1
@@ -183,7 +198,7 @@ impl DormantShellOwner {
                    AND c.causation_event_id IS NULL AND c.actor_kind='server'
                    AND c.application_event_version=2 AND c.occurred_at=p.created_at
                    AND c.metadata_json='{}' AND c.sequence>0 AND c.sequence<d.sequence
-                   AND d.aggregate_kind='project' AND d.stream_id=?1 AND d.stream_version=1
+                   AND d.aggregate_kind='project' AND d.stream_id=?1 AND d.stream_version=1+p.has_custom_title
                    AND d.event_type='project.deleted' AND d.command_id=?4 AND d.correlation_id=?4
                    AND d.causation_event_id IS NULL AND d.actor_kind='client'
                    AND d.application_event_version=2 AND d.occurred_at=?5 AND d.metadata_json='{}'
@@ -191,8 +206,8 @@ impl DormantShellOwner {
                    AND (SELECT count(*) FROM projection_projects)=1
                    AND NOT EXISTS (SELECT 1 FROM projection_threads)
                    AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_threads)
-                   AND (SELECT count(*) FROM orchestration_events)=2
-                   AND (SELECT count(*) FROM orchestration_command_receipts)=2
+                   AND (SELECT count(*) FROM orchestration_events)=2+p.has_custom_title
+                   AND (SELECT count(*) FROM orchestration_command_receipts)=2+p.has_custom_title
                    AND NOT EXISTS (SELECT 1 FROM orchestration_v2_command_receipts)",
                 params![
                     project,
@@ -203,37 +218,43 @@ impl DormantShellOwner {
                     receipt.result_sequence,
                     super::PROJECT_TITLE,
                 ],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .map_err(|_| Refused)?;
-        let parse = |raw: &str| {
-            let value: serde_json::Value = serde_json::from_str(raw).map_err(|_| Refused)?;
-            // The SQLite event proof needs canonical bytes, not JSON value equality.
-            let canonical = serde_json::to_vec(&value).map_err(|_| Refused)?;
-            if canonical.as_slice() != raw.as_bytes() {
-                return Err(Refused);
-            }
-            Ok(value)
-        };
         if !canonical_stamp(&created)
-            || parse(&created_payload)?
+            || canonical_payload(&created_payload)?
                 != json!({
                     "projectId": project, "title": super::PROJECT_TITLE, "workspaceRoot": root,
                     "defaultModelSelection": null, "faviconPath": null, "projectIcon": null,
                     "scripts": [], "createdAt": created, "updatedAt": created
                 })
-            || parse(&deleted_payload)? != json!({"projectId": project, "deletedAt": stamp})
+            || canonical_payload(&deleted_payload)?
+                != json!({"projectId": project, "deletedAt": stamp})
         {
             return Err(Refused);
         }
+        let rename = if renamed {
+            Some(prove_deleted_rename(
+                tx,
+                project,
+                &title,
+                &created,
+                stamp,
+                creation_sequence,
+                receipt.result_sequence,
+            )?)
+        } else {
+            None
+        };
         Ok((
             safe_sequence(creation_sequence).map_err(|_| Refused)?,
             EmptyProjectDelete {
                 sequence,
                 deleted_at: stamp.to_owned(),
+                rename,
                 project: json!({
                     "id": project,
-                    "title": super::PROJECT_TITLE,
+                    "title": title,
                     "workspaceRoot": root,
                     "repositoryIdentity": null,
                     "faviconPath": null,
@@ -252,6 +273,64 @@ impl DormantShellOwner {
             },
         ))
     }
+}
+
+fn canonical_payload(raw: &str) -> Result<serde_json::Value, EmptyProjectDeleteError> {
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|_| Refused)?;
+    // The SQLite event proof needs canonical bytes, not just value equality.
+    let canonical = serde_json::to_vec(&value).map_err(|_| Refused)?;
+    if canonical.as_slice() != raw.as_bytes() {
+        return Err(Refused);
+    }
+    Ok(value)
+}
+
+fn prove_deleted_rename(
+    tx: &Transaction<'_>,
+    project: &str,
+    title: &str,
+    created: &str,
+    deleted: &str,
+    created_sequence: i64,
+    deleted_sequence: i64,
+) -> Result<DeletedProjectRename, EmptyProjectDeleteError> {
+    if !super::plain_title(title) || title == super::PROJECT_TITLE {
+        return Err(Refused);
+    }
+    let (sequence, command, updated, payload): (i64, String, String, String) = tx
+        .query_row(
+            "SELECT e.sequence, e.command_id, e.occurred_at, e.payload_json
+               FROM orchestration_events e
+               JOIN orchestration_command_receipts r ON r.command_id=e.command_id
+              WHERE e.aggregate_kind='project' AND e.stream_id=?1 AND e.stream_version=1
+                AND e.event_type='project.meta-updated' AND e.actor_kind='client'
+                AND e.application_event_version=2
+                AND e.causation_event_id IS NULL AND e.correlation_id=e.command_id
+                AND e.metadata_json='{}' AND octet_length(e.payload_json)<=8192
+                AND e.sequence>?2 AND e.sequence<?3
+                AND r.aggregate_kind='project' AND r.aggregate_id=?1
+                AND r.command_type='project.meta.update' AND r.status='accepted' AND r.error IS NULL
+                AND r.accepted_at=e.occurred_at AND r.result_sequence=e.sequence",
+            params![project, created_sequence, deleted_sequence],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .map_err(|_| Refused)?;
+    if !canonical_uuid(&command)
+        || command == project
+        || !canonical_stamp(&updated)
+        || updated.as_str() < created
+        || updated.as_str() > deleted
+        || canonical_payload(&payload)?
+            != json!({"projectId":project,"title":title,"updatedAt":updated})
+    {
+        return Err(Refused);
+    }
+    Ok(DeletedProjectRename {
+        sequence: safe_sequence(sequence).map_err(|_| Refused)?,
+        title: title.to_owned(),
+        updated_at: updated,
+        created_at: created.to_owned(),
+    })
 }
 
 fn has_children(tx: &Transaction<'_>, project: &str) -> Result<bool, EmptyProjectDeleteError> {
@@ -337,6 +416,103 @@ mod tests {
             })
             .unwrap();
         assert_eq!(owner.dispatch_empty_project_delete(id, &cmd), Err(Refused));
+    }
+
+    #[test]
+    fn removes_renamed_empty_project_and_replays_only_verified_history() {
+        let owner = DormantShellOwner::new().unwrap();
+        let id = owner.project_id();
+        let rename_cmd = command();
+        let delete_cmd = command();
+        let title = "A renamed empty project";
+        let renamed = owner
+            .dispatch_empty_project_title_update(id, &rename_cmd, title)
+            .unwrap();
+        let deleted = owner
+            .dispatch_empty_project_delete(id, &delete_cmd)
+            .unwrap();
+        assert_eq!(deleted.project["title"], title);
+        assert_eq!(deleted.project["updatedAt"], deleted.deleted_at);
+        let history = deleted.rename.as_ref().unwrap();
+        assert_eq!(history.sequence, renamed.sequence);
+        assert!(history.sequence < deleted.sequence);
+        assert_eq!(history.title, title);
+        assert_eq!(
+            Some(history.updated_at.as_str()),
+            renamed.project["updatedAt"].as_str()
+        );
+        assert_eq!(
+            Some(history.created_at.as_str()),
+            deleted.project["createdAt"].as_str()
+        );
+        assert_eq!(
+            owner
+                .dispatch_empty_project_delete(id, &delete_cmd)
+                .unwrap(),
+            deleted
+        );
+        assert_eq!(
+            owner.dispatch_empty_project_delete(id, &rename_cmd),
+            Err(Refused)
+        );
+        let (created_sequence, reopened) = owner
+            .with_store(|store| {
+                let tx = store.connection().unchecked_transaction()?;
+                let proof = owner.verified_empty_project_tombstone(&tx)?;
+                tx.commit()?;
+                proof.ok_or_else(super::super::refused)
+            })
+            .unwrap();
+        assert!(created_sequence < history.sequence);
+        assert_eq!(reopened, deleted);
+        owner
+            .with_store(|store| {
+                store.connection().execute(
+                    "UPDATE orchestration_command_receipts SET result_sequence=?2 WHERE command_id=?1",
+                    params![rename_cmd.as_str(), deleted.sequence],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            owner.dispatch_empty_project_delete(id, &delete_cmd),
+            Err(Refused)
+        );
+    }
+
+    #[test]
+    fn refuses_rename_corruption_without_writing_a_delete_receipt() {
+        let owner = DormantShellOwner::new().unwrap();
+        let id = owner.project_id();
+        let delete_cmd = command();
+        let renamed = owner
+            .dispatch_empty_project_title_update(id, &command(), "Real project name")
+            .unwrap();
+        owner
+            .with_store(|store| {
+                store.connection().execute(
+                    "UPDATE orchestration_events SET payload_json='{}' WHERE sequence=?1",
+                    [renamed.sequence],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            owner.dispatch_empty_project_delete(id, &delete_cmd),
+            Err(Refused)
+        );
+        owner
+            .with_store(|store| {
+                assert!(ReceiptStore::new(store).get(delete_cmd.as_str())?.is_none());
+                let deleted: Option<String> = store.connection().query_row(
+                    "SELECT deleted_at FROM projection_projects WHERE project_id=?1",
+                    [id.as_str()],
+                    |r| r.get(0),
+                )?;
+                assert!(deleted.is_none());
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

@@ -8,6 +8,7 @@ use super::{
     bound_acp_owned_store::BoundAcpOwnedStore,
     bound_acp_start::BoundAcpStart,
     command::ServerCommand,
+    dormant_shell_owner::dormant_project_title::verified_project_title_update,
     dormant_shell_snapshot::project_identity_digest,
     first_send_sqlite::FirstSendRequest,
     ids::ThreadId,
@@ -51,13 +52,14 @@ pub(super) fn read_completed_turn_item(
         .iter()
         .find(|row| row["sourceItemId"].as_str() == Some(item_id));
     // The original lookup ignores revision and returns null only for a miss.
-    let result = crate::services::orchestration::reads::turn_item(
-        &tx, thread_id.as_str(), item_id,
-    )?;
+    let result =
+        crate::services::orchestration::reads::turn_item(&tx, thread_id.as_str(), item_id)?;
     let actual = result.get("item").ok_or_else(refused)?;
     match expected {
-        Some(row) if row["sourceThreadId"].as_str() == Some(thread_id.as_str())
-            && row["item"].is_object() && actual == &row["item"] => {}
+        Some(row)
+            if row["sourceThreadId"].as_str() == Some(thread_id.as_str())
+                && row["item"].is_object()
+                && actual == &row["item"] => {}
         None if actual.is_null() => {}
         _ => return Err(refused()),
     }
@@ -203,12 +205,51 @@ pub(super) fn read_completed_shell(
         [project],
         |row| row.get(0),
     )?;
-    if custom != 0 || p["id"].as_str() != Some(project) {
+    if p["id"].as_str() != Some(project) {
         return Err(refused());
     }
+    let has_custom_title = match custom {
+        0 => {
+            let unexpected: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM orchestration_events
+                  WHERE aggregate_kind='project' AND stream_id=?1 AND event_type='project.meta-updated')",
+                [project],
+                |row| row.get(0),
+            )?;
+            if unexpected {
+                return Err(refused());
+            }
+            false
+        }
+        1 => {
+            let genesis: String = tx.query_row(
+                "SELECT command_id FROM orchestration_events WHERE aggregate_kind='project'
+                  AND stream_id=?1 AND stream_version=0 AND event_type='project.created'",
+                [project],
+                |row| row.get(0),
+            )?;
+            let update = verified_project_title_update(&tx, project, binding.cwd(), &genesis)?
+                .ok_or_else(refused)?;
+            let birth: i64 = tx.query_row(
+                "SELECT sequence FROM orchestration_events WHERE aggregate_kind='thread'
+                  AND stream_id=?1 AND stream_version=0 AND event_type='thread.created'",
+                [thread],
+                |row| row.get(0),
+            )?;
+            if i64::try_from(update.sequence).map_err(|_| refused())? >= birth
+                || p["title"].as_str() != Some(update.title.as_str())
+                || p["updatedAt"].as_str() != Some(update.updated_at.as_str())
+                || p["createdAt"].as_str() != Some(update.created_at.as_str())
+            {
+                return Err(refused());
+            }
+            true
+        }
+        _ => return Err(refused()),
+    };
     let mut p = p.as_object().ok_or_else(refused)?.clone();
     p.remove("deletedAt");
-    p.insert("hasCustomTitle".to_owned(), json!(false));
+    p.insert("hasCustomTitle".to_owned(), json!(has_custom_title));
     for nullable in ["repositoryIdentity", "faviconPath", "projectIcon"] {
         p.insert(nullable.to_owned(), Value::Null);
     }

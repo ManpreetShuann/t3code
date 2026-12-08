@@ -21,7 +21,8 @@ use tokio::time::{MissedTickBehavior, interval, timeout, timeout_at};
 use super::{
     chunk, failure,
     original_bound_startup::{
-        ConfigFixture, decode_config_request, decode_probe_request, probe_exit,
+        ConfigFixture, decode_config_request, decode_lifecycle_request, decode_probe_request,
+        probe_exit,
     },
     original_bound_thread_replay::{ReplayError, ThreadReplay, decode_replay_request},
     search_lane_state::{Reservation, SearchLaneState},
@@ -133,6 +134,7 @@ impl Lane {
     ) -> Option<&'static str> {
         let mut watch: Option<Watch> = None;
         let mut config: Option<ConfigSubscription> = None;
+        let mut lifecycle = Vec::new();
         let mut replay: Option<ActiveReplay> = None;
         let mut find = SearchLaneState::default();
         let mut pending_find: Option<PendingFind<'_>> = None;
@@ -200,6 +202,7 @@ impl Lane {
                             || replay.as_ref().is_some_and(|r| r.id == input.request_id)
                             || config.as_ref().is_some_and(|c| c.id == input.request_id)
                             || find.has_id(&input.request_id)
+                            || lifecycle.contains(&input.request_id)
                         {
                             return Some("RPC request ID is already active");
                         }
@@ -241,6 +244,7 @@ impl Lane {
                     || config.as_ref().is_some_and(|pending| &pending.id == id)
                     || replay.as_ref().is_some_and(|pending| &pending.id == id)
                     || find.has_id(id)
+                    || lifecycle.contains(id)
             }) {
                 return Some("RPC request ID is already active");
             }
@@ -264,6 +268,28 @@ impl Lane {
                     });
                     reply
                 }
+                Frame::Lifecycle(id) => {
+                    let Some(config) = &self.startup_config else {
+                        return Some(MALFORMED);
+                    };
+                    if lifecycle.len() >= super::MAX_LIFECYCLE_SUBSCRIPTIONS {
+                        return Some("Too many lifecycle subscriptions");
+                    }
+                    let Ok(Ok(projects)) =
+                        timeout(WATCH_LIMIT, self.owner.original_projects()).await
+                    else {
+                        return Some("Generated project welcome is unavailable");
+                    };
+                    if !active() {
+                        return None;
+                    }
+                    let Some(reply) = config.bound_lifecycle_chunk(&id, &projects, config_auth()?)
+                    else {
+                        return Some("Generated project welcome is unavailable");
+                    };
+                    lifecycle.push(id);
+                    reply
+                }
                 Frame::Subscribe(id, thread, marker) => {
                     if thread != self.thread || watch.is_some() || replay.is_some() {
                         projection_reply(&id, &thread, None)
@@ -284,6 +310,7 @@ impl Lane {
                     };
                     reply
                 }
+                Frame::Ack(id) if lifecycle.contains(&id) => continue,
                 Frame::Ack(id) => {
                     if let Some(stream) = config.as_mut().filter(|stream| stream.id == id) {
                         stream.ack();
@@ -302,6 +329,10 @@ impl Lane {
                         continue;
                     };
                     reply
+                }
+                Frame::Interrupt(id) if lifecycle.contains(&id) => {
+                    lifecycle.retain(|pending| pending != &id);
+                    subscription_interrupted(&id)
                 }
                 Frame::Interrupt(id) if find.has_id(&id) => {
                     pending_find = None;
@@ -695,6 +726,7 @@ enum Frame {
     Ping,
     Config(Value),
     Probe(Value),
+    Lifecycle(Value),
     Dispatch(Value, ServerCommand),
     Stop(Value, ServerCommand),
     Projection(Value, ThreadId),
@@ -718,6 +750,7 @@ impl Frame {
         match self {
             Self::Config(id)
             | Self::Probe(id)
+            | Self::Lifecycle(id)
             | Self::Dispatch(id, _)
             | Self::Stop(id, _)
             | Self::Find(id, _)
@@ -890,6 +923,9 @@ fn decode(raw: &str) -> Result<Frame, ()> {
     }
     if serde_json::from_str::<Ping>(raw).is_ok() {
         return Ok(Frame::Ping);
+    }
+    if let Some(id) = decode_lifecycle_request(raw) {
+        return Ok(Frame::Lifecycle(id));
     }
     if let Some(id) = decode_probe_request(raw) {
         return Ok(Frame::Probe(id));

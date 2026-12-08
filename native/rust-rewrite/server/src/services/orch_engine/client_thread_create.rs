@@ -17,6 +17,7 @@ use super::{
     dormant_shell_owner::{
         DormantShellOwner,
         dormant_project_delete::{EmptyProjectDelete, EmptyProjectDeleteError},
+        dormant_project_title::EmptyProjectTitleUpdate,
     },
     dormant_shell_snapshot::{read_dormant_event_thread_projection, read_dormant_shell},
     ids::{CommandId, ProjectId, ProviderInstanceId, ThreadId},
@@ -184,6 +185,22 @@ impl PendingClientThreadCreate {
             return Err(EmptyProjectDeleteError::Refused);
         }
         self.owner.dispatch_empty_project_delete(project, command)
+    }
+
+    pub(super) fn update_project_title(
+        &self,
+        project: &ProjectId,
+        command: &CommandId,
+        title: &str,
+    ) -> Stored<EmptyProjectTitleUpdate> {
+        if project != self.project()
+            || command == &self.create_command
+            || command == &self.launch_command
+        {
+            return Err(refused());
+        }
+        self.owner
+            .dispatch_empty_project_title_update(project, command, title)
     }
 
     pub(super) fn is_accepted(&self) -> bool {

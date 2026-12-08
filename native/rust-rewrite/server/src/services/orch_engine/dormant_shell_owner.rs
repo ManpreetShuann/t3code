@@ -23,6 +23,8 @@ use super::{
 };
 #[path = "dormant_project_delete.rs"]
 pub(crate) mod dormant_project_delete;
+#[path = "dormant_project_title.rs"]
+pub(crate) mod dormant_project_title;
 #[path = "root_launch_admission.rs"]
 #[allow(dead_code)] // Opt-in launch admission; no transport invokes it yet.
 pub(super) mod root_launch_admission;
@@ -389,14 +391,23 @@ impl DormantShellOwner {
     pub(super) fn original_project_snapshot(&self) -> Stored<BoundAcpOriginalProjectSnapshot> {
         let store = self.store.lock().map_err(|_| refused())?;
         let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Deferred)?;
-        let snapshot = if self.project_is_active(&tx)? {
+        // Select the proof family by row state. A renamed tombstone still
+        // has a custom title, but must not enter the active-title verifier.
+        let deleted: bool = tx.query_row(
+            "SELECT deleted_at IS NOT NULL FROM projection_projects WHERE project_id=?1",
+            [self.project.as_str()],
+            |row| row.get(0),
+        )?;
+        let snapshot = if deleted {
+            read_dormant_deleted_project(&tx, self)?
+        } else if self.project_is_active(&tx)? {
             read_dormant_original_project(
                 &tx,
                 self.project.as_str(),
                 self.workspace.to_str().ok_or_else(refused)?,
             )?
         } else {
-            read_dormant_deleted_project(&tx, self)?
+            return Err(refused());
         };
         tx.commit()?;
         Ok(snapshot)
@@ -404,6 +415,16 @@ impl DormantShellOwner {
 
     fn project_is_active(&self, tx: &Transaction<'_>) -> Stored<bool> {
         let root = self.workspace.to_str().ok_or_else(refused)?;
+        if dormant_project_title::verified_project_title_update(
+            tx,
+            self.project.as_str(),
+            root,
+            self.project_command.as_str(),
+        )?
+        .is_some()
+        {
+            return Ok(true);
+        }
         Ok(tx.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM projection_projects p
@@ -762,6 +783,39 @@ mod tests {
         owner
             .with_store(|store| EventStore::new(store).latest_application_sequence())
             .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn original_project_snapshot_requires_the_full_renamed_tombstone_proof() {
+        let owner = DormantShellOwner::new().unwrap();
+        let project = owner.project_id();
+        let rename = CommandId::new(Uuid::new_v4().to_string());
+        let delete = CommandId::new(Uuid::new_v4().to_string());
+        let title = "Renamed project that will be deleted";
+        let renamed = owner
+            .dispatch_empty_project_title_update(project, &rename, title)
+            .unwrap();
+        let active = serde_json::to_value(owner.original_project_snapshot().unwrap()).unwrap();
+        assert_eq!(active["projects"][0]["title"], title);
+
+        owner.dispatch_empty_project_delete(project, &delete).unwrap();
+        let removed = serde_json::to_value(owner.original_project_snapshot().unwrap()).unwrap();
+        assert_eq!(removed["projects"], json!([]));
+
+        owner
+            .with_store(|store| {
+                assert_eq!(
+                    store.connection().execute(
+                        "UPDATE orchestration_events SET payload_json='{}' WHERE sequence=?1",
+                        [renamed.sequence],
+                    )?,
+                    1
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert!(owner.original_project_snapshot().is_err());
     }
 
     #[cfg(unix)]

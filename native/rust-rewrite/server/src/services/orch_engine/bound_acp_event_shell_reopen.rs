@@ -25,6 +25,9 @@ use super::{
     bound_acp_start::BoundAcpStart,
     bound_acp_stopped_reopen_proof::{StoppedReopenProof, prove_stopped_reopen},
     command::ServerCommand,
+    dormant_shell_owner::dormant_project_title::{
+        VerifiedProjectTitleUpdate, verified_project_title_update,
+    },
     first_send::FirstSendIds,
     first_send_sqlite::FirstSendRequest,
     ids::{MessageId, ProjectId, ThreadId, Timestamp},
@@ -69,6 +72,7 @@ pub(super) struct EventShellGenesis {
     directories: [FileIdentity; 3],
     file: FileIdentity,
     rows: [Birth; 2],
+    project_title_update: Option<VerifiedProjectTitleUpdate>,
 }
 
 /// The one transcript proved against the same generated SQLite file after
@@ -145,10 +149,12 @@ impl EventShellGenesis {
         let file = identity(&database, false)?;
         let tx = store.connection().unchecked_transaction()?;
         let rows = genesis_rows(&tx, binding)?;
+        let project_title_update = read_project_title_update(&tx, binding, &rows)?;
+        let birth_count = if project_title_update.is_some() { 3 } else { 2 };
         let pristine: bool = tx.query_row(
             "SELECT
-                (SELECT count(*) FROM orchestration_events)=2
-                AND (SELECT count(*) FROM orchestration_command_receipts)=2
+                (SELECT count(*) FROM orchestration_events)=?5
+                AND (SELECT count(*) FROM orchestration_command_receipts)=?5
                 AND (SELECT count(*) FROM projection_projects)=1
                 AND (SELECT count(*) FROM orchestration_v2_projection_threads)=1
                 AND EXISTS(SELECT 1 FROM orchestration_v2_projection_threads
@@ -159,7 +165,8 @@ impl EventShellGenesis {
                 binding.thread().as_str(),
                 binding.project().as_str(),
                 binding.instance().as_str(),
-                rows[1].payload
+                rows[1].payload,
+                birth_count,
             ],
             |row| row.get(0),
         )?;
@@ -173,6 +180,7 @@ impl EventShellGenesis {
             directories,
             file,
             rows,
+            project_title_update,
         };
         result.require_identity()?;
         Ok(result)
@@ -194,7 +202,7 @@ impl EventShellGenesis {
             .as_deref()
             != Some(self.database.as_path())
             || self.root.join("workspace").to_str() != Some(binding.cwd())
-            || genesis_rows(tx, binding)? != self.rows
+            || !self.has_captured_genesis(tx, binding)?
         {
             return Err(refused());
         }
@@ -204,6 +212,12 @@ impl EventShellGenesis {
             return Err(refused());
         }
         Ok(())
+    }
+
+    fn has_captured_genesis(&self, tx: &Transaction<'_>, binding: &BoundAcpStart) -> Stored<bool> {
+        let rows = genesis_rows(tx, binding)?;
+        Ok(rows == self.rows
+            && read_project_title_update(tx, binding, &rows)? == self.project_title_update)
     }
 
     fn activated_projection(&self, binding: &BoundAcpStart, updated_at: &str) -> Stored<Value> {
@@ -278,7 +292,7 @@ impl EventShellGenesis {
             // Check the exact authored genesis in the reopened immutable
             // store, not merely matching path and SQLite schema.
             let tx = reader.connection().unchecked_transaction()?;
-            if genesis_rows(&tx, binding)? != self.rows {
+            if !self.has_captured_genesis(&tx, binding)? {
                 return Err(refused());
             }
             tx.commit()?;
@@ -344,7 +358,7 @@ impl EventShellGenesis {
         at: &Timestamp,
     ) -> Stored<EventShellReopenedTranscript> {
         let tx = store.connection().unchecked_transaction()?;
-        if genesis_rows(&tx, binding)? != self.rows {
+        if !self.has_captured_genesis(&tx, binding)? {
             return Err(refused());
         }
         let quiet: bool = tx.query_row(
@@ -562,9 +576,10 @@ pub(super) fn verify_generated_original_projection(
     binding: &BoundAcpStart,
     app: &Value,
 ) -> Stored<()> {
-    let [_, thread] = genesis_rows(tx, binding)?;
+    let rows = genesis_rows(tx, binding)?;
+    read_project_title_update(tx, binding, &rows)?;
     let updated_at = app["updatedAt"].as_str().ok_or_else(refused)?;
-    let activated = activated_projection_from_birth(&thread, binding, updated_at)?;
+    let activated = activated_projection_from_birth(&rows[1], binding, updated_at)?;
     if *app != activated {
         return Err(refused());
     }
@@ -639,6 +654,27 @@ fn genesis_rows(tx: &Transaction<'_>, binding: &BoundAcpStart) -> Stored<[Birth;
         return Err(refused());
     }
     Ok([project, thread])
+}
+
+fn read_project_title_update(
+    tx: &Transaction<'_>,
+    binding: &BoundAcpStart,
+    [project, thread]: &[Birth; 2],
+) -> Stored<Option<VerifiedProjectTitleUpdate>> {
+    let update = verified_project_title_update(
+        tx,
+        binding.project().as_str(),
+        binding.cwd(),
+        &project.command,
+    )?;
+    if update.as_ref().is_some_and(|update| {
+        let sequence = i64::try_from(update.sequence).ok();
+        !sequence.is_some_and(|sequence| project.sequence < sequence && sequence < thread.sequence)
+            || update.command_id == thread.command
+    }) {
+        return Err(refused());
+    }
+    Ok(update)
 }
 
 fn birth(
@@ -825,6 +861,7 @@ mod tests {
             directories,
             file,
             rows: [birth(), birth()],
+            project_title_update: None,
         };
         close_writer(store).unwrap();
         witness.require_closed_file().unwrap();

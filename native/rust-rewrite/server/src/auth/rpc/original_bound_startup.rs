@@ -10,7 +10,10 @@ use t3_native_protocol::{AuthDescriptor, EnvironmentDescriptor};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-use crate::services::orch_engine::bound_acp_app_handoff::OriginalDispatchStartupShell;
+use crate::services::orch_engine::{
+    bound_acp_app_handoff::OriginalDispatchStartupShell,
+    bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
+};
 
 const MAX_REQUEST_BYTES: usize = 4 * 1024;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -26,6 +29,8 @@ enum Method {
     Config,
     #[serde(rename = "server.probe")]
     Probe,
+    #[serde(rename = "subscribeServerLifecycle")]
+    Lifecycle,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +126,16 @@ pub(in crate::auth) fn decode_config_request(raw: &str) -> Option<Value> {
 pub(in crate::auth) fn decode_probe_request(raw: &str) -> Option<Value> {
     let frame = decode_request::<Value>(raw)?;
     (matches!(frame.method, Method::Probe)
+        && frame
+            .payload
+            .as_object()
+            .is_some_and(|args| args.is_empty()))
+    .then_some(frame.id)
+}
+
+pub(in crate::auth) fn decode_lifecycle_request(raw: &str) -> Option<Value> {
+    let frame = decode_request::<Value>(raw)?;
+    (matches!(frame.method, Method::Lifecycle)
         && frame
             .payload
             .as_object()
@@ -225,6 +240,79 @@ impl ConfigFixture {
         })
     }
 
+    /// An authentic generated project snapshot is the sole welcome source.
+    /// No bootstrap target or readiness is inferred from the reserved IDs.
+    pub(in crate::auth) fn generated_lifecycle_chunk(
+        id: &Value,
+        environment: EnvironmentDescriptor,
+        bind: SocketAddr,
+        projects: &BoundAcpOriginalProjectSnapshot,
+        auth: AuthDescriptor,
+    ) -> Option<Value> {
+        let scope = projects.project_id();
+        let view = serde_json::to_value(projects).ok()?;
+        let [project] = view["projects"].as_array()?.as_slice() else {
+            return None;
+        };
+        let workspace = project["workspaceRoot"].as_str()?;
+        let config = Self::from_generated_workspace(environment, bind, workspace)?;
+        config.welcome_from_project(id, scope, project, &auth)
+    }
+
+    pub(in crate::auth) fn bound_lifecycle_chunk(
+        &self,
+        id: &Value,
+        projects: &BoundAcpOriginalProjectSnapshot,
+        auth: AuthDescriptor,
+    ) -> Option<Value> {
+        let scope = projects.project_id();
+        let view = serde_json::to_value(projects).ok()?;
+        let [project] = view["projects"].as_array()?.as_slice() else {
+            return None;
+        };
+        self.welcome_from_project(id, scope, project, &auth)
+    }
+
+    fn welcome_from_project(
+        &self,
+        id: &Value,
+        scope: &str,
+        project: &Value,
+        auth: &AuthDescriptor,
+    ) -> Option<Value> {
+        let project_name = project["title"].as_str()?;
+        if !valid_request_id(id)
+            || scope.is_empty()
+            || project["id"].as_str()? != scope
+            || project["workspaceRoot"].as_str()? != self.cwd
+            || project_name.is_empty()
+            || project_name.len() > 256
+            || project_name.trim() != project_name
+            || project_name.chars().any(char::is_control)
+            || !self.permits_snapshot(auth)
+        {
+            return None;
+        }
+        Some(super::chunk(
+            id,
+            vec![json!({
+                "version":1, "sequence":1, "type":"welcome",
+                "payload":{
+                    "environment": self.environment,
+                    "cwd": self.cwd,
+                    "projectName": project_name,
+                },
+            })],
+        ))
+    }
+
+    fn permits_snapshot(&self, auth: &AuthDescriptor) -> bool {
+        auth.session_cookie_name == self.cookie_name
+            && auth.policy == "desktop-managed-local"
+            && auth.session_methods == ["browser-session-cookie"]
+            && auth.bootstrap_methods.is_empty()
+    }
+
     pub(in crate::auth) fn environment(&self) -> &EnvironmentDescriptor {
         &self.environment
     }
@@ -240,12 +328,7 @@ impl ConfigFixture {
         id: &Value,
         auth: AuthDescriptor,
     ) -> Option<Value> {
-        if !valid_request_id(id)
-            || auth.session_cookie_name != self.cookie_name
-            || auth.policy != "desktop-managed-local"
-            || auth.session_methods != ["browser-session-cookie"]
-            || !auth.bootstrap_methods.is_empty()
-        {
+        if !valid_request_id(id) || !self.permits_snapshot(&auth) {
             return None;
         }
         Some(super::chunk(
@@ -291,6 +374,81 @@ mod tests {
         ] {
             assert_eq!(decode_config_request(&invalid), None);
         }
+    }
+
+    #[test]
+    fn lifecycle_requires_exact_empty_object_and_welcome_has_only_witnessed_fields() {
+        let raw = r#"{"_tag":"Request","id":"hello","tag":"subscribeServerLifecycle","headers":[],"payload":{}}"#;
+        let id = decode_lifecycle_request(raw).expect("empty lifecycle request");
+        assert_eq!(id, "hello");
+        assert!(decode_config_request(raw).is_none());
+        assert!(decode_probe_request(raw).is_none());
+        for malformed in [
+            raw.replace(r#""payload":{}"#, r#""payload":{"ready":true}"#),
+            raw.replace(r#""payload":{}"#, r#""payload":null"#),
+            raw.replace(r#""payload":{}"#, r#""payload":[] "#),
+            raw.replace(r#","payload":{}"#, ""),
+            raw.replace(r#""payload":{}"#, r#""payload":{},"payload":{}"#),
+            raw.replace(r#""hello""#, "9007199254740992"),
+            format!("{}{raw}", " ".repeat(MAX_REQUEST_BYTES)),
+        ] {
+            assert!(decode_lifecycle_request(&malformed).is_none());
+        }
+        let environment: EnvironmentDescriptor = serde_json::from_value(json!({
+            "environmentId":"bcd4504b-ea4f-4671-997b-8e0040425f0b","label":"Fixture witness",
+            "platform":{"os":"linux","arch":"x64"},"serverVersion":"0.0.0",
+            "capabilities":{"repositoryIdentity":false},"orchestrationProtocolVersion":2,
+        }))
+        .unwrap();
+        let config = ConfigFixture::from_generated_workspace(
+            environment.clone(),
+            "127.0.0.1:4567".parse().unwrap(),
+            "/tmp/fixture/workspace",
+        )
+        .unwrap();
+        let auth = AuthDescriptor {
+            policy: "desktop-managed-local",
+            bootstrap_methods: &[],
+            session_methods: &["browser-session-cookie"],
+            session_cookie_name: config.cookie_name.clone(),
+        };
+        let project =
+            json!({"id":"owned","title":"Actual title","workspaceRoot":"/tmp/fixture/workspace"});
+        let reply = config
+            .welcome_from_project(&id, "owned", &project, &auth)
+            .unwrap();
+        assert_eq!(
+            reply,
+            json!({
+                "_tag":"Chunk","requestId":"hello","values":[{
+                    "version":1,"sequence":1,"type":"welcome","payload":{
+                        "environment":environment,"cwd":"/tmp/fixture/workspace",
+                        "projectName":"Actual title",
+                    },
+                }],
+            })
+        );
+        assert!(
+            config
+                .welcome_from_project(&id, "foreign", &project, &auth)
+                .is_none()
+        );
+        let foreign =
+            json!({"id":"owned","title":"Actual title","workspaceRoot":"/tmp/foreign/workspace"});
+        assert!(
+            config
+                .welcome_from_project(&id, "owned", &foreign, &auth)
+                .is_none()
+        );
+        let expired = AuthDescriptor {
+            bootstrap_methods: &["desktop-bootstrap"],
+            ..auth
+        };
+        assert!(
+            config
+                .welcome_from_project(&id, "owned", &project, &expired)
+                .is_none()
+        );
     }
 
     #[test]

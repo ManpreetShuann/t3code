@@ -13,7 +13,10 @@ use super::{
     bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
     client_thread_create::PendingClientThreadCreate,
     command::ServerCommand,
-    dormant_shell_owner::dormant_project_delete::{EmptyProjectDelete, EmptyProjectDeleteError},
+    dormant_shell_owner::{
+        dormant_project_delete::{EmptyProjectDelete, EmptyProjectDeleteError},
+        dormant_project_title::EmptyProjectTitleUpdate,
+    },
     ids::{CommandId, ProjectId, ProviderInstanceId, ThreadId},
     original_thread_labels::ThreadLabels,
 };
@@ -95,6 +98,14 @@ enum Request {
         ProjectId,
         CommandId,
         Reply<EmptyProjectDelete, EmptyProjectDeleteError>,
+    ),
+    UpdateProjectTitle(
+        Instant,
+        ProjectId,
+        CommandId,
+        String,
+        Box<dyn FnOnce() -> bool + Send>,
+        Reply<EmptyProjectTitleUpdate>,
     ),
     Handoff(Instant, Reply<ClientThreadHandoff, ClientHandoffError>),
 }
@@ -186,6 +197,21 @@ impl ClientThreadCreateIntake {
         .await
     }
 
+    /// Recheck the captured phase/session on the serialized owner before writing.
+    pub(crate) async fn update_project_title(
+        &self,
+        project: ProjectId,
+        command: CommandId,
+        title: String,
+        expiry: Instant,
+        live: Box<dyn FnOnce() -> bool + Send>,
+    ) -> Stored<EmptyProjectTitleUpdate> {
+        self.call(expiry, |reply| {
+            Request::UpdateProjectTitle(expiry, project, command, title, live, reply)
+        })
+        .await
+    }
+
     /// Only an in-process engine supervisor can take the actual owner.
     async fn handoff_claim(
         &self,
@@ -266,6 +292,17 @@ impl ClientThreadCreateTask {
                             .as_ref()
                             .ok_or(EmptyProjectDeleteError::Refused)?
                             .delete_project(&project, &command)
+                    });
+                }
+                Request::UpdateProjectTitle(expiry, project, command, title, live, reply) => {
+                    answer(expiry, reply, || {
+                        if !live() {
+                            return Err(refused());
+                        }
+                        self.pending
+                            .as_ref()
+                            .ok_or_else(refused)?
+                            .update_project_title(&project, &command, &title)
                     });
                 }
                 Request::Handoff(expiry, reply) => self.handoff(expiry, reply),

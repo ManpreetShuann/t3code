@@ -269,11 +269,11 @@ async fn exercise_phased_project_delete() {
         "type": "project.delete", "projectId": scope.project, "commandId": command_id,
     });
     assert_eq!(
-        delete_project_http(address, &origin, None, &delete).await.0,
+        mutate_project_http(address, &origin, None, &delete).await.0,
         401
     );
     assert_eq!(
-        delete_project_http(address, "http://foreign.invalid", Some(&cookie), &delete)
+        mutate_project_http(address, "http://foreign.invalid", Some(&cookie), &delete)
             .await
             .0,
         403
@@ -281,13 +281,13 @@ async fn exercise_phased_project_delete() {
     let mut foreign = delete.clone();
     foreign["projectId"] = json!(Uuid::new_v4().to_string());
     assert_eq!(
-        delete_project_http(address, &origin, Some(&cookie), &foreign)
+        mutate_project_http(address, &origin, Some(&cookie), &foreign)
             .await
             .0,
         400
     );
 
-    let (status, tombstone) = delete_project_http(address, &origin, Some(&cookie), &delete).await;
+    let (status, tombstone) = mutate_project_http(address, &origin, Some(&cookie), &delete).await;
     assert_eq!(status, 200);
     let deleted: Value = serde_json::from_slice(&tombstone).unwrap();
     let date = deleted["deletedAt"].as_str().unwrap();
@@ -300,7 +300,7 @@ async fn exercise_phased_project_delete() {
     expected["updatedAt"] = json!(date);
     assert_eq!(deleted, expected);
     assert_eq!(
-        delete_project_http(address, &origin, Some(&cookie), &delete).await,
+        mutate_project_http(address, &origin, Some(&cookie), &delete).await,
         (200, tombstone.clone())
     );
 
@@ -321,13 +321,13 @@ async fn exercise_phased_project_delete() {
     inert_peer.read_to_end(&mut peer_bytes).await.unwrap();
     assert!(peer_bytes.is_empty());
     assert_eq!(
-        delete_project_http(address, &origin, Some(&cookie), &delete).await,
+        mutate_project_http(address, &origin, Some(&cookie), &delete).await,
         (200, tombstone)
     );
     let mut new_command = delete;
     new_command["commandId"] = json!(Uuid::new_v4().to_string());
     assert_eq!(
-        delete_project_http(address, &origin, Some(&cookie), &new_command)
+        mutate_project_http(address, &origin, Some(&cookie), &new_command)
             .await
             .0,
         400
@@ -350,7 +350,7 @@ async fn exercise_phased_project_delete() {
     actor.await.unwrap();
 }
 
-async fn delete_project_http(
+async fn mutate_project_http(
     address: SocketAddr,
     origin: &str,
     cookie: Option<&str>,
@@ -394,13 +394,25 @@ async fn delete_project_http(
 async fn phased_signed_dispatch_creates_then_sends_on_one_listener_after_reconnect() {
     timeout(
         Duration::from_secs(12),
-        LocalSet::new().run_until(exercise_phased()),
+        LocalSet::new().run_until(exercise_phased(false)),
     )
     .await
     .expect("bounded signed Create and reconnect-to-Send");
 }
 
-async fn exercise_phased() {
+#[tokio::test]
+async fn phased_project_rename_precedes_signed_create_send_and_reopen() {
+    timeout(
+        Duration::from_secs(12),
+        LocalSet::new().run_until(exercise_phased(true)),
+    )
+    .await
+    .expect("bounded rename, signed reconnect, Send and same-store reopen");
+}
+
+const RENAMED_PROJECT: &str = "Renamed on the authenticated Rust server";
+
+async fn exercise_phased(rename: bool) {
     use super::phased_bound_reads::wire_test as phase_reads;
     use super::phased_project_reads::wire_test as project_reads;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -424,11 +436,28 @@ async fn exercise_phased() {
     assert_phased_renderer_assets(address).await;
     let cookie = sign_in(&router, address, &origin, &nonce).await;
     let project = project_reads::assert_snapshot(&router, address, &cookie, create_scope.project.as_str()).await;
+    let project = if rename {
+        let renamed = rename_project_over_http(address, &origin, &cookie, &project).await;
+        let snapshot = project_reads::assert_snapshot(
+            &router,
+            address,
+            &cookie,
+            create_scope.project.as_str(),
+        )
+        .await;
+        assert_eq!(snapshot["title"], renamed["title"]);
+        assert_eq!(snapshot["updatedAt"], renamed["updatedAt"]);
+        snapshot
+    } else {
+        project
+    };
     let ticket = mint(&router, address, &origin, &cookie).await;
     let spare = mint(&router, address, &origin, &cookie).await;
     let (status, mut old_socket) = upgrade(address, &origin, Some(&ticket), None).await;
     assert_eq!(status, 101);
     let create_config = confirm_config_subscription(&mut old_socket, "before-create").await;
+    assert_actual_lifecycle_welcome(&mut old_socket, "lifecycle-before", &create_config, &project)
+        .await;
     assert_eq!(create_config["environment"]["environmentId"], environment.to_string());
     assert!(create_config["cwd"].as_str().unwrap().ends_with("/workspace"));
     send_json(&mut old_socket, json!({
@@ -463,6 +492,11 @@ async fn exercise_phased() {
     let startup_shell: Value = serde_json::from_slice(&startup_shell).unwrap();
     assert_eq!(startup_shell["snapshotSequence"], create_sequence);
     assert_eq!(startup_shell["threads"][0]["id"], thread);
+    if rename {
+        assert_eq!(startup_shell["projects"][0]["id"], project["id"]);
+        assert_eq!(startup_shell["projects"][0]["title"], RENAMED_PROJECT);
+        assert_eq!(startup_shell["projects"][0]["hasCustomTitle"], true);
+    }
     for (origins, sites, authenticated, protocol, expected) in [
         (&[][..], &["same-origin"][..], true, "2", StatusCode::OK),
         (&[][..], &[][..], true, "2", StatusCode::FORBIDDEN),
@@ -558,6 +592,7 @@ async fn exercise_phased() {
     assert_eq!(status, 101);
     let bound_config = confirm_config_subscription(&mut socket, "after-reconnect").await;
     assert_eq!(create_config, bound_config);
+    assert_actual_lifecycle_welcome(&mut socket, "lifecycle-bound", &bound_config, &project).await;
     let (reused, _) = upgrade(address, &origin, Some(&fresh), None).await;
     assert!(matches!(reused, 401 | 403));
     assert_original_labels(&mut socket, thread, create_scope.project.as_str()).await;
@@ -701,6 +736,79 @@ async fn exercise_phased() {
 }
 
 
+/// Verify the authorized mutation and its one durable shell sequence over TCP.
+async fn rename_project_over_http(
+    address: SocketAddr,
+    origin: &str,
+    cookie: &str,
+    prior: &Value,
+) -> Value {
+    use super::phased_bound_reads::wire_test::get;
+    const SHELL: &str = "/api/orchestration/shell";
+
+    let (status, wire) = get(address, SHELL, Some(cookie), false).await;
+    assert_eq!(status, 200);
+    let prior_shell: Value = serde_json::from_slice(&wire).unwrap();
+    assert_eq!(prior_shell["projects"][0]["title"], prior["title"]);
+    assert_eq!(prior_shell["threads"], json!([]));
+
+    let rename = json!({
+        "type": "project.update",
+        "commandId": Uuid::new_v4().to_string(),
+        "projectId": prior["id"],
+        "title": RENAMED_PROJECT,
+    });
+    let mut foreign = rename.clone();
+    foreign["projectId"] = json!(Uuid::new_v4().to_string());
+    assert_eq!(
+        mutate_project_http(address, origin, Some(cookie), &foreign).await.0,
+        400
+    );
+    assert_eq!(mutate_project_http(address, origin, None, &rename).await.0, 401);
+    assert_eq!(
+        mutate_project_http(address, "http://foreign.invalid", Some(cookie), &rename).await.0,
+        403
+    );
+    let (status, result) = mutate_project_http(address, origin, Some(cookie), &rename).await;
+    assert_eq!(status, 200);
+    let actual: Value = serde_json::from_slice(&result).unwrap();
+    assert!(actual.get("project").is_none());
+    assert!(actual.get("hasCustomTitle").is_none());
+    assert_eq!(actual["id"], prior["id"]);
+    assert_eq!(actual["workspaceRoot"], prior["workspaceRoot"]);
+    assert_eq!(actual["createdAt"], prior["createdAt"]);
+    assert_eq!(actual["deletedAt"], Value::Null);
+    assert_eq!(actual["title"], RENAMED_PROJECT);
+    assert!(actual["updatedAt"].as_str().unwrap().parse::<jiff::Timestamp>().is_ok());
+    assert_eq!(
+        mutate_project_http(address, origin, Some(cookie), &rename).await,
+        (200, result)
+    );
+
+    let mut changed = rename;
+    changed["title"] = json!("Different content for the same command");
+    assert_eq!(
+        mutate_project_http(address, origin, Some(cookie), &changed).await.0,
+        400
+    );
+    let (status, wire) = get(address, SHELL, Some(cookie), false).await;
+    assert_eq!(status, 200);
+    let current: Value = serde_json::from_slice(&wire).unwrap();
+    assert_eq!(
+        current["snapshotSequence"].as_u64().unwrap(),
+        prior_shell["snapshotSequence"].as_u64().unwrap() + 1
+    );
+    assert_eq!(current["threads"], json!([]));
+    let [project] = current["projects"].as_array().unwrap().as_slice() else {
+        panic!("one renamed Project in the verified shell");
+    };
+    assert_eq!(project["id"], actual["id"]);
+    assert_eq!(project["title"], actual["title"]);
+    assert_eq!(project["updatedAt"], actual["updatedAt"]);
+    assert_eq!(project["hasCustomTitle"], true);
+    actual
+}
+
 // Exercise the original stream lifecycle over a real signed socket. Ping
 // must receive the next control reply after ACK (not a premature Exit).
 async fn confirm_config_subscription(socket: &mut BufReader<TcpStream>, id: &str) -> Value {
@@ -726,6 +834,36 @@ async fn confirm_config_subscription(socket: &mut BufReader<TcpStream>, id: &str
     assert_eq!(interrupted, json!({"_tag":"Exit","requestId":id,
         "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}}));
     snapshot["config"].clone()
+}
+
+async fn assert_actual_lifecycle_welcome(
+    socket: &mut BufReader<TcpStream>,
+    id: &str,
+    config: &Value,
+    project: &Value,
+) {
+    send_json(socket, json!({"_tag":"Request","id":id,"tag":"subscribeServerLifecycle",
+        "headers":[],"payload":{}})).await;
+    let frame = timeout(Duration::from_secs(2), frame_json(socket)).await.expect("welcome");
+    assert_eq!(frame, json!({
+        "_tag":"Chunk", "requestId":id, "values":[{
+            "version":1, "sequence":1, "type":"welcome",
+            "payload":{"environment":config["environment"],"cwd":project["workspaceRoot"],
+                       "projectName":project["title"]}
+        }]
+    }));
+    send_json(socket, json!({"_tag":"Ack","requestId":id})).await;
+    send_json(socket, json!({"_tag":"Ping"})).await;
+    assert_eq!(
+        timeout(Duration::from_secs(2), frame_json(socket)).await.expect("live after welcome ACK"),
+        json!({"_tag":"Pong"})
+    );
+    send_json(socket, json!({"_tag":"Interrupt","requestId":id})).await;
+    assert_eq!(
+        timeout(Duration::from_secs(2), frame_json(socket)).await.expect("welcome stream interrupt"),
+        json!({"_tag":"Exit","requestId":id,
+           "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}})
+    );
 }
 
 async fn assert_completed_thread_find(
