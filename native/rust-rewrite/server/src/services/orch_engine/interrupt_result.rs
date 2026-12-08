@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use super::{
+    bound_acp_start::BoundAcpStart,
     errors::{Decoded, Invalid},
     event::{DomainEvent, EventBase, EventKind},
     ids::{EventId, ProviderInstanceId, Timestamp},
@@ -30,13 +31,19 @@ pub struct InterruptResultInput<'a> {
 /// ingestion and before run settlement. This does not establish a durable
 /// receipt, lease, or compare-and-swap, and never writes the result.
 pub fn plan_interrupt_result(input: InterruptResultInput<'_>) -> Decoded<DomainEvent> {
-    plan_interrupt_result_for(input, InterruptResultBinding::Ordinary)
+    plan_interrupt_result_for(
+        input,
+        InterruptResultScope::Legacy(InterruptResultBinding::Ordinary),
+    )
 }
 
 pub(super) fn plan_generated_second_interrupt_result(
     input: InterruptResultInput<'_>,
 ) -> Decoded<DomainEvent> {
-    plan_interrupt_result_for(input, InterruptResultBinding::GeneratedSecond)
+    plan_interrupt_result_for(
+        input,
+        InterruptResultScope::Legacy(InterruptResultBinding::GeneratedSecond),
+    )
 }
 
 /// The owning settlement path must prove the confirmed ordinal-two Stop and
@@ -45,7 +52,103 @@ pub(super) fn plan_generated_second_interrupt_result(
 pub(super) fn plan_wire_second_interrupt_result(
     input: InterruptResultInput<'_>,
 ) -> Decoded<DomainEvent> {
-    plan_interrupt_result_for(input, InterruptResultBinding::WireSecond)
+    plan_interrupt_result_for(
+        input,
+        InterruptResultScope::Legacy(InterruptResultBinding::WireSecond),
+    )
+}
+
+/// Isolated bound branch; the legacy write dispatcher cannot select this.
+#[derive(Clone, Copy)]
+pub(super) enum InterruptResultScope<'a> {
+    Legacy(InterruptResultBinding),
+    BoundSecond(&'a BoundAcpStart),
+}
+
+impl InterruptResultScope<'_> {
+    pub(super) fn ordinal(self) -> u64 {
+        match self {
+            Self::Legacy(binding) => binding.ordinal(),
+            Self::BoundSecond(_) => 2,
+        }
+    }
+
+    pub(super) fn matches_scope(self, scope: &RootCompletionScope<'_>) -> bool {
+        match self {
+            Self::Legacy(binding) => binding.matches_scope(scope),
+            Self::BoundSecond(bound) => {
+                scope.driver == "acp"
+                    && scope.thread == bound.thread()
+                    && scope.instance == bound.instance()
+                    && scope.provider_thread == bound.provider_thread()
+                    && scope.provider_turn.as_str() == format!("acp-text-turn:{}:2", scope.attempt)
+            }
+        }
+    }
+
+    pub(super) fn matches_provider_refs(
+        self,
+        scope: &RootCompletionScope<'_>,
+        provider_thread: &Value,
+        provider_turn: &Value,
+    ) -> bool {
+        match self {
+            Self::Legacy(binding) => {
+                binding.matches_provider_refs(scope, provider_thread, provider_turn)
+            }
+            Self::BoundSecond(bound) => {
+                let native = &bound.idle()["nativeThreadRef"];
+                self.matches_scope(scope)
+                    && provider_thread["providerSessionId"] == bound.session().as_str()
+                    && provider_thread["nativeThreadRef"] == *native
+                    && provider_thread["firstRunOrdinal"] == 1
+                    && provider_thread["lastRunOrdinal"] == 2
+                    && provider_turn["nativeThreadRef"] == *native
+                    && provider_turn["ordinal"] == 2
+                    && provider_turn.get("nativeTurnRef") == Some(&Value::Null)
+            }
+        }
+    }
+
+    pub(super) fn matches_context(
+        self,
+        snapshot: &ThreadState,
+        scope: &RootCompletionScope<'_>,
+        terminal: &AdapterEvent,
+    ) -> bool {
+        let Self::BoundSecond(bound) = self else {
+            return true;
+        };
+        let Some(thread) = snapshot.thread.as_ref() else {
+            return false;
+        };
+        let Ok(attempt) = unique(&snapshot.attempts, scope.attempt.as_str()) else {
+            return false;
+        };
+        let Ok(checkpoint) = unique(&snapshot.checkpoint_scopes, scope.checkpoint_scope.as_str())
+        else {
+            return false;
+        };
+        self.matches_scope(scope)
+            && field(thread, "projectId") == Some(bound.project().as_str())
+            && field(attempt, "nativeThreadId") == Some(bound.native_session())
+            && field(checkpoint, "cwd") == Some(bound.cwd())
+            && checkpoint["ordinalWithinParent"] == 0
+            && matches!(snapshot.provider_sessions.as_slice(), [ready] if ready == bound.ready())
+            && terminal.str_field("threadDisposition") == Some("reusable")
+            && !terminal.body.contains_key("reason")
+            && matches!(snapshot.messages.as_slice(), [prompt] if prompt["role"] == "user")
+            && matches!(snapshot.turn_items.as_slice(), [prompt, request]
+                if prompt["type"] == "user_message" && request["type"] == "run_interrupt_request"
+                    && prompt.get("messageId") == snapshot.messages[0].get("id"))
+    }
+}
+
+pub(super) fn plan_bound_second_interrupt_result(
+    input: InterruptResultInput<'_>,
+    binding: &BoundAcpStart,
+) -> Decoded<DomainEvent> {
+    plan_interrupt_result_for(input, InterruptResultScope::BoundSecond(binding))
 }
 
 #[derive(Clone, Copy)]
@@ -144,7 +247,7 @@ fn exact_wire_result_scope(scope: &RootCompletionScope<'_>) -> bool {
 
 fn plan_interrupt_result_for(
     input: InterruptResultInput<'_>,
-    result_binding: InterruptResultBinding,
+    result_binding: InterruptResultScope<'_>,
 ) -> Decoded<DomainEvent> {
     let InterruptResultInput {
         snapshot,
@@ -203,8 +306,12 @@ fn plan_interrupt_result_for(
         provider_thread: Some(scope.provider_thread),
         provider_turn: Some(scope.provider_turn),
     };
-    if (!matches!(result_binding, InterruptResultBinding::Ordinary) && run_ordinal != 2)
+    if (!matches!(
+        result_binding,
+        InterruptResultScope::Legacy(InterruptResultBinding::Ordinary)
+    ) && run_ordinal != 2)
         || !result_binding.matches_scope(&scope)
+        || !result_binding.matches_context(snapshot, &scope, terminal)
         || !result_binding.matches_provider_refs(&scope, provider_thread, provider_turn)
     {
         return Err(conflict());
@@ -298,6 +405,8 @@ fn plan_interrupt_result_for(
             ],
         )
         || number(provider_turn, "ordinal") != Some(result_binding.ordinal())
+        || (matches!(result_binding, InterruptResultScope::BoundSecond(_))
+            && field(provider_turn, "completedAt") != Some(completed_at.as_str()))
     {
         return Err(conflict());
     }
@@ -463,7 +572,11 @@ fn conflict() -> Invalid {
 
 #[cfg(test)]
 mod tests {
-    use super::interrupt_reason;
+    use super::*;
+    use crate::services::orch_engine::ids::{
+        CheckpointScopeId, NodeId, ProjectId, ProviderSessionId, ProviderTurnId, RunAttemptId,
+        RunId, ThreadId,
+    };
 
     #[test]
     fn resolves_the_pinned_reason_precedence_and_bounds() {
@@ -482,5 +595,142 @@ mod tests {
         assert_eq!(interrupt_reason(Some(""), None).unwrap(), "");
         assert!(interrupt_reason(Some("bad\u{0}"), None).is_err());
         assert!(interrupt_reason(None, Some(&"a".repeat(64 * 1024 + 1))).is_err());
+    }
+    #[test]
+    fn bound_second_result_accepts_only_its_actual_session_and_workspace() {
+        use std::path::Path;
+        const CW: &str = "/disposable-local/workspace";
+        const NOW: &str = "2026-12-08T00:07:00.000Z";
+        let project = ProjectId::new("project");
+        let thread = ThreadId::new("thread");
+        let run = RunId::new("run-two");
+        let attempt = RunAttemptId::new("attempt-two");
+        let node = NodeId::new("node-two");
+        let checkpoint = CheckpointScopeId::new("checkpoint-two");
+        let instance = ProviderInstanceId::new("actual-acp-instance");
+        let session = ProviderSessionId::new("actual-session");
+        let turn = ProviderTurnId::new("acp-text-turn:attempt-two:2");
+        let ready = json!({"id":session,"driver":"acp","providerInstanceId":instance,"status":"ready",
+            "cwd":CW,"model":null,"capabilities":{},"createdAt":NOW,"updatedAt":NOW,"lastError":null});
+        let native = json!({"driver":"acp","nativeId":"actual-native","strength":"strong"});
+        let idle = json!({"id":"actual-provider-thread","driver":"acp","providerInstanceId":instance,
+            "providerSessionId":session,"appThreadId":thread,"ownerNodeId":null,"nativeThreadRef":native,
+            "nativeConversationHeadRef":null,"status":"idle","firstRunOrdinal":null,"lastRunOrdinal":null,
+            "handoffIds":[],"forkedFrom":null,"contextUsage":null,"createdAt":NOW,"updatedAt":NOW});
+        let bound = BoundAcpStart::capture(
+            &project,
+            &thread,
+            &session,
+            &instance,
+            Path::new(CW),
+            &ready,
+            &idle,
+        )
+        .unwrap();
+        let provider_thread = bound.provider_thread();
+        let scope = RootCompletionScope {
+            thread: &thread,
+            run: &run,
+            attempt: &attempt,
+            root_node: &node,
+            provider_thread,
+            provider_turn: &turn,
+            checkpoint_scope: &checkpoint,
+            instance: &instance,
+            driver: "acp",
+        };
+        let at = Timestamp::new(NOW);
+        let terminal = AdapterEvent::decode(&json!({"type":"turn.terminal","driver":"acp",
+            "providerThreadId":provider_thread,"providerTurnId":turn,"runOrdinal":2,"status":"interrupted","failure":null,
+            "threadDisposition":"reusable"})).unwrap();
+        let request = json!({"id":"turn-item:run:run-two:signal:interrupt-request","threadId":thread,
+            "runId":run,"nodeId":node,"providerThreadId":provider_thread,"providerTurnId":turn,"nativeItemRef":null,
+            "parentItemId":null,"ordinal":297,"status":"completed","title":"Interrupt requested","startedAt":NOW,
+            "completedAt":NOW,"updatedAt":NOW,"type":"run_interrupt_request","message":"Stopped by user"});
+        let mut peer = idle;
+        peer["status"] = json!("active");
+        peer["firstRunOrdinal"] = json!(1);
+        peer["lastRunOrdinal"] = json!(2);
+        peer["pendingBackgroundTasks"] = json!([]);
+        let snapshot = ThreadState {
+            thread: Some(
+                json!({"id":thread,"projectId":project,"providerInstanceId":instance,
+                "activeProviderThreadId":provider_thread,"archivedAt":null,"deletedAt":null}),
+            ),
+            runs: vec![
+                json!({"id":run,"threadId":thread,"providerInstanceId":instance,"providerThreadId":provider_thread,
+                "activeAttemptId":attempt,"rootNodeId":node,"ordinal":2,"status":"running","completedAt":null}),
+            ],
+            attempts: vec![
+                json!({"id":attempt,"runId":run,"rootNodeId":node,"providerInstanceId":instance,
+                "providerThreadId":provider_thread,"nativeThreadId":"actual-native","attemptOrdinal":1,"status":"running",
+                "reason":"initial","completedAt":null,"providerTurnId":null}),
+            ],
+            nodes: vec![
+                json!({"id":node,"threadId":thread,"runId":run,"rootNodeId":node,"providerThreadId":provider_thread,
+                "kind":"root_turn","status":"running","countsForRun":true,"parentNodeId":null,"runtimeRequestId":null,
+                "completedAt":null,"providerTurnId":null,"checkpointScopeId":null}),
+            ],
+            provider_sessions: vec![ready],
+            provider_threads: vec![peer],
+            provider_turns: vec![
+                json!({"id":turn,"providerThreadId":provider_thread,"nodeId":node,
+                "runAttemptId":attempt,"ordinal":2,"status":"interrupted","nativeThreadRef":native,
+                "nativeTurnRef":null,"startedAt":NOW,"completedAt":NOW}),
+            ],
+            checkpoint_scopes: vec![json!({"id":checkpoint,"cwd":CW,"ordinalWithinParent":0})],
+            messages: vec![json!({"id":"message-two","role":"user"})],
+            turn_items: vec![
+                json!({"type":"user_message","messageId":"message-two"}),
+                request,
+            ],
+            ..ThreadState::default()
+        };
+        let plan = |state: &ThreadState| {
+            plan_bound_second_interrupt_result(
+                InterruptResultInput {
+                    snapshot: state,
+                    scope,
+                    source: &instance,
+                    terminal: &terminal,
+                    completed_at: &at,
+                    event_id: EventId::new("second-interrupt-result-event"),
+                },
+                &bound,
+            )
+        };
+        let result = plan(&snapshot).unwrap();
+        assert_eq!(result.payload["ordinal"], 298);
+        assert_eq!(result.payload["status"], "interrupted");
+        assert_eq!(result.payload["message"], "Stopped by user");
+        for (area, key, bad) in [
+            ("peer", "providerSessionId", json!("other-session")),
+            (
+                "peer",
+                "nativeThreadRef",
+                json!({"driver":"acp","nativeId":"other-native","strength":"strong"}),
+            ),
+            ("turn", "ordinal", json!(1)),
+            (
+                "turn",
+                "nativeTurnRef",
+                json!({"driver":"acp","nativeId":"fabricated-native-turn","strength":"strong"}),
+            ),
+            ("checkpoint", "cwd", json!("/not-this-owned-workspace")),
+            ("app", "projectId", json!("other-project")),
+        ] {
+            let mut crossed = snapshot.clone();
+            let row = match area {
+                "peer" => &mut crossed.provider_threads[0],
+                "turn" => &mut crossed.provider_turns[0],
+                "checkpoint" => &mut crossed.checkpoint_scopes[0],
+                _ => crossed.thread.as_mut().unwrap(),
+            };
+            row[key] = bad;
+            assert!(plan(&crossed).is_err(), "{area}/{key}");
+        }
+        assert!(
+            !InterruptResultScope::Legacy(InterruptResultBinding::WireSecond).matches_scope(&scope)
+        );
     }
 }

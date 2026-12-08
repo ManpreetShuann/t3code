@@ -17,10 +17,11 @@ use super::event::StoredEvent;
 use super::ids::{
     CheckpointScopeId, IdAllocator, ProviderInstanceId, RunAttemptId, RunId, ThreadId, Timestamp,
 };
-use super::interrupt_result::InterruptResultBinding;
+use super::interrupt_result::{InterruptResultBinding, InterruptResultScope};
 use super::outbox_sqlite::SqliteOutbox;
 use super::project_interrupt_result_sqlite::{
-    project_generated_second_interrupt_result, project_interrupt_result,
+    project_bound_second_interrupt_result, project_generated_second_interrupt_result,
+    project_interrupt_result,
 };
 use super::project_run_completion_sqlite::{
     project_completed_root_run, project_interrupted_root_run,
@@ -508,6 +509,40 @@ pub(super) fn write_root_interruption_in(
     plan: &InterruptedRootRunPlan,
     result_binding: InterruptResultBinding,
 ) -> Stored<Vec<StoredEvent>> {
+    write_root_interruption_for_scope_in(
+        tx,
+        scope,
+        completed_at,
+        plan,
+        InterruptResultScope::Legacy(result_binding),
+    )
+}
+
+/// Transaction-local bound-second writer. The caller must have validated
+/// the interrupted observation and exact held Stop before building the plan.
+pub(super) fn write_bound_second_root_interruption_in(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    completed_at: &Timestamp,
+    plan: &InterruptedRootRunPlan,
+    binding: &super::bound_acp_start::BoundAcpStart,
+) -> Stored<Vec<StoredEvent>> {
+    write_root_interruption_for_scope_in(
+        tx,
+        scope,
+        completed_at,
+        plan,
+        InterruptResultScope::BoundSecond(binding),
+    )
+}
+
+fn write_root_interruption_for_scope_in(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    completed_at: &Timestamp,
+    plan: &InterruptedRootRunPlan,
+    result_scope: InterruptResultScope<'_>,
+) -> Stored<Vec<StoredEvent>> {
     // Preserve original append order; the four-row writer takes the same
     // order as its completed sibling, with the result projected separately.
     if plan.events.each_ref().map(|event| event.kind.as_str())
@@ -563,13 +598,18 @@ pub(super) fn write_root_interruption_in(
         stored[4].clone(),
     ];
     project_interrupted_root_run(tx, scope, &core)?;
-    match result_binding {
-        InterruptResultBinding::Ordinary => project_interrupt_result(tx, scope, &stored[1])?,
-        InterruptResultBinding::GeneratedSecond => {
+    match result_scope {
+        InterruptResultScope::Legacy(InterruptResultBinding::Ordinary) => {
+            project_interrupt_result(tx, scope, &stored[1])?
+        }
+        InterruptResultScope::Legacy(InterruptResultBinding::GeneratedSecond) => {
             project_generated_second_interrupt_result(tx, scope, &stored[1])?;
         }
-        InterruptResultBinding::WireSecond => {
+        InterruptResultScope::Legacy(InterruptResultBinding::WireSecond) => {
             project_wire_second_interrupt_result(tx, scope, &stored[1])?;
+        }
+        InterruptResultScope::BoundSecond(binding) => {
+            project_bound_second_interrupt_result(tx, scope, &stored[1], binding)?;
         }
     }
     require_settled_attempt(

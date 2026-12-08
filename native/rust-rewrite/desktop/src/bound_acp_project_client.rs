@@ -10,8 +10,9 @@ use ureq::{Agent, Body, http::Response};
 use crate::project_data::{self, Snapshot};
 
 use super::bound_acp_project_wire::{
-    BoundRun, decode_bound_history, decode_bound_history_slot, decode_bound_run,
-    decode_bound_run_slot, valid_command_id, valid_prompt,
+    BoundRun, decode_bound_history, decode_bound_history_slot, decode_bound_history_with_stop,
+    decode_bound_run, decode_bound_run_slot, decode_bound_run_with_stop, valid_command_id,
+    valid_prompt,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(4);
@@ -33,6 +34,7 @@ pub(crate) struct BoundAcpProjectClient {
     authority: String,
     origin: String,
     authorization: String,
+    second_stop_command: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -82,7 +84,26 @@ impl BoundAcpProjectClient {
             authority,
             origin,
             authorization: format!("Bearer {bearer}"),
+            second_stop_command: None,
         })
+    }
+
+    /// Installed only from an explicit trusted startup record, never from a
+    /// network response. A second Stop targets just this command.
+    pub(crate) fn with_second_stop_command(
+        mut self,
+        command_id: &str,
+    ) -> Result<Self, &'static str> {
+        check_command(command_id, None)?;
+        if self.second_stop_command.is_some() {
+            return Err(INVALID_SLOT);
+        }
+        self.second_stop_command = Some(command_id.to_owned());
+        Ok(self)
+    }
+
+    pub(crate) fn can_stop_second(&self, command_id: &str) -> bool {
+        self.second_stop_command.as_deref() == Some(command_id)
     }
 
     pub(crate) fn send(&self, command_id: &str, text: &str) -> Result<BoundRun, &'static str> {
@@ -130,6 +151,30 @@ impl BoundAcpProjectClient {
         command_id: &str,
         submitted: Option<&str>,
     ) -> Result<BoundRun, &'static str> {
+        self.stop_for(command_id, submitted, 1)
+    }
+
+    pub(crate) fn stop_slot(
+        &self,
+        command_id: &str,
+        submitted: Option<&str>,
+        ordinal: u64,
+    ) -> Result<BoundRun, &'static str> {
+        match ordinal {
+            1 => self.stop(command_id, submitted),
+            2 if submitted.is_some() && self.can_stop_second(command_id) => {
+                self.stop_for(command_id, submitted, ordinal)
+            }
+            _ => Err(INVALID_SLOT),
+        }
+    }
+
+    fn stop_for(
+        &self,
+        command_id: &str,
+        submitted: Option<&str>,
+        ordinal: u64,
+    ) -> Result<BoundRun, &'static str> {
         check_command(command_id, submitted)?;
         let response = self
             .agent
@@ -139,7 +184,13 @@ impl BoundAcpProjectClient {
             .header("Authorization", &self.authorization)
             .header("Connection", "close")
             .send(());
-        decode_write(response, command_id, submitted, 1)
+        if ordinal == 1 {
+            decode_write(response, command_id, submitted, ordinal)
+        } else {
+            let bytes = response.ok().and_then(read_json).ok_or(UNCONFIRMED)?;
+            decode_bound_run_with_stop(&bytes, command_id, submitted, ordinal, true)
+                .map_err(|_| UNCONFIRMED)
+        }
     }
 
     pub(crate) fn status(
@@ -222,9 +273,17 @@ impl BoundAcpProjectClient {
         let bytes = self
             .get(&format!("/bound-acp/{command_id}/{suffix}"))
             .ok_or(READ_FAILED)?;
+        let allow_second_stop =
+            ordinal == 2 && submitted.is_some() && self.can_stop_second(command_id);
         match (route, ordinal) {
             (ReadRoute::Status, 1) => decode_bound_run(&bytes, command_id, submitted),
             (ReadRoute::History, 1) => decode_bound_history(&bytes, command_id, submitted),
+            (ReadRoute::Status, _) if allow_second_stop => {
+                decode_bound_run_with_stop(&bytes, command_id, submitted, ordinal, true)
+            }
+            (ReadRoute::History, _) if allow_second_stop => {
+                decode_bound_history_with_stop(&bytes, command_id, submitted, ordinal, true)
+            }
             (ReadRoute::Status, _) => decode_bound_run_slot(&bytes, command_id, submitted, ordinal),
             (ReadRoute::History, _) => {
                 decode_bound_history_slot(&bytes, command_id, submitted, ordinal)
@@ -527,6 +586,70 @@ mod tests {
             decode_eligibility(oversized.as_bytes()),
             Err(ELIGIBILITY_FAILED)
         );
+    }
+
+    #[test]
+    fn only_the_exact_opted_in_second_command_can_post_stop_or_decode_its_receipts() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let legacy = BoundAcpProjectClient::new(address, TOKEN).unwrap();
+        let enabled = BoundAcpProjectClient::new(address, TOKEN)
+            .unwrap()
+            .with_second_stop_command(SECOND)
+            .unwrap();
+        assert_eq!(legacy.stop_slot(SECOND, Some(PROMPT), 2), Err(INVALID_SLOT));
+        assert_eq!(
+            enabled.stop_slot(COMMAND, Some(PROMPT), 2),
+            Err(INVALID_SLOT)
+        );
+        assert_eq!(enabled.stop_slot(SECOND, None, 2), Err(INVALID_SLOT));
+        listener.set_nonblocking(true).unwrap();
+        let worker = thread::spawn(move || {
+            for (method, route, body) in [
+                (
+                    "POST",
+                    "stop",
+                    r#"{"phase":"stopping","text":"","turn":null}"#,
+                ),
+                (
+                    "GET",
+                    "status",
+                    r#"{"phase":"stopped","text":"","turn":null}"#,
+                ),
+                (
+                    "GET",
+                    "history",
+                    r#"{"phase":"stopped","turns":[],"before":null}"#,
+                ),
+                (
+                    "GET",
+                    "status",
+                    r#"{"phase":"stopped","text":"","turn":null}"#,
+                ),
+            ] {
+                let mut stream = accept(&listener);
+                let request = drain_request(&mut stream);
+                assert_eq!(
+                    request.trim(),
+                    format!("{method} /bound-acp/{SECOND}/{route} HTTP/1.1")
+                );
+                json_reply(&mut stream, body);
+            }
+        });
+        assert_eq!(
+            enabled.stop_slot(SECOND, Some(PROMPT), 2),
+            Ok(BoundRun::Stopping)
+        );
+        assert_eq!(
+            enabled.status_slot(SECOND, Some(PROMPT), 2),
+            Ok(BoundRun::Stopped)
+        );
+        assert_eq!(
+            enabled.history_slot(SECOND, Some(PROMPT), 2),
+            Ok(BoundRun::Stopped)
+        );
+        assert!(legacy.status_slot(SECOND, Some(PROMPT), 2).is_err());
+        worker.join().unwrap();
     }
 
     #[test]

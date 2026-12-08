@@ -49,6 +49,25 @@ window for the same saved prompt and reply. An unsent, stopped, or incomplete
 turn will not open a second window. Both windows are part of the same
 disposable supervisor run.
 
+### Try Stop on the second turn
+
+On the same Linux graphical session, use the separate two-turn demo:
+
+```sh
+cargo run --locked -p t3-native-server --example two_slot_stoppable_bound_acp_desktop -- \
+  "$(realpath desktop/target/debug/t3-native-desktop)"
+```
+
+Send one prompt and wait for the canned reply. Send a second and click
+**Stop**. The first reply remains visible; the stopped turn doesn't add a
+finished reply. The demo never sends a third prompt. It uses a disposable
+local thread and an in-memory ACP peer, not a real provider or user workspace.
+The standard launch and the one-turn demo are unchanged.
+
+To check the same Rust desktop client without opening a window, add
+`--headless` before the desktop executable path. The check sends two fixed
+prompts, stops the second, and confirms the first saved reply is unchanged.
+
 ## Reopen a saved synthetic ACP transcript
 
 With the same desktop build, run:

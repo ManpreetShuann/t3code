@@ -80,15 +80,27 @@ impl BoundComposerHandoff {
 
     /// Keep the one-Send default. The only additional command is an exact,
     /// distinct ID received in the explicit trusted startup handoff.
-    pub(crate) fn with_second_command(mut self, command: Option<String>) -> Option<Self> {
+    pub(crate) fn with_second_command(
+        mut self,
+        command: Option<String>,
+        allow_second_stop: bool,
+    ) -> Option<Self> {
         if let Some(command) = command {
             if self.second.is_some()
                 || [self.attempt.command_id(), &self.thread, &self.project]
                     .contains(&command.as_str())
+                || (allow_second_stop != self.client.can_stop_second(&command))
             {
                 return None;
             }
-            self.second = Some(BoundProjectAttempt::new_for_ordinal(&command, 2)?);
+            let attempt = BoundProjectAttempt::new_for_ordinal(&command, 2)?;
+            self.second = Some(if allow_second_stop {
+                attempt.with_second_stop()?
+            } else {
+                attempt
+            });
+        } else if allow_second_stop {
+            return None;
         }
         Some(self)
     }
@@ -160,7 +172,7 @@ impl BoundComposerHandoff {
     }
 
     pub(super) fn can_stop(&self) -> bool {
-        self.active_slot() == BoundSlot::First && self.phase() == BoundAttemptPhase::Running
+        self.active_visit && self.active_attempt().can_stop()
     }
 
     pub(super) fn can_check_eligibility(&self) -> bool {
@@ -271,8 +283,7 @@ impl ProjectView {
         let key = match op {
             BoundOp::Send if input.can_send() && can_send => attempt.begin_send(draft),
             BoundOp::Send => None,
-            BoundOp::Stop if slot == BoundSlot::First => attempt.begin_stop(),
-            BoundOp::Stop => None,
+            BoundOp::Stop => attempt.begin_stop(),
             BoundOp::Status | BoundOp::History
                 if slot == BoundSlot::First || attempt.submitted().is_some() =>
             {
@@ -295,7 +306,7 @@ impl ProjectView {
                     .as_deref()
                     .ok_or("The original draft was not captured.")
                     .and_then(|draft| client.send_slot(&command, draft, ordinal)),
-                BoundOp::Stop => client.stop(&command, submitted.as_deref()),
+                BoundOp::Stop => client.stop_slot(&command, submitted.as_deref(), ordinal),
                 BoundOp::Status => client.status_slot(&command, submitted.as_deref(), ordinal),
                 BoundOp::History => client.history_slot(&command, submitted.as_deref(), ordinal),
                 BoundOp::Eligibility => unreachable!(),
@@ -478,7 +489,7 @@ mod tests {
                 .unwrap();
         let mut handoff = BoundComposerHandoff::new(PROJECT.into(), THREAD.into(), FIRST, client)
             .unwrap()
-            .with_second_command(Some(SECOND.into()))
+            .with_second_command(Some(SECOND.into()), false)
             .unwrap();
         handoff.active_visit = true;
         handoff.attempt.select(true);
@@ -524,5 +535,52 @@ mod tests {
         assert!(!handoff.can_check_eligibility());
         assert!(!handoff.can_send());
         assert!(!handoff.can_stop());
+    }
+
+    #[test]
+    fn exact_second_stop_keeps_the_first_saved_turn_and_never_enables_another_send() {
+        const PROJECT: &str = "417195bb-38c8-4659-8380-60f06db746a9";
+        const THREAD: &str = "2deee2d5-9f43-435d-8ff1-f6766cda6fd4";
+        const FIRST: &str = "f469df95-7a13-4b75-8e53-6835f5405398";
+        const SECOND: &str = "3fd656d4-36c8-4627-908e-c039e9746a2b";
+        let client =
+            BoundAcpProjectClient::new("127.0.0.1:20000".parse().unwrap(), &"a".repeat(64))
+                .unwrap()
+                .with_second_stop_command(SECOND)
+                .unwrap();
+        let mut handoff = BoundComposerHandoff::new(PROJECT.into(), THREAD.into(), FIRST, client)
+            .unwrap()
+            .with_second_command(Some(SECOND.into()), true)
+            .unwrap();
+        handoff.active_visit = true;
+        handoff.eligibility = Eligibility::Eligible;
+        handoff.turns[0] = Some(BoundTurn {
+            ordinal: 1,
+            command_id: FIRST.into(),
+            text: "First prompt".into(),
+            reply: "First saved reply".into(),
+            completed_at: "2026-12-07T00:00:01.000Z".into(),
+        });
+        let second = handoff.second.as_mut().unwrap();
+        second.select(true);
+        let send = second.begin_send("Keep second draft").unwrap();
+        second.apply(
+            send,
+            Ok(BoundRun::Running {
+                prefix: String::new(),
+            }),
+        );
+        assert!(handoff.can_stop());
+        let second = handoff.second.as_mut().unwrap();
+        let stop = second.begin_stop().unwrap();
+        assert!(second.apply(stop, Ok(BoundRun::Stopped)).is_none());
+        assert_eq!(second.submitted(), Some("Keep second draft"));
+        assert_eq!(handoff.phase(), BoundAttemptPhase::Stopped);
+        assert_eq!(
+            handoff.turns().map(|turn| turn.ordinal).collect::<Vec<_>>(),
+            [1]
+        );
+        assert!(!handoff.can_send() && !handoff.can_stop());
+        assert!(!handoff.can_check_eligibility());
     }
 }

@@ -1,6 +1,6 @@
 //! Sequential, natural-only second Send for a trusted owner holding the
-//! exact first in-memory ACP peer. No discovery, route, restart, Stop, or
-//! general dispatch. Once admission is attempted, never retry this turn.
+//! exact first in-memory ACP peer. Only an independently provisioned Stop
+//! may interrupt it. No discovery, restart or general dispatch.
 
 use std::time::Duration;
 
@@ -10,6 +10,9 @@ use tokio::{
 };
 
 use super::{
+    active_interrupt_claim_sqlite::{
+        authorize_bound_second_interrupt, require_bound_second_active_start,
+    },
     bound_acp_continuation_intake::{BoundAcpContinuationInput, admit_bound_acp_second_send},
     bound_acp_continuation_outcome::settle_bound_acp_continuation_completion,
     bound_acp_continuation_prepare::{
@@ -21,6 +24,10 @@ use super::{
     bound_acp_progress_view::{BoundAcpProgressScope, BoundAcpProgressView},
     bound_acp_run_outcome::BoundAcpCompletionFrames,
     bound_acp_start::BoundAcpStart,
+    bound_acp_stop_begin::begin_bound_second_acp_stop,
+    bound_acp_stop_outcome::{BoundAcpStopFrames, settle_bound_acp_second_interruption},
+    command::ServerCommand,
+    event::StoredEvent,
     first_send_sqlite::FirstSendRequest,
     ids::{EffectId, IdAllocator, ProviderTurnId, Timestamp},
     ingest::ProviderTurnEventStamp,
@@ -123,7 +130,7 @@ pub(super) async fn start_bound_acp_second_send<'a>(
         if Instant::now() >= deadline {
             return Err(unresolved());
         }
-        persist_bound_acp_continuation_running(
+        let persisted = persist_bound_acp_continuation_running(
             store,
             adapter,
             &prepare(predecessor, input, &lease),
@@ -135,6 +142,7 @@ pub(super) async fn start_bound_acp_second_send<'a>(
             },
         )
         .map_err(|_| unresolved())?;
+        let acknowledged_at = Timestamp::now();
         acknowledge_claimed_start(
             store,
             &RunStartTarget {
@@ -149,7 +157,16 @@ pub(super) async fn start_bound_acp_second_send<'a>(
             },
             &lease,
             &provider_turn,
-            &Timestamp::now(),
+            &acknowledged_at,
+        )
+        .map_err(|_| unresolved())?;
+        require_bound_second_active_start(
+            store,
+            input,
+            &provider_turn,
+            &persisted,
+            &lease,
+            &acknowledged_at,
         )
         .map_err(|_| unresolved())?;
 
@@ -161,6 +178,8 @@ pub(super) async fn start_bound_acp_second_send<'a>(
             input,
             lease,
             provider_turn,
+            persisted,
+            acknowledged_at,
             running,
             frames,
             deadline,
@@ -182,6 +201,8 @@ pub(super) struct BoundAcpSecondRunning<'a> {
     input: &'a BoundAcpContinuationInput<'a>,
     lease: EffectRow,
     provider_turn: ProviderTurnId,
+    persisted: StoredEvent,
+    acknowledged_at: Timestamp,
     running: AdapterEvent,
     frames: Receiver<AdapterEvent>,
     deadline: Instant,
@@ -192,6 +213,77 @@ pub(super) struct BoundAcpSecondRunning<'a> {
 impl BoundAcpSecondRunning<'_> {
     pub(super) fn is_running(&self) -> bool {
         self.suffix.is_empty() && Instant::now() < self.deadline
+    }
+
+    pub(super) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// The actor must check its preissued Stop ID and poll the natural
+    /// suffix first. Keep the same subscription; no replay, new peer, or
+    /// append of a cancelled reply is allowed.
+    pub(super) async fn stop(
+        &mut self,
+        store: &Store,
+        outbox: &SqliteOutbox,
+        adapter: &AcpProviderAdapter,
+        command: &ServerCommand,
+        ids: &mut IdAllocator,
+        admitted: impl FnOnce(),
+    ) -> Stored<()> {
+        if !self.is_running() {
+            return Err(unresolved());
+        }
+        let scope = authorize_bound_second_interrupt(
+            store,
+            self.input,
+            &self.provider_turn,
+            &self.persisted,
+            &self.lease,
+            &self.acknowledged_at,
+            command.command_id(),
+        )
+        .map_err(|_| unresolved())?;
+        let prepared = begin_bound_second_acp_stop(outbox, &scope, adapter, command, ids)
+            .await
+            .map_err(|_| unresolved())?;
+        admitted();
+        let confirmed = prepared.dispatch().await.map_err(|_| unresolved())?;
+        let acknowledged_at = Timestamp::now();
+
+        // On successful interrupt delivery the live runtime has already
+        // published its own terminal frames. A queued progress hint may
+        // precede them, but is validated and discarded; no natural reply is
+        // allowed after intent, including a late competing EndTurn.
+        let mut provider = self.frames.try_recv().map_err(|_| unresolved())?;
+        if provider.kind == AdapterEventKind::BOUND_ACP_PREVIEW_PREFIX {
+            if self.progress_seen || !valid_second_prefix(&self.provider_turn, &provider) {
+                return Err(unresolved());
+            }
+            provider = self.frames.try_recv().map_err(|_| unresolved())?;
+        }
+        let terminal = self.frames.try_recv().map_err(|_| unresolved())?;
+        if provider.kind.as_str() != "provider_turn.updated"
+            || terminal.kind.as_str() != "turn.terminal"
+            || !matches!(self.frames.try_recv(), Err(TryRecvError::Empty))
+            || Instant::now() >= self.deadline
+        {
+            return Err(unresolved());
+        }
+        settle_bound_acp_second_interruption(
+            store,
+            self.input,
+            confirmed,
+            BoundAcpStopFrames {
+                running: &self.running,
+                provider: &provider,
+                terminal: &terminal,
+            },
+            &acknowledged_at,
+            ids,
+        )
+        .map_err(|_| unresolved())?;
+        Ok(())
     }
 
     /// Check at most one volatile prefix, the exact three-frame natural
@@ -216,12 +308,7 @@ impl BoundAcpSecondRunning<'_> {
             if self.progress_seen || !self.suffix.is_empty() {
                 return Err(unresolved());
             }
-            let scope = BoundAcpProgressScope {
-                provider_turn: &self.provider_turn,
-                ordinal: 2,
-            };
-            let mut view = BoundAcpProgressView::new(scope).ok_or_else(unresolved)?;
-            if !view.observe(Some(scope), &frame) {
+            if !valid_second_prefix(&self.provider_turn, &frame) {
                 return Err(unresolved());
             }
             self.progress_seen = true;
@@ -261,6 +348,14 @@ impl BoundAcpSecondRunning<'_> {
         .map_err(|_| unresolved())?;
         Ok(true)
     }
+}
+
+fn valid_second_prefix(provider_turn: &ProviderTurnId, frame: &AdapterEvent) -> bool {
+    let scope = BoundAcpProgressScope {
+        provider_turn,
+        ordinal: 2,
+    };
+    BoundAcpProgressView::new(scope).is_some_and(|mut view| view.observe(Some(scope), frame))
 }
 
 fn prepare<'a>(

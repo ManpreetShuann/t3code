@@ -21,11 +21,12 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use super::{
     bound_acp_actor::{
         new_bound_acp_owner, new_retained_bound_acp_owner, new_selected_retained_bound_acp_owner,
-        new_two_slot_bound_acp_owner,
+        new_two_slot_bound_acp_owner, new_two_slot_stoppable_bound_acp_owner,
     },
     bound_acp_http::{
-        BoundAcpHttpConfig, BoundAcpTwoSlotHttpConfig, bound_acp_http_router_with_catalog,
-        bound_acp_two_slot_http_router_with_catalog,
+        BoundAcpHttpConfig, BoundAcpTwoSlotHttpConfig, BoundAcpTwoSlotStoppableHttpConfig,
+        bound_acp_http_router_with_catalog, bound_acp_two_slot_http_router_with_catalog,
+        bound_acp_two_slot_stoppable_http_router_with_catalog,
     },
     bound_acp_http_intake::BoundAcpHttpIntake,
     bound_acp_model_policy::{
@@ -66,6 +67,7 @@ enum ProvisionMode {
     OriginalProjects,
     Retained,
     TwoSlot,
+    TwoSlotStoppable,
     Selected(Box<BoundAcpOwnedStore>),
     SelectedRetained(Box<BoundAcpOwnedStore>),
 }
@@ -381,6 +383,22 @@ where
     Ok((router, owner))
 }
 
+/// Explicit additional opt-in for Stop on the second synthetic scratch
+/// Send. Both Sends remain bound to the same already injected in-memory peer.
+/// The Stop command is generated here, not supplied or delivered to the client.
+/// No ordinary catalog, retained artifact, process, or listener is opened.
+pub async fn provision_two_slot_stoppable_bound_acp_app(
+    host: BoundAcpAppHost,
+    peer: tokio::io::DuplexStream,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, OwnerTask)> {
+    let (router, owner) = provision(host, peer, deliver, ProvisionMode::TwoSlotStoppable).await?;
+    let ProvisionedOwner::Temporary(owner) = owner else {
+        return Err(refused());
+    };
+    Ok((router, owner))
+}
+
 async fn provision<T>(
     host: BoundAcpAppHost,
     peer: T,
@@ -404,8 +422,18 @@ where
     authorization.set_sensitive(true);
     let command = CommandId::new(uuid::Uuid::new_v4().to_string());
     let stop_command = CommandId::new(uuid::Uuid::new_v4().to_string());
-    let second_command = matches!(mode, ProvisionMode::TwoSlot)
+    let second_command = matches!(
+        mode,
+        ProvisionMode::TwoSlot | ProvisionMode::TwoSlotStoppable
+    )
+    .then(|| CommandId::new(uuid::Uuid::new_v4().to_string()));
+    let second_stop_command = matches!(mode, ProvisionMode::TwoSlotStoppable)
         .then(|| CommandId::new(uuid::Uuid::new_v4().to_string()));
+    if second_stop_command.as_ref().is_some_and(|stop| {
+        stop == &command || stop == &stop_command || Some(stop) == second_command.as_ref()
+    }) {
+        return Err(refused());
+    }
     let retain = matches!(mode, ProvisionMode::Retained);
     let selected_retain = matches!(mode, ProvisionMode::SelectedRetained(_));
     let original_projects = matches!(
@@ -507,7 +535,30 @@ where
     if let Some(enrollment) = owned.selected_enrollment_mut() {
         enrollment.confirm_live(&binding, live.as_ref())?;
     }
-    let (router, actor) = if let Some(second) = &second_command {
+    let (router, actor) = if let Some(second_stop) = second_stop_command {
+        let second = second_command.as_ref().ok_or_else(refused)?;
+        let (owner, task) = new_two_slot_stoppable_bound_acp_owner(
+            owned,
+            binding,
+            adapter,
+            live,
+            command.clone(),
+            second.clone(),
+            second_stop.clone(),
+        )?;
+        let router = bound_acp_two_slot_stoppable_http_router_with_catalog(
+            owner,
+            BoundAcpTwoSlotStoppableHttpConfig {
+                two_slot: BoundAcpTwoSlotHttpConfig {
+                    first: config,
+                    second_command: second.clone(),
+                },
+                second_stop_command: second_stop,
+            },
+            catalog,
+        )?;
+        (router, ProvisionedOwner::Temporary(Box::pin(task)))
+    } else if let Some(second) = &second_command {
         let (owner, task) = new_two_slot_bound_acp_owner(
             owned,
             binding,

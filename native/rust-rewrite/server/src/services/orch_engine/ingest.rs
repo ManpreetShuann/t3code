@@ -361,6 +361,28 @@ pub(super) fn normalize_completed_bound_acp_continuation(
     )
 }
 
+/// Normalize the independently observed interrupted provider row for the
+/// exact bound continuation. This does not acknowledge Stop or settle a run.
+#[allow(dead_code, reason = "no bound second Stop settlement caller yet")]
+pub(super) fn normalize_interrupted_bound_acp_continuation(
+    bound: &BoundAcpStart,
+    binding: TextBinding<'_>,
+    source: &ProviderInstanceId,
+    event: &AdapterEvent,
+    scope: ProviderTurnUpdateScope<'_>,
+    stamp: ProviderTurnEventStamp,
+) -> Decoded<DomainEvent> {
+    require_bound_acp_continuation(bound, &binding, source, event, &scope, &stamp)?;
+    normalize_ordinary_provider_turn(
+        binding,
+        source,
+        event,
+        scope,
+        stamp,
+        ProviderTurnPhase::Interrupted,
+    )
+}
+
 fn require_bound_acp_continuation(
     bound: &BoundAcpStart,
     binding: &TextBinding<'_>,
@@ -1023,21 +1045,21 @@ mod bound_acp_continuation_tests {
             }),
         )
         .unwrap();
-        for completed in [false, true] {
-            let normalize = if completed {
-                normalize_completed_bound_acp_continuation
-            } else {
-                normalize_running_bound_acp_continuation
+        for status in ["running", "completed", "interrupted"] {
+            let normalize = match status {
+                "running" => normalize_running_bound_acp_continuation,
+                "completed" => normalize_completed_bound_acp_continuation,
+                _ => normalize_interrupted_bound_acp_continuation,
             };
             let payload = json!({
                 "type":"provider_turn.updated","driver":"acp","threadId":thread,
                 "providerTurn":{
                     "id":turn,"providerThreadId":bound.provider_thread(),"nodeId":node,
                     "runAttemptId":attempt,"ordinal":2,
-                    "status":if completed { "completed" } else { "running" },
+                    "status":status,
                     "nativeTurnRef":null,
                     "nativeThreadRef":{"driver":"acp","nativeId":"actual-peer-session","strength":"strong"},
-                    "startedAt":NOW,"completedAt":completed.then_some(NOW)
+                    "startedAt":NOW,"completedAt":(status != "running").then_some(NOW)
                 }
             });
             let try_fact =
@@ -1104,7 +1126,15 @@ mod bound_acp_continuation_tests {
                     "/providerTurn/nativeTurnRef",
                     json!({"driver":"acp","nativeId":"app-side", "strength":"strong"}),
                 ),
-                ("/providerTurn/status", json!("interrupted")),
+                ("/providerTurn/status", json!("unknown")),
+                (
+                    "/providerTurn/status",
+                    json!(if status == "interrupted" {
+                        "completed"
+                    } else {
+                        "interrupted"
+                    }),
+                ),
             ] {
                 let mut malformed = payload.clone();
                 *malformed.pointer_mut(path).unwrap() = bad;

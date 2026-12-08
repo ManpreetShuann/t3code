@@ -1,13 +1,13 @@
 //! One local application owner for a single bound ACP first turn. The owner
 //! has no authority to start a process, reach a network, or attach another peer.
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{cell::Cell, future::Future, sync::Arc, time::Duration};
 
 use rusqlite::params;
 use serde_json::Value;
 use tokio::{
     sync::{mpsc, oneshot},
-    time::{Instant, MissedTickBehavior, interval, sleep, timeout},
+    time::{Instant, MissedTickBehavior, interval, sleep, timeout, timeout_at},
 };
 
 use super::{
@@ -28,7 +28,7 @@ use super::{
     bound_acp_route_status::{
         BoundAcpRouteStatus, OwnedBoundAcpRouteStatus, read_bound_acp_route_status,
     },
-    bound_acp_second_owner::start_bound_acp_second_send,
+    bound_acp_second_owner::{BoundAcpSecondRunning, start_bound_acp_second_send},
     bound_acp_selected_retained_snapshot::SelectedRetiredProof,
     bound_acp_start::BoundAcpStart,
     bound_acp_stop_begin::begin_bound_acp_stop,
@@ -129,6 +129,7 @@ pub struct BoundAcpOwner {
     tx: mpsc::Sender<Request>,
     thread: ThreadId,
     ordered_commands: Option<(CommandId, CommandId)>,
+    ordered_second_stop_command: Option<CommandId>,
 }
 
 impl BoundAcpOwner {
@@ -140,6 +141,10 @@ impl BoundAcpOwner {
         self.ordered_commands
             .as_ref()
             .map(|(first, second)| (first, second))
+    }
+
+    pub(super) fn ordered_second_stop_command(&self) -> Option<&CommandId> {
+        self.ordered_second_stop_command.as_ref()
     }
 
     pub async fn send(&self, send: BoundAcpOwnerSend) -> Stored<BoundAcpRouteStatus> {
@@ -254,6 +259,7 @@ pub fn new_bound_acp_owner(
 struct TwoSlots {
     first: CommandId,
     second: CommandId,
+    second_stop: Option<CommandId>,
 }
 
 /// Explicit private two-slot owner with immutable ordered command IDs and
@@ -266,19 +272,69 @@ pub fn new_two_slot_bound_acp_owner(
     first_command: CommandId,
     second_command: CommandId,
 ) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
+    new_two_slot_bound_acp_owner_inner(
+        owned,
+        binding,
+        adapter,
+        live,
+        first_command,
+        second_command,
+        None,
+    )
+}
+
+/// Separate opt-in synthetic owner with a distinct trusted internal command
+/// for stopping only the exact second turn. The default two-slot owner
+/// still refuses this operation.
+pub(super) fn new_two_slot_stoppable_bound_acp_owner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+    first_command: CommandId,
+    second_command: CommandId,
+    second_stop_command: CommandId,
+) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
+    new_two_slot_bound_acp_owner_inner(
+        owned,
+        binding,
+        adapter,
+        live,
+        first_command,
+        second_command,
+        Some(second_stop_command),
+    )
+}
+
+fn new_two_slot_bound_acp_owner_inner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+    first_command: CommandId,
+    second_command: CommandId,
+    second_stop_command: Option<CommandId>,
+) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
     if owned.retention_enrolled()
         || owned.selected_enrollment().is_some()
         || first_command == second_command
         || bound_project_command_id(first_command.as_str()).is_err()
         || bound_project_command_id(second_command.as_str()).is_err()
+        || second_stop_command.as_ref().is_some_and(|stop| {
+            stop == &first_command
+                || stop == &second_command
+                || bound_project_command_id(stop.as_str()).is_err()
+        })
     {
         return Err(refused());
     }
     let (mut owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
     owner.ordered_commands = Some((first_command.clone(), second_command.clone()));
+    owner.ordered_second_stop_command = second_stop_command.clone();
     let slots = TwoSlots {
         first: first_command,
         second: second_command,
+        second_stop: second_stop_command,
     };
     Ok((owner, async move {
         let (owned, _, _) = run(
@@ -418,6 +474,7 @@ fn owner_channel(
             tx,
             thread,
             ordered_commands: None,
+            ordered_second_stop_command: None,
         },
         rx,
     ))
@@ -484,11 +541,11 @@ async fn run(
                         send,
                         accepted_at: canonical_now(),
                         admitted: false,
-                        settled: false,
+                        outcome: SecondOutcome::Unconfirmed,
                     };
                     // The attempt is now consumed irrevocably in this owner;
                     // a missing HTTP response cannot authorize a repeat.
-                    (held.admitted, held.settled) = drive_second(
+                    (held.admitted, held.outcome) = drive_second(
                         &owned,
                         adapter,
                         SecondAdmission {
@@ -496,6 +553,7 @@ async fn run(
                             first,
                             held: &held,
                         },
+                        slots.second_stop.as_ref(),
                         &mut rx,
                         &mut ids,
                         respond,
@@ -554,6 +612,14 @@ async fn run(
                 }
             }
             Some(Request::Stop(command, respond)) => {
+                // A preissued second-stop command can never fall through to
+                // the first-run authority, even if relabeled with its run ID.
+                if slots.as_ref().and_then(|slots| slots.second_stop.as_ref())
+                    == Some(command.command_id())
+                {
+                    let _ = respond.send(Err(refused()));
+                    continue;
+                }
                 let (Some(current), Some(send)) = (&mut active, &saved) else {
                     let _ = respond.send(Err(refused()));
                     continue;
@@ -633,7 +699,7 @@ async fn run(
                     .as_ref()
                     .filter(|held| held.send.command.command_id() == &id)
                 {
-                    if !held.settled {
+                    if held.outcome == SecondOutcome::Unconfirmed {
                         Ok(BoundAcpRouteStatus::Unconfirmed)
                     } else {
                         second_history(
@@ -743,7 +809,9 @@ async fn run(
                     naturally_completed.as_ref(),
                     second.as_ref(),
                 ) {
-                    (Some(first), Some(completed), Some(held)) if held.settled => {
+                    (Some(first), Some(completed), Some(held))
+                        if held.outcome == SecondOutcome::Completed =>
+                    {
                         pair(&owned, binding, first, completed, held)
                             .map(|pair| BoundAcpTwoTurnRead::Completed(Box::new(pair)))
                     }
@@ -784,7 +852,21 @@ struct SecondSlot {
     send: Box<BoundAcpOwnerSend>,
     accepted_at: Timestamp,
     admitted: bool,
-    settled: bool,
+    outcome: SecondOutcome,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SecondOutcome {
+    Unconfirmed,
+    Completed,
+    Interrupted,
+}
+
+#[derive(Clone, Copy)]
+enum SecondObservation {
+    Unconfirmed,
+    Running,
+    Stopping,
 }
 
 struct SecondAdmission<'a> {
@@ -860,17 +942,18 @@ async fn drive_second(
     owned: &BoundAcpOwnedStore,
     adapter: &AcpProviderAdapter,
     launch: SecondAdmission<'_>,
+    second_stop: Option<&CommandId>,
     inbox: &mut mpsc::Receiver<Request>,
     ids: &mut IdAllocator,
     respond: Reply,
-) -> (bool, bool) {
+) -> (bool, SecondOutcome) {
     let first = launch.first;
     let command = launch.held.send.command.command_id();
     let binding = launch.completed.running().binding();
     let predecessor = launch.completed.running();
     let Ok(first_at) = first_accepted_at(owned.store().connection(), binding, first) else {
         let _ = respond.send(Err(unresolved()));
-        return (false, false);
+        return (false, SecondOutcome::Unconfirmed);
     };
     let input = launch.input(binding, &first_at);
     let mut admission_reply = Some(respond);
@@ -895,7 +978,9 @@ async fn drive_second(
                 result = &mut operation => break result,
                 request = inbox.recv() => match request {
                     Some(request) => {
-                        answer_second_in_progress(owned, binding, first, command, false, request);
+                        answer_second_in_progress(
+                            owned, binding, first, command, SecondObservation::Unconfirmed, request,
+                        );
                     }
                     None => break operation.await,
                 },
@@ -907,29 +992,68 @@ async fn drive_second(
         let _ = respond.send(Err(unresolved()));
     }
     let Ok(mut running) = start else {
-        return (admitted, false);
+        return (admitted, SecondOutcome::Unconfirmed);
     };
 
     // Keep the real ordinal-two receiver under the exclusive owner. Pending
-    // startup remains unconfirmed; only this durable local Running witness
-    // can supply active status, and Stop is still unsupported for this slot.
+    // startup remains unconfirmed and only this durable local Running
+    // witness can supply active status or authorize an opted-in Stop.
     let mut tick = interval(POLL_PERIOD);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut receive = true;
     loop {
         match running.poll(owned.store(), ids) {
-            Ok(true) => return (admitted, true),
+            Ok(true) => return (admitted, SecondOutcome::Completed),
             Ok(false) => {}
-            Err(_) => return (admitted, false),
+            Err(_) => return (admitted, SecondOutcome::Unconfirmed),
         }
         tokio::select! {
             biased;
             _ = tick.tick() => {}
             request = inbox.recv(), if receive => match request {
+                Some(Request::Stop(stop, respond))
+                    if second_stop.is_some_and(|expected| {
+                        matches_second_stop(&stop, expected, &launch.held.send, binding)
+                    }) =>
+                {
+                    // The natural suffix may have arrived while the request
+                    // waited in the mailbox. A complete buffered reply wins;
+                    // a partial suffix does not authorize Stop either.
+                    match running.poll(owned.store(), ids) {
+                        Ok(true) => {
+                            let completed = pair(owned, binding, first, launch.completed, launch.held)
+                                .map(|history| {
+                                    let [_, turn] = history.turns;
+                                    BoundAcpRouteStatus::Completed {
+                                        reply: turn.reply,
+                                        completed_at: turn.completed_at,
+                                    }
+                                });
+                            let _ = respond.send(completed);
+                            return (admitted, SecondOutcome::Completed);
+                        }
+                        Ok(false) if running.is_running() => {
+                            let result = drive_second_stop(
+                                owned, adapter, &launch, &mut running, inbox, ids, (stop, respond),
+                            ).await;
+                            return (admitted, result);
+                        }
+                        Ok(false) => {
+                            let _ = respond.send(Err(refused()));
+                        }
+                        Err(_) => {
+                            let _ = respond.send(Ok(BoundAcpRouteStatus::Unconfirmed));
+                            return (admitted, SecondOutcome::Unconfirmed);
+                        }
+                    }
+                }
                 Some(request) => {
-                    answer_second_in_progress(
-                        owned, binding, first, command, running.is_running(), request,
-                    );
+                    let observed = if running.is_running() {
+                        SecondObservation::Running
+                    } else {
+                        SecondObservation::Unconfirmed
+                    };
+                    answer_second_in_progress(owned, binding, first, command, observed, request);
                 }
                 // No new callers remain, but already admitted work still
                 // drains through its own exact terminal or existing deadline.
@@ -939,21 +1063,99 @@ async fn drive_second(
     }
 }
 
+fn matches_second_stop(
+    stop: &ServerCommand,
+    expected: &CommandId,
+    send: &BoundAcpOwnerSend,
+    binding: &BoundAcpStart,
+) -> bool {
+    stop.command_id() == expected
+        && stop.thread_id() == binding.thread()
+        && stop.type_tag() == "run.interrupt"
+        && stop.id_field::<RunId>("runId").as_ref().ok() == Some(&send.run)
+        && matches!(stop.opt_bool_field("holdQueue"), Ok(None | Some(false)))
+        && matches!(stop.opt_str_field("reason"), Ok(None))
+}
+
+/// Once Stop starts, the same actor alone keeps the subscription and does
+/// not permit another Stop or Send, even if delivery or settlement fails.
+async fn drive_second_stop(
+    owned: &BoundAcpOwnedStore,
+    adapter: &AcpProviderAdapter,
+    launch: &SecondAdmission<'_>,
+    running: &mut BoundAcpSecondRunning<'_>,
+    inbox: &mut mpsc::Receiver<Request>,
+    ids: &mut IdAllocator,
+    (command, respond): (ServerCommand, Reply),
+) -> SecondOutcome {
+    let binding = launch.completed.running().binding();
+    let send_id = launch.held.send.command.command_id();
+    let staged = Cell::new(false);
+    let mut stop_reply = Some(respond);
+    let stopped = {
+        let deadline = (Instant::now() + STOP_LIMIT).min(running.deadline());
+        let operation = timeout_at(
+            deadline,
+            running.stop(
+                owned.store(),
+                owned.outbox(),
+                adapter,
+                &command,
+                ids,
+                || {
+                    staged.set(true);
+                    if let Some(respond) = stop_reply.take() {
+                        let _ = respond.send(Ok(BoundAcpRouteStatus::Stopping));
+                    }
+                },
+            ),
+        );
+        tokio::pin!(operation);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut operation => break matches!(result, Ok(Ok(()))),
+                request = inbox.recv() => match request {
+                    Some(request) => {
+                        let observed = if staged.get() {
+                            SecondObservation::Stopping
+                        } else {
+                            SecondObservation::Unconfirmed
+                        };
+                        answer_second_in_progress(
+                            owned, binding, launch.first, send_id, observed, request,
+                        );
+                    }
+                    None => break matches!(operation.await, Ok(Ok(()))),
+                },
+            }
+        }
+    };
+    if let Some(respond) = stop_reply {
+        let _ = respond.send(Ok(BoundAcpRouteStatus::Unconfirmed));
+    }
+    if stopped {
+        SecondOutcome::Interrupted
+    } else {
+        SecondOutcome::Unconfirmed
+    }
+}
+
 fn answer_second_in_progress(
     owned: &BoundAcpOwnedStore,
     binding: &BoundAcpStart,
     first: &BoundAcpOwnerSend,
     command: &CommandId,
-    running: bool,
+    observation: SecondObservation,
     request: Request,
 ) {
     match request {
         Request::Status(id, respond) => {
             let result = if &id == command {
-                Ok(if running {
-                    BoundAcpRouteStatus::Running { prefix: None }
-                } else {
-                    BoundAcpRouteStatus::Unconfirmed
+                Ok(match observation {
+                    SecondObservation::Unconfirmed => BoundAcpRouteStatus::Unconfirmed,
+                    SecondObservation::Running => BoundAcpRouteStatus::Running { prefix: None },
+                    SecondObservation::Stopping => BoundAcpRouteStatus::Stopping,
                 })
             } else if &id == first.command.command_id() {
                 status(owned, binding, first, None)
@@ -1128,8 +1330,10 @@ fn second_history(
     if !held.admitted {
         return Err(unresolved());
     }
-    if !held.settled {
-        return Ok(BoundAcpNativeHistory::Pending);
+    match held.outcome {
+        SecondOutcome::Unconfirmed => return Ok(BoundAcpNativeHistory::Pending),
+        SecondOutcome::Interrupted => return Ok(BoundAcpNativeHistory::Interrupted),
+        SecondOutcome::Completed => {}
     }
     let [_, second] = pair(
         owned,
@@ -1154,9 +1358,10 @@ fn second_status(history: BoundAcpNativeHistory) -> BoundAcpRouteStatus {
             reply: turn.reply,
             completed_at: turn.completed_at,
         },
-        BoundAcpNativeHistory::Absent
-        | BoundAcpNativeHistory::Pending
-        | BoundAcpNativeHistory::Interrupted => BoundAcpRouteStatus::Unconfirmed,
+        BoundAcpNativeHistory::Interrupted => BoundAcpRouteStatus::Interrupted,
+        BoundAcpNativeHistory::Absent | BoundAcpNativeHistory::Pending => {
+            BoundAcpRouteStatus::Unconfirmed
+        }
     }
 }
 

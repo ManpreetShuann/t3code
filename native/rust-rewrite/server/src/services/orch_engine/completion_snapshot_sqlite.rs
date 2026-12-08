@@ -13,7 +13,8 @@ use super::{
     bound_acp_start::BoundAcpStart,
     continuation_start_snapshot_sqlite::ContinuationStartScope,
     continuation_terminal_scope_sqlite::{
-        ProvedHistory, prove_bound_second_terminal, prove_second_terminal,
+        ProvedHistory, prove_bound_second_interrupted_terminal, prove_bound_second_terminal,
+        prove_second_terminal,
     },
 };
 use crate::services::orch_engine::{
@@ -152,6 +153,41 @@ pub(super) fn load_bound_second_completion_snapshot(
         return Err(refused());
     }
     Ok(state)
+}
+
+/// Read the independently observed interrupted turn for this exact bound
+/// second Send, retaining the genuine request item for later settlement.
+/// This neither proves a Stop effect nor writes or exposes a history result.
+#[allow(dead_code, reason = "no bound second Stop settlement caller yet")]
+pub(super) fn load_bound_second_interrupted_snapshot(
+    store: &Store,
+    tx: &Transaction<'_>,
+    input: &BoundAcpContinuationInput<'_>,
+    scope: &RootCompletionScope<'_>,
+) -> Stored<ThreadState> {
+    let history = prove_bound_second_interrupted_terminal(store, tx, input, scope)?;
+    let state = load_ordinary_terminal_snapshot(
+        tx,
+        scope,
+        TerminalPhase::Interrupted,
+        TerminalHistory::Bound(&history, input.binding),
+    )?;
+    require_bound_second_interrupted_authorship(&state, input.second.message.as_str())?;
+    Ok(state)
+}
+
+// The shared reader already proves the single request's real scope, stored
+// key, timing and shape. Keep the post-check strict about authored content.
+fn require_bound_second_interrupted_authorship(state: &ThreadState, message: &str) -> Stored<()> {
+    if !matches!(state.messages.as_slice(), [prompt]
+        if prompt["role"] == "user" && prompt["id"].as_str() == Some(message))
+        || !matches!(state.turn_items.as_slice(), [user, request]
+            if user["type"] == "user_message" && user["messageId"].as_str() == Some(message)
+                && request["type"] == "run_interrupt_request")
+    {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -474,7 +510,7 @@ fn load_ordinary_terminal_snapshot(
             TerminalPhase::Completed =>
                 "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
                  AND run_attempt_id=?3 AND status='completed' AND completed_at IS NOT NULL",
-            TerminalPhase::Interrupted if matches!(fixture, TerminalHistory::Wire(_)) => interrupted_wire_predicate,
+            TerminalPhase::Interrupted if matches!(fixture, TerminalHistory::Wire(_) | TerminalHistory::Bound(..)) => interrupted_wire_predicate,
             TerminalPhase::Interrupted => interrupted_predicate,
         },
     )?;
@@ -839,4 +875,46 @@ fn entity(value: &str) -> bool {
 
 fn refused() -> StoreError {
     StoreError("incomplete or unsupported root completion snapshot".into())
+}
+
+#[cfg(test)]
+mod bound_second_interrupted_authorship_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn bound_second_interrupted_snapshot_keeps_only_prompt_and_interrupt_request() {
+        let snapshot = ThreadState {
+            messages: vec![json!({"id":"second-message","role":"user"})],
+            turn_items: vec![
+                json!({"type":"user_message","messageId":"second-message"}),
+                json!({"type":"run_interrupt_request"}),
+            ],
+            ..ThreadState::default()
+        };
+        assert!(require_bound_second_interrupted_authorship(&snapshot, "second-message").is_ok());
+        assert!(require_bound_second_interrupted_authorship(&snapshot, "first-message").is_err());
+
+        let mut with_reply = snapshot.clone();
+        with_reply
+            .messages
+            .push(json!({"id":"second-reply","role":"assistant"}));
+        assert!(
+            require_bound_second_interrupted_authorship(&with_reply, "second-message").is_err()
+        );
+
+        let mut no_request = snapshot.clone();
+        no_request.turn_items.pop();
+        assert!(
+            require_bound_second_interrupted_authorship(&no_request, "second-message").is_err()
+        );
+
+        let mut wrong_prompt_item = snapshot;
+        wrong_prompt_item.turn_items[0]["messageId"] = json!("first-message");
+        assert!(
+            require_bound_second_interrupted_authorship(&wrong_prompt_item, "second-message")
+                .is_err()
+        );
+    }
 }

@@ -5,8 +5,8 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use super::super::orchestration::db::{Store, StoreError, Stored};
 use super::{
     active_interrupt_claim_sqlite::{
-        InterruptDeliveryClaim, require_claimed_active_interrupt,
-        require_claimed_generated_second_interrupt,
+        BoundSecondInterruptScope, InterruptDeliveryClaim, require_claimed_active_interrupt,
+        require_claimed_bound_second_interrupt, require_claimed_generated_second_interrupt,
     },
     ids::{ProviderSessionId, RunAttemptId, Timestamp},
     ingest::TextBinding,
@@ -103,6 +103,37 @@ pub(super) fn acknowledge_claimed_wire_second_interrupt_in(
     )
 }
 
+/// The owner supplies the claim timestamp observed during delivery and an
+/// independently confirmed terminal timestamp from that same held ACP peer.
+/// Use only inside the enclosing terminal settlement transaction.
+#[allow(dead_code, reason = "consumed only by the private second Stop owner")]
+pub(super) fn acknowledge_claimed_bound_second_interrupt_in(
+    tx: &Transaction<'_>,
+    claim: &InterruptDeliveryClaim<'_>,
+    scope: &BoundSecondInterruptScope<'_>,
+    claimed_at: &Timestamp,
+    terminal_at: &Timestamp,
+    acknowledged_at: &Timestamp,
+) -> Stored<()> {
+    require_claimed_bound_second_interrupt(tx, claim, scope)?;
+    let observed = claimed_timestamp(tx, claim)?;
+    if observed != claimed_at.as_str()
+        || !bound_second_ack_order(&observed, terminal_at.as_str(), acknowledged_at.as_str())
+    {
+        return Err(conflict());
+    }
+    acknowledge_matching_claim_in(tx, claim, &scope.binding(), &observed, acknowledged_at)
+}
+
+fn bound_second_ack_order(claimed: &str, terminal: &str, acknowledged: &str) -> bool {
+    timestamp(claimed)
+        .zip(timestamp(terminal))
+        .zip(timestamp(acknowledged))
+        .is_some_and(|((claimed, terminal), acknowledged)| {
+            claimed <= terminal && terminal <= acknowledged
+        })
+}
+
 fn acknowledge_interrupt(
     store: &Store,
     claim: &InterruptDeliveryClaim<'_>,
@@ -148,19 +179,31 @@ fn acknowledge_interrupt_in(
         }
     }
 
-    let claimed_at: String = tx
-        .query_row(
-            "SELECT updated_at FROM orchestration_v2_effect_outbox
-             WHERE effect_id=?1 AND typeof(updated_at)='text'
-               AND octet_length(updated_at)<=35",
-            [claim.effect.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|_| conflict())?;
+    let claimed_at = claimed_timestamp(tx, claim)?;
     if timestamp(&claimed_at).is_none_or(|at| at > acknowledged) {
         return Err(conflict());
     }
+    acknowledge_matching_claim_in(tx, claim, binding, &claimed_at, acknowledged_at)
+}
 
+fn claimed_timestamp(tx: &Transaction<'_>, claim: &InterruptDeliveryClaim<'_>) -> Stored<String> {
+    tx.query_row(
+        "SELECT updated_at FROM orchestration_v2_effect_outbox
+         WHERE effect_id=?1 AND typeof(updated_at)='text'
+           AND octet_length(updated_at)<=35",
+        [claim.effect.as_str()],
+        |row| row.get(0),
+    )
+    .map_err(|_| conflict())
+}
+
+fn acknowledge_matching_claim_in(
+    tx: &Transaction<'_>,
+    claim: &InterruptDeliveryClaim<'_>,
+    binding: &TextBinding<'_>,
+    claimed_at: &str,
+    acknowledged_at: &Timestamp,
+) -> Stored<()> {
     let changed = tx.execute(
         "UPDATE orchestration_v2_effect_outbox
          SET status='succeeded', lease_owner=NULL, lease_expires_at=NULL,
@@ -199,7 +242,19 @@ fn conflict() -> StoreError {
 
 #[cfg(test)]
 mod tests {
-    use super::timestamp;
+    use super::{bound_second_ack_order, timestamp};
+
+    #[test]
+    fn bound_second_ack_requires_claim_then_observed_terminal_then_confirmation() {
+        let claim = "2026-12-08T00:01:45.123Z";
+        let terminal = "2026-12-08T00:01:45.124Z";
+        let ack = "2026-12-08T00:01:45.125Z";
+        assert!(bound_second_ack_order(claim, terminal, ack));
+        assert!(bound_second_ack_order(claim, claim, claim));
+        assert!(!bound_second_ack_order(terminal, claim, ack));
+        assert!(!bound_second_ack_order(claim, ack, terminal));
+        assert!(!bound_second_ack_order(claim, "2026-12-08T00:01:45Z", ack));
+    }
 
     #[test]
     fn only_accepts_canonical_outbox_timestamps() {

@@ -85,6 +85,41 @@ pub(super) fn prove_bound_second_terminal(
     input: &BoundAcpContinuationInput<'_>,
     terminal: &RootCompletionScope<'_>,
 ) -> Stored<ProvedHistory> {
+    prove_bound_second_terminal_for(store, tx, input, terminal, BoundTerminalStatus::Completed)
+}
+
+/// Prove the exact second interrupted projection and immutable first history.
+/// This reads state only: it does not validate or acknowledge a Stop delivery.
+pub(super) fn prove_bound_second_interrupted_terminal(
+    store: &Store,
+    tx: &Transaction<'_>,
+    input: &BoundAcpContinuationInput<'_>,
+    terminal: &RootCompletionScope<'_>,
+) -> Stored<ProvedHistory> {
+    prove_bound_second_terminal_for(store, tx, input, terminal, BoundTerminalStatus::Interrupted)
+}
+
+enum BoundTerminalStatus {
+    Completed,
+    Interrupted,
+}
+
+impl BoundTerminalStatus {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+fn prove_bound_second_terminal_for(
+    store: &Store,
+    tx: &Transaction<'_>,
+    input: &BoundAcpContinuationInput<'_>,
+    terminal: &RootCompletionScope<'_>,
+    status: BoundTerminalStatus,
+) -> Stored<ProvedHistory> {
     let bound = input.binding;
     let first = &input.first;
     let second = &input.second;
@@ -344,7 +379,7 @@ pub(super) fn prove_bound_second_terminal(
          JOIN orchestration_v2_effect_outbox capture ON capture.thread_id=turn.thread_id
          JOIN orchestration_command_receipts receipt ON receipt.command_id=start.command_id
          WHERE turn.thread_id=?1 AND turn.provider_turn_id=?2 AND turn.provider_thread_id=?3
-           AND turn.node_id=?4 AND turn.run_attempt_id=?5 AND turn.ordinal=2 AND turn.status='completed'
+           AND turn.node_id=?4 AND turn.run_attempt_id=?5 AND turn.ordinal=2 AND turn.status=?20
            AND turn.completed_at IS NOT NULL AND turn.started_at IS NOT NULL
            AND typeof(turn.payload_json)='text' AND octet_length(turn.payload_json)<=?6
            AND peer.provider_session_id=?7 AND peer.provider_instance_id=?8 AND peer.driver='acp'
@@ -374,7 +409,7 @@ pub(super) fn prove_bound_second_terminal(
             bound.session().as_str(),instance,bound.project().as_str(),plan.effect.id.as_str(),
             command.command_id().as_str(),second.accepted_at.as_str(),plan.effect.request.to_wire().to_string(),
             receipt.sequence,checkpoint,format!("command:{checkpoint}"),CANCELLED_BOUND_ACP_CHECKPOINT_REASON,
-            completed,json!({"type":"checkpoint.capture","runId":old.run,"scopeId":old.checkpoint_scope}).to_string()],
+            completed,json!({"type":"checkpoint.capture","runId":old.run,"scopeId":old.checkpoint_scope}).to_string(),status.as_str()],
         |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
     ).map_err(|_| refused())?;
     let turn = value(&turn_raw)?;

@@ -8,6 +8,7 @@ pub(crate) struct BoundAcpProjectHandoff {
     pub(crate) thread: String,
     pub(crate) command: String,
     pub(crate) second_command: Option<String>,
+    pub(crate) allow_second_stop: bool,
     pub(crate) client: BoundAcpProjectClient,
 }
 
@@ -40,12 +41,26 @@ mod record {
         command_id: &'a str,
         #[serde(default, borrow, deserialize_with = "present_second_command")]
         second_command_id: Option<&'a str>,
+        #[serde(default, deserialize_with = "present_stop_permission")]
+        allow_second_stop: bool,
     }
 
     fn present_second_command<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<&'de str>, D::Error> {
         <&str as serde::Deserialize>::deserialize(deserializer).map(Some)
+    }
+
+    fn present_stop_permission<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<bool, D::Error> {
+        if <bool as serde::Deserialize>::deserialize(deserializer)? {
+            Ok(true)
+        } else {
+            Err(serde::de::Error::custom(
+                "expected an explicit positive Stop permission",
+            ))
+        }
     }
 
     pub(super) fn parse(input: &[u8]) -> Result<BoundAcpProjectHandoff, &'static str> {
@@ -60,17 +75,24 @@ mod record {
                 !valid_command_id(second)
                     || [record.command_id, record.project_id, record.thread_id].contains(&second)
             })
+            || (record.allow_second_stop && record.second_command_id.is_none())
         {
             return Err(INVALID);
         }
         let address = record.address.parse().map_err(|_| INVALID)?;
-        let client =
+        let mut client =
             super::BoundAcpProjectClient::new(address, record.bearer).map_err(|_| INVALID)?;
+        if record.allow_second_stop {
+            client = client
+                .with_second_stop_command(record.second_command_id.ok_or(INVALID)?)
+                .map_err(|_| INVALID)?;
+        }
         Ok(BoundAcpProjectHandoff {
             project: record.project_id.to_owned(),
             thread: record.thread_id.to_owned(),
             command: record.command_id.to_owned(),
             second_command: record.second_command_id.map(str::to_owned),
+            allow_second_stop: record.allow_second_stop,
             client,
         })
     }
@@ -242,6 +264,37 @@ mod tests {
         let duplicate = value.to_string().replace(
             "\"secondCommandId\":",
             &format!("\"secondCommandId\":\"{SECOND}\",\"secondCommandId\":"),
+        );
+        assert_eq!(parse(duplicate.as_bytes()).err(), Some(INVALID));
+    }
+
+    #[test]
+    fn second_stop_permission_requires_exact_positive_flag_and_second_id() {
+        let decode = |value: &serde_json::Value| parse(value.to_string().as_bytes());
+        let mut value = record();
+        value["allowSecondStop"] = serde_json::json!(true);
+        assert_eq!(decode(&value).err(), Some(INVALID));
+        value["secondCommandId"] = serde_json::json!(SECOND);
+        let handoff = decode(&value).unwrap();
+        assert!(handoff.allow_second_stop);
+        assert!(handoff.client.can_stop_second(SECOND));
+        assert!(!handoff.client.can_stop_second(COMMAND));
+        for invalid in [
+            serde_json::json!(false),
+            serde_json::json!("true"),
+            serde_json::Value::Null,
+        ] {
+            value["allowSecondStop"] = invalid;
+            assert_eq!(decode(&value).err(), Some(INVALID));
+        }
+        value.as_object_mut().unwrap().remove("allowSecondStop");
+        let legacy = decode(&value).unwrap();
+        assert!(!legacy.allow_second_stop);
+        assert!(!legacy.client.can_stop_second(SECOND));
+        let duplicate = value.to_string().replacen(
+            '{',
+            r#"{"allowSecondStop":true,"allowSecondStop":true,"#,
+            1,
         );
         assert_eq!(parse(duplicate.as_bytes()).err(), Some(INVALID));
     }

@@ -1,9 +1,12 @@
-//! Admit an explicitly owned, ordinary first-run Stop without wire I/O.
+//! Admit an explicitly owned ACP Stop without wire I/O.
 use rusqlite::{Transaction, params};
 use serde_json::Value;
 
 use super::{
-    active_interrupt_claim_sqlite::InterruptDeliveryClaim,
+    active_interrupt_claim_sqlite::{
+        BOUND_SECOND_STOP_WORKER, BoundSecondInterruptScope, InterruptDeliveryClaim,
+        require_claimed_bound_second_interrupt,
+    },
     bound_acp_start::BoundAcpStart,
     bound_acp_stop::{BoundAcpStopRoute, CheckedAcpStop, prepare_ordinary_bound_acp_stop},
     command::ServerCommand,
@@ -19,7 +22,7 @@ use super::{
     outbox_sqlite::SqliteOutbox,
     project_active_interrupt_sqlite::project_active_interrupt_request,
     projector,
-    provider::{Adapted, ProviderAdapter, ProviderSession},
+    provider::{Adapted, InterruptInput, ProviderAdapter, ProviderSession},
     state::ThreadState,
     store::CommitInput,
     store_read_sqlite::decode_stored_event,
@@ -302,6 +305,297 @@ pub async fn begin_bound_acp_stop<'a>(
     let checked =
         prepare_ordinary_bound_acp_stop(store, &proof.claim(), proof.route(), adapter, live)?;
     Ok(PreparedBoundAcpStop { checked, proof })
+}
+
+/// A second Stop lease and checked payload. This is not a wire confirmation.
+#[must_use]
+#[allow(dead_code, reason = "consumed only by the private second Stop owner")]
+pub(super) struct PreparedBoundSecondStop<'scope, 'a> {
+    scope: &'scope BoundSecondInterruptScope<'a>,
+    lease: EffectRow,
+    payload: InterruptInput,
+}
+
+#[allow(dead_code, reason = "consumed only by the private second Stop owner")]
+impl<'scope, 'a> PreparedBoundSecondStop<'scope, 'a> {
+    /// No transaction survives the wire operation. A rejected or ambiguous
+    /// result leaves the claimed effect unresolved; never retry this value.
+    pub(super) async fn dispatch(self) -> Stored<ConfirmedBoundSecondStop<'scope, 'a>> {
+        require_second_stop_lease(self.scope, &self.lease)?;
+        self.scope
+            .live()
+            .interrupt_turn(self.payload)
+            .await
+            .map_err(|_| refused())?;
+        Ok(ConfirmedBoundSecondStop {
+            scope: self.scope,
+            lease: self.lease,
+        })
+    }
+}
+
+/// Minted only after the original retained ACP peer confirms the exact
+/// ordinal-two interrupt. Cannot be substituted for a first-run proof.
+#[must_use]
+#[allow(dead_code, reason = "consumed only by the private second Stop owner")]
+pub(super) struct ConfirmedBoundSecondStop<'scope, 'a> {
+    scope: &'scope BoundSecondInterruptScope<'a>,
+    lease: EffectRow,
+}
+
+#[allow(dead_code, reason = "consumed only by the private second Stop owner")]
+impl<'scope, 'a> ConfirmedBoundSecondStop<'scope, 'a> {
+    pub(super) fn scope(&self) -> &'scope BoundSecondInterruptScope<'a> {
+        self.scope
+    }
+
+    pub(super) fn claim(&self) -> InterruptDeliveryClaim<'_> {
+        second_stop_claim(&self.lease)
+    }
+
+    pub(super) fn claimed_at(&self) -> &Timestamp {
+        &self.lease.updated_at
+    }
+
+    pub(super) fn live(&self) -> &'a dyn ProviderSession {
+        self.scope.live()
+    }
+}
+
+/// The serialized owner must first drain any buffered natural terminal and
+/// supply the exact private scope minted before any Stop intent. Once this
+/// admits or claims the effect, an error leaves it unresolved, not retryable.
+#[allow(dead_code, reason = "consumed only by the private second Stop owner")]
+pub(super) async fn begin_bound_second_acp_stop<'scope, 'a>(
+    outbox: &SqliteOutbox,
+    scope: &'scope BoundSecondInterruptScope<'a>,
+    adapter: &AcpProviderAdapter,
+    command: &ServerCommand,
+    event_ids: &mut IdAllocator,
+) -> Stored<PreparedBoundSecondStop<'scope, 'a>> {
+    let route = scope.root();
+    let binding = scope.native();
+    let live = scope.live();
+    let store = scope.store();
+    if command.command_id() != scope.command()
+        || command.type_tag() != "run.interrupt"
+        || command.thread_id() != route.thread
+        || command.id_field::<RunId>("runId").as_ref().ok() != Some(route.run)
+        || !matches!(command.opt_bool_field("holdQueue"), Ok(None | Some(false)))
+        || !matches!(command.opt_str_field("reason"), Ok(None))
+        || adapter.instance_id() != route.instance
+        || live.provider_session() != binding.ready()
+    {
+        return Err(refused());
+    }
+
+    let caps = adapter.capabilities().await.map_err(|_| refused())?;
+    let (state, ordinal, version) = load_active(store, binding)?;
+    let (native_thread, provider_turn) = second_stop_records(&state, scope)?;
+    let payload = prepare_bound_acp_wire_interrupt(
+        BoundInterrupt {
+            thread: route.thread,
+            provider_thread: route.provider_thread,
+            provider_turn: route.provider_turn,
+            session_id: binding.session(),
+            instance: route.instance,
+            driver: "acp",
+            attempt: route.attempt,
+            root_node: route.root_node,
+        },
+        adapter,
+        InterruptRecords {
+            app_thread: state.thread.as_ref().ok_or_else(refused)?,
+            provider_thread: native_thread,
+            provider_turn,
+            live_session: live.provider_session(),
+        },
+    )
+    .map_err(|_| refused())?;
+
+    let at = Timestamp::new(
+        jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string(),
+    );
+    let plan = plan_active_interrupt(
+        DecideInput {
+            state: &state,
+            command,
+            now: at.clone(),
+            ids: event_ids,
+            policy: &RuntimePolicy::default(),
+        },
+        ActiveInterrupt {
+            live_session_id: binding.session().as_str(),
+            supports_interrupt: caps["turns"]["supportsInterrupt"] == true,
+            next_turn_item_ordinal: ordinal,
+        },
+    )
+    .map_err(|_| refused())?;
+    let [pending] = plan.effects.as_slice() else {
+        return Err(refused());
+    };
+    if pending.id.as_str()
+        != format!(
+            "effect:{}:provider-turn.interrupt:{}",
+            scope.command(),
+            route.provider_turn
+        )
+    {
+        return Err(refused());
+    }
+    let committed = commit_single_thread(
+        store,
+        CommitInput {
+            command,
+            accepted_at: at,
+            events: &plan.events,
+            effects: &plan.effects,
+            cancel_unsettled: plan.cancel_unsettled.as_ref(),
+        },
+        |tx, events| {
+            let occupied: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox
+                   WHERE effect_id=?1 OR command_id=?2)",
+                params![pending.id.as_str(), scope.command().as_str()],
+                |row| row.get(0),
+            )?;
+            if occupied
+                || next_ordinal(tx, route.thread)? != ordinal
+                || current_stream_version(tx, route.thread)?
+                    != version.checked_add(1).ok_or_else(refused)?
+                || !has_project(tx, binding)?
+            {
+                return Err(refused());
+            }
+            project_active_interrupt_request(tx, &scope.binding(), route.attempt, events)
+        },
+    )?;
+    if !committed.result.committed {
+        return Err(refused());
+    }
+    outbox.notify_committed();
+    let lease = outbox
+        .claim_scoped_interrupt(
+            &ClaimRequest {
+                worker_id: BOUND_SECOND_STOP_WORKER.to_owned(),
+                exclude_restart_continuations: true,
+                ..Default::default()
+            },
+            &pending.id,
+            scope.command(),
+            route.thread,
+        )
+        .await
+        .map_err(|_| refused())?
+        .ok_or_else(refused)?;
+    if lease.id != pending.id
+        || &lease.command_id != scope.command()
+        || &lease.thread_id != route.thread
+        || lease.status != EffectStatus::Running
+        || lease.attempt_count != 1
+        || lease.lease_owner.as_deref() != Some(BOUND_SECOND_STOP_WORKER)
+        || lease.request != pending.request
+    {
+        return Err(refused());
+    }
+    require_second_stop_lease(scope, &lease)?;
+    Ok(PreparedBoundSecondStop {
+        scope,
+        lease,
+        payload,
+    })
+}
+
+fn second_stop_claim(lease: &EffectRow) -> InterruptDeliveryClaim<'_> {
+    InterruptDeliveryClaim {
+        effect: &lease.id,
+        worker_id: BOUND_SECOND_STOP_WORKER,
+        claim_attempt_count: lease.attempt_count,
+    }
+}
+
+fn require_second_stop_lease(
+    scope: &BoundSecondInterruptScope<'_>,
+    lease: &EffectRow,
+) -> Stored<()> {
+    let tx = scope.store().connection().unchecked_transaction()?;
+    require_claimed_bound_second_interrupt(&tx, &second_stop_claim(lease), scope)?;
+    let exact: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox
+           WHERE effect_id=?1 AND updated_at=?2)",
+        params![lease.id.as_str(), lease.updated_at.as_str()],
+        |row| row.get(0),
+    )?;
+    if !exact {
+        return Err(refused());
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn second_stop_records<'a>(
+    state: &'a ThreadState,
+    scope: &BoundSecondInterruptScope<'_>,
+) -> Stored<(&'a Value, &'a Value)> {
+    let route = scope.root();
+    let binding = scope.native();
+    let current = state.run(route.run).ok_or_else(refused)?;
+    let latest = state.latest_run().ok_or_else(refused)?;
+    let [native] = state.provider_threads.as_slice() else {
+        return Err(refused());
+    };
+    if current != latest
+        || current["ordinal"] != 2
+        || current["status"] != "running"
+        || current["activeAttemptId"] != route.attempt.as_str()
+        || current["rootNodeId"] != route.root_node.as_str()
+        || state.runs.len() != 2
+        || !state
+            .runs
+            .iter()
+            .any(|row| row["ordinal"] == 1 && row["status"] == "completed")
+        || state.attempts.len() != 2
+        || !state.attempts.iter().any(|row| {
+            row["id"] == route.attempt.as_str()
+                && row["runId"] == route.run.as_str()
+                && row["rootNodeId"] == route.root_node.as_str()
+                && row["nativeThreadId"] == binding.native_session()
+                && row["status"] == "running"
+        })
+        || state.nodes.len() != 2
+        || !state.nodes.iter().any(|row| {
+            row["id"] == route.root_node.as_str()
+                && row["runId"] == route.run.as_str()
+                && row["status"] == "running"
+        })
+        || native["providerSessionId"] != binding.session().as_str()
+        || native["nativeThreadRef"]["nativeId"] != binding.native_session()
+        || native["firstRunOrdinal"] != 1
+        || native["lastRunOrdinal"] != 2
+        || state.provider_turns.len() != 2
+        || !state
+            .provider_turns
+            .iter()
+            .any(|row| row["ordinal"] == 1 && row["status"] == "completed")
+    {
+        return Err(refused());
+    }
+    let turn = state
+        .provider_turns
+        .iter()
+        .find(|turn| {
+            turn["id"] == route.provider_turn.as_str()
+                && turn["ordinal"] == 2
+                && turn["status"] == "running"
+                && turn["runAttemptId"] == route.attempt.as_str()
+                && turn["nodeId"] == route.root_node.as_str()
+                && turn["nativeThreadRef"] == native["nativeThreadRef"]
+                && turn.get("nativeTurnRef") == Some(&Value::Null)
+        })
+        .ok_or_else(refused)?;
+    Ok((native, turn))
 }
 
 fn has_project(tx: &Transaction<'_>, binding: &BoundAcpStart) -> Stored<bool> {

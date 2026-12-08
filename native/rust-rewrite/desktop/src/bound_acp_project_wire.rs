@@ -99,6 +99,16 @@ pub(crate) fn decode_bound_run_slot(
     submitted: Option<&str>,
     ordinal: u64,
 ) -> Result<BoundRun, &'static str> {
+    decode_bound_run_with_stop(bytes, command_id, submitted, ordinal, false)
+}
+
+pub(crate) fn decode_bound_run_with_stop(
+    bytes: &[u8],
+    command_id: &str,
+    submitted: Option<&str>,
+    ordinal: u64,
+    allow_second_stop: bool,
+) -> Result<BoundRun, &'static str> {
     check_slot(ordinal)?;
     check_read(bytes, command_id, submitted)?;
     let RunWire { phase, text, turn } = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
@@ -113,7 +123,9 @@ pub(crate) fn decode_bound_run_slot(
         {
             Ok(BoundRun::Running { prefix: text })
         }
-        (phase, None) if text.is_empty() => read_only_phase(phase, ordinal),
+        (phase, None) if text.is_empty() => {
+            read_only_phase(phase, ordinal == 1 || allow_second_stop)
+        }
         _ => Err(INVALID),
     }
 }
@@ -133,6 +145,16 @@ pub(crate) fn decode_bound_history_slot(
     submitted: Option<&str>,
     ordinal: u64,
 ) -> Result<BoundRun, &'static str> {
+    decode_bound_history_with_stop(bytes, command_id, submitted, ordinal, false)
+}
+
+pub(crate) fn decode_bound_history_with_stop(
+    bytes: &[u8],
+    command_id: &str,
+    submitted: Option<&str>,
+    ordinal: u64,
+    allow_second_stop: bool,
+) -> Result<BoundRun, &'static str> {
     check_slot(ordinal)?;
     check_read(bytes, command_id, submitted)?;
     let HistoryWire {
@@ -148,7 +170,7 @@ pub(crate) fn decode_bound_history_slot(
             | Phase::Stopped
             | Phase::CompletedUnavailable),
             0,
-        ) => read_only_phase(phase, ordinal),
+        ) => read_only_phase(phase, ordinal == 1 || allow_second_stop),
         _ => Err(INVALID),
     }
 }
@@ -157,12 +179,12 @@ fn check_slot(ordinal: u64) -> Result<(), &'static str> {
     matches!(ordinal, 1 | 2).then_some(()).ok_or(INVALID)
 }
 
-fn read_only_phase(phase: Phase, ordinal: u64) -> Result<BoundRun, &'static str> {
+fn read_only_phase(phase: Phase, stop_supported: bool) -> Result<BoundRun, &'static str> {
     match phase {
         Phase::Unknown => Ok(BoundRun::Unknown),
         Phase::Unconfirmed => Ok(BoundRun::Unconfirmed),
-        Phase::Stopping if ordinal == 1 => Ok(BoundRun::Stopping),
-        Phase::Stopped if ordinal == 1 => Ok(BoundRun::Stopped),
+        Phase::Stopping if stop_supported => Ok(BoundRun::Stopping),
+        Phase::Stopped if stop_supported => Ok(BoundRun::Stopped),
         Phase::CompletedUnavailable => Ok(BoundRun::CompletedUnavailable),
         Phase::Running | Phase::Completed | Phase::Stopping | Phase::Stopped => Err(INVALID),
     }

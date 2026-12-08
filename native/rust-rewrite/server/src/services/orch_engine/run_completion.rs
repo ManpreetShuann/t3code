@@ -18,7 +18,8 @@ use crate::services::orch_engine::ingest::{
 };
 use crate::services::orch_engine::interrupt_result::plan_wire_second_interrupt_result;
 use crate::services::orch_engine::interrupt_result::{
-    InterruptResultBinding, InterruptResultInput, plan_generated_second_interrupt_result,
+    InterruptResultBinding, InterruptResultInput, InterruptResultScope,
+    plan_bound_second_interrupt_result, plan_generated_second_interrupt_result,
     plan_interrupt_result,
 };
 use crate::services::orch_engine::provider::AdapterEvent;
@@ -104,7 +105,9 @@ pub fn plan_interrupted_root_run(
         terminal,
         completed_at,
         ids,
-        Outcome::Interrupted(InterruptResultBinding::Ordinary),
+        Outcome::Interrupted(InterruptResultScope::Legacy(
+            InterruptResultBinding::Ordinary,
+        )),
     )
 }
 
@@ -123,7 +126,9 @@ pub(super) fn plan_generated_second_interrupted_root_run(
         terminal,
         completed_at,
         ids,
-        Outcome::Interrupted(InterruptResultBinding::GeneratedSecond),
+        Outcome::Interrupted(InterruptResultScope::Legacy(
+            InterruptResultBinding::GeneratedSecond,
+        )),
     )
 }
 
@@ -143,7 +148,32 @@ pub(super) fn plan_wire_second_interrupted_root_run(
         terminal,
         completed_at,
         ids,
-        Outcome::Interrupted(InterruptResultBinding::WireSecond),
+        Outcome::Interrupted(InterruptResultScope::Legacy(
+            InterruptResultBinding::WireSecond,
+        )),
+    )
+}
+
+/// Dedicated bound ordinal-two interruption planner. The caller must own
+/// a proved snapshot and the independent confirmed Stop lease.
+#[allow(dead_code, reason = "bound second Stop settlement is not wired yet")]
+pub(super) fn plan_bound_second_interrupted_root_run(
+    snapshot: &ThreadState,
+    scope: RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+    binding: &super::bound_acp_start::BoundAcpStart,
+) -> Decoded<InterruptedRootRunPlan> {
+    plan_interruption(
+        snapshot,
+        scope,
+        source,
+        terminal,
+        completed_at,
+        ids,
+        Outcome::Interrupted(InterruptResultScope::BoundSecond(binding)),
     )
 }
 
@@ -154,7 +184,7 @@ fn plan_interruption(
     terminal: &AdapterEvent,
     completed_at: &Timestamp,
     ids: &mut IdAllocator,
-    outcome: Outcome,
+    outcome: Outcome<'_>,
 ) -> Decoded<InterruptedRootRunPlan> {
     let plan = plan_root_run(
         snapshot,
@@ -182,12 +212,12 @@ fn plan_interruption(
 }
 
 #[derive(Clone, Copy)]
-enum Outcome {
+enum Outcome<'a> {
     Completed,
-    Interrupted(InterruptResultBinding),
+    Interrupted(InterruptResultScope<'a>),
 }
 
-impl Outcome {
+impl Outcome<'_> {
     fn status(self) -> &'static str {
         match self {
             Self::Completed => "completed",
@@ -212,7 +242,7 @@ fn plan_root_run(
     terminal: &AdapterEvent,
     completed_at: &Timestamp,
     ids: &mut IdAllocator,
-    outcome: Outcome,
+    outcome: Outcome<'_>,
 ) -> Decoded<RootRunPlan> {
     let interrupted = matches!(outcome, Outcome::Interrupted(_));
     let status = outcome.status();
@@ -252,22 +282,30 @@ fn plan_root_run(
     let ordinal = number(run, "ordinal").ok_or_else(|| invalid("invalid root run ordinal"))?;
     if let Outcome::Interrupted(kind) = outcome {
         let allowed = match kind {
-            InterruptResultBinding::Ordinary => true,
-            InterruptResultBinding::GeneratedSecond => {
+            InterruptResultScope::Legacy(InterruptResultBinding::Ordinary) => true,
+            InterruptResultScope::Legacy(InterruptResultBinding::GeneratedSecond) => {
                 instance == crate::services::orch_engine::project_preview::PREVIEW_INSTANCE
             }
-            InterruptResultBinding::WireSecond => kind.matches_scope(&scope),
+            InterruptResultScope::Legacy(InterruptResultBinding::WireSecond) => {
+                kind.matches_scope(&scope)
+            }
+            InterruptResultScope::BoundSecond(_) => {
+                kind.matches_context(snapshot, &scope, terminal)
+            }
         };
         if u64::try_from(ordinal).ok() != Some(kind.ordinal()) || !allowed {
             return Err(invalid(match kind {
-                InterruptResultBinding::Ordinary => {
+                InterruptResultScope::Legacy(InterruptResultBinding::Ordinary) => {
                     "interrupted root is outside the first-run fixture"
                 }
-                InterruptResultBinding::GeneratedSecond => {
+                InterruptResultScope::Legacy(InterruptResultBinding::GeneratedSecond) => {
                     "interrupted root is outside the generated second fixture"
                 }
-                InterruptResultBinding::WireSecond => {
+                InterruptResultScope::Legacy(InterruptResultBinding::WireSecond) => {
                     "interrupted root is outside the wire second fixture"
+                }
+                InterruptResultScope::BoundSecond(_) => {
+                    "interrupted root is outside the bound second scope"
                 }
             }));
         }
@@ -428,7 +466,10 @@ fn plan_root_run(
         }));
     }
 
-    if let Outcome::Interrupted(kind @ InterruptResultBinding::WireSecond) = outcome {
+    if let Outcome::Interrupted(
+        kind @ InterruptResultScope::Legacy(InterruptResultBinding::WireSecond),
+    ) = outcome
+    {
         let native_id = format!("wire-preview-native:{thread_id}");
         if !kind.matches_provider_refs(&scope, provider_thread, provider_turn)
             || field(attempt, "nativeThreadId") != Some(native_id.as_str())
@@ -527,11 +568,18 @@ fn plan_root_run(
                 event_id: EventId::new("interrupt-result-validation"),
             };
             Some(match kind {
-                InterruptResultBinding::Ordinary => plan_interrupt_result(input)?,
-                InterruptResultBinding::GeneratedSecond => {
+                InterruptResultScope::Legacy(InterruptResultBinding::Ordinary) => {
+                    plan_interrupt_result(input)?
+                }
+                InterruptResultScope::Legacy(InterruptResultBinding::GeneratedSecond) => {
                     plan_generated_second_interrupt_result(input)?
                 }
-                InterruptResultBinding::WireSecond => plan_wire_second_interrupt_result(input)?,
+                InterruptResultScope::Legacy(InterruptResultBinding::WireSecond) => {
+                    plan_wire_second_interrupt_result(input)?
+                }
+                InterruptResultScope::BoundSecond(binding) => {
+                    plan_bound_second_interrupt_result(input, binding)?
+                }
             })
         }
     };

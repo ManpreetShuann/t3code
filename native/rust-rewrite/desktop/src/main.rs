@@ -5,6 +5,7 @@ mod bound_acp_project_attempt;
 mod bound_acp_project_client;
 mod bound_acp_project_handoff;
 mod bound_acp_project_wire;
+mod bound_acp_stop2_check;
 mod composer;
 mod files_dock_width;
 mod files_panel;
@@ -4259,6 +4260,21 @@ fn parse_scripted_engine_fixture(
 
 fn main() {
     let args = std::env::args_os().collect::<Vec<_>>();
+    match bound_acp_stop2_check::startup_selected(args.get(1..).unwrap_or_default()) {
+        Ok(true) => {
+            if bound_acp_stop2_check::run().is_ok() {
+                println!("{}", bound_acp_stop2_check::SUCCESS);
+                return;
+            }
+            eprintln!("{}", bound_acp_stop2_check::FAILED);
+            std::process::exit(1);
+        }
+        Err(()) => {
+            eprintln!("{}", bound_acp_stop2_check::FAILED);
+            std::process::exit(2);
+        }
+        Ok(false) => {}
+    }
     match retained_acp_client::startup_selected(args.get(1..).unwrap_or_default()) {
         Ok(true) => {
             match retained_acp_client::RetainedHandoff::load_stdin() {
@@ -4544,10 +4560,13 @@ fn main() {
                     thread,
                     command,
                     second_command,
+                    allow_second_stop,
                     client,
                 } = access;
                 project_app::BoundComposerHandoff::new(project, thread, &command, client)
-                    .and_then(|handoff| handoff.with_second_command(second_command))
+                    .and_then(|handoff| {
+                        handoff.with_second_command(second_command, allow_second_stop)
+                    })
                     .ok_or("The bound ACP handoff was invalid.")
             });
         match result {

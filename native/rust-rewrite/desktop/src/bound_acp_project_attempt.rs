@@ -35,6 +35,7 @@ pub(crate) struct BoundAttemptKey {
 pub(crate) struct BoundProjectAttempt {
     command: String,
     ordinal: u64,
+    stop_supported: bool,
     // Captured before dispatch; exact, not normalized or reconstructed from
     // the currently editable UI. Once present this is never replaced.
     submitted: Option<String>,
@@ -59,6 +60,7 @@ impl BoundProjectAttempt {
         (valid_command_id(command) && matches!(ordinal, 1 | 2)).then(|| Self {
             command: command.to_owned(),
             ordinal,
+            stop_supported: ordinal == 1,
             submitted: None,
             phase: BoundAttemptPhase::Ready,
             prefix: String::new(),
@@ -67,6 +69,14 @@ impl BoundProjectAttempt {
             visit: 0,
             request: 0,
         })
+    }
+
+    pub(crate) fn with_second_stop(mut self) -> Option<Self> {
+        if self.ordinal != 2 || self.selected || self.submitted.is_some() {
+            return None;
+        }
+        self.stop_supported = true;
+        Some(self)
     }
 
     /// Restore a previously dispatched command, never a second Send.
@@ -130,12 +140,16 @@ impl BoundProjectAttempt {
         Some(self.next())
     }
 
+    pub(crate) fn can_stop(&self) -> bool {
+        self.stop_supported
+            && self.selected
+            && self.submitted.is_some()
+            && !self.stop_requested
+            && self.phase == BoundAttemptPhase::Running
+    }
+
     pub(crate) fn begin_stop(&mut self) -> Option<BoundAttemptKey> {
-        if self.ordinal != 1
-            || !self.selected
-            || self.stop_requested
-            || self.phase != BoundAttemptPhase::Running
-        {
+        if !self.can_stop() {
             return None;
         }
         self.stop_requested = true;
@@ -175,11 +189,15 @@ impl BoundProjectAttempt {
                     }
                 }
             }
-            Ok(BoundRun::Stopping) if self.ordinal == 1 && self.submitted.is_some() => {
+            Ok(BoundRun::Stopping) if self.stop_supported && self.submitted.is_some() => {
                 self.stop_requested = true;
                 self.phase = P::Stopping;
             }
-            Ok(BoundRun::Stopped) if self.ordinal == 1 => self.phase = P::Stopped,
+            Ok(BoundRun::Stopped)
+                if self.ordinal == 1 || (self.stop_supported && self.submitted.is_some()) =>
+            {
+                self.phase = P::Stopped;
+            }
             Ok(BoundRun::CompletedUnavailable) => self.phase = P::CompletedUnavailable,
             Ok(BoundRun::Completed(turn))
                 if turn.ordinal == self.ordinal
@@ -349,5 +367,39 @@ mod tests {
         assert!(attempt.apply(read, Ok(BoundRun::Completed(row))).is_some());
         assert_eq!(attempt.phase(), BoundAttemptPhase::Completed);
         assert!(!attempt.can_send());
+    }
+
+    #[test]
+    fn opted_in_second_stop_fences_polling_and_keeps_draft_without_replay() {
+        let mut attempt = BoundProjectAttempt::new_for_ordinal(COMMAND, 2)
+            .unwrap()
+            .with_second_stop()
+            .unwrap();
+        attempt.select(true);
+        assert!(attempt.begin_stop().is_none());
+        let send = attempt.begin_send(PROMPT).unwrap();
+        let running = || {
+            Ok(BoundRun::Running {
+                prefix: "never displayed".into(),
+            })
+        };
+        attempt.apply(send, running());
+        let obsolete_poll = attempt.begin_read().unwrap();
+        let stop = attempt.begin_stop().unwrap();
+        assert!(attempt.begin_stop().is_none());
+        attempt.apply(obsolete_poll, running());
+        assert_eq!(attempt.phase(), BoundAttemptPhase::Stopping);
+        attempt.apply(stop, Err("receipt unavailable"));
+        assert_eq!(attempt.phase(), BoundAttemptPhase::Unconfirmed);
+        assert!(!attempt.can_send() && !attempt.can_stop());
+        let read = attempt.begin_read().unwrap();
+        attempt.apply(read, running());
+        assert_eq!(attempt.phase(), BoundAttemptPhase::Stopping);
+        assert_eq!(attempt.prefix(), "");
+        let read = attempt.begin_read().unwrap();
+        assert!(attempt.apply(read, Ok(BoundRun::Stopped)).is_none());
+        assert_eq!(attempt.phase(), BoundAttemptPhase::Stopped);
+        assert_eq!(attempt.submitted(), Some(PROMPT));
+        assert!(!attempt.can_send() && !attempt.can_stop());
     }
 }

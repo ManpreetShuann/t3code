@@ -6,7 +6,10 @@
 use rusqlite::{Transaction, params};
 use serde_json::Value;
 
-use super::interrupt_result::InterruptResultBinding;
+use super::{
+    bound_acp_start::BoundAcpStart,
+    interrupt_result::{InterruptResultBinding, InterruptResultScope},
+};
 
 use crate::services::{
     orch_engine::{event::StoredEvent, run_completion::RootCompletionScope, state::field},
@@ -25,7 +28,12 @@ pub fn project_interrupt_result(
     scope: &RootCompletionScope<'_>,
     event: &StoredEvent,
 ) -> Stored<()> {
-    project_interrupt_result_for(tx, scope, event, InterruptResultBinding::Ordinary)
+    project_interrupt_result_for(
+        tx,
+        scope,
+        event,
+        InterruptResultScope::Legacy(InterruptResultBinding::Ordinary),
+    )
 }
 
 pub(super) fn project_generated_second_interrupt_result(
@@ -33,7 +41,12 @@ pub(super) fn project_generated_second_interrupt_result(
     scope: &RootCompletionScope<'_>,
     event: &StoredEvent,
 ) -> Stored<()> {
-    project_interrupt_result_for(tx, scope, event, InterruptResultBinding::GeneratedSecond)
+    project_interrupt_result_for(
+        tx,
+        scope,
+        event,
+        InterruptResultScope::Legacy(InterruptResultBinding::GeneratedSecond),
+    )
 }
 
 /// Requires the already settled wire-second core rows and their original
@@ -43,18 +56,81 @@ pub(super) fn project_wire_second_interrupt_result(
     scope: &RootCompletionScope<'_>,
     event: &StoredEvent,
 ) -> Stored<()> {
-    project_interrupt_result_for(tx, scope, event, InterruptResultBinding::WireSecond)
+    project_interrupt_result_for(
+        tx,
+        scope,
+        event,
+        InterruptResultScope::Legacy(InterruptResultBinding::WireSecond),
+    )
+}
+
+/// Insert only the result of the exact bound second root. This is not a
+/// receipt, effect acknowledgement, or permission to invoke the provider.
+#[allow(dead_code, reason = "bound second Stop settlement is not wired yet")]
+pub(super) fn project_bound_second_interrupt_result(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    event: &StoredEvent,
+    binding: &BoundAcpStart,
+) -> Stored<()> {
+    project_interrupt_result_for(tx, scope, event, InterruptResultScope::BoundSecond(binding))
+}
+
+fn require_bound_second_context(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    binding: &BoundAcpStart,
+) -> Stored<()> {
+    let exact: bool = tx.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM orchestration_v2_projection_threads AS app
+           JOIN projection_projects AS project ON project.project_id=app.project_id
+           JOIN orchestration_v2_projection_provider_sessions AS ready ON ready.thread_id=app.thread_id
+           JOIN orchestration_v2_projection_provider_session_bindings AS attached
+             ON attached.thread_id=app.thread_id AND attached.provider_session_id=ready.provider_session_id
+           JOIN orchestration_v2_projection_checkpoint_scopes AS ck ON ck.thread_id=app.thread_id
+           JOIN orchestration_v2_projection_provider_threads AS peer
+             ON peer.thread_id=app.thread_id AND peer.provider_session_id=ready.provider_session_id
+           WHERE app.thread_id=?1 AND app.project_id=?2 AND project.workspace_root=?3
+             AND app.archived_at IS NULL AND app.deleted_at IS NULL AND app.fork_run_ids_json IS NULL
+             AND project.archived_at IS NULL AND project.deleted_at IS NULL
+             AND app.provider_instance_id=?4 AND app.active_provider_thread_id=?5
+             AND ready.provider_session_id=?6 AND ready.provider_instance_id=?4 AND ready.provider=?4
+             AND ready.driver='acp' AND ready.status='ready' AND ready.payload_json=?7
+             AND peer.provider_thread_id=?5 AND peer.provider_instance_id=?4 AND peer.driver='acp'
+             AND peer.status='idle' AND peer.first_run_ordinal=1 AND peer.last_run_ordinal=2
+             AND ck.scope_id=?8 AND ck.run_id=?9 AND ck.node_id=?10 AND ck.provider_thread_id=?5
+             AND ck.parent_scope_id IS NULL AND ck.kind='root_run' AND ck.advances_app_run_count=1
+             AND ck.ordinal_within_parent=0
+             AND CASE WHEN typeof(ck.payload_json)='text' AND octet_length(ck.payload_json)<=?11
+                 AND json_valid(ck.payload_json) THEN
+                   json_extract(ck.payload_json,'$.cwd')=?3
+                   AND NOT EXISTS(SELECT 1 FROM json_each(ck.payload_json) GROUP BY key HAVING count(*)>1)
+                 ELSE 0 END
+         )",
+        params![scope.thread.as_str(), binding.project().as_str(), binding.cwd(), scope.instance.as_str(),
+            scope.provider_thread.as_str(), binding.session().as_str(), binding.ready().to_string(),
+            scope.checkpoint_scope.as_str(), scope.run.as_str(), scope.root_node.as_str(), MAX_PROJECTION_BYTES],
+        |row| row.get(0),
+    ).map_err(|_| conflict())?;
+    if !exact {
+        return Err(conflict());
+    }
+    Ok(())
 }
 
 fn project_interrupt_result_for(
     tx: &Transaction<'_>,
     scope: &RootCompletionScope<'_>,
     event: &StoredEvent,
-    result_binding: InterruptResultBinding,
+    result_binding: InterruptResultScope<'_>,
 ) -> Stored<()> {
     let turn_ordinal = result_binding.ordinal();
     if !result_binding.matches_scope(scope) {
         return Err(conflict());
+    }
+    if let InterruptResultScope::BoundSecond(binding) = result_binding {
+        require_bound_second_context(tx, scope, binding)?;
     }
     let (thread, run, attempt, root, provider_thread, turn, instance) = (
         scope.thread.as_str(),
@@ -296,6 +372,9 @@ fn project_interrupt_result_for(
         )
         || turn_json["ordinal"].as_u64() != Some(turn_ordinal)
         || !result_binding.matches_provider_refs(scope, &provider_thread_json, &turn_json)
+        || matches!(result_binding, InterruptResultScope::BoundSecond(binding)
+            if field(&attempt_json, "nativeThreadId") != Some(binding.native_session())
+                || records.turn_end != completed_at)
         || !matches_fields(
             &request_json,
             &[

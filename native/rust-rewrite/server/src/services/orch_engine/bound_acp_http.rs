@@ -57,9 +57,16 @@ pub struct BoundAcpTwoSlotHttpConfig {
     pub second_command: CommandId,
 }
 
+/// Trusted local opt-in. The stop receipt ID is never a client parameter.
+pub(super) struct BoundAcpTwoSlotStoppableHttpConfig {
+    pub two_slot: BoundAcpTwoSlotHttpConfig,
+    pub second_stop_command: CommandId,
+}
+
 struct SecondHttpSlot {
     command: CommandId,
     run: RunId,
+    stop_command: Option<CommandId>,
 }
 
 struct HttpState {
@@ -77,7 +84,7 @@ struct HttpState {
 /// even for read-only status. A rejected request never polls the request body
 /// or addresses the owner.
 pub fn bound_acp_http_router(owner: BoundAcpOwner, config: BoundAcpHttpConfig) -> Stored<Router> {
-    build_router(owner, config, None, None, None)
+    build_router(owner, config, None, None, None, None)
 }
 
 /// Ordinary private routes with exactly two preissued ordered slots. This
@@ -86,7 +93,14 @@ pub fn bound_acp_two_slot_http_router(
     owner: BoundAcpOwner,
     config: BoundAcpTwoSlotHttpConfig,
 ) -> Stored<Router> {
-    build_router(owner, config.first, None, None, Some(config.second_command))
+    build_router(
+        owner,
+        config.first,
+        None,
+        None,
+        Some(config.second_command),
+        None,
+    )
 }
 
 pub(super) fn bound_acp_two_slot_http_router_with_catalog(
@@ -100,6 +114,22 @@ pub(super) fn bound_acp_two_slot_http_router_with_catalog(
         Some(catalog),
         None,
         Some(config.second_command),
+        None,
+    )
+}
+
+pub(super) fn bound_acp_two_slot_stoppable_http_router_with_catalog(
+    owner: BoundAcpOwner,
+    config: BoundAcpTwoSlotStoppableHttpConfig,
+    catalog: BoundAcpCatalog,
+) -> Stored<Router> {
+    build_router(
+        owner,
+        config.two_slot.first,
+        Some(catalog),
+        None,
+        Some(config.two_slot.second_command),
+        Some(config.second_stop_command),
     )
 }
 
@@ -111,7 +141,7 @@ pub(super) fn bound_acp_http_router_with_catalog(
     catalog: BoundAcpCatalog,
     original_projects: Option<BoundAcpOriginalProjectSnapshot>,
 ) -> Stored<Router> {
-    build_router(owner, config, Some(catalog), original_projects, None)
+    build_router(owner, config, Some(catalog), original_projects, None, None)
 }
 
 fn build_router(
@@ -120,6 +150,7 @@ fn build_router(
     catalog: Option<BoundAcpCatalog>,
     original_projects: Option<BoundAcpOriginalProjectSnapshot>,
     second_command: Option<CommandId>,
+    second_stop_command: Option<CommandId>,
 ) -> Stored<Router> {
     let authority = config.bind.to_string();
     let exact_owner_slots = match (owner.ordered_commands(), &second_command) {
@@ -130,6 +161,13 @@ fn build_router(
         _ => false,
     };
     if !exact_owner_slots
+        || owner.ordered_second_stop_command() != second_stop_command.as_ref()
+        || second_stop_command.as_ref().is_some_and(|stop| {
+            second_command.as_ref().is_none_or(|second| stop == second)
+                || stop == &config.command
+                || stop == &config.stop_command
+                || bound_project_command_id(stop.as_str()).is_err()
+        })
         || !config.bind.ip().is_loopback()
         || config.bind.port() == 0
         || config.origin != format!("http://{authority}")
@@ -170,6 +208,7 @@ fn build_router(
             Ok(SecondHttpSlot {
                 command,
                 run: second_run,
+                stop_command: second_stop_command,
             })
         })
         .transpose()?;
@@ -427,6 +466,24 @@ async fn stop(
     if state.second.is_some() && request.uri().path() != format!("/bound-acp/{command}/stop") {
         return unauthorized_or_missing(&state, &request);
     }
+    if let Some((slot, stop_command)) = state.second.as_ref().and_then(|slot| {
+        slot.stop_command
+            .as_ref()
+            .filter(|_| slot.command.as_str() == command)
+            .map(|stop| (slot, stop))
+    }) {
+        if !authorized(&state, &request) {
+            return rejected(StatusCode::FORBIDDEN);
+        }
+        if let Err(response) = require_empty(request).await {
+            return response;
+        }
+        let Ok(trusted) = state.config.intake.stop(stop_command, &slot.run) else {
+            return rejected(StatusCode::CONFLICT);
+        };
+        return projected_second_status(&state, &slot.command, state.owner.stop(trusted).await)
+            .await;
+    }
     if let Err(response) = authorize_empty(&state, &command, request).await {
         return response;
     }
@@ -523,35 +580,46 @@ async fn projected_second_status(
     result: Stored<BoundAcpRouteStatus>,
 ) -> Response {
     use BoundAcpProjectPhase as P;
-    let phase =
-        match result {
-            Ok(BoundAcpRouteStatus::Unknown) => P::Unknown,
-            Ok(BoundAcpRouteStatus::Unconfirmed) => P::Unconfirmed,
-            // This lane does not expose provisional text or Stop for slot two.
-            Ok(BoundAcpRouteStatus::Running { .. }) => P::Running,
-            Ok(BoundAcpRouteStatus::Completed {
-                reply,
-                completed_at,
-            }) => {
-                let Ok(BoundAcpNativeHistory::Completed(turn)) = state.owner.history(command).await
-                else {
-                    return rejected(StatusCode::CONFLICT);
-                };
-                if turn.reply != reply || turn.completed_at != completed_at {
-                    return rejected(StatusCode::CONFLICT);
-                }
-                let Some((phase, turn)) = second_completed(command, &turn) else {
-                    return rejected(StatusCode::CONFLICT);
-                };
-                return private(Json(json!({
-                "phase":phase,"text":turn.map_or("", |draft| draft.reply.as_str()),"turn":turn,
-            })).into_response());
-            }
-            Ok(BoundAcpRouteStatus::Stopping | BoundAcpRouteStatus::Interrupted) | Err(_) => {
+    let phase = match result {
+        Ok(BoundAcpRouteStatus::Unknown) => P::Unknown,
+        Ok(BoundAcpRouteStatus::Unconfirmed) => P::Unconfirmed,
+        // Slot two never exposes provisional text.
+        Ok(BoundAcpRouteStatus::Running { .. }) => P::Running,
+        Ok(BoundAcpRouteStatus::Completed {
+            reply,
+            completed_at,
+        }) => {
+            let Ok(BoundAcpNativeHistory::Completed(turn)) = state.owner.history(command).await
+            else {
+                return rejected(StatusCode::CONFLICT);
+            };
+            if turn.reply != reply || turn.completed_at != completed_at {
                 return rejected(StatusCode::CONFLICT);
             }
-        };
+            let Some((phase, turn)) = second_completed(command, &turn) else {
+                return rejected(StatusCode::CONFLICT);
+            };
+            return private(
+                Json(json!({
+                    "phase":phase,"text":turn.map_or("", |draft| draft.reply.as_str()),"turn":turn,
+                }))
+                .into_response(),
+            );
+        }
+        Ok(BoundAcpRouteStatus::Stopping) if second_stop_enabled(state, command) => P::Stopping,
+        Ok(BoundAcpRouteStatus::Interrupted) if second_stop_enabled(state, command) => P::Stopped,
+        Ok(BoundAcpRouteStatus::Stopping | BoundAcpRouteStatus::Interrupted) | Err(_) => {
+            return rejected(StatusCode::CONFLICT);
+        }
+    };
     private(Json(json!({"phase":phase,"text":"","turn":null})).into_response())
+}
+
+fn second_stop_enabled(state: &HttpState, command: &CommandId) -> bool {
+    state
+        .second
+        .as_ref()
+        .is_some_and(|slot| &slot.command == command && slot.stop_command.is_some())
 }
 
 async fn projected_second_history(state: &HttpState, command: &CommandId) -> Response {
@@ -563,6 +631,9 @@ async fn projected_second_history(state: &HttpState, command: &CommandId) -> Res
     let (phase, turn) = match &history {
         BoundAcpNativeHistory::Absent => (P::Unknown, None),
         BoundAcpNativeHistory::Pending => (P::Unconfirmed, None),
+        BoundAcpNativeHistory::Interrupted if second_stop_enabled(state, command) => {
+            (P::Stopped, None)
+        }
         BoundAcpNativeHistory::Interrupted => return rejected(StatusCode::CONFLICT),
         BoundAcpNativeHistory::Completed(turn) => {
             let Some(pair) = second_completed(command, turn) else {

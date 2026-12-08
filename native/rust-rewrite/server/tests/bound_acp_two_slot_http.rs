@@ -12,6 +12,7 @@ use t3_native_server::{
         bound_acp_app_handoff::{
             BoundAcpAppAccess, BoundAcpAppHost, provision_bound_acp_app,
             provision_retained_bound_acp_app, provision_two_slot_bound_acp_app,
+            provision_two_slot_stoppable_bound_acp_app,
         },
         ids::{CommandId, ProviderInstanceId},
     },
@@ -232,6 +233,247 @@ async fn exercise_two_slots() {
     client.send(&access.command, FIRST).await.assert_code(409);
     client.send(second, SECOND).await.assert_code(409);
     assert_eq!(client.get(&pair_path).await.json(200), pairs);
+
+    shutdown.send(()).unwrap();
+    server.await.unwrap().unwrap();
+    actor.await.unwrap();
+    peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn explicit_second_stop_preserves_the_first_durable_turn() {
+    timeout(
+        TEST_LIMIT,
+        LocalSet::new().run_until(exercise_stoppable_second(true)),
+    )
+    .await
+    .expect("stoppable second-slot loopback deadline");
+}
+
+#[tokio::test]
+async fn explicit_second_stop_does_not_cancel_an_already_completed_second_turn() {
+    timeout(
+        TEST_LIMIT,
+        LocalSet::new().run_until(exercise_stoppable_second(false)),
+    )
+    .await
+    .expect("completed second-slot loopback deadline");
+}
+
+async fn exercise_stoppable_second(cancel: bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (wire, peer) = duplex(4096);
+    let (seen_second, second_seen) = oneshot::channel();
+    let (seen_cancel, cancel_seen) = oneshot::channel();
+    let (release_terminal, terminal_gate) = oneshot::channel();
+    let peer = tokio::spawn(async move {
+        let mut peer = startup(peer).await;
+        let first = prompt(&mut peer, FIRST).await;
+        complete(&mut peer, "private-first-reply-id", FIRST_REPLY).await;
+        let second = prompt(&mut peer, SECOND).await;
+        assert_ne!(first, second);
+        seen_second.send(()).unwrap();
+        if cancel {
+            let Some(Frame::Notification { method, params }) = peer.read_frame().await.unwrap()
+            else {
+                panic!("expected one correlated cancellation notification");
+            };
+            assert_eq!(method, "session/cancel");
+            assert_eq!(params, Some(json!({"sessionId":WIRE_SESSION})));
+            seen_cancel.send(()).unwrap();
+            terminal_gate.await.unwrap();
+            peer.write_frame(&Frame::Notification {
+                method: "session/update".into(),
+                params: Some(json!({"sessionId":WIRE_SESSION,"update":{
+                    "sessionUpdate":"state_update","state":"idle","stopReason":"cancelled"
+                }})),
+            })
+            .await
+            .unwrap();
+        } else {
+            terminal_gate.await.unwrap();
+            complete(&mut peer, "private-second-reply-id", SECOND_REPLY).await;
+        }
+        assert!(
+            peer.read_frame().await.unwrap().is_none(),
+            "no extra prompt or cancellation may reach the peer",
+        );
+    });
+
+    let mut handed = None;
+    let (router, owner) =
+        provision_two_slot_stoppable_bound_acp_app(host(address), wire, |access| {
+            assert!(handed.replace(access).is_none());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let access = handed.unwrap();
+    let second = access.second_command.as_ref().unwrap();
+    let actor = tokio::task::spawn_local(owner);
+    let (shutdown, server) = serve(listener, router);
+    let client = Client {
+        address,
+        access: &access,
+    };
+    let first_status = format!("/bound-acp/{}/status", access.command);
+    let first_history = format!("/bound-acp/{}/history", access.command);
+    let first_stop = format!("/bound-acp/{}/stop", access.command);
+    let second_status = format!("/bound-acp/{second}/status");
+    let second_history = format!("/bound-acp/{second}/history");
+    let second_stop = format!("/bound-acp/{second}/stop");
+    let pair_path = format!("/bound-acp/{second}/two-turn-history");
+    let eligibility = format!("/bound-acp/{second}/eligibility");
+
+    client
+        .request("POST", &second_stop, None, true, None)
+        .await
+        .assert_code(409);
+    client.send(&access.command, FIRST).await.assert_code(200);
+    let first = client.completed(&first_status).await;
+    assert_native_turn(&first["turn"], &access.command, 1, FIRST, FIRST_REPLY);
+    let history = client.get(&first_history).await.json(200);
+    assert_eq!(history["turns"], json!([first["turn"]]));
+    assert_eq!(
+        client.send(second, SECOND).await.json(200),
+        json!({"phase":"unconfirmed","text":"","turn":null})
+    );
+    second_seen.await.unwrap();
+    loop {
+        let observed = client.get(&second_status).await.json(200);
+        if observed["phase"] == "running" {
+            assert_eq!(observed, json!({"phase":"running","text":"","turn":null}));
+            break;
+        }
+        assert_eq!(
+            observed,
+            json!({"phase":"unconfirmed","text":"","turn":null})
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    client
+        .request("POST", &second_stop, None, false, None)
+        .await
+        .assert_code(403);
+    client
+        .request(
+            "POST",
+            &second_stop,
+            None,
+            true,
+            Some("http://foreign.invalid"),
+        )
+        .await
+        .assert_code(403);
+    client
+        .request(
+            "POST",
+            &format!("{second_stop}?ignored=1"),
+            None,
+            true,
+            None,
+        )
+        .await
+        .assert_code(403);
+    client
+        .request(
+            "POST",
+            &second_stop,
+            Some(json!({"commandId":second})),
+            true,
+            None,
+        )
+        .await
+        .assert_code(400);
+    let sibling = CommandId::new(uuid::Uuid::new_v4().to_string());
+    client
+        .request(
+            "POST",
+            &format!("/bound-acp/{sibling}/stop"),
+            None,
+            true,
+            None,
+        )
+        .await
+        .assert_code(404);
+    client
+        .request("POST", &first_stop, None, true, None)
+        .await
+        .assert_code(409);
+    client.get(&pair_path).await.assert_code(409);
+
+    if cancel {
+        let response = client.request("POST", &second_stop, None, true, None);
+        tokio::pin!(response);
+        let stopping = json!({"phase":"stopping","text":"","turn":null});
+        // The peer doesn't release the matching terminal until after this
+        // observation. A Stop may acknowledge Stopping, never Stopped.
+        let mut cancel_seen = cancel_seen;
+        let early_reply = tokio::select! {
+            biased;
+            seen = &mut cancel_seen => {
+                seen.unwrap();
+                timeout(Duration::from_millis(25), &mut response).await.ok()
+            },
+            reply = &mut response => {
+                cancel_seen.await.unwrap();
+                Some(reply)
+            },
+        };
+        let already_accepted = if let Some(reply) = early_reply {
+            assert_eq!(reply.json(200), stopping);
+            assert_eq!(client.get(&second_status).await.json(200), stopping);
+            true
+        } else {
+            false
+        };
+        release_terminal.send(()).unwrap();
+        if !already_accepted {
+            assert_eq!(response.await.json(200), stopping);
+        }
+        loop {
+            let observed = client.get(&second_status).await.json(200);
+            if observed["phase"] == "stopped" {
+                assert_eq!(observed, json!({"phase":"stopped","text":"","turn":null}));
+                break;
+            }
+            assert_eq!(observed, json!({"phase":"stopping","text":"","turn":null}));
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(
+            client.get(&second_history).await.json(200),
+            json!({"phase":"stopped","turns":[],"before":null})
+        );
+        client.get(&pair_path).await.assert_code(409);
+    } else {
+        release_terminal.send(()).unwrap();
+        let second = client.completed(&second_status).await;
+        assert_eq!(second["text"], SECOND_REPLY);
+        let pair = client.get(&pair_path).await.json(200);
+        client
+            .request("POST", &second_stop, None, true, None)
+            .await
+            .assert_code(409);
+        assert_eq!(client.get(&second_status).await.json(200), second);
+        assert_eq!(client.get(&pair_path).await.json(200), pair);
+    }
+    client
+        .request("POST", &second_stop, None, true, None)
+        .await
+        .assert_code(409);
+    client.send(second, SECOND).await.assert_code(409);
+    client.send(&access.command, FIRST).await.assert_code(409);
+    client
+        .send(&sibling, "No third slot")
+        .await
+        .assert_code(400);
+    assert_eq!(
+        client.get(&eligibility).await.json(200),
+        json!({"eligible":false})
+    );
+    assert_eq!(client.get(&first_status).await.json(200), first);
+    assert_eq!(client.get(&first_history).await.json(200), history);
 
     shutdown.send(()).unwrap();
     server.await.unwrap().unwrap();

@@ -4,16 +4,28 @@
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Deserialize;
+use serde_json::{Value, json};
 
-use super::super::orchestration::db::{StoreError, Stored};
+use super::super::orchestration::db::{Store, StoreError, Stored};
 use super::{
-    ids::{EffectId, ProviderSessionId, RunAttemptId},
+    bound_acp_continuation_checkpoint::CANCELLED_BOUND_ACP_CHECKPOINT_REASON,
+    bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
+    bound_acp_start::BoundAcpStart,
+    effect::EffectStatus,
+    event::StoredEvent,
+    ids::{CommandId, EffectId, ProviderSessionId, ProviderTurnId, RunAttemptId, Timestamp},
     ingest::TextBinding,
+    outbox::EffectRow,
+    provider::ProviderSession,
+    run_completion::RootCompletionScope,
     run_fence_sqlite::require_current_running_attempt,
 };
 
 const MAX_REQUEST_BYTES: i64 = 80 * 1024;
 const MAX_RECORD_BYTES: i64 = 512 * 1024;
+
+/// Only this serialized private owner may claim a bound ordinal-two Stop.
+pub(super) const BOUND_SECOND_STOP_WORKER: &str = "bound-local-second-stop";
 
 pub struct InterruptDeliveryClaim<'a> {
     pub effect: &'a EffectId,
@@ -161,25 +173,221 @@ fn exact_fixture_root(binding: &TextBinding<'_>, attempt: &RunAttemptId, command
         && attempt.as_str() == format!("fixture-project:attempt:{thread}:{command}")
 }
 
+/// Process-local intent authority for the exact second ACP run. Only the
+/// owner holding the acknowledged start can mint this; it is not a claim,
+/// wire confirmation, or restart credential.
+#[allow(dead_code, reason = "consumed only by the private second Stop owner")]
+pub(super) struct BoundSecondInterruptScope<'a> {
+    owner: &'a Store,
+    live: &'a dyn ProviderSession,
+    root: RootCompletionScope<'a>,
+    native: &'a BoundAcpStart,
+    send: &'a CommandId,
+    stop: &'a CommandId,
+    running: &'a StoredEvent,
+    start_ack: &'a Timestamp,
+}
+
+#[allow(dead_code, reason = "consumed only by the private second Stop owner")]
+impl<'a> BoundSecondInterruptScope<'a> {
+    pub(super) fn store(&self) -> &'a Store {
+        self.owner
+    }
+
+    pub(super) fn live(&self) -> &'a dyn ProviderSession {
+        self.live
+    }
+
+    pub(super) fn root(&self) -> RootCompletionScope<'a> {
+        self.root
+    }
+
+    pub(super) fn binding(&self) -> TextBinding<'a> {
+        TextBinding {
+            thread: self.root.thread,
+            run: self.root.run,
+            node: self.root.root_node,
+            driver: self.root.driver,
+            instance: self.root.instance,
+            provider_thread: Some(self.root.provider_thread),
+            provider_turn: Some(self.root.provider_turn),
+        }
+    }
+
+    pub(super) fn native(&self) -> &'a BoundAcpStart {
+        self.native
+    }
+
+    pub(super) fn command(&self) -> &'a CommandId {
+        self.stop
+    }
+}
+
+/// Must run before committing Stop while the owner serializes this live
+/// turn. The command ID is a distinct provisioning-side ID, never taken
+/// from a caller-selected run, HTTP path, or request body.
+#[allow(dead_code, reason = "consumed only by the private second Stop owner")]
+pub(super) fn authorize_bound_second_interrupt<'a>(
+    store: &'a Store,
+    input: &BoundAcpContinuationInput<'a>,
+    provider_turn: &'a ProviderTurnId,
+    running: &'a StoredEvent,
+    start_lease: &EffectRow,
+    start_ack: &'a Timestamp,
+    stop_command_id: &'a CommandId,
+) -> Stored<BoundSecondInterruptScope<'a>> {
+    let b = input.binding;
+    let ids = input.second.target;
+    if stop_command_id == input.first_command.command_id()
+        || stop_command_id == input.second_command.command_id()
+        || super::bound_acp_project_wire::bound_project_command_id(stop_command_id.as_str())
+            .is_err()
+    {
+        return Err(conflict());
+    }
+    require_bound_second_active_start(
+        store,
+        input,
+        provider_turn,
+        running,
+        start_lease,
+        start_ack,
+    )?;
+    let occupied: bool = store.connection().query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM orchestration_command_receipts WHERE command_id=?1
+            UNION ALL SELECT 1 FROM orchestration_v2_command_receipts WHERE command_id=?1
+            UNION ALL SELECT 1 FROM orchestration_events WHERE command_id=?1
+            UNION ALL SELECT 1 FROM orchestration_v2_effect_outbox WHERE command_id=?1
+        )",
+        [stop_command_id.as_str()],
+        |row| row.get(0),
+    )?;
+    if occupied {
+        return Err(conflict());
+    }
+    Ok(BoundSecondInterruptScope {
+        owner: store,
+        live: input.live,
+        root: RootCompletionScope {
+            thread: b.thread(),
+            run: ids.run,
+            attempt: ids.attempt,
+            root_node: ids.root,
+            provider_thread: b.provider_thread(),
+            provider_turn,
+            checkpoint_scope: ids.checkpoint_scope,
+            instance: b.instance(),
+            driver: "acp",
+        },
+        native: b,
+        send: input.second_command.command_id(),
+        stop: stop_command_id,
+        running,
+        start_ack,
+    })
+}
+
+/// Validate the exact first-generation lease and its original Stop fact.
+/// This reads only; delivery and atomic terminal settlement remain separate.
+pub(super) fn require_claimed_bound_second_interrupt(
+    tx: &Transaction<'_>,
+    claim: &InterruptDeliveryClaim<'_>,
+    scope: &BoundSecondInterruptScope<'_>,
+) -> Stored<()> {
+    if !std::ptr::eq(scope.owner.connection(), &**tx)
+        || tx.is_autocommit()
+        || !exact_bound_second_interrupt_claim(claim, scope.stop, scope.root.provider_turn)
+    {
+        return Err(conflict());
+    }
+    require_claimed_interrupt(
+        tx,
+        claim,
+        &scope.binding(),
+        scope.root.attempt,
+        scope.native.session(),
+        InterruptScope::BoundSecond(scope),
+    )?;
+    let still_exact: bool = tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM orchestration_v2_projection_threads app
+            JOIN orchestration_v2_projection_provider_turns turn ON turn.thread_id=app.thread_id
+            JOIN orchestration_v2_projection_provider_session_bindings bound ON bound.thread_id=app.thread_id
+            JOIN orchestration_v2_effect_outbox started ON started.thread_id=app.thread_id
+            JOIN orchestration_v2_effect_outbox stop ON stop.thread_id=app.thread_id
+            JOIN orchestration_command_receipts receipt ON receipt.command_id=stop.command_id
+            WHERE app.thread_id=?1 AND app.project_id=?2 AND app.fork_run_ids_json IS NULL
+              AND bound.provider_session_id=?3
+              AND turn.provider_turn_id=?4 AND turn.started_at=?5 AND turn.payload_json=?6
+              AND started.effect_id=?7 AND started.updated_at=?8 AND started.completed_at=?8
+              AND stop.effect_id=?9 AND stop.command_id=?10
+              AND typeof(receipt.accepted_at)='text' AND octet_length(receipt.accepted_at)=24
+              AND typeof(stop.updated_at)='text' AND octet_length(stop.updated_at)=24
+              AND stop.created_at=receipt.accepted_at AND stop.available_at=receipt.accepted_at
+              AND receipt.accepted_at>=?8 AND stop.updated_at>=receipt.accepted_at
+              AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_provider_session_bindings other
+                  WHERE (other.thread_id=?1 AND other.provider_session_id<>?3)
+                     OR (other.provider_session_id=?3 AND other.thread_id<>?1))
+              AND (SELECT COUNT(*) FROM (SELECT 1 FROM orchestration_v2_projection_runs
+                   WHERE thread_id=?1 LIMIT 3))=2
+              AND (SELECT COUNT(*) FROM (SELECT 1 FROM orchestration_v2_projection_provider_turns
+                   WHERE thread_id=?1 LIMIT 3))=2
+              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox other
+                   WHERE other.thread_id=?1 AND other.effect_id<>?9
+                     AND other.status IN ('pending','running','failed'))
+              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests
+                   WHERE thread_id=?1)
+              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages
+                   WHERE thread_id=?1 AND run_id=?11 AND role='assistant')
+              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items
+                   WHERE thread_id=?1 AND run_id=?11 AND type='run_interrupt_result')
+         )",
+        params![scope.root.thread.as_str(), scope.native.project().as_str(),
+            scope.native.session().as_str(), scope.root.provider_turn.as_str(),
+            scope.running.event.base.occurred_at.as_str(), scope.running.event.payload.to_string(),
+            format!("effect:{}:provider-turn.start:{}", scope.send, scope.root.run),
+            scope.start_ack.as_str(), claim.effect.as_str(), scope.stop.as_str(), scope.root.run.as_str()],
+        |row| row.get(0),
+    )?;
+    if !still_exact {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+fn exact_bound_second_interrupt_claim(
+    claim: &InterruptDeliveryClaim<'_>,
+    stop: &CommandId,
+    turn: &ProviderTurnId,
+) -> bool {
+    claim.claim_attempt_count == 1
+        && claim.worker_id == BOUND_SECOND_STOP_WORKER
+        && claim.effect.as_str() == format!("effect:{stop}:provider-turn.interrupt:{turn}")
+}
+
 #[derive(Clone, Copy)]
-enum InterruptScope {
+enum InterruptScope<'a> {
     Ordinary,
     GeneratedSecond,
     WireSecond,
+    BoundSecond(&'a BoundSecondInterruptScope<'a>),
 }
 
-impl InterruptScope {
+impl InterruptScope<'_> {
     fn ordinal(self) -> u64 {
         match self {
             Self::Ordinary => 1,
             Self::GeneratedSecond => 2,
-            Self::WireSecond => 2,
+            Self::WireSecond | Self::BoundSecond(_) => 2,
         }
     }
 
     fn wire_native_thread(self, _binding: &TextBinding<'_>) -> Option<String> {
         match self {
             Self::WireSecond => Some(format!("wire-preview-native:{}", _binding.thread)),
+            Self::BoundSecond(scope) => Some(scope.native.native_session().to_owned()),
             _ => None,
         }
     }
@@ -199,6 +407,170 @@ pub(super) fn require_succeeded_wire_second_start(
     }
     let send = format!("fixture-project:send:{thread}:{command}");
     require_succeeded_second_start(tx, binding, &send, true)
+}
+
+/// Read-only gate for the privately owned second ACP slot. It is used only
+/// with the owner-held frame following successful start acknowledgement.
+/// It neither acquires an interrupt claim nor authorizes any wire call.
+pub(super) fn require_bound_second_active_start(
+    store: &Store,
+    input: &BoundAcpContinuationInput<'_>,
+    provider_turn: &ProviderTurnId,
+    running: &StoredEvent,
+    lease: &EffectRow,
+    acknowledged_at: &Timestamp,
+) -> Stored<()> {
+    let b = input.binding;
+    let next = &input.second;
+    let ids = next.target;
+    let old = input.first.target;
+    let send = input.second_command.command_id();
+    let frame = &running.event;
+    let started = frame.base.occurred_at.as_str();
+    let canonical = |value: &str| {
+        value
+            .parse::<jiff::Timestamp>()
+            .ok()
+            .filter(|at| at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string() == value)
+    };
+    let (Some(accepted), Some(started_time), Some(ack), Some(claimed)) = (
+        canonical(next.accepted_at.as_str()),
+        canonical(started),
+        canonical(acknowledged_at.as_str()),
+        canonical(lease.updated_at.as_str()),
+    ) else {
+        return Err(conflict());
+    };
+    if accepted > started_time
+        || started_time > ack
+        || claimed > ack
+        || next.thread != b.thread()
+        || next.project != b.project()
+        || ids.provider_thread != b.provider_thread()
+        || ids.instance != b.instance()
+        || next.prior_run != old.run
+        || next.prior_ordinal != 1
+        || provider_turn.as_str() != format!("acp-text-turn:{}:2", ids.attempt)
+        || &lease.thread_id != b.thread()
+        || &lease.command_id != send
+        || lease.id.as_str() != format!("effect:{send}:provider-turn.start:{}", ids.run)
+        || lease.status != EffectStatus::Running
+        || lease.attempt_count != 1
+        || running.command_id.is_some()
+        || frame.thread_id() != b.thread()
+        || frame.base.provider_instance_id.as_ref() != Some(b.instance())
+        || frame.base.run_id.as_ref() != Some(ids.run)
+        || frame.base.node_id.as_ref() != Some(ids.root)
+        || frame.kind.as_str() != "provider-turn.updated"
+        || frame.payload["id"] != provider_turn.as_str()
+        || frame.payload["ordinal"] != 2
+        || frame.payload["status"] != "running"
+        || frame.payload["startedAt"] != started
+        || frame.payload.get("nativeTurnRef") != Some(&Value::Null)
+        || frame.payload["nativeThreadRef"]
+            != json!({"driver":"acp","nativeId":b.native_session(),"strength":"strong"})
+    {
+        return Err(conflict());
+    }
+
+    let tx = store.connection().unchecked_transaction()?;
+    let completed = require_bound_predecessor_terminal(
+        store,
+        &tx,
+        b,
+        input.first_command,
+        &input.first,
+        input.live,
+    )?;
+    require_current_running_attempt(&tx, b.thread(), ids.run, ids.attempt)?;
+    let binding = TextBinding {
+        thread: b.thread(),
+        run: ids.run,
+        node: ids.root,
+        driver: "acp",
+        instance: b.instance(),
+        provider_thread: Some(b.provider_thread()),
+        provider_turn: Some(provider_turn),
+    };
+    require_succeeded_second_start(&tx, &binding, send.as_str(), true)?;
+    let capture = format!("effect:checkpoint.capture:{}", old.run);
+    let exact: bool = tx.query_row(
+        "SELECT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_provider_turns turn
+            JOIN orchestration_v2_projection_provider_threads peer
+              ON peer.thread_id=turn.thread_id AND peer.provider_thread_id=turn.provider_thread_id
+            JOIN orchestration_v2_projection_threads app
+              ON app.thread_id=turn.thread_id AND app.active_provider_thread_id=turn.provider_thread_id
+            JOIN orchestration_v2_projection_runs run ON run.thread_id=turn.thread_id AND run.run_id=?7
+            JOIN orchestration_v2_projection_run_attempts attempt
+              ON attempt.run_id=run.run_id AND attempt.thread_id=turn.thread_id AND attempt.attempt_id=?5
+            JOIN orchestration_v2_projection_nodes root
+              ON root.run_id=run.run_id AND root.thread_id=turn.thread_id AND root.node_id=?4
+            JOIN orchestration_events fact ON fact.sequence=?8 AND fact.event_id=?9
+            JOIN orchestration_v2_effect_outbox start ON start.effect_id=?11 AND start.thread_id=turn.thread_id
+            JOIN orchestration_v2_effect_outbox capture ON capture.effect_id=?13 AND capture.thread_id=turn.thread_id
+            WHERE turn.thread_id=?1 AND turn.provider_turn_id=?2 AND turn.provider_thread_id=?3
+              AND turn.node_id=?4 AND turn.run_attempt_id=?5 AND turn.ordinal=2
+              AND turn.status='running' AND turn.started_at=?6 AND turn.completed_at IS NULL
+              AND turn.payload_json=?10
+              AND app.project_id=?21 AND app.provider_instance_id=?19
+              AND app.archived_at IS NULL AND app.deleted_at IS NULL AND app.fork_run_ids_json IS NULL
+              AND peer.driver='acp' AND peer.status='active' AND peer.owner_node_id IS NULL
+              AND peer.provider_session_id=?18 AND peer.provider_instance_id=?19
+              AND peer.first_run_ordinal=1 AND peer.last_run_ordinal=2
+              AND CASE WHEN octet_length(peer.payload_json)<=?23 AND json_valid(peer.payload_json)
+                    THEN json_extract(peer.payload_json,'$.nativeThreadRef.nativeId')=?22
+                     AND json_extract(peer.payload_json,'$.nativeThreadRef.driver')='acp'
+                     AND json_extract(peer.payload_json,'$.nativeThreadRef.strength')='strong'
+                    ELSE 0 END
+              AND run.ordinal=2 AND run.status='running' AND run.completed_at IS NULL AND run.requested_at=?16
+              AND run.provider_thread_id=?3 AND run.provider_instance_id=?19
+              AND attempt.attempt_ordinal=1 AND attempt.root_node_id=?4 AND attempt.status='running'
+              AND attempt.provider_thread_id=?3 AND attempt.provider_instance_id=?19
+              AND (attempt.provider_turn_id IS NULL OR attempt.provider_turn_id=?2)
+              AND CASE WHEN octet_length(attempt.payload_json)<=?23 AND json_valid(attempt.payload_json)
+                    THEN json_extract(attempt.payload_json,'$.nativeThreadId')=?22 ELSE 0 END
+              AND root.root_node_id=?4 AND root.parent_node_id IS NULL AND root.runtime_request_id IS NULL
+              AND root.kind='root_turn' AND root.status='running' AND root.completed_at IS NULL
+              AND root.provider_thread_id=?3 AND (root.provider_turn_id IS NULL OR root.provider_turn_id=?2)
+              AND fact.aggregate_kind='thread' AND fact.stream_id=?1 AND fact.command_id IS NULL
+              AND fact.event_type='provider-turn.updated' AND fact.application_event_version=2
+              AND fact.occurred_at=?6 AND fact.payload_json=?10
+              AND start.updated_at=?12 AND start.completed_at=?12
+              AND start.created_at=?16 AND start.available_at=?16
+              AND capture.command_id=?14 AND capture.effect_type='checkpoint.capture'
+              AND capture.status='cancelled' AND capture.attempt_count=0
+              AND capture.lease_owner IS NULL AND capture.lease_expires_at IS NULL
+              AND capture.last_error=?15 AND capture.completed_at=?16 AND capture.updated_at=?16
+              AND capture.created_at=?17 AND capture.available_at=?17 AND capture.payload_json=?20
+              AND (SELECT count(*) FROM (SELECT 1 FROM orchestration_v2_projection_runs
+                   WHERE thread_id=?1 LIMIT 3))=2
+              AND (SELECT count(*) FROM (SELECT 1 FROM orchestration_v2_projection_provider_turns
+                   WHERE thread_id=?1 LIMIT 3))=2
+              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox
+                   WHERE thread_id=?1 AND status IN ('pending','running','failed'))
+              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests
+                   WHERE thread_id=?1)
+              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages
+                   WHERE thread_id=?1 AND run_id=?7 AND role='assistant')
+              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items
+                   WHERE thread_id=?1 AND run_id=?7 AND type IN ('run_interrupt_request','run_interrupt_result'))
+        )",
+        params![b.thread().as_str(), provider_turn.as_str(), b.provider_thread().as_str(),
+            ids.root.as_str(), ids.attempt.as_str(), started, ids.run.as_str(),
+            running.sequence, frame.base.id.as_str(), frame.payload.to_string(),
+            lease.id.as_str(), acknowledged_at.as_str(), capture, format!("command:{capture}"),
+            CANCELLED_BOUND_ACP_CHECKPOINT_REASON, next.accepted_at.as_str(), completed,
+            b.session().as_str(), b.instance().as_str(),
+            json!({"type":"checkpoint.capture","runId":old.run,"scopeId":old.checkpoint_scope}).to_string(),
+            b.project().as_str(), b.native_session(), MAX_RECORD_BYTES],
+        |row| row.get(0),
+    )?;
+    if !exact {
+        return Err(conflict());
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn require_succeeded_second_start(
@@ -244,7 +616,7 @@ fn require_claimed_interrupt(
     binding: &TextBinding<'_>,
     attempt: &RunAttemptId,
     session: &ProviderSessionId,
-    scope: InterruptScope,
+    scope: InterruptScope<'_>,
 ) -> Stored<()> {
     let ordinal = scope.ordinal();
     let wire_native_thread = scope.wire_native_thread(binding);
@@ -304,6 +676,13 @@ fn require_claimed_interrupt(
 
     let second = match scope {
         InterruptScope::Ordinary => None,
+        InterruptScope::BoundSecond(owned) => {
+            if command_id != owned.stop.as_str() {
+                return Err(conflict());
+            }
+            require_succeeded_second_start(tx, binding, owned.send.as_str(), true)?;
+            None
+        }
         InterruptScope::GeneratedSecond => Some((
             std::borrow::Cow::Borrowed(
                 native_turn
@@ -522,4 +901,111 @@ fn entity(s: &str) -> bool {
 
 fn conflict() -> StoreError {
     StoreError("active interrupt claim delivery fence conflict".into())
+}
+
+#[cfg(test)]
+mod bound_second_start_tests {
+    use super::*;
+    use crate::services::orch_engine::ids::{
+        NodeId, ProviderInstanceId, ProviderThreadId, RunId, ThreadId,
+    };
+
+    #[test]
+    fn bound_second_stop_claim_requires_its_server_id_turn_worker_and_first_generation() {
+        let stop = CommandId::new("trusted-second-stop");
+        let turn = ProviderTurnId::new("acp-text-turn:opaque-attempt:2");
+        let exact = EffectId::new(format!("effect:{stop}:provider-turn.interrupt:{turn}"));
+        let crossed = EffectId::new(
+            "effect:trusted-second-stop:provider-turn.interrupt:acp-text-turn:opaque-attempt:1",
+        );
+        for (effect, worker, generation, expected) in [
+            (&exact, BOUND_SECOND_STOP_WORKER, 1, true),
+            (&crossed, BOUND_SECOND_STOP_WORKER, 1, false),
+            (&exact, "bound-local-stop", 1, false),
+            (&exact, BOUND_SECOND_STOP_WORKER, 0, false),
+            (&exact, BOUND_SECOND_STOP_WORKER, 2, false),
+        ] {
+            let claim = InterruptDeliveryClaim {
+                effect,
+                worker_id: worker,
+                claim_attempt_count: generation,
+            };
+            assert_eq!(
+                exact_bound_second_interrupt_claim(&claim, &stop, &turn),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn exact_second_start_ack_refuses_pending_reclaimed_crossed_or_duplicate_rows() {
+        let thread = ThreadId::new("private-thread");
+        let run = RunId::new("opaque-run-two");
+        let node = NodeId::new("opaque-root-two");
+        let instance = ProviderInstanceId::new("private-instance");
+        let native = ProviderThreadId::new("bound-provider-thread");
+        let turn = ProviderTurnId::new("acp-text-turn:opaque-attempt:2");
+        let binding = TextBinding {
+            thread: &thread,
+            run: &run,
+            node: &node,
+            driver: "acp",
+            instance: &instance,
+            provider_thread: Some(&native),
+            provider_turn: Some(&turn),
+        };
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE orchestration_v2_effect_outbox (
+                effect_id TEXT PRIMARY KEY, command_id TEXT, thread_id TEXT,
+                effect_type TEXT, status TEXT, attempt_count INTEGER, lease_owner TEXT,
+                lease_expires_at TEXT, updated_at TEXT, completed_at TEXT,
+                last_error TEXT, payload_json TEXT
+            )",
+        )
+        .unwrap();
+        let send = "exact-private-second-send";
+        let effect = format!("effect:{send}:provider-turn.start:{run}");
+        for (status, generation, payload_run, row_thread, duplicate, expected) in [
+            ("succeeded", 1, run.as_str(), thread.as_str(), false, true),
+            ("pending", 1, run.as_str(), thread.as_str(), false, false),
+            ("succeeded", 2, run.as_str(), thread.as_str(), false, false),
+            (
+                "succeeded",
+                1,
+                "a-different-run",
+                thread.as_str(),
+                false,
+                false,
+            ),
+            ("succeeded", 1, run.as_str(), "another-thread", false, false),
+            ("succeeded", 1, run.as_str(), thread.as_str(), true, false),
+        ] {
+            let tx = conn.transaction().unwrap();
+            let payload = json!({"type":"provider-turn.start","runId":payload_run}).to_string();
+            tx.execute(
+                "INSERT INTO orchestration_v2_effect_outbox VALUES
+                   (?1,?2,?3,'provider-turn.start',?4,?5,NULL,NULL,'ack','ack',NULL,?6)",
+                params![effect, send, row_thread, status, generation, payload],
+            )
+            .unwrap();
+            if duplicate {
+                tx.execute(
+                    "INSERT INTO orchestration_v2_effect_outbox VALUES
+                       ('unexpected-second-start',?1,?2,'provider-turn.start',
+                        'succeeded',1,NULL,NULL,'ack','ack',NULL,?3)",
+                    params![send, row_thread, payload],
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                require_succeeded_second_start(&tx, &binding, send, true).is_ok(),
+                expected
+            );
+            assert!(
+                require_succeeded_second_start(&tx, &binding, "unissued-command", true).is_err()
+            );
+            tx.rollback().unwrap();
+        }
+    }
 }
