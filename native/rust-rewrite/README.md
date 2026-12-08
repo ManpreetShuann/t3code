@@ -68,6 +68,32 @@ To check the same Rust desktop client without opening a window, add
 `--headless` before the desktop executable path. The check sends two fixed
 prompts, stops the second, and confirms the first saved reply is unchanged.
 
+### Check chat on a thread created through the original event protocol
+
+Use the compiled native desktop without displaying a window:
+
+```sh
+cargo run --locked -p t3-native-server --example two_slot_stoppable_bound_acp_desktop -- \
+  --headless-original-thread-history "$(realpath desktop/target/debug/t3-native-desktop)"
+cargo run --locked -p t3-native-server --example two_slot_stoppable_bound_acp_desktop -- \
+  --headless-original-thread-stop "$(realpath desktop/target/debug/t3-native-desktop)"
+```
+
+For both completed Sends on one held peer, give the same command
+`--headless-original-thread-two`. To open this generated original thread in a
+native window on Linux instead, give it `--original-thread`. Type two test
+messages, waiting for each canned reply to finish. You can stop the first
+message instead of completing the pair. Closing the window tears down the
+session and deletes the disposable data.
+
+The history check sends one message, verifies the completed reply, shuts down
+the generated session and its writer, then reads the same database with a new
+read-only connection. The Stop check waits for a live reply preview and verifies
+one cancellation on the same test peer. Each run uses fresh disposable data.
+These checks do not open a second window, persist data across runs, or exercise
+a real provider. For the interactive preview instead, use the selected-thread
+demo above.
+
 ### Open the read-only native project sidebar
 
 On Linux with the same desktop build, run:

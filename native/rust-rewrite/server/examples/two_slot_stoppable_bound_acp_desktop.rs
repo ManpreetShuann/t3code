@@ -35,6 +35,9 @@ async fn main() -> std::process::ExitCode {
         (Some(flag), Some(path), None) if flag == "--headless-original-thread-two" => {
             (path, demo::Mode::OriginalTwo)
         }
+        (Some(flag), Some(path), None) if flag == "--original-thread" => {
+            (path, demo::Mode::OriginalWindow)
+        }
         _ => {
             usage();
             return ExitCode::FAILURE;
@@ -59,7 +62,7 @@ async fn main() -> std::process::ExitCode {
 ))]
 fn usage() {
     eprintln!(
-        "Usage: two_slot_stoppable_bound_acp_desktop [--headless | --headless-original-thread-stop | --headless-original-thread-history | --headless-original-thread-two] <absolute canonical freshly built t3-native-desktop executable>"
+        "Usage: two_slot_stoppable_bound_acp_desktop [--original-thread | --headless | --headless-original-thread-stop | --headless-original-thread-history | --headless-original-thread-two] <absolute canonical freshly built t3-native-desktop executable>"
     );
     eprintln!(
         "Send one message and wait for the canned reply. Send a second, click Stop, then close the window."
@@ -125,19 +128,23 @@ mod demo {
         OriginalStop,
         OriginalHistory,
         OriginalTwo,
+        OriginalWindow,
     }
 
     impl Mode {
         fn original(self) -> bool {
             matches!(
                 self,
-                Self::OriginalStop | Self::OriginalHistory | Self::OriginalTwo
+                Self::OriginalStop
+                    | Self::OriginalHistory
+                    | Self::OriginalTwo
+                    | Self::OriginalWindow
             )
         }
 
         pub(super) fn receipt(self) -> Option<&'static str> {
             match self {
-                Self::Manual => None,
+                Self::Manual | Self::OriginalWindow => None,
                 Self::Headless => Some(HEADLESS_RECEIPT),
                 Self::OriginalStop | Self::OriginalHistory | Self::OriginalTwo => {
                     Some("Native client verified the original Rust thread.\n")
@@ -191,7 +198,7 @@ mod demo {
                         (router, owner)
                     })
             } else {
-                let (router, task) = if matches!(mode, Mode::OriginalTwo) {
+                let (router, task) = if matches!(mode, Mode::OriginalTwo | Mode::OriginalWindow) {
                     provision_generated_event_shell_two_slot_app(address, transport, deliver)
                         .await?
                 } else if mode.original() {
@@ -217,7 +224,7 @@ mod demo {
             }
         };
         let provisioned = match mode {
-            Mode::Manual => provision.await.ok(),
+            Mode::Manual | Mode::OriginalWindow => provision.await.ok(),
             _ => timeout(HEADLESS_STARTUP_LIMIT, provision)
                 .await
                 .ok()
@@ -378,7 +385,7 @@ mod demo {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         let limit = match mode {
-            Mode::Manual => {
+            Mode::Manual | Mode::OriginalWindow => {
                 command
                     .args(["--native-projects", "--private-bound-acp-handoff-stdin"])
                     .stdout(Stdio::null());
@@ -405,7 +412,7 @@ mod demo {
                             "--private-bound-acp-original-thread-history-check-stdin"
                         }
                         Mode::OriginalTwo => "--private-bound-acp-original-thread-two-check-stdin",
-                        Mode::Manual => unreachable!("manual handled above"),
+                        Mode::Manual | Mode::OriginalWindow => unreachable!("manual handled above"),
                     })
                     .stdout(Stdio::piped());
                 HEADLESS_LIMIT
@@ -436,7 +443,9 @@ mod demo {
                 let status = child.wait().await.map_err(|_| "desktop wait")?;
                 if !status.success() {
                     return Err(match mode {
-                        Mode::Manual => "desktop exit; a working Linux display is required",
+                        Mode::Manual | Mode::OriginalWindow => {
+                            "desktop exit; a working Linux display is required"
+                        }
                         _ => "headless desktop check failed",
                     });
                 }
@@ -512,43 +521,98 @@ mod demo {
 
         let Some((first_id, first)) = request(&mut input, "session/prompt").await? else {
             return match mode {
-                Mode::Manual => Ok(()),
+                Mode::Manual | Mode::OriginalWindow => Ok(()),
                 _ => Err("headless first prompt missing"),
             };
         };
         let prompt = match mode {
-            Mode::Manual => None,
+            Mode::Manual | Mode::OriginalWindow => None,
             Mode::Headless => Some(FIRST),
             _ => Some("Check the original thread."),
         };
         check_prompt(&first, prompt)?;
         acknowledge_prompt(&mut output, first_id.clone()).await?;
-        update(&mut output, json!({
+        let mut ready_second = None;
+        if matches!(mode, Mode::OriginalWindow) {
+            update(&mut output, json!({
+                "sessionUpdate": "agent_message_chunk", "messageId": "synthetic-first-reply",
+                "content": {"type":"text", "text":"The original thread is replying on the same local test session."}
+            })).await?;
+            // A framed read is not cancellation-safe. Retain and finish the
+            // same future even when the canned reply's timer wins.
+            let (completed, next) = {
+                let pending = input.read_frame();
+                tokio::pin!(pending);
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => {
+                        update(&mut output, json!({"sessionUpdate":"state_update",
+                            "state":"idle", "stopReason":"end_turn"})).await?;
+                        (true, pending.await)
+                    }
+                    result = &mut pending => (false, result),
+                }
+            };
+            match next.map_err(|_| "synthetic first-turn input")? {
+                None => return Ok(()),
+                Some(Frame::Notification { method, params })
+                    if !completed
+                        && method == "session/cancel"
+                        && params == Some(json!({"sessionId":SESSION})) =>
+                {
+                    update(
+                        &mut output,
+                        json!({"sessionUpdate":"state_update",
+                            "state":"idle", "stopReason":"cancelled"}),
+                    )
+                    .await?;
+                    return if input
+                        .read_frame()
+                        .await
+                        .map_err(|_| "stopped peer shutdown")?
+                        .is_none()
+                    {
+                        Ok(())
+                    } else {
+                        Err("unexpected prompt after first-turn Stop")
+                    };
+                }
+                Some(Frame::Request {
+                    id,
+                    method,
+                    params: Some(params),
+                }) if completed && method == "session/prompt" => {
+                    ready_second = Some((id, params));
+                }
+                _ => return Err("unexpected input on the original first turn"),
+            }
+        } else {
+            update(&mut output, json!({
             "sessionUpdate":"agent_message_chunk","messageId":"synthetic-first-reply",
             "content":{"type":"text","text":match mode { Mode::OriginalStop => "The original thread replied with a preview before Stop.", Mode::OriginalHistory | Mode::OriginalTwo => "The original thread replied.", _ => "Synthetic reply saved. Send one more message, then click Stop." }}
         })).await?;
-        if matches!(mode, Mode::OriginalStop) {
-            match input
-                .read_frame()
-                .await
-                .map_err(|_| "synthetic first Stop")?
-            {
-                Some(Frame::Notification { method, params })
-                    if method == "session/cancel"
-                        && params == Some(json!({"sessionId":SESSION})) => {}
-                _ => return Err("expected one correlated synthetic first Stop"),
+            if matches!(mode, Mode::OriginalStop) {
+                match input
+                    .read_frame()
+                    .await
+                    .map_err(|_| "synthetic first Stop")?
+                {
+                    Some(Frame::Notification { method, params })
+                        if method == "session/cancel"
+                            && params == Some(json!({"sessionId":SESSION})) => {}
+                    _ => return Err("expected one correlated synthetic first Stop"),
+                }
+                update(
+                    &mut output,
+                    json!({"sessionUpdate":"state_update","state":"idle","stopReason":"cancelled"}),
+                )
+                .await?;
+            } else {
+                update(
+                    &mut output,
+                    json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+                )
+                .await?;
             }
-            update(
-                &mut output,
-                json!({"sessionUpdate":"state_update","state":"idle","stopReason":"cancelled"}),
-            )
-            .await?;
-        } else {
-            update(
-                &mut output,
-                json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
-            )
-            .await?;
         }
         if matches!(mode, Mode::OriginalStop | Mode::OriginalHistory) {
             return if input
@@ -563,9 +627,13 @@ mod demo {
             };
         }
 
-        let Some((second_id, second)) = request(&mut input, "session/prompt").await? else {
+        let second_prompt = match ready_second {
+            Some(prompt) => Some(prompt),
+            None => request(&mut input, "session/prompt").await?,
+        };
+        let Some((second_id, second)) = second_prompt else {
             return match mode {
-                Mode::Manual => Ok(()),
+                Mode::Manual | Mode::OriginalWindow => Ok(()),
                 _ => Err("headless second prompt missing"),
             };
         };
@@ -581,7 +649,7 @@ mod demo {
             return Err("synthetic prompt IDs must be distinct");
         }
         acknowledge_prompt(&mut output, second_id).await?;
-        if matches!(mode, Mode::OriginalTwo) {
+        if matches!(mode, Mode::OriginalTwo | Mode::OriginalWindow) {
             // This disposable peer models a reply that starts on a later
             // clock tick than Start. The production projection continues to
             // reject a terminal event that cannot advance its app clock.
@@ -662,5 +730,85 @@ mod demo {
         })
         .await
         .map_err(|_| "synthetic update")
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[tokio::test]
+        async fn manual_original_peer_preserves_a_pending_read_and_can_stop_first() {
+            timeout(Duration::from_secs(8), async {
+                for stop in [true, false] {
+                    let (stream, wire) = duplex(4096);
+                    let peer = tokio::spawn(fake_peer(wire, Mode::OriginalWindow));
+                    let (read, write) = split(stream);
+                    let mut client = AcpTransport::new(BufReader::new(read), write);
+                    for (id, method, params) in [
+                        ("init", "initialize", json!({"protocolVersion":2})),
+                        ("open", "session/new", json!({"mcpServers":[],"cwd":"/tmp"})),
+                        (
+                            "first",
+                            "session/prompt",
+                            json!({"sessionId":SESSION,
+                            "prompt":[{"type":"text","text":"First local test."}]}),
+                        ),
+                    ] {
+                        let id = RequestId::String(id.into());
+                        client
+                            .write_frame(&Frame::Request {
+                                id: id.clone(),
+                                method: method.into(),
+                                params: Some(params),
+                            })
+                            .await
+                            .unwrap();
+                        assert!(matches!(client.read_frame().await.unwrap(),
+                            Some(Frame::Success {id: got, ..}) if got == id));
+                    }
+                    assert!(matches!(client.read_frame().await.unwrap(),
+                        Some(Frame::Notification { params: Some(params), .. })
+                            if params["update"]["sessionUpdate"] == "agent_message_chunk"));
+                    if stop {
+                        client
+                            .write_frame(&Frame::Notification {
+                                method: "session/cancel".into(),
+                                params: Some(json!({"sessionId":SESSION})),
+                            })
+                            .await
+                            .unwrap();
+                    }
+                    let reason = if stop { "cancelled" } else { "end_turn" };
+                    assert!(matches!(client.read_frame().await.unwrap(),
+                        Some(Frame::Notification { params: Some(params), .. })
+                            if params["update"]["stopReason"] == reason));
+                    if !stop {
+                        let id = RequestId::String("second".into());
+                        client
+                            .write_frame(&Frame::Request {
+                                id: id.clone(),
+                                method: "session/prompt".into(),
+                                params: Some(json!({
+                                    "sessionId": SESSION,
+                                    "prompt": [{"type":"text","text":"Second local test."}]
+                                })),
+                            })
+                            .await
+                            .unwrap();
+                        assert!(matches!(client.read_frame().await.unwrap(),
+                            Some(Frame::Success {id: got, ..}) if got == id));
+                        assert!(matches!(client.read_frame().await.unwrap(),
+                            Some(Frame::Notification { params: Some(params), .. })
+                                if params["update"]["sessionUpdate"] == "agent_message_chunk"));
+                        assert!(matches!(client.read_frame().await.unwrap(),
+                            Some(Frame::Notification { params: Some(params), .. })
+                                if params["update"]["stopReason"] == "end_turn"));
+                    }
+                    drop(client);
+                    peer.await.unwrap().unwrap();
+                }
+            })
+            .await
+            .unwrap();
+        }
     }
 }
