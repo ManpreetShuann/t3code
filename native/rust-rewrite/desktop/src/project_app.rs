@@ -204,6 +204,20 @@ pub(crate) fn check_persisted_navigation(
     Ok(())
 }
 
+fn thread_menu_key(key: &str, shift: bool, modifiers: u8, held: bool) -> bool {
+    !held
+        && ((key == "f10" && shift && modifiers == 1)
+            || (matches!(key, "menu" | "contextmenu") && modifiers == 0))
+}
+
+fn thread_menu_clipboard_id<'a>(snapshot: &'a Snapshot, target: &HistoryEntry) -> Option<&'a str> {
+    let HistoryEntry::Thread { id, .. } = target else {
+        return None;
+    };
+    history_selection(snapshot, target)?;
+    snapshot.clipboard_thread_id(id)
+}
+
 fn selected_thread_clipboard_id<'a>(
     snapshot: &'a Snapshot,
     selection: &Selection,
@@ -1201,6 +1215,8 @@ struct ProjectView {
     history_back_focus: FocusHandle,
     history_forward_focus: FocusHandle,
     row_focus: BTreeMap<Selection, FocusHandle>,
+    thread_menu: Option<HistoryEntry>,
+    thread_menu_focus: FocusHandle,
     project_disclosure_focus: BTreeMap<String, FocusHandle>,
     project_preview_focus: BTreeMap<String, FocusHandle>,
     collapsed_projects: BTreeSet<String>,
@@ -1301,6 +1317,7 @@ impl ProjectView {
             return Err("The catalog response was older than the last confirmed change.");
         }
         self.min_sequence = snapshot.sequence;
+        self.thread_menu = None;
         let ids = snapshot
             .projects
             .iter()
@@ -4383,6 +4400,7 @@ impl ProjectView {
         if !self.can_open_picker(cx) {
             return false;
         }
+        self.thread_menu = None;
         self.picker = CatalogPicker {
             open: true,
             return_focus: window.focused(cx),
@@ -4826,6 +4844,7 @@ impl ProjectView {
             if self.selection.as_ref() != Some(&selection) {
                 self.copied_project_id = None;
             }
+            self.thread_menu = None;
             self.selection = Some(selection);
             self.sync_chat(cx);
             cx.notify();
@@ -5086,6 +5105,134 @@ impl ProjectView {
         true
     }
 
+    fn can_use_thread_menu(&self, cx: &App) -> bool {
+        self.history_enabled()
+            && self.sidebar_visible
+            && self.can_open_picker(cx)
+            && self.can_toggle_sidebar(cx)
+            && !self.chat.saved_draft.open
+    }
+
+    fn visible_thread_menu_id(&self, target: &HistoryEntry, cx: &App) -> Option<&str> {
+        if !self.can_use_thread_menu(cx) {
+            return None;
+        }
+        let id = thread_menu_clipboard_id(self.snapshot.as_ref()?, target)?;
+        self.catalog_rows(true)
+            .iter()
+            .any(|row| matches!(row, CatalogRow::Thread(thread, _) if thread.id == id))
+            .then_some(id)
+    }
+
+    fn open_thread_menu(
+        &mut self,
+        target: &HistoryEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.visible_thread_menu_id(target, cx).is_none() {
+            return false;
+        }
+        self.thread_menu = Some(target.clone());
+        self.thread_menu_focus.focus(window);
+        cx.notify();
+        true
+    }
+
+    fn dismiss_thread_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(target) = self.thread_menu.take() else {
+            return false;
+        };
+        if let Some(id) = self.visible_thread_menu_id(&target, cx)
+            && let Some(focus) = self.row_focus.get(&Selection::Thread(id.into()))
+        {
+            focus.focus(window);
+        }
+        cx.notify();
+        true
+    }
+
+    fn thread_row_with_menu(
+        &self,
+        thread: &project_data::Thread,
+        title: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let selection = Selection::Thread(thread.id.clone());
+        let row = self.row(selection.clone(), title, window, cx);
+        if !self.can_use_thread_menu(cx) {
+            return row.into_any_element();
+        }
+        let target = HistoryEntry::Thread {
+            project: thread.project_id.clone(),
+            id: thread.id.clone(),
+        };
+        let mouse_target = target.clone();
+        let key_target = target.clone();
+        let row_focus = self.row_focus[&selection].clone();
+        let row = row
+            .tooltip(|_, cx| cx.new(|_| ThreadRowMenuHint).into())
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |view, _, window, cx| {
+                    if view.open_thread_menu(&mouse_target, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                let mods = event.keystroke.modifiers;
+                if row_focus.is_focused(window)
+                    && thread_menu_key(
+                        &event.keystroke.key,
+                        mods.shift,
+                        mods.number_of_modifiers(),
+                        event.is_held,
+                    )
+                    && view.open_thread_menu(&key_target, window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }));
+        if self.thread_menu.as_ref() != Some(&target) {
+            return row.into_any_element();
+        }
+        let palette = appearance::current(cx);
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(row)
+            .child(
+                control(
+                    palette,
+                    "native-thread-row-menu-copy-id",
+                    "Copy thread ID".into(),
+                    &self.thread_menu_focus,
+                    window,
+                    cx,
+                    move |view, window, cx| {
+                        if view.thread_menu.as_ref() != Some(&target) {
+                            return;
+                        }
+                        if let Some(id) = view.visible_thread_menu_id(&target, cx) {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.into()));
+                        }
+                        view.dismiss_thread_menu(window, cx);
+                    },
+                )
+                .on_mouse_down_out(cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
+                    if event.button == gpui::MouseButton::Left && view.thread_menu.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                }))
+                .ml(px(20.)),
+            )
+            .into_any_element()
+    }
+
     fn list(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let palette = appearance::current(cx);
         self.catalog_rows(true)
@@ -5152,13 +5299,12 @@ impl ProjectView {
                 }
                 CatalogRow::Thread(thread, dormant_pin) => {
                     let archived_title = dormant_pin.then(|| format!("{} (pinned)", thread.title));
-                    self.row(
-                        Selection::Thread(thread.id.clone()),
+                    self.thread_row_with_menu(
+                        thread,
                         archived_title.as_deref().unwrap_or(&thread.title),
                         window,
                         cx,
                     )
-                    .into_any_element()
                 }
             })
             .collect()
@@ -5253,6 +5399,22 @@ struct SidebarResizeDrag {
 
 struct SidebarResizeHint(bool);
 
+struct ThreadRowMenuHint;
+
+impl Render for ThreadRowMenuHint {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = appearance::current(cx);
+        div()
+            .rounded_md()
+            .px_2()
+            .py_1()
+            .text_xs()
+            .bg(rgb(palette.composer_surface))
+            .text_color(rgb(palette.foreground))
+            .child("Thread actions: right-click or Shift+F10")
+    }
+}
+
 impl Render for SidebarResizeHint {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = appearance::current(cx);
@@ -5305,6 +5467,7 @@ impl ProjectView {
         if !self.can_toggle_sidebar(cx) {
             return false;
         }
+        self.thread_menu = None;
         let focus = sidebar_focus_transition(
             self.sidebar_visible,
             self.sidebar_focus.contains_focused(window, cx)
@@ -6368,6 +6531,15 @@ impl Render for ProjectView {
                 if view.files_open || view.providers_open {
                     return;
                 }
+                if !event.is_held
+                    && event.keystroke.key == "escape"
+                    && event.keystroke.modifiers.number_of_modifiers() == 0
+                    && view.can_use_thread_menu(cx)
+                    && view.dismiss_thread_menu(window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 if view.chat.saved_draft.open
                     && !event.is_held
                     && event.keystroke.key == "escape"
@@ -6796,6 +6968,8 @@ pub fn run(
                         history_back_focus: cx.focus_handle(),
                         history_forward_focus: cx.focus_handle(),
                         row_focus: BTreeMap::new(),
+                        thread_menu: None,
+                        thread_menu_focus: cx.focus_handle(),
                         project_disclosure_focus: BTreeMap::new(),
                         project_preview_focus: BTreeMap::new(),
                         collapsed_projects: BTreeSet::new(),
@@ -6881,6 +7055,72 @@ mod tests {
         );
         assert_eq!(
             selected_thread_clipboard_id(&snapshot, &Selection::Thread("Same".into())),
+            None
+        );
+    }
+
+    #[test]
+    fn thread_menu_shortcut_requires_an_exact_fresh_menu_chord() {
+        assert!(thread_menu_key("f10", true, 1, false));
+        assert!(thread_menu_key("menu", false, 0, false));
+        assert!(thread_menu_key("contextmenu", false, 0, false));
+        for (key, shift, mods, repeat) in [
+            ("f10", true, 1, true),
+            ("f10", false, 0, false),
+            ("f10", false, 1, false),
+            ("f10", true, 2, false),
+            ("menu", true, 1, false),
+            ("enter", false, 0, false),
+        ] {
+            assert!(!thread_menu_key(key, shift, mods, repeat));
+        }
+    }
+
+    #[test]
+    fn thread_menu_copies_the_exact_row_not_the_selected_thread_or_title() {
+        let project = "3a70db81-4494-43ba-bfd1-af1682976262";
+        let selected = "3a70db81-4494-43ba-bfd1-af1682976263";
+        let targeted = "3a70db81-4494-43ba-bfd1-af1682976264";
+        let snapshot = Snapshot {
+            sequence: 3,
+            projects: vec![project_data::Project {
+                id: project.into(),
+                title: "Project".into(),
+            }],
+            threads: [selected, targeted]
+                .into_iter()
+                .map(|id| project_data::Thread {
+                    id: id.into(),
+                    project_id: project.into(),
+                    title: "Same title".into(),
+                    archived_sequence: None,
+                })
+                .collect(),
+        }
+        .checked()
+        .unwrap();
+        let row = |owner: &str, id: &str| HistoryEntry::Thread {
+            project: owner.into(),
+            id: id.into(),
+        };
+        assert_eq!(
+            selected_thread_clipboard_id(&snapshot, &Selection::Thread(selected.into())),
+            Some(selected)
+        );
+        assert_eq!(
+            thread_menu_clipboard_id(&snapshot, &row(project, targeted)),
+            Some(targeted)
+        );
+        assert_eq!(
+            thread_menu_clipboard_id(&snapshot, &row(selected, targeted)),
+            None
+        );
+        assert_eq!(
+            thread_menu_clipboard_id(&snapshot, &row(project, "Same title")),
+            None
+        );
+        assert_eq!(
+            thread_menu_clipboard_id(&snapshot, &HistoryEntry::Project(project.into())),
             None
         );
     }

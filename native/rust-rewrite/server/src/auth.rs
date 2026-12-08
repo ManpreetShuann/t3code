@@ -1,5 +1,7 @@
 mod acp_chat;
 mod acp_fixture;
+#[cfg(all(test, target_os = "linux"))]
+mod persisted_project_navigation_fixture;
 mod project_acp_drafts;
 mod project_metadata;
 mod rpc;
