@@ -149,6 +149,61 @@ fn history_selection(snapshot: &Snapshot, entry: &HistoryEntry) -> Option<Select
     }
 }
 
+/// Exercise the same identity mapping and history cursor used by the native
+/// sidebar, without opening a GPUI window or constructing a chat session.
+pub(crate) fn check_persisted_navigation(
+    snapshot: &Snapshot,
+    project: &str,
+    first: &str,
+    second: &str,
+    foreign: &str,
+) -> Result<(), &'static str> {
+    const ERROR: &str = "The ordinary native catalog could not navigate the reopened threads.";
+    let target = |id: &str| HistoryEntry::Thread {
+        project: project.into(),
+        id: id.into(),
+    };
+    let mut history = History::default();
+    let mut selection = Selection::Project(project.into());
+    if history_entry(snapshot, &selection) != Some(HistoryEntry::Project(project.into())) {
+        return Err(ERROR);
+    }
+    for id in [first, second, first] {
+        let entry = target(id);
+        let next = history_selection(snapshot, &entry).ok_or(ERROR)?;
+        if history_entry(snapshot, &next).as_ref() != Some(&entry) {
+            return Err(ERROR);
+        }
+        history.visit(history_entry(snapshot, &selection), entry);
+        selection = next;
+    }
+    if history_selection(snapshot, &target(foreign)).is_some()
+        || history_entry(snapshot, &selection).as_ref() != Some(&target(first))
+    {
+        return Err(ERROR);
+    }
+    for (direction, id) in [
+        (HistoryDirection::Back, second),
+        (HistoryDirection::Forward, first),
+    ] {
+        let (position, entry) = history
+            .target(direction, |entry| {
+                history_selection(snapshot, entry).is_some_and(|next| next != selection)
+            })
+            .ok_or(ERROR)?;
+        if *entry != target(id) {
+            return Err(ERROR);
+        }
+        let entry = entry.clone();
+        selection = history_selection(snapshot, &entry).ok_or(ERROR)?;
+        history.confirm(position, &entry);
+    }
+    if history_entry(snapshot, &selection) != Some(target(first)) {
+        return Err(ERROR);
+    }
+    Ok(())
+}
+
 fn selected_thread_clipboard_id<'a>(
     snapshot: &'a Snapshot,
     selection: &Selection,

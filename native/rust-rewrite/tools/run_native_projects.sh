@@ -56,7 +56,8 @@ the same desktop API backed by the in-memory ACP transport.
 --headless --wire-two-composer checks two turns, both Stop orders, dense
 history and exact retries using that same isolated ACP transport.
 --headless --catalog-lifecycle checks native rename, archive, restore,
-pin, unpin, and replay in a fresh disposable metadata directory. It
+pin, unpin, and replay in a fresh disposable metadata directory, then
+restarts the server to verify navigation between two saved threads. It
 cannot be combined with persisted state, Files, Git, or chat.
 --headless --draft-lifecycle verifies exact saved unsent draft revisions,
 archive/restore and clear in disposable synthetic metadata. It never
@@ -297,7 +298,7 @@ esac
 unset T3_NATIVE_DESKTOP_BOOTSTRAP T3_NATIVE_DESKTOP_READINESS_SECRET \
     T3_NATIVE_WORKSPACE_TOKEN T3_NATIVE_TEST_KEYBINDINGS \
     T3_NATIVE_TEST_ACP_CHAT T3_NATIVE_TEST_PROVIDER_CATALOG \
-    T3_NATIVE_CATALOG_LIFECYCLE T3_NATIVE_DRAFT_LIFECYCLE nonce workspace_bearer
+    T3_NATIVE_CATALOG_LIFECYCLE T3_NATIVE_CATALOG_REOPEN T3_NATIVE_DRAFT_LIFECYCLE nonce workspace_bearer first_nonce reopen
 server_target="${CARGO_TARGET_DIR:-"$root/target"}"
 desktop_target="${T3_DESKTOP_TARGET_DIR:-"$root/desktop/target"}"
 if [[ "$server_target" != /* || "$desktop_target" != /* ]]; then
@@ -376,9 +377,12 @@ if [[ -n $project ]]; then
         >"$scratch/workspace.log" 2>&1 &
     workspace_pid=$!
 fi
-TMPDIR="$scratch/server-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
-    "$server" --listen 127.0.0.1:0 "${server_args[@]}" >"$scratch/server.log" 2>&1 &
-server_pid=$!
+start_project_server() {
+    TMPDIR="$scratch/server-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
+        "$server" --listen 127.0.0.1:0 "${server_args[@]}" >"$scratch/server.log" 2>&1 &
+    server_pid=$!
+}
+start_project_server
 
 addr=
 workspace_addr=
@@ -388,16 +392,21 @@ if ((wire_composer)); then startup_label='ACP wire project composer'; fi
 if ((wire_two_composer || wire_two_with_approved_files)); then startup_label='ACP wire two-turn project composer'; fi
 if ((wire_stream_composer)); then startup_label='ACP wire streaming project composer'; fi
 if ((wire_plan_composer)); then startup_label='ACP wire plan project composer'; fi
-for ((i=0; i<100; i++)); do
-    addr="$(sed -nE "s/^Listening on http:\/\/(127\.0\.0\.1:[1-9][0-9]{0,4}) \($startup_label, loopback only\)$/\1/p" "$scratch/server.log")"
-    if [[ -n $workspace_pid ]]; then
-        workspace_addr="$(sed -nE 's/^Workspace listening on (127\.0\.0\.1:[1-9][0-9]{0,4})$/\1/p' "$scratch/workspace.log")"
-        kill -0 "$workspace_pid" 2>/dev/null || break
-    fi
-    kill -0 "$server_pid" 2>/dev/null || break
-    if [[ -n $addr && ( -z $workspace_pid || -n $workspace_addr ) ]]; then break; fi
-    sleep 0.1
-done
+wait_for_project_listener() {
+    local i
+    addr=
+    for ((i=0; i<100; i++)); do
+        addr="$(sed -nE "s/^Listening on http:\/\/(127\.0\.0\.1:[1-9][0-9]{0,4}) \($startup_label, loopback only\)$/\1/p" "$scratch/server.log")"
+        if [[ -n $workspace_pid ]]; then
+            workspace_addr="$(sed -nE 's/^Workspace listening on (127\.0\.0\.1:[1-9][0-9]{0,4})$/\1/p' "$scratch/workspace.log")"
+            kill -0 "$workspace_pid" 2>/dev/null || break
+        fi
+        kill -0 "$server_pid" 2>/dev/null || break
+        if [[ -n $addr && ( -z $workspace_pid || -n $workspace_addr ) ]]; then break; fi
+        sleep 0.1
+    done
+}
+wait_for_project_listener
 if [[ -n $workspace_pid ]] && {
     [[ ! $workspace_addr =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ || $workspace_addr == "$addr" ]] ||
     ! kill -0 "$workspace_pid" 2>/dev/null;
@@ -438,7 +447,7 @@ elif ((draft_lifecycle)); then
 elif ((catalog_lifecycle)); then
     TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
     T3_NATIVE_CATALOG_LIFECYCLE="$nonce" \
-        "$desktop" --server "$addr" "$mode" &
+        "$desktop" --server "$addr" "$mode" >"$scratch/catalog-seed.log" 2>&1 &
 else
     TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
         "$desktop" --server "$addr" "$mode" ${git_index_args[@]+"${git_index_args[@]}"} \
@@ -467,5 +476,49 @@ if [[ -n $workspace_pid ]]; then
             -e 'Read launch-approved Files alongside native projects.' \
             -- "$scratch/desktop.log" || true
     fi
+fi
+if ((catalog_lifecycle)); then
+    seed_receipt='Native catalog lifecycle verified rename, archive, restore, thread and project pins, and exact replay.'
+    reopen_receipt='Native catalog reopened two same-project threads and verified scoped navigation.'
+    uuid='[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
+    reopen="$(sed -nE "s/^reopen:(($uuid:){4}$uuid)$/\1/p" "$scratch/catalog-seed.log")"
+    if ((status)) || [[ ! $reopen =~ ^($uuid:){4}$uuid$ ||
+        $(grep -aFxc -- "$seed_receipt" "$scratch/catalog-seed.log" || true) != 1 ]]; then
+        echo 'The disposable native catalog lifecycle did not produce its expected handoff.' >&2
+        exit 1
+    fi
+
+    # Retire the original process before reopening its exact owned state.
+    kill -TERM "$server_pid" 2>/dev/null || true
+    for ((i=0; i<30; i++)); do
+        if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
+        sleep 0.1
+    done
+    if kill -0 "$server_pid" 2>/dev/null; then
+        echo 'The initial disposable metadata server did not stop.' >&2
+        exit 1
+    fi
+    wait "$server_pid" 2>/dev/null || true
+    server_pid=
+    first_nonce=$nonce
+    nonce="$(openssl rand -hex 32)"
+    [[ $nonce =~ ^[0-9a-f]{64}$ && $nonce != "$first_nonce" ]]
+    start_project_server
+    wait_for_project_listener
+    if [[ ! $addr =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]] || ! kill -0 "$server_pid" 2>/dev/null; then
+        echo 'The disposable metadata server did not reopen.' >&2
+        exit 1
+    fi
+    TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
+    T3_NATIVE_CATALOG_LIFECYCLE="$nonce" T3_NATIVE_CATALOG_REOPEN="$reopen" \
+        "$desktop" --server "$addr" "$mode" >"$scratch/catalog-reopen.log" 2>&1 &
+    desktop_pid=$!
+    wait "$desktop_pid" 2>/dev/null || status=$?
+    desktop_pid=
+    if ((status)) || [[ $(cat "$scratch/catalog-reopen.log") != "$reopen_receipt" ]]; then
+        echo 'The disposable native catalog did not confirm scoped navigation after restart.' >&2
+        exit 1
+    fi
+    printf '%s\n' "$seed_receipt" "$reopen_receipt"
 fi
 exit "$status"

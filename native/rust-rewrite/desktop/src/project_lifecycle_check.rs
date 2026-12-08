@@ -16,6 +16,13 @@ const OTHER_PROJECT_TITLE: &str = "Generated sibling project";
 const FIRST_TITLE: &str = "Generated catalog thread";
 const RENAMED_TITLE: &str = "Generated thread: café · 東京";
 const OTHER_TITLE: &str = "Generated sibling thread";
+const SECOND_TITLE: &str = "Generated second catalog thread";
+const REOPEN_SEQUENCE: u64 = 15;
+const REOPEN_ENV: &str = "T3_NATIVE_CATALOG_REOPEN";
+const REOPEN_RECEIPT: &str =
+    "Native catalog reopened two same-project threads and verified scoped navigation.";
+const INVALID_REOPEN: &str =
+    "The reopened generated catalog did not match the exact saved navigation fixture.";
 const FIRST_PIN: &str = "a001";
 const OTHER_PIN: &str = "b002";
 
@@ -135,6 +142,9 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
         || session.is_generated_project_composer()
     {
         return Err("Use an ordinary isolated metadata server without chat or drafts.");
+    }
+    if let Some(reopen) = std::env::var_os(REOPEN_ENV) {
+        return check_reopen(session, reopen.to_str().ok_or(INVALID_REOPEN)?);
     }
     let fresh = session.project_snapshot()?;
     let fresh_pins = session.project_thread_pins()?;
@@ -357,8 +367,101 @@ pub fn check(session: &Session) -> Result<(), &'static str> {
     )?;
     fixture.check_snapshot(&session.project_snapshot()?, 14, RENAMED_TITLE, None)?;
 
+    let second = id();
+    revision(
+        session.project_dispatch(&Command::ThreadCreate {
+            command_id: id(),
+            thread_id: second.clone(),
+            project_id: project.clone(),
+            title: SECOND_TITLE.into(),
+        })?,
+        REOPEN_SEQUENCE,
+    )?;
+    let final_snapshot = session.project_snapshot()?;
+    check_navigation_fixture(
+        &final_snapshot,
+        project,
+        thread,
+        &second,
+        sibling_project,
+        sibling_thread,
+    )?;
+
     println!(
         "Native catalog lifecycle verified rename, archive, restore, thread and project pins, and exact replay."
     );
+    // Only generated IDs, captured by the owning launcher and passed to the
+    // second process. The public terminal output never includes this handoff.
+    println!("reopen:{project}:{thread}:{second}:{sibling_project}:{sibling_thread}");
+    Ok(())
+}
+
+fn check_reopen(session: &Session, handoff: &str) -> Result<(), &'static str> {
+    let mut ids = handoff.split(':');
+    let project = ids.next().ok_or(INVALID_REOPEN)?;
+    let first = ids.next().ok_or(INVALID_REOPEN)?;
+    let second = ids.next().ok_or(INVALID_REOPEN)?;
+    let other_project = ids.next().ok_or(INVALID_REOPEN)?;
+    let foreign = ids.next().ok_or(INVALID_REOPEN)?;
+    if ids.next().is_some()
+        || [project, first, second, other_project, foreign]
+            .iter()
+            .any(|id| id.len() != 36)
+    {
+        return Err(INVALID_REOPEN);
+    }
+    let snapshot = session.project_snapshot()?;
+    check_navigation_fixture(&snapshot, project, first, second, other_project, foreign)?;
+    crate::project_app::check_persisted_navigation(&snapshot, project, first, second, foreign)?;
+    if session.project_snapshot()? != snapshot {
+        return Err(INVALID_REOPEN);
+    }
+    println!("{REOPEN_RECEIPT}");
+    Ok(())
+}
+
+fn check_navigation_fixture(
+    snapshot: &Snapshot,
+    project: &str,
+    first: &str,
+    second: &str,
+    other_project: &str,
+    foreign: &str,
+) -> Result<(), &'static str> {
+    if snapshot.sequence != REOPEN_SEQUENCE
+        || snapshot.projects.len() != 2
+        || snapshot.threads.len() != 3
+        || project == other_project
+        || first == second
+        || foreign == first
+        || foreign == second
+        || ![
+            (project, FIRST_PROJECT_TITLE),
+            (other_project, OTHER_PROJECT_TITLE),
+        ]
+        .into_iter()
+        .all(|(id, title)| {
+            snapshot
+                .projects
+                .iter()
+                .any(|row| row.id == id && row.title == title)
+        })
+        || ![
+            (first, project, RENAMED_TITLE),
+            (second, project, SECOND_TITLE),
+            (foreign, other_project, OTHER_TITLE),
+        ]
+        .into_iter()
+        .all(|(id, owner, title)| {
+            snapshot.threads.iter().any(|row| {
+                row.id == id
+                    && row.project_id == owner
+                    && row.title == title
+                    && row.archived_sequence.is_none()
+            })
+        })
+    {
+        return Err(INVALID_REOPEN);
+    }
     Ok(())
 }
