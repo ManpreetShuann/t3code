@@ -987,6 +987,11 @@ async fn mutate(ctx: &ServiceContext, mutation: Mutation) -> Dispatch {
     }
 }
 
+/// Snapshot from the same persistent owner as HTTP/WebSocket project mutations.
+pub(crate) async fn http_project_snapshot(state_dir: &Path) -> Option<Value> {
+    store::snapshot(state_dir).await
+}
+
 pub(crate) enum HttpProjectMutationError {
     InvalidCommand,
     MissingScope(&'static str),

@@ -90,6 +90,11 @@ impl Lane {
         self.startup_config.is_some()
     }
 
+    /// Caller must establish the live authenticated phase before using reads.
+    pub(in crate::auth) fn owner_for_read(&self) -> &BoundAcpOwner {
+        &self.owner
+    }
+
     pub(in crate::auth) fn startup_json(&self) -> Option<&[u8]> {
         self.startup_shell.as_ref()?.json_if_open()
     }

@@ -181,6 +181,50 @@ pub async fn list(state_dir: &Path) -> Vec<ProjectRow> {
     read_contents(state_dir).projects
 }
 
+/// Read the exact project catalog used by mutations, without changing it or
+/// treating an unreadable/corrupt file as an empty workspace.
+pub(super) async fn snapshot(state_dir: &Path) -> Option<Value> {
+    // Catalog and receipts are committed together. Bound the whole persisted
+    // input, not just project rows; no receipt is included in the reply.
+    const MAX_CATALOG_BYTES: u64 = 16 * 1024 * 1024;
+    let _guard = lock_for(state_dir).lock().await;
+    let file = store_file(state_dir);
+    tokio::task::spawn_blocking(move || {
+        use std::io::{ErrorKind, Read};
+
+        let mut projects = match std::fs::File::open(file) {
+            Ok(file) if file.metadata().ok()?.is_file() => {
+                let mut bytes = Vec::new();
+                file.take(MAX_CATALOG_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                if bytes.len() as u64 > MAX_CATALOG_BYTES {
+                    return None;
+                }
+                let raw: Value = serde_json::from_slice(&bytes).ok()?;
+                // The normal writer always includes this field. A missing one
+                // is not a valid empty catalog.
+                raw.get("projects")?.as_array()?;
+                let contents: Contents = serde_json::from_value(raw).ok()?;
+                contents.projects
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            _ => return None,
+        };
+        projects.retain(|row| row.deleted_at.is_none());
+        projects.sort_unstable_by(|a, b| {
+            (&a.created_at, &a.project_id).cmp(&(&b.created_at, &b.project_id))
+        });
+        Some(json!({
+            "projects": projects.iter().map(to_project).collect::<Vec<_>>(),
+            "updatedAt": now_iso(),
+        }))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// One row by id, including a deleted one.
 pub async fn get(state_dir: &Path, project_id: &str) -> Option<ProjectRow> {
     let _guard = lock_for(state_dir).lock().await;

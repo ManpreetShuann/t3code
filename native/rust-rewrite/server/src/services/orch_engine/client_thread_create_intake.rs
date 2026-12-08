@@ -33,6 +33,7 @@ pub struct ClientThreadCreateScope {
     pub project: ProjectId,
     pub thread: ThreadId,
     pub command: CommandId,
+    pub launch_command: CommandId,
     pub instance: ProviderInstanceId,
     pub model: &'static str,
 }
@@ -66,6 +67,7 @@ type Reply<T> = oneshot::Sender<Stored<T>>;
 enum Request {
     Snapshot(Instant, Reply<Value>),
     Admit(Instant, Box<ServerCommand>, Reply<u64>),
+    Launch(Instant, Box<ServerCommand>, Reply<Value>),
     Handoff(Instant, Reply<ClientThreadHandoff>),
 }
 
@@ -76,6 +78,7 @@ impl ClientThreadCreateIntake {
             project: pending.project().clone(),
             thread: pending.thread().clone(),
             command: pending.create_command().clone(),
+            launch_command: pending.launch_command().clone(),
             instance: pending.instance().clone(),
             model: pending.model(),
         };
@@ -109,6 +112,13 @@ impl ClientThreadCreateIntake {
     pub(crate) async fn admit(&self, command: ServerCommand, expiry: Instant) -> Stored<u64> {
         self.call(expiry, |reply| {
             Request::Admit(expiry, Box::new(command), reply)
+        })
+        .await
+    }
+
+    pub(crate) async fn launch(&self, command: ServerCommand, expiry: Instant) -> Stored<Value> {
+        self.call(expiry, |reply| {
+            Request::Launch(expiry, Box::new(command), reply)
         })
         .await
     }
@@ -152,13 +162,26 @@ impl ClientThreadCreateTask {
                 Request::Admit(expiry, command, reply) => {
                     answer(expiry, reply, || self.admit(command));
                 }
+                Request::Launch(expiry, command, reply) => {
+                    answer(expiry, reply, || {
+                        self.pending.as_mut().ok_or_else(refused)?.launch(&command)
+                    });
+                }
                 Request::Handoff(expiry, reply) => self.handoff(expiry, reply),
             }
         }
     }
 
     fn handoff(&mut self, expiry: Instant, reply: Reply<ClientThreadHandoff>) {
-        if Instant::now() >= expiry || reply.is_closed() || self.accepted.is_none() {
+        if Instant::now() >= expiry || reply.is_closed() {
+            let _ = reply.send(Err(refused()));
+            return;
+        }
+        if !self
+            .pending
+            .as_ref()
+            .is_some_and(PendingClientThreadCreate::is_accepted)
+        {
             let _ = reply.send(Err(refused()));
             return;
         }

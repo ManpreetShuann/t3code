@@ -9,6 +9,8 @@ mod original_bound_stop_tests;
 #[cfg(all(test, unix))]
 mod original_bound_stream_tests;
 mod original_projects;
+#[cfg(unix)]
+mod phased_bound_reads;
 #[cfg(all(test, target_os = "linux"))]
 mod persisted_project_navigation_fixture;
 mod project_acp_drafts;
@@ -1394,6 +1396,11 @@ pub fn routes(state: BrowserAuth) -> Router {
                     "/api/orchestration/shell",
                     get(bound_dispatch_startup_shell),
                 );
+                let router = if matches!(lane.as_ref(), EventShellLane::Phased(_)) {
+                    router.merge(phased_bound_reads::routes())
+                } else {
+                    router
+                };
                 if matches!(lane.as_ref(), EventShellLane::BoundDispatch { lane, .. } if lane.has_startup_config())
                 {
                     router.merge(rpc::original_ticket_compat_routes()).route(
@@ -1441,7 +1448,9 @@ pub fn routes(state: BrowserAuth) -> Router {
         router
     };
     let router = if state.workspace_services.is_some() {
-        router.merge(project_mutation_http::routes())
+        router
+            .merge(project_mutation_http::routes())
+            .merge(original_projects::workspace_snapshot_routes())
     } else {
         router
     };

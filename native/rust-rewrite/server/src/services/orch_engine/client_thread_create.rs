@@ -10,7 +10,7 @@ use super::{
     bound_acp_owned_store::BoundAcpOwnedStore,
     command::{Origin, ServerCommand},
     dormant_shell_owner::DormantShellOwner,
-    dormant_shell_snapshot::read_dormant_shell,
+    dormant_shell_snapshot::{read_dormant_event_thread_projection, read_dormant_shell},
     ids::{CommandId, ProjectId, ProviderInstanceId, ThreadId},
 };
 use crate::services::orchestration::db::{StoreError, Stored};
@@ -21,7 +21,8 @@ pub(super) struct PendingClientThreadCreate {
     owner: DormantShellOwner,
     thread: ThreadId,
     create_command: CommandId,
-    accepted: Option<u64>,
+    launch_command: CommandId,
+    accepted: Option<(CommandId, u64)>,
 }
 
 pub struct ClientThreadHandoff {
@@ -46,9 +47,13 @@ impl PendingClientThreadCreate {
         let owner = DormantShellOwner::new()?;
         let thread = ThreadId::new(Uuid::new_v4().to_string());
         let create_command = CommandId::new(Uuid::new_v4().to_string());
+        let launch_command = CommandId::new(Uuid::new_v4().to_string());
         if thread.as_str() == owner.project_id().as_str()
             || create_command.as_str() == owner.project_id().as_str()
             || create_command.as_str() == thread.as_str()
+            || launch_command.as_str() == thread.as_str()
+            || launch_command.as_str() == owner.project_id().as_str()
+            || launch_command == create_command
         {
             return Err(refused());
         }
@@ -56,6 +61,7 @@ impl PendingClientThreadCreate {
             owner,
             thread,
             create_command,
+            launch_command,
             accepted: None,
         })
     }
@@ -70,6 +76,10 @@ impl PendingClientThreadCreate {
 
     pub(super) fn create_command(&self) -> &CommandId {
         &self.create_command
+    }
+
+    pub(super) fn launch_command(&self) -> &CommandId {
+        &self.launch_command
     }
 
     pub(super) fn instance(&self) -> &ProviderInstanceId {
@@ -90,9 +100,18 @@ impl PendingClientThreadCreate {
     /// IDs is an additional capability fence, never a substitute for auth.
     /// Identical retries before transfer read the persisted receipt again.
     pub(super) fn admit(&mut self, command: &ServerCommand) -> Stored<u64> {
+        self.admit_as(command, false)
+    }
+
+    fn admit_as(&mut self, command: &ServerCommand, launch: bool) -> Stored<u64> {
+        let expected = if launch {
+            &self.launch_command
+        } else {
+            &self.create_command
+        };
         if command.origin() != Origin::Client
             || command.type_tag() != "thread.create"
-            || command.command_id() != &self.create_command
+            || command.command_id() != expected
             || command.thread_id() != &self.thread
             || command.body().get("projectId").and_then(Value::as_str)
                 != Some(self.project().as_str())
@@ -100,27 +119,54 @@ impl PendingClientThreadCreate {
             return Err(refused());
         }
 
+        if self.accepted.as_ref().is_some_and(|(id, _)| id != expected) {
+            return Err(refused());
+        }
+
         // Checks all ordinary create fields and makes event, projection, and
         // original receipt atomic. Its retry path compares the exact payload.
         let sequence = self.owner.dispatch_thread_create(command)?;
-        if self.accepted.is_some_and(|accepted| accepted != sequence) {
+        if self
+            .accepted
+            .as_ref()
+            .is_some_and(|(_, accepted)| *accepted != sequence)
+        {
             return Err(refused());
         }
-        self.accepted = Some(sequence);
+        self.accepted = Some((command.command_id().clone(), sequence));
         Ok(sequence)
+    }
+
+    /// Root launch without an initial message is only a Create write. Use its
+    /// own offered ID so it cannot replay a dispatch receipt, and prove the
+    /// projection from the same ledger while the owner is still serialized.
+    pub(super) fn launch(&mut self, command: &ServerCommand) -> Stored<Value> {
+        let resumed = self.accepted.is_some();
+        self.admit_as(command, true)?;
+        let projection = read_dormant_event_thread_projection(&self.owner, self.thread.as_str())?
+            .ok_or_else(refused)?;
+        Ok(serde_json::json!({
+            "threadId": self.thread,
+            "projection": projection,
+            "resumed": resumed,
+        }))
+    }
+
+    pub(super) fn is_accepted(&self) -> bool {
+        self.accepted.is_some()
     }
 
     /// Consumes the only dormant owner: no second writer, path supplied by
     /// the client, transport start, or second database connection is made.
     pub(super) fn handoff(self) -> Stored<ClientThreadHandoff> {
-        let create_sequence = self.accepted.ok_or_else(refused)?;
+        let (create_command, create_sequence) = self.accepted.ok_or_else(refused)?;
         let startup_shell = OriginalDispatchStartupShell::capture(&self.owner, &self.thread)?;
         let model = self.owner.model();
         let seed = self.owner.into_bound_seed(&self.thread)?;
         let owned = BoundAcpOwnedStore::from_event_shell_seed(seed)?;
         Ok(ClientThreadHandoff {
             startup_shell,
-            create_command: self.create_command,
+            create_command,
             model,
             owned,
             create_sequence,

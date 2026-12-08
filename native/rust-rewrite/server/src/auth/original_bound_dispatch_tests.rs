@@ -119,6 +119,7 @@ async fn phased_signed_dispatch_creates_then_sends_on_one_listener_after_reconne
 }
 
 async fn exercise_phased() {
+    use super::phased_bound_reads::wire_test as phase_reads;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let origin = format!("http://{address}");
@@ -147,6 +148,7 @@ async fn exercise_phased() {
         .await.expect("Create reply");
     let create_sequence = created["exit"]["value"]["sequence"].as_u64().unwrap();
     assert_eq!(created, ack("create", create_sequence));
+    phase_reads::before_activation(address, &cookie, create_scope.thread.as_str()).await;
 
     let (stream, synthetic) = duplex(4096);
     let (finish, hold) = oneshot::channel();
@@ -159,6 +161,7 @@ async fn exercise_phased() {
     assert_eq!(bound.project(), &create_scope.project);
     assert_eq!(bound.thread(), &create_scope.thread);
     let thread = bound.thread().as_str();
+    phase_reads::before_reply(address, &cookie, thread).await;
     let command = bound.command().as_str();
     let message = Uuid::new_v4().to_string();
     let exact = |id| dispatch(id, thread, command, &message, PROMPT);
@@ -208,6 +211,7 @@ async fn exercise_phased() {
     .expect("completed projection before owner retirement");
     assert_eq!(projection["thread"]["id"], thread);
     assert_eq!(projection["messages"][1]["text"], REPLY);
+    phase_reads::after_reply(address, &cookie, thread, REPLY).await;
 
     // The router and upgraded socket hold the active phase's owner. Close
     // both only after the reply is durable so the actor can retire its peer.

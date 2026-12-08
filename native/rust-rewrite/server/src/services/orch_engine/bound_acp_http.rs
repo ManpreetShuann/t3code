@@ -534,12 +534,38 @@ async fn original_history(State(state): State<Arc<HttpState>>, request: Request)
             _ => rejected(StatusCode::CONFLICT),
         };
     }
+    project_original_single_history(result, &cursor)
+}
+
+/// Read one exact, plain-text original history page from a scoped owner.
+/// The caller must already have authorized and matched the owning thread.
+#[cfg(unix)]
+pub(crate) async fn original_single_history_for_owner(
+    owner: &BoundAcpOwner,
+    raw_cursor: &str,
+) -> Response {
+    let Ok(cursor) = BoundAcpOriginalCursor::decode(raw_cursor) else {
+        return rejected(StatusCode::BAD_REQUEST);
+    };
+    let response = project_original_single_history(owner.original_history().await, &cursor);
+    // An empty receipt describes the first Send, not deletion of the thread.
+    if response.status() == StatusCode::NOT_FOUND {
+        return rejected(StatusCode::CONFLICT);
+    }
+    response
+}
+
+fn project_original_single_history(
+    result: Stored<super::bound_acp_actor::BoundAcpOriginalHistoryRead>,
+    cursor: &BoundAcpOriginalCursor,
+) -> Response {
+    use super::bound_acp_actor::BoundAcpOriginalHistoryRead as Read;
     match result {
         Ok(Read::One(BoundAcpOriginalHistory::Completed(page))) => {
             if page.has_more_history || page.next_cursor.is_some() {
                 return rejected(StatusCode::CONFLICT);
             }
-            original_history_slice(page.snapshot_sequence, &page.items, &cursor)
+            original_history_slice(page.snapshot_sequence, &page.items, cursor)
         }
         Ok(Read::One(BoundAcpOriginalHistory::Absent)) => rejected(StatusCode::NOT_FOUND),
         Ok(Read::One(BoundAcpOriginalHistory::Pending | BoundAcpOriginalHistory::Interrupted))

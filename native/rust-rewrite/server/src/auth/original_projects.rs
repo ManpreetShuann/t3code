@@ -1,6 +1,7 @@
-//! Exact original ProjectSnapshot and thread reads for the dedicated web startup
-//! fixture. No caller source, repository enrichment, mutation, or default
-//! route. The seeded workspace string is display metadata, never accessed.
+//! Exact original project snapshots for the opted-in workspace catalog and
+//! dedicated web startup fixture, plus the fixture's original thread reads.
+//! Neither catalog is a fallback for the other, and reads perform no
+//! repository enrichment or mutation.
 
 use std::{
     fs,
@@ -21,7 +22,9 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::{BrowserAuth, authenticated_session, denied, no_store, thread_fixture, unique_header};
-use crate::services::orchestration::projects::read_persisted_project_snapshot;
+use crate::services::{
+    orchestration::projects::read_persisted_project_snapshot, workspace::http_project_snapshot,
+};
 
 const PATH: &str = "/api/projects";
 const DETAIL_ROUTE: &str = "/api/orchestration/threads/{thread_id}";
@@ -130,10 +133,17 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .route(TRANSCRIPT_ROUTE, get(transcript))
 }
 
+/// The independently opted-in workspace-service owner must serve its own
+/// durable catalog, not the generated SQLite fixture.
+pub(super) fn workspace_snapshot_routes() -> Router<BrowserAuth> {
+    Router::new().route(PATH, get(workspace_snapshot))
+}
+
 fn authorize(
     auth: &BrowserAuth,
     headers: &HeaderMap,
     unavailable: fn() -> Response,
+    workspace_owner_required: bool,
 ) -> Result<(Uuid, Instant), Response> {
     let origin = unique_header(headers, header::ORIGIN);
     if !auth.local_request(headers)
@@ -145,8 +155,14 @@ fn authorize(
     {
         return Err(no_store(StatusCode::FORBIDDEN));
     }
+    if workspace_owner_required
+        && (headers.contains_key(header::AUTHORIZATION) || headers.contains_key("dpop"))
+    {
+        return Err(denied());
+    }
     let state = auth.shared.state.lock().map_err(|_| unavailable())?;
     let session = authenticated_session(&state, headers, &auth.shared.cookie_name, Instant::now())
+        .filter(|session| !workspace_owner_required || session.workspace_services)
         .ok_or_else(denied)?;
     if !session.response().scopes.contains(&REQUIRED) {
         return Err(no_store((
@@ -172,7 +188,7 @@ async fn snapshot(
     if method != Method::GET {
         return no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]));
     }
-    let begin = match authorize(&auth, &headers, failed) {
+    let begin = match authorize(&auth, &headers, failed, false) {
         Ok(begin) => begin,
         Err(response) => return response,
     };
@@ -191,7 +207,7 @@ async fn snapshot(
         read_persisted_project_snapshot(&reader, jiff::Timestamp::now()).ok()
     })
     .await;
-    match authorize(&auth, &headers, failed) {
+    match authorize(&auth, &headers, failed, false) {
         Ok(current) if current == begin => {}
         Ok(_) => return denied(),
         Err(response) => return response,
@@ -199,6 +215,37 @@ async fn snapshot(
     match projected {
         Ok(Some(value)) => no_store(Json(value)),
         _ => failed(),
+    }
+}
+
+async fn workspace_snapshot(
+    State(auth): State<BrowserAuth>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let Some(lane) = auth.workspace_services.as_ref() else {
+        return no_store(StatusCode::NOT_FOUND);
+    };
+    if method != Method::GET {
+        return no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]));
+    }
+    let begin = match authorize(&auth, &headers, failed, true) {
+        Ok(begin) => begin,
+        Err(response) => return response,
+    };
+    if uri.path() != PATH || uri.query().is_some() {
+        return no_store(StatusCode::BAD_REQUEST);
+    }
+    let projects = http_project_snapshot(&lane.state_dir).await;
+    match authorize(&auth, &headers, failed, true) {
+        Ok(current) if current == begin => {}
+        Ok(_) => return denied(),
+        Err(response) => return response,
+    }
+    match projects {
+        Some(projects) => no_store(Json(projects)),
+        None => failed(),
     }
 }
 
@@ -264,7 +311,7 @@ async fn thread_read(
     if method != Method::GET {
         return no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]));
     }
-    let begin = match authorize(&auth, &headers, thread_read_failed) {
+    let begin = match authorize(&auth, &headers, thread_read_failed, false) {
         Ok(begin) => begin,
         Err(response) => return response,
     };
@@ -298,7 +345,7 @@ async fn thread_read(
         serde_json::to_vec(&answer).map_err(|_| thread_fixture::HistoryError::Storage)
     })
     .await;
-    match authorize(&auth, &headers, thread_read_failed) {
+    match authorize(&auth, &headers, thread_read_failed, false) {
         Ok(current) if current == begin => {}
         Ok(_) => return denied(),
         Err(response) => return response,
@@ -570,6 +617,129 @@ mod tests {
             serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(body["reason"], "orchestration_thread_snapshot_failed");
         assert!(body.get("items").is_none());
+    }
+
+    #[tokio::test]
+    async fn workspace_http_project_snapshot_reads_actual_mutations_and_refuses_corruption() {
+        let folder = tempfile::tempdir().unwrap();
+        let state_dir = folder.path().join("state");
+        let workspace_root = folder.path().join("work");
+        std::fs::create_dir(&workspace_root).unwrap();
+        let (auth, nonce, mut headers) = base();
+        let auth = auth
+            .with_workspace_services(crate::services::Lane {
+                state_dir: state_dir.clone(),
+                workspace_root: workspace_root.clone(),
+            })
+            .unwrap();
+        let router = super::super::routes(auth.clone());
+        let catalog = || request(&router, Method::GET, PATH, &headers);
+        assert_eq!(catalog().await.status(), StatusCode::UNAUTHORIZED);
+
+        let response = super::super::create_session(
+            State(auth),
+            headers.clone(),
+            Json(BrowserSessionRequest { credential: nonce }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        headers.insert(header::COOKIE, HeaderValue::from_str(cookie).unwrap());
+
+        async fn json_body(response: Response, expected: StatusCode) -> Value {
+            assert_eq!(response.status(), expected);
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            let bytes = to_bytes(response.into_body(), 32 * 1024).await.unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        }
+
+        let catalog = || request(&router, Method::GET, PATH, &headers);
+        assert_eq!(
+            json_body(catalog().await, StatusCode::OK).await["projects"],
+            json!([])
+        );
+        assert!(!state_dir.exists());
+
+        let post = |payload: Value| {
+            let mut req = Request::post("/api/projects/mutate")
+                .body(Body::from(payload.to_string()))
+                .unwrap();
+            *req.headers_mut() = headers.clone();
+            req.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            router.clone().oneshot(req)
+        };
+        let created = json_body(
+            post(json!({
+                "type":"project.create", "commandId":"catalog-create", "projectId":"local-catalog",
+                "title":"Local Work", "workspaceRoot":workspace_root
+            }))
+            .await
+            .unwrap(),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(created["id"], "local-catalog");
+        assert_eq!(
+            json_body(catalog().await, StatusCode::OK).await["projects"],
+            json!([created]),
+        );
+        let updated = json_body(
+            post(json!({
+                "type":"project.update", "commandId":"catalog-update", "projectId":"local-catalog",
+                "title":"Updated from HTTP", "autoPull":false
+            }))
+            .await
+            .unwrap(),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(updated["title"], "Updated from HTTP");
+        let snapshot = json_body(catalog().await, StatusCode::OK).await;
+        assert_eq!(snapshot.as_object().unwrap().len(), 2);
+        assert_eq!(snapshot["projects"], json!([updated]));
+        assert!(
+            snapshot["updatedAt"]
+                .as_str()
+                .unwrap()
+                .parse::<jiff::Timestamp>()
+                .is_ok()
+        );
+
+        let mut explicit = headers.clone();
+        explicit.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer unsupported"),
+        );
+        assert_eq!(
+            request(&router, Method::GET, PATH, &explicit)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED,
+        );
+        let mut foreign = headers.clone();
+        foreign.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://foreign.invalid"),
+        );
+        assert_eq!(
+            request(&router, Method::GET, PATH, &foreign).await.status(),
+            StatusCode::FORBIDDEN,
+        );
+        std::fs::write(state_dir.join("workspace/projects.json"), b"{}").unwrap();
+        let refused = json_body(catalog().await, StatusCode::INTERNAL_SERVER_ERROR).await;
+        assert_eq!(refused["reason"], "project_snapshot_failed");
+        assert!(refused.get("projects").is_none());
     }
 
     #[tokio::test]

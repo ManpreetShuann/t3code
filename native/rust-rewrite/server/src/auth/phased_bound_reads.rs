@@ -1,0 +1,356 @@
+//! Bounded snapshot and history on the same private, phased loopback listener.
+//! These routes are never mounted for the ordinary application or a static lane.
+
+use std::time::{Duration, Instant};
+
+use axum::{
+    Json, Router,
+    body::to_bytes,
+    extract::{Request, State},
+    http::{HeaderName, Method, StatusCode, header},
+    response::Response,
+    routing::get,
+};
+use serde_json::json;
+
+use super::{
+    BrowserAuth, EventShellLane, authenticated_session, denied, event_phase_is_current, no_store,
+    resolve_event_lane, unique_header,
+};
+use crate::services::orch_engine::{
+    bound_acp_http::original_single_history_for_owner,
+    bound_acp_original_bounded::BoundAcpOriginalBounded,
+};
+
+const PROTOCOL: HeaderName = HeaderName::from_static("x-t3-orchestration-protocol");
+const READ_LIMIT: Duration = Duration::from_secs(5);
+
+pub(super) fn routes() -> Router<BrowserAuth> {
+    Router::new()
+        .route(
+            "/api/orchestration/threads/{threadId}/bounded",
+            get(bounded),
+        )
+        .route(
+            "/api/orchestration/threads/{threadId}/history",
+            get(history),
+        )
+}
+
+async fn bounded(State(auth): State<BrowserAuth>, request: Request) -> Response {
+    read(&auth, request, View::Bounded).await
+}
+
+async fn history(State(auth): State<BrowserAuth>, request: Request) -> Response {
+    read(&auth, request, View::History).await
+}
+
+#[derive(Clone, Copy)]
+enum View {
+    Bounded,
+    History,
+}
+
+impl View {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Bounded => "bounded",
+            Self::History => "history",
+        }
+    }
+}
+
+async fn read(auth: &BrowserAuth, request: Request, view: View) -> Response {
+    if request.method() != Method::GET {
+        return no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]));
+    }
+    let headers = request.headers();
+    if request.uri().scheme().is_some()
+        || request.uri().authority().is_some()
+        || !auth.local_request(headers)
+        || unique_header(headers, header::ORIGIN) != Some(Some(auth.shared.origin.as_str()))
+    {
+        return no_store(StatusCode::FORBIDDEN);
+    }
+    if headers.contains_key(header::AUTHORIZATION) || headers.contains_key("dpop") {
+        return denied();
+    }
+    let Some(outer) = auth
+        .project_rpc_event_shell
+        .as_ref()
+        .filter(|lane| matches!(lane.as_ref(), EventShellLane::Phased(_)))
+    else {
+        return no_store(StatusCode::NOT_FOUND);
+    };
+    let (parent, expiry, selected) = {
+        let Ok(state) = auth.shared.state.lock() else {
+            return no_store(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        let Some(session) =
+            authenticated_session(&state, headers, &auth.shared.cookie_name, Instant::now())
+                .filter(|session| outer.allowed_session(session))
+        else {
+            return denied();
+        };
+        let Some(selected) = resolve_event_lane(outer, &state) else {
+            return no_store(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        (session.id, session.deadline, selected)
+    };
+    if unique_header(headers, PROTOCOL) != Some(Some("2")) {
+        return no_store((
+            StatusCode::UPGRADE_REQUIRED,
+            Json(json!({
+                "code": "orchestration_protocol_incompatible",
+                "message": "Update this client to one that supports orchestration protocol 2.",
+                "orchestrationProtocolVersion": 2,
+            })),
+        ));
+    }
+    // The create phase owns a live thread, possibly before it has a peer or
+    // history. A 404 would make the original client think it was deleted.
+    let EventShellLane::BoundDispatch { lane, .. } = selected.as_ref() else {
+        return no_store(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let owner = lane.owner_for_read();
+    let thread = owner.thread().as_str();
+    if request.uri().path() != format!("/api/orchestration/threads/{thread}/{}", view.suffix()) {
+        return no_store(StatusCode::NOT_FOUND);
+    }
+    let Ok(cursor) = read_query(view, request.uri().query()) else {
+        return no_store(StatusCode::BAD_REQUEST);
+    };
+    let cursor = cursor.map(str::to_owned);
+    let live = || {
+        auth.shared.state.lock().is_ok_and(|state| {
+            event_phase_is_current(&state, outer, &selected)
+                && state.session.as_ref().is_some_and(|session| {
+                    session.id == parent
+                        && session.deadline == expiry
+                        && expiry > Instant::now()
+                        && selected.allowed_session(session)
+                })
+        })
+    };
+    let deadline = tokio::time::Instant::from_std(expiry.min(Instant::now() + READ_LIMIT));
+    let result = tokio::time::timeout_at(deadline, async {
+        if !matches!(to_bytes(request.into_body(), 0).await, Ok(bytes) if bytes.is_empty()) {
+            return no_store(StatusCode::BAD_REQUEST);
+        }
+        if !live() {
+            return denied();
+        }
+        match cursor.as_deref() {
+            Some(cursor) => original_single_history_for_owner(owner, cursor).await,
+            None => match owner.original_bounded().await {
+                Ok(BoundAcpOriginalBounded::Completed(snapshot))
+                    if snapshot["projection"]["thread"]["id"].as_str() == Some(thread) =>
+                {
+                    no_store(Json(snapshot))
+                }
+                // No Send receipt yet is not evidence the existing thread was
+                // deleted. Pending/interrupted projections are not proved here.
+                _ => no_store(StatusCode::CONFLICT),
+            },
+        }
+    })
+    .await;
+    if !live() {
+        return denied();
+    }
+    match result {
+        Ok(response) => response,
+        Err(_) => no_store(StatusCode::REQUEST_TIMEOUT),
+    }
+}
+
+// The pinned loader asks for representation/defer hints. The verified owner
+// has only plain local message items and no work items to defer. Sending the
+// complete uncompressed schema is valid; do not advertise an ID/body table.
+fn read_query(view: View, query: Option<&str>) -> Result<Option<&str>, ()> {
+    let Some(query) = query else {
+        return match view {
+            View::Bounded => Ok(None),
+            View::History => Err(()),
+        };
+    };
+    let mut seen: u8 = 0;
+    let mut cursor = None;
+    for part in query.split('&') {
+        let (key, value) = part.split_once('=').ok_or(())?;
+        let bit = match (view, key) {
+            (View::History, "cursor") if !value.is_empty() && value.len() <= 4096 => {
+                cursor = Some(value);
+                1
+            }
+            (_, "compactIds") if value == "1" => 2,
+            (_, "deferWork") if value == "1" => 4,
+            (View::Bounded, "compactTurnItems") if value == "1" => 8,
+            (View::Bounded, "dedupeBodies") if value == "1" => 16,
+            _ => return Err(()),
+        };
+        if seen & bit != 0 {
+            return Err(());
+        }
+        seen |= bit;
+    }
+    if matches!(view, View::History) && cursor.is_none() {
+        return Err(());
+    }
+    Ok(cursor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_known_hints_and_one_history_cursor() {
+        assert_eq!(read_query(View::Bounded, None), Ok(None));
+        assert_eq!(
+            read_query(
+                View::Bounded,
+                Some("compactTurnItems=1&dedupeBodies=1&compactIds=1&deferWork=1")
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            read_query(View::History, Some("cursor=YQ&compactIds=1&deferWork=1")),
+            Ok(Some("YQ"))
+        );
+        for query in [
+            None,
+            Some("cursor="),
+            Some("cursor=YQ&cursor=Yg"),
+            Some("cursor=YQ&view=work"),
+            Some("cursor=YQ&throughEntryId=t"),
+            Some("cursor=YQ&compactIds=1&compactIds=1"),
+            Some("cursor=YQ&detach=1"),
+        ] {
+            assert_eq!(read_query(View::History, query), Err(()));
+        }
+        assert_eq!(read_query(View::Bounded, Some("cursor=YQ")), Err(()));
+    }
+}
+
+#[cfg(test)]
+pub(super) mod wire_test {
+    use std::net::SocketAddr;
+
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use serde_json::{Value, json};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+        time::{Duration, sleep, timeout},
+    };
+
+    async fn get(
+        addr: SocketAddr,
+        path: &str,
+        cookie: Option<&str>,
+        authorization: bool,
+    ) -> (u16, Vec<u8>) {
+        let cookie = cookie.map_or_else(String::new, |cookie| format!("Cookie: {cookie}\r\n"));
+        let auth = if authorization {
+            "Authorization: Bearer inert-unapproved\r\n"
+        } else {
+            ""
+        };
+        let mut wire = TcpStream::connect(addr).await.unwrap();
+        wire.write_all(
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nX-T3-Orchestration-Protocol: 2\r\nConnection: close\r\n{cookie}{auth}\r\n"
+            ).as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut bytes = Vec::new();
+        wire.take(300 * 1024).read_to_end(&mut bytes).await.unwrap();
+        let body = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let headers = std::str::from_utf8(&bytes[..body]).unwrap();
+        let status: u16 = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
+        assert!(headers.to_ascii_lowercase().contains("cache-control:"));
+        assert!(headers.to_ascii_lowercase().contains("no-store"));
+        (status, bytes[body..].to_vec())
+    }
+
+    fn thread_path(thread: &str, part: &str) -> String {
+        format!("/api/orchestration/threads/{thread}/{part}")
+    }
+
+    pub(in crate::auth) async fn before_activation(addr: SocketAddr, cookie: &str, thread: &str) {
+        let path = thread_path(thread, "bounded");
+        assert_eq!(get(addr, &path, Some(cookie), false).await.0, 503);
+    }
+
+    pub(in crate::auth) async fn before_reply(addr: SocketAddr, cookie: &str, thread: &str) {
+        let path = thread_path(thread, "bounded");
+        assert_eq!(get(addr, &path, None, false).await.0, 401);
+        assert_eq!(get(addr, &path, Some(cookie), true).await.0, 401);
+        assert_eq!(get(addr, &path, Some(cookie), false).await.0, 409);
+        let other = thread_path("another-thread", "bounded");
+        assert_eq!(get(addr, &other, Some(cookie), false).await.0, 404);
+    }
+
+    pub(in crate::auth) async fn after_reply(
+        addr: SocketAddr,
+        cookie: &str,
+        thread: &str,
+        reply: &str,
+    ) {
+        let path = thread_path(
+            thread,
+            "bounded?compactTurnItems=1&dedupeBodies=1&compactIds=1&deferWork=1",
+        );
+        let bounded: Value = timeout(Duration::from_secs(2), async {
+            loop {
+                let (status, body) = get(addr, &path, Some(cookie), false).await;
+                if status == 200 {
+                    return serde_json::from_slice(&body).unwrap();
+                }
+                assert_eq!(status, 409, "owner has not settled the turn yet");
+                sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("completed original bounded snapshot");
+        assert_eq!(bounded["projection"]["thread"]["id"], thread);
+        let items = bounded["projection"]["visibleTurnItems"]
+            .as_array()
+            .unwrap();
+        assert_eq!(items.len(), 2);
+        let assistant = &items[1];
+        assert_eq!(assistant["item"]["text"], reply);
+
+        let mut cursor = json!({
+            "v":1,
+            "seq":bounded["snapshotSequence"],
+            "st":assistant["sourceThreadId"],
+            "si":assistant["sourceItemId"],
+            "p":assistant["position"],
+            "o":assistant["item"]["ordinal"],
+            "inclusive":true,
+        });
+        let encode = |cursor: &Value| URL_SAFE_NO_PAD.encode(cursor.to_string());
+        let history = |cursor: &Value| {
+            thread_path(
+                thread,
+                &format!("history?cursor={}&compactIds=1&deferWork=1", encode(cursor)),
+            )
+        };
+        let (status, page) = get(addr, &history(&cursor), Some(cookie), false).await;
+        assert_eq!(status, 200);
+        let page: Value = serde_json::from_slice(&page).unwrap();
+        assert_eq!(page["snapshotSequence"], bounded["snapshotSequence"]);
+        assert_eq!(page["items"], json!(items));
+        assert_eq!(page["hasMoreHistory"], false);
+        assert!(page["nextCursor"].is_null());
+
+        cursor["si"] = json!("not-the-owned-item");
+        assert_eq!(
+            get(addr, &history(&cursor), Some(cookie), false).await.0,
+            400
+        );
+    }
+}

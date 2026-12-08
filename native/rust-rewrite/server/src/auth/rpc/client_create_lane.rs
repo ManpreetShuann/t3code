@@ -1,4 +1,4 @@
-//! Opt-in original thread.create over an already authorized signed socket.
+//! Opt-in original thread.create and root-only empty launch on an authorized signed socket.
 //! No ticket issuance, cookie parsing, network setup, Send, or provider boot.
 
 use std::time::Instant;
@@ -112,6 +112,12 @@ impl Lane {
                     }
                     self.admit(&id, command, expiry, is_live).await?
                 }
+                Frame::Launch(id, input) => {
+                    if pending.as_ref() == Some(&id) {
+                        return Some("RPC request ID is already active");
+                    }
+                    self.launch(&id, &input, expiry, is_live).await?
+                }
                 Frame::Snapshot(id, marker) => {
                     if pending.as_ref() == Some(&id) {
                         return Some("RPC request ID is already active");
@@ -191,6 +197,40 @@ impl Lane {
             },
         )
     }
+    async fn launch(
+        &self,
+        id: &Value,
+        input: &LaunchPayload,
+        expiry: Instant,
+        is_live: &impl Fn() -> bool,
+    ) -> Option<Value> {
+        if !active(expiry, is_live) {
+            return None;
+        }
+        let result = match input.command(self.scope()) {
+            Some(command) => self.intake.launch(command, expiry).await.ok(),
+            None => None,
+        };
+        if !active(expiry, is_live) {
+            return None;
+        }
+        Some(
+            match result.filter(|value| {
+                serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= MAX_SNAPSHOT)
+            }) {
+                Some(value) => success(id, value),
+                None => failure(
+                    id,
+                    json!({
+                        "_tag":"OrchestrationV2ThreadLaunchError",
+                        "commandId": input.command_id,
+                        "projectId": input.project_id,
+                        "message":"Only root launches without an initial message are available for the offered thread.",
+                    }),
+                ),
+            },
+        )
+    }
 }
 
 fn active(expiry: Instant, is_live: &impl Fn() -> bool) -> bool {
@@ -221,6 +261,7 @@ fn snapshot_error(id: &Value) -> Value {
 enum Frame {
     Ping,
     Create(Value, ServerCommand),
+    Launch(Value, Box<LaunchPayload>),
     Snapshot(Value, bool),
     Ack(Value),
     Interrupt(Value),
@@ -279,6 +320,138 @@ struct ShellPayload {
     request_completion_marker: bool,
 }
 
+#[derive(Deserialize)]
+enum LaunchMethod {
+    #[serde(rename = "orchestration.launchThread")]
+    Launch,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LaunchRequest {
+    #[serde(rename = "_tag")]
+    _kind: RequestTag,
+    id: Value,
+    #[serde(rename = "tag")]
+    _method: LaunchMethod,
+    payload: LaunchPayload,
+    #[serde(default, rename = "headers")]
+    _headers: Vec<(String, String)>,
+    #[serde(rename = "traceId")]
+    _trace_id: Option<String>,
+    #[serde(rename = "spanId")]
+    _span_id: Option<String>,
+    #[serde(rename = "sampled")]
+    _sampled: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LaunchPayload {
+    command_id: String,
+    creation_source: Option<String>,
+    thread_id: Option<String>,
+    project_id: String,
+    title: String,
+    model_selection: LaunchModel,
+    runtime_mode: String,
+    interaction_mode: String,
+    workspace_strategy: LaunchWorkspace,
+    #[serde(default)]
+    reuse_existing_thread: bool,
+    #[serde(default)]
+    generate_title: bool,
+    #[serde(default, deserialize_with = "present")]
+    initial_message: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LaunchModel {
+    instance_id: Option<String>,
+    provider: Option<String>,
+    model: String,
+    #[serde(default, deserialize_with = "present")]
+    options: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum LaunchWorkspace {
+    #[serde(rename = "root")]
+    Root {
+        #[serde(default, deserialize_with = "present")]
+        branch: bool,
+    },
+    #[serde(rename = "existing_worktree")]
+    ExistingWorktree {
+        #[serde(rename = "worktreePath")]
+        _path: String,
+        #[serde(rename = "branch")]
+        _branch: Option<String>,
+    },
+    #[serde(rename = "worktree")]
+    Worktree {
+        #[serde(rename = "baseRef")]
+        _base: String,
+        #[serde(rename = "branch")]
+        _branch: Option<String>,
+        #[serde(rename = "startFromOrigin")]
+        _start_from_origin: Option<bool>,
+        #[serde(rename = "repositories")]
+        _repositories: Option<Vec<serde::de::IgnoredAny>>,
+    },
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
+}
+
+impl LaunchPayload {
+    fn command(&self, scope: &ClientThreadCreateScope) -> Option<ServerCommand> {
+        let instance_id = self
+            .model_selection
+            .instance_id
+            .as_deref()
+            .or(self.model_selection.provider.as_deref())?;
+        let source = self.creation_source.as_deref().unwrap_or("web");
+        if self.command_id != scope.launch_command.as_str()
+            || self.thread_id.as_deref() != Some(scope.thread.as_str())
+            || self.project_id != scope.project.as_str()
+            || self.initial_message
+            || self.generate_title
+            || self.reuse_existing_thread
+            || self.model_selection.options
+            || instance_id != scope.instance.as_str()
+            || self.model_selection.model != scope.model
+            || self.runtime_mode != "approval-required"
+            || !matches!(source, "web" | "mobile")
+            || !matches!(self.interaction_mode.as_str(), "default" | "plan")
+            || !matches!(
+                self.workspace_strategy,
+                LaunchWorkspace::Root { branch: false }
+            )
+        {
+            return None;
+        }
+        ServerCommand::decode_client(&json!({
+            "type":"thread.create",
+            "commandId": self.command_id,
+            "threadId": scope.thread,
+            "projectId": self.project_id,
+            "title": self.title,
+            "createdBy":"user",
+            "creationSource": source,
+            "modelSelection":{"instanceId":instance_id,"model":self.model_selection.model},
+            "runtimeMode":self.runtime_mode,
+            "interactionMode":self.interaction_mode,
+            "branch":null,
+            "worktreePath":null,
+        }))
+        .ok()
+    }
+}
+
 fn valid_id(id: &Value) -> bool {
     id.as_str().is_some_and(|text| {
         !text.is_empty() && text.len() <= 128 && !text.chars().any(char::is_control)
@@ -310,6 +483,9 @@ fn decode(raw: &str) -> Option<Frame> {
             shell.id,
             shell.payload.request_completion_marker,
         ));
+    }
+    if let Ok(launch) = serde_json::from_str::<LaunchRequest>(raw) {
+        return valid_id(&launch.id).then_some(Frame::Launch(launch.id, Box::new(launch.payload)));
     }
     let (id, command) = dormant_shell::decode_client_create(raw).ok()?;
     Some(Frame::Create(id, command))
@@ -398,6 +574,93 @@ mod tests {
                     .is_none()
             );
             assert_eq!(frame["values"][1]["kind"], "synchronized");
+            drop(lane);
+        });
+    }
+    fn root_launch(scope: &ClientThreadCreateScope) -> Value {
+        json!({
+            "_tag":"Request","id":6,"tag":"orchestration.launchThread","headers":[],
+            "payload":{
+                "commandId":scope.launch_command, "projectId":scope.project, "threadId":scope.thread,
+                "title":"Root launch", "modelSelection":{"instanceId":scope.instance,"model":scope.model},
+                "runtimeMode":"approval-required","interactionMode":"default","workspaceStrategy":{"type":"root"},
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn original_empty_root_launch_reads_real_projection_and_replays_only_its_own_receipt() {
+        let (intake, actor) = ClientThreadCreateIntake::new().unwrap();
+        let supervisor = crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateSupervisor::new(intake.clone());
+        let lane = Lane::new(intake);
+        tokio::join!(actor.run(), async move {
+            let expiry = Instant::now() + Duration::from_secs(2);
+            let pristine = lane.snapshot(expiry, || true).await.unwrap();
+            let wire = root_launch(lane.scope());
+            let decode_launch = |frame: &Value| match decode(&frame.to_string()).unwrap() {
+                Frame::Launch(id, input) => (id, input),
+                _ => panic!("expected original launch"),
+            };
+            // Even a canonical first-prompt request must not leave a half-created thread.
+            for (field, value) in [
+                ("initialMessage", json!({"text":"hi","attachments":[]})),
+                ("generateTitle", json!(true)),
+                ("reuseExistingThread", json!(true)),
+                ("workspaceStrategy", json!({"type":"root","branch":"other"})),
+                (
+                    "workspaceStrategy",
+                    json!({"type":"worktree","baseRef":"main"}),
+                ),
+                ("commandId", json!(lane.scope().command)),
+            ] {
+                let mut invalid = wire.clone();
+                invalid["payload"][field] = value;
+                let (id, input) = decode_launch(&invalid);
+                let result = lane.launch(&id, &input, expiry, &|| true).await.unwrap();
+                assert_eq!(
+                    result["exit"]["cause"][0]["error"]["_tag"],
+                    "OrchestrationV2ThreadLaunchError"
+                );
+            }
+            assert_eq!(lane.snapshot(expiry, || true).await.unwrap(), pristine);
+            let (id, input) = decode_launch(&wire);
+            assert!(lane.launch(&id, &input, expiry, &|| false).await.is_none());
+            assert_eq!(lane.snapshot(expiry, || true).await.unwrap(), pristine);
+
+            let first = lane.launch(&id, &input, expiry, &|| true).await.unwrap();
+            let result = &first["exit"]["value"];
+            assert_eq!(result["resumed"], false);
+            assert_eq!(result["threadId"], lane.scope().thread.as_str());
+            assert_eq!(result["projection"]["thread"]["title"], "Root launch");
+            assert_eq!(result["projection"]["messages"], json!([]));
+            assert_eq!(result["projection"]["runs"], json!([]));
+            assert!(result.get("sequence").is_none());
+            let second = lane.launch(&id, &input, expiry, &|| true).await.unwrap();
+            assert_eq!(second["exit"]["value"]["resumed"], true);
+            assert_eq!(second["exit"]["value"]["projection"], result["projection"]);
+
+            let mut altered = wire.clone();
+            altered["payload"]["title"] = json!("Changed title");
+            let (id, altered) = decode_launch(&altered);
+            let failure = lane.launch(&id, &altered, expiry, &|| true).await.unwrap();
+            assert_eq!(failure["exit"]["_tag"], "Failure");
+
+            for command_id in [&lane.scope().launch_command, &lane.scope().command] {
+                let mut cross = create(lane.scope());
+                cross["payload"]["commandId"] = json!(command_id);
+                cross["payload"]["title"] = json!("Root launch");
+                let Frame::Create(id, command) = decode(&cross.to_string()).unwrap() else {
+                    panic!("expected original dispatch Create");
+                };
+                let rejected = lane.admit(&id, command, expiry, &|| true).await.unwrap();
+                assert_eq!(rejected["exit"]["_tag"], "Failure");
+            }
+
+            let snapshot = lane.snapshot(expiry, || true).await.unwrap();
+            assert_eq!(snapshot["threads"].as_array().unwrap().len(), 1);
+            let (owned, sequence) = supervisor.handoff(expiry).await.unwrap().into_parts();
+            assert_eq!(owned.thread(), &lane.scope().thread);
+            assert_eq!(snapshot["snapshotSequence"], sequence);
             drop(lane);
         });
     }
