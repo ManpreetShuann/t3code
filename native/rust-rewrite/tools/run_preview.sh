@@ -5,12 +5,13 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_preview.sh [--headless] [--app [--app-screen=ID] | --original-chat | --original-reopen | --archive-save=/absolute/path | --archive-open=/absolute/path] [--read-only] [--appearance=dark|light|system] [--offline] [--no-build]
+Usage: bash tools/run_preview.sh [--headless] [--app [--app-screen=ID] | --original-chat | --original-reopen | --archive-save=/absolute/path | --archive-save-two=/absolute/path | --archive-open=/absolute/path] [--read-only] [--appearance=dark|light|system] [--offline] [--no-build]
   --headless  Check the desktop client (or --app read probes) without a window.
   --app       Open the native app shell on a read-only disposable fixture.
   --original-chat Choose a title and start the original-event Rust chat (Linux, simulated ACP).
   --original-reopen Send once and reopen its saved reply in a separate window (Linux, simulated ACP).
   --archive-save=/absolute/path Save one completed original-event preview to a new private directory (Linux).
+  --archive-save-two=/absolute/path Save two generated, completed preview turns (Linux, --headless required).
   --archive-open=/absolute/path Open a saved preview offline without starting a server (Linux).
   --app-screen=ID Start on a registered shell screen (implies --app).
   --read-only Browse the sample thread and Providers without test writes.
@@ -43,7 +44,7 @@ for arg in "$@"; do
                 exit 2
             fi
             original_mode="$arg" ;;
-        --archive-save=*|--archive-open=*)
+        --archive-save=*|--archive-save-two=*|--archive-open=*)
             if [[ -n "$original_mode" ]]; then
                 printf '%s\n' 'Choose one original chat preview mode.' >&2
                 exit 2
@@ -75,6 +76,11 @@ done
 
 if [[ -n "$original_mode" ]] && { (( app || read_only )) || (( ${#appearance_args[@]} )); }; then
     printf '%s\n' 'Original chat preview modes cannot be combined with --app, --read-only or --appearance.' >&2
+    exit 2
+fi
+
+if [[ "$original_mode" == --archive-save-two ]] && (( ! headless )); then
+    printf '%s\n' 'Saving two generated preview turns requires --headless.' >&2
     exit 2
 fi
 
@@ -124,6 +130,8 @@ if [[ -n "$original_mode" ]]; then
         --archive-save)
             mode=--save-original-transcript
             if (( headless )); then mode=--headless-save-original-transcript; fi ;;
+        --archive-save-two)
+            mode=--headless-save-original-transcript-two ;;
         --archive-open)
             mode=--open-original-transcript
             if (( headless )); then mode=--headless-open-original-transcript; fi ;;

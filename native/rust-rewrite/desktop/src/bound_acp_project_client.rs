@@ -8,6 +8,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use t3_native_protocol::{RetainedPreviewTranscriptV2, RetainedPreviewTurn};
 use ureq::{Agent, Body, http::Response};
 
 use crate::project_data::{self, Snapshot};
@@ -269,6 +270,40 @@ impl BoundAcpProjectClient {
         thread: &str,
         expected: [&BoundTurn; 2],
     ) -> Result<(), &'static str> {
+        self.read_original_two_turn_history(by, thread, expected)
+            .map(|_| ())
+    }
+
+    /// Capture display fields only after the same scoped two-turn proof.
+    /// The caller has already checked the exact generated catalog title.
+    pub(crate) fn capture_original_two_turn_history(
+        &self,
+        by: Instant,
+        thread: &str,
+        expected: [&BoundTurn; 2],
+        title: String,
+    ) -> Result<RetainedPreviewTranscriptV2, &'static str> {
+        let page = self.read_original_two_turn_history(by, thread, expected)?;
+        let [first_prompt, first_reply, second_prompt, second_reply] = page.items;
+        let first = RetainedPreviewTurn::new(
+            first_prompt.item.text,
+            first_reply.item.text,
+            expected[0].completed_at.clone(),
+        )?;
+        let second = RetainedPreviewTurn::new(
+            second_prompt.item.text,
+            second_reply.item.text,
+            expected[1].completed_at.clone(),
+        )?;
+        RetainedPreviewTranscriptV2::new(title, [first, second])
+    }
+
+    fn read_original_two_turn_history(
+        &self,
+        by: Instant,
+        thread: &str,
+        expected: [&BoundTurn; 2],
+    ) -> Result<OriginalTwoTurnPage, &'static str> {
         let [first, second] = expected;
         if ![thread, &first.command_id, &second.command_id]
             .into_iter()
@@ -295,7 +330,7 @@ impl BoundAcpProjectClient {
         if !pair.matches_original(thread, &page) || Instant::now() >= by {
             return Err(ORIGINAL_HISTORY_FAILED);
         }
-        Ok(())
+        Ok(page)
     }
 
     fn read(

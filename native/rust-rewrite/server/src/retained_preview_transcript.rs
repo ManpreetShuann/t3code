@@ -19,7 +19,9 @@ use rustix::{
     },
     process::geteuid,
 };
-use t3_native_protocol::{RETAINED_PREVIEW_MAX_JSON_BYTES, RetainedPreviewTranscript};
+use t3_native_protocol::{
+    RETAINED_PREVIEW_MAX_JSON_BYTES, RetainedPreviewTranscript, RetainedPreviewTranscriptV2,
+};
 
 const FILE_NAME: &str = "transcript.json";
 const MAX_PATH_BYTES: usize = 4096;
@@ -44,6 +46,20 @@ pub fn write_new(
 ) -> Result<(), &'static str> {
     transcript.validate().map_err(|_| INVALID_TRANSCRIPT)?;
     let bytes = serde_json::to_vec(transcript).map_err(|_| INVALID_TRANSCRIPT)?;
+    write_bytes(directory, &bytes)
+}
+
+/// Publish an explicitly selected two-turn export with the same one-time,
+/// owner-private admission and atomic promotion as a v1 save.
+pub fn write_new_two(
+    directory: &Path,
+    transcript: &RetainedPreviewTranscriptV2,
+) -> Result<(), &'static str> {
+    let bytes = serde_json::to_vec(transcript).map_err(|_| INVALID_TRANSCRIPT)?;
+    write_bytes(directory, &bytes)
+}
+
+fn write_bytes(directory: &Path, bytes: &[u8]) -> Result<(), &'static str> {
     if bytes.is_empty() || bytes.len() > RETAINED_PREVIEW_MAX_JSON_BYTES {
         return Err(INVALID_TRANSCRIPT);
     }
@@ -80,7 +96,7 @@ pub fn write_new(
         if !private_file(&fstat(&file).map_err(|_| WRITE_FAILED)?) {
             return Err(WRITE_FAILED);
         }
-        file.write_all(&bytes).map_err(|_| WRITE_FAILED)?;
+        file.write_all(bytes).map_err(|_| WRITE_FAILED)?;
         file.sync_all().map_err(|_| WRITE_FAILED)?;
         drop(file);
         fsync(&stage).map_err(|_| WRITE_FAILED)?;
@@ -111,6 +127,36 @@ pub fn write_new(
 /// Read only an exact, bounded two-text transcript from the fixed artifact.
 /// This is an inert export, not an authoritative original-event projection.
 pub fn read(directory: &Path) -> Result<RetainedPreviewTranscript, &'static str> {
+    decode_one(&read_bytes(directory)?)
+}
+
+/// Either explicitly recognized inert archive format, from the same fixed
+/// artifact. Neither variant carries a resumable session or workspace path.
+pub enum RetainedPreviewArchive {
+    One(RetainedPreviewTranscript),
+    Two(RetainedPreviewTranscriptV2),
+}
+
+/// Read the validated artifact once, then apply the mutually exclusive v1
+/// and v2 schema checks to its bytes. Never try another file or directory.
+pub fn read_archive(directory: &Path) -> Result<RetainedPreviewArchive, &'static str> {
+    let bytes = read_bytes(directory)?;
+    if let Ok(transcript) = decode_one(&bytes) {
+        return Ok(RetainedPreviewArchive::One(transcript));
+    }
+    RetainedPreviewTranscriptV2::decode(&bytes, |bytes| serde_json::from_slice(bytes))
+        .map(RetainedPreviewArchive::Two)
+        .map_err(|_| INVALID_TRANSCRIPT)
+}
+
+fn decode_one(bytes: &[u8]) -> Result<RetainedPreviewTranscript, &'static str> {
+    let transcript: RetainedPreviewTranscript =
+        serde_json::from_slice(bytes).map_err(|_| INVALID_TRANSCRIPT)?;
+    transcript.validate().map_err(|_| INVALID_TRANSCRIPT)?;
+    Ok(transcript)
+}
+
+fn read_bytes(directory: &Path) -> Result<Vec<u8>, &'static str> {
     let (parent, leaf) = private_parent(directory)?;
     let scope =
         openat(&parent, leaf, DIRECTORY_FLAGS, Mode::empty()).map_err(|_| INVALID_TRANSCRIPT)?;
@@ -160,10 +206,7 @@ pub fn read(directory: &Path) -> Result<RetainedPreviewTranscript, &'static str>
     if bytes.last() != Some(&b'}') {
         return Err(INVALID_TRANSCRIPT);
     }
-    let transcript: RetainedPreviewTranscript =
-        serde_json::from_slice(&bytes).map_err(|_| INVALID_TRANSCRIPT)?;
-    transcript.validate().map_err(|_| INVALID_TRANSCRIPT)?;
-    Ok(transcript)
+    Ok(bytes)
 }
 
 fn private_parent(directory: &Path) -> Result<(OwnedFd, &OsStr), &'static str> {
@@ -260,6 +303,9 @@ mod tests {
 
     const STAMP: &str = "2026-12-08T04:01:04.000Z";
     const PROMPT: &str = "Exactly one preview message.";
+    const STAMP_TWO: &str = "2026-12-08T04:01:05.000Z";
+    const PROMPT_TWO: &str = "Exactly one follow-up message.";
+    const REPLY_TWO: &str = "A second generated reply.";
 
     fn transcript() -> RetainedPreviewTranscript {
         RetainedPreviewTranscript::new(
@@ -321,6 +367,94 @@ mod tests {
         fs::remove_file(extra).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
         assert!(read(&output).is_err());
+    }
+
+    fn transcript_two() -> RetainedPreviewTranscriptV2 {
+        use t3_native_protocol::RetainedPreviewTurn;
+
+        RetainedPreviewTranscriptV2::new(
+            "Preview thread".into(),
+            [
+                RetainedPreviewTurn::new(PROMPT.into(), "A generated reply.".into(), STAMP.into())
+                    .unwrap(),
+                RetainedPreviewTurn::new(PROMPT_TWO.into(), REPLY_TWO.into(), STAMP_TWO.into())
+                    .unwrap(),
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn retained_preview_file_round_trips_both_strict_archive_formats() {
+        let (temp, two) = temp_output();
+        let one = two.with_file_name("saved-preview-one");
+        write_new(&one, &transcript()).unwrap();
+        assert_eq!(read(&one).unwrap().prompt(), PROMPT);
+        let RetainedPreviewArchive::One(first) = read_archive(&one).unwrap() else {
+            panic!("Expected an unchanged v1 preview.");
+        };
+        assert_eq!(first.prompt(), PROMPT);
+        assert_eq!(
+            fs::read(one.join(FILE_NAME)).unwrap(),
+            serde_json::to_vec(&transcript()).unwrap()
+        );
+
+        write_new_two(&two, &transcript_two()).unwrap();
+        assert!(read(&two).is_err());
+        let RetainedPreviewArchive::Two(pair) = read_archive(&two).unwrap() else {
+            panic!("Expected an exact v2 preview.");
+        };
+        assert_eq!(pair.title(), "Preview thread");
+        assert_eq!(pair.turns()[0].prompt(), PROMPT);
+        assert_eq!(pair.turns()[0].reply(), "A generated reply.");
+        assert_eq!(pair.turns()[0].completed_at(), STAMP);
+        assert_eq!(pair.turns()[1].prompt(), PROMPT_TWO);
+        assert_eq!(pair.turns()[1].reply(), REPLY_TWO);
+        assert_eq!(pair.turns()[1].completed_at(), STAMP_TWO);
+
+        let file = two.join(FILE_NAME);
+        assert_eq!(
+            fs::metadata(&two).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let before = fs::read(&file).unwrap();
+        assert!(write_new_two(&two, &transcript_two()).is_err());
+        assert!(write_new(&two, &transcript()).is_err());
+        assert_eq!(fs::read(&file).unwrap(), before);
+
+        let alias = temp.path().join("foreign-alias");
+        symlink(&two, &alias).unwrap();
+        assert!(read_archive(&alias).is_err());
+        assert!(write_new_two(&alias.join("not-written"), &transcript_two()).is_err());
+        fs::set_permissions(&two, fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(read_archive(&two).is_err());
+    }
+
+    #[test]
+    fn retained_preview_file_refuses_invalid_v2_versions_and_shape() {
+        let (_temp, output) = temp_output();
+        write_new_two(&output, &transcript_two()).unwrap();
+        let file = output.join(FILE_NAME);
+        let raw = fs::read(&file).unwrap();
+        let pair: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        for version in [1, 3] {
+            let mut invalid = pair.clone();
+            invalid["formatVersion"] = version.into();
+            fs::write(&file, serde_json::to_vec(&invalid).unwrap()).unwrap();
+            assert!(read_archive(&output).is_err());
+        }
+        let mut invalid = pair;
+        invalid["turns"].as_array_mut().unwrap().pop();
+        fs::write(&file, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(read_archive(&output).is_err());
+        let mut trailing = raw;
+        trailing.push(b'\n');
+        fs::write(&file, trailing).unwrap();
+        assert!(read_archive(&output).is_err());
     }
 
     #[test]

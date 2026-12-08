@@ -6,20 +6,88 @@ use gpui::{
     Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
 };
 
-use t3_native_protocol::RetainedPreviewTranscript;
-
 use crate::{
     appearance::{self, Appearance, Palette},
     composer::Composer,
     retained_acp_client::{self, RetainedHandoff, RetainedTranscript},
+    retained_preview_viewer::PreviewRecord,
     thread_find,
 };
 
 enum State {
     Loading,
     Saved(Box<RetainedTranscript>),
-    SavedPreview(Box<RetainedPreviewTranscript>),
+    SavedPreview(Box<PreviewRecord>),
     Unavailable,
+}
+
+struct SavedMessage<'a> {
+    id: &'static str,
+    label: &'static str,
+    text: &'a str,
+    user: bool,
+}
+
+impl<'a> SavedMessage<'a> {
+    fn user(id: &'static str, label: &'static str, text: &'a str) -> Self {
+        Self {
+            id,
+            label,
+            text,
+            user: true,
+        }
+    }
+
+    fn assistant(id: &'static str, label: &'static str, text: &'a str) -> Self {
+        Self {
+            id,
+            label,
+            text,
+            user: false,
+        }
+    }
+}
+
+type SavedMessages<'a> = [Option<SavedMessage<'a>>; 4];
+
+fn preview_messages(preview: &PreviewRecord) -> SavedMessages<'_> {
+    match preview {
+        PreviewRecord::V1(transcript) => [
+            Some(SavedMessage::user("prompt", "You", transcript.prompt())),
+            Some(SavedMessage::assistant(
+                "reply",
+                "Assistant",
+                transcript.reply(),
+            )),
+            None,
+            None,
+        ],
+        PreviewRecord::V2(transcript) => {
+            let [first, second] = transcript.turns();
+            [
+                Some(SavedMessage::user(
+                    "prompt-1",
+                    "You · Turn 1",
+                    first.prompt(),
+                )),
+                Some(SavedMessage::assistant(
+                    "reply-1",
+                    "Assistant · Turn 1",
+                    first.reply(),
+                )),
+                Some(SavedMessage::user(
+                    "prompt-2",
+                    "You · Turn 2",
+                    second.prompt(),
+                )),
+                Some(SavedMessage::assistant(
+                    "reply-2",
+                    "Assistant · Turn 2",
+                    second.reply(),
+                )),
+            ]
+        }
+    }
 }
 
 struct RetainedView {
@@ -40,13 +108,13 @@ impl RetainedView {
             let input = input.read(cx);
             if view.find_open && !input.is_composing() {
                 let query = input.draft();
-                if let Some([prompt, reply]) = Self::messages(&view.state) {
+                if let Some(messages) = Self::messages(&view.state) {
                     // Borrow the message fields without allocating or including
                     // titles, IDs, paths or metadata in the search.
-                    if view
-                        .find
-                        .refresh(query, [("prompt", prompt), ("reply", reply)])
-                    {
+                    if view.find.refresh(
+                        query,
+                        messages.into_iter().flatten().map(|row| (row.id, row.text)),
+                    ) {
                         view.scroll_to_hit();
                     }
                     cx.notify();
@@ -65,13 +133,18 @@ impl RetainedView {
         }
     }
 
-    fn messages(state: &State) -> Option<[&str; 2]> {
+    fn messages(state: &State) -> Option<SavedMessages<'_>> {
         match state {
             State::Saved(transcript) => {
                 let [prompt, reply] = &transcript.turns;
-                Some([prompt.text.as_str(), reply.text.as_str()])
+                Some([
+                    Some(SavedMessage::user("prompt", "You", &prompt.text)),
+                    Some(SavedMessage::assistant("reply", "Assistant", &reply.text)),
+                    None,
+                    None,
+                ])
             }
-            State::SavedPreview(preview) => Some([preview.prompt(), preview.reply()]),
+            State::SavedPreview(preview) => Some(preview_messages(preview)),
             _ => None,
         }
     }
@@ -174,7 +247,7 @@ fn saved_row(
         .bg(rgb(surface))
         .child(div().text_sm().text_color(rgb(palette.muted)).child(label))
         // Render literal saved text, never interpreting it as links, markup
-        // or commands. The exact authority and two-row order come from load.
+        // or commands. Validated records supply the literal row order.
         .child(div().text_sm().whitespace_normal().child(styled))
 }
 
@@ -217,37 +290,49 @@ impl Render for RetainedView {
                         self.find.source_matches("reply", &reply.text),
                     ))
             }
-            State::SavedPreview(transcript) => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_sm().child(transcript.title().to_owned()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(palette.muted))
-                                .child(format!("Completed · {}", transcript.completed_at())),
-                        ),
+            State::SavedPreview(transcript) => {
+                let mut header = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_sm().child(transcript.title().to_owned()));
+                let times = match transcript.as_ref() {
+                    PreviewRecord::V1(record) => {
+                        [Some(format!("Completed · {}", record.completed_at())), None]
+                    }
+                    PreviewRecord::V2(record) => record
+                        .turns()
+                        .each_ref()
+                        .map(|turn| Some(turn.completed_at().to_owned())),
+                };
+                for (index, timestamp) in times.into_iter().flatten().enumerate() {
+                    let label = if matches!(transcript.as_ref(), PreviewRecord::V2(_)) {
+                        format!("Turn {} completed · {timestamp}", index + 1)
+                    } else {
+                        timestamp
+                    };
+                    header =
+                        header.child(div().text_xs().text_color(rgb(palette.muted)).child(label));
+                }
+                div().flex().flex_col().gap_3().child(header).children(
+                    preview_messages(transcript)
+                        .into_iter()
+                        .flatten()
+                        .map(|row| {
+                            saved_row(
+                                row.label,
+                                row.text,
+                                if row.user {
+                                    palette.user_message
+                                } else {
+                                    palette.composer_surface
+                                },
+                                palette,
+                                self.find.source_matches(row.id, row.text),
+                            )
+                        }),
                 )
-                .child(saved_row(
-                    "You",
-                    transcript.prompt(),
-                    palette.user_message,
-                    palette,
-                    self.find.source_matches("prompt", transcript.prompt()),
-                ))
-                .child(saved_row(
-                    "Assistant",
-                    transcript.reply(),
-                    palette.composer_surface,
-                    palette,
-                    self.find.source_matches("reply", transcript.reply()),
-                )),
+            }
         };
         let heading = if matches!(&self.state, State::SavedPreview(_)) {
             "Saved synthetic preview"
@@ -368,7 +453,7 @@ pub(crate) fn run(handoff: RetainedHandoff) {
     });
 }
 
-pub(crate) fn run_saved_preview(transcript: RetainedPreviewTranscript) {
+pub(crate) fn run_saved_preview(transcript: PreviewRecord) {
     run_window("T3 Code — Saved synthetic preview", |cx| {
         RetainedView::new(State::SavedPreview(Box::new(transcript)), cx)
     });
@@ -409,10 +494,13 @@ fn run_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3_native_protocol::{
+        RetainedPreviewTranscript, RetainedPreviewTranscriptV2, RetainedPreviewTurn,
+    };
 
     #[test]
     fn retained_find_uses_only_literal_saved_bodies_in_display_order() {
-        let saved = State::SavedPreview(Box::new(
+        let saved = State::SavedPreview(Box::new(PreviewRecord::V1(
             RetainedPreviewTranscript::new(
                 "Private header".into(),
                 "Café".into(),
@@ -420,17 +508,71 @@ mod tests {
                 "2026-12-08T04:00:00.000Z".into(),
             )
             .unwrap(),
-        ));
-        let [prompt, reply] = RetainedView::messages(&saved).unwrap();
+        )));
+        let [Some(prompt), Some(reply), None, None] = RetainedView::messages(&saved).unwrap()
+        else {
+            panic!("expected one saved turn");
+        };
         let mut find = thread_find::State::default();
-        find.refresh("header", [("prompt", prompt), ("reply", reply)]);
+        let rows = [(prompt.id, prompt.text), (reply.id, reply.text)];
+        assert_eq!([prompt.id, reply.id], ["prompt", "reply"]);
+        find.refresh("header", rows);
         assert_eq!(find.label(), "0/0");
-        assert!(find.refresh("CAFÉ", [("prompt", prompt), ("reply", reply)]));
+        assert!(find.refresh("CAFÉ", rows));
         assert_eq!(find.current().unwrap().row_index, 0);
         assert!(find.step(false));
         assert_eq!(find.current().unwrap().row_index, 1);
         assert_eq!(find.label(), "2/2");
-        assert_eq!(find.source_matches("reply", reply).len(), 1);
+        assert_eq!(find.source_matches(reply.id, reply.text).len(), 1);
         assert!(RetainedView::messages(&State::Loading).is_none());
+    }
+
+    #[test]
+    fn retained_two_turn_rows_have_unique_search_ids_and_literal_display_order() {
+        let time = "2026-12-08T04:00:00.000Z";
+        let record = PreviewRecord::V2(
+            RetainedPreviewTranscriptV2::new(
+                "Not searched".into(),
+                [
+                    RetainedPreviewTurn::new(
+                        "<TAG> first".into(),
+                        "**TAG one**".into(),
+                        time.into(),
+                    )
+                    .unwrap(),
+                    RetainedPreviewTurn::new(
+                        "<TAG> second".into(),
+                        "**TAG two**".into(),
+                        time.into(),
+                    )
+                    .unwrap(),
+                ],
+            )
+            .unwrap(),
+        );
+        let rows: Vec<_> = preview_messages(&record)
+            .into_iter()
+            .flatten()
+            .map(|row| (row.id, row.label, row.text))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("prompt-1", "You · Turn 1", "<TAG> first"),
+                ("reply-1", "Assistant · Turn 1", "**TAG one**"),
+                ("prompt-2", "You · Turn 2", "<TAG> second"),
+                ("reply-2", "Assistant · Turn 2", "**TAG two**"),
+            ]
+        );
+        let mut find = thread_find::State::default();
+        find.refresh("turn", rows.iter().map(|&(id, _, text)| (id, text)));
+        assert_eq!(find.label(), "0/0");
+        assert!(find.refresh("TAG", rows.iter().map(|&(id, _, text)| (id, text))));
+        for (index, (id, _, text)) in rows.into_iter().enumerate() {
+            assert_eq!(find.current().unwrap().row_index, index);
+            assert!(find.source_matches(id, text)[0].active);
+            assert!(find.step(false));
+        }
+        assert_eq!(find.label(), "1/4");
     }
 }

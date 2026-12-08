@@ -151,6 +151,17 @@ Add `--headless` to either command to check it without drawing a window.
 Headless save uses generated test text. Both commands accept `--no-build`
 to reuse binaries built from this checkout.
 
+To save two completed simulated turns, use the separate headless save mode
+with a new path. The same offline opener accepts one- and two-turn archives:
+
+```sh
+bash tools/run_preview.sh --headless --archive-save-two="$HOME/t3-two-turn-archive"
+bash tools/run_preview.sh --archive-open="$HOME/t3-two-turn-archive"
+```
+
+This mode uses two generated prompts. It saves both prompt/reply pairs in
+order, not a resumable provider session.
+
 ## Check the scripted Rust backend
 
 ```sh

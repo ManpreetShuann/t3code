@@ -118,6 +118,7 @@ class PreviewLauncherTest(unittest.TestCase):
         archive = self.root / "preview = one"
         for option, expected in (
             ("--archive-save", "--headless-save-original-transcript"),
+            ("--archive-save-two", "--headless-save-original-transcript-two"),
             ("--archive-open", "--headless-open-original-transcript"),
         ):
             result = subprocess.run(
@@ -130,7 +131,8 @@ class PreviewLauncherTest(unittest.TestCase):
 
     def test_archive_modes_refuse_relative_paths_and_mixed_modes(self):
         for options in (
-            ["--archive-save=relative"], ["--archive-open="],
+            ["--archive-save=relative"], ["--archive-save-two=relative"], ["--archive-open="],
+            [f"--archive-save-two={self.root}", f"--archive-save={self.root}"],
             [f"--archive-save={self.root}", f"--archive-open={self.root}"],
             ["--original-reopen", f"--archive-open={self.root}"],
         ):
@@ -139,6 +141,17 @@ class PreviewLauncherTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 2)
             self.assertFalse((self.root / "server.pid").exists())
+
+    def test_two_turn_archive_requires_explicit_headless_mode(self):
+        command = [arg for arg in self.command if arg != "--headless"]
+        result = subprocess.run(
+            command + [f"--archive-save-two={self.root / 'new'}"],
+            env={**self.env, "DISPLAY": ":999"},
+            capture_output=True, text=True, timeout=3,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("requires --headless", result.stderr)
+        self.assertFalse((self.root / "server.pid").exists())
 
     def test_original_modes_refuse_conflicting_modes(self):
         for conflicting in ("--app", "--read-only", "--appearance=light", "--original-reopen"):

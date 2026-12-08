@@ -1,5 +1,8 @@
 mod retained_preview_transcript;
-pub use retained_preview_transcript::{RETAINED_PREVIEW_MAX_JSON_BYTES, RetainedPreviewTranscript};
+pub use retained_preview_transcript::{
+    RETAINED_PREVIEW_MAX_JSON_BYTES, RetainedPreviewTranscript, RetainedPreviewTranscriptV2,
+    RetainedPreviewTurn,
+};
 pub mod scripted_engine_fixture;
 
 use serde::{Deserialize, Serialize};

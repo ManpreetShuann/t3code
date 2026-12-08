@@ -4310,9 +4310,17 @@ fn main() {
     }
     match bound_acp_stop2_check::same_store_selected(args.get(1..).unwrap_or_default()) {
         Ok(Some(mode)) => {
-            if bound_acp_stop2_check::run_same_store(mode).is_ok() {
-                println!("{}", bound_acp_stop2_check::SAME_STORE_SUCCESS);
-                return;
+            match bound_acp_stop2_check::run_same_store(mode) {
+                Ok(None) => {
+                    println!("{}", bound_acp_stop2_check::SAME_STORE_SUCCESS);
+                    return;
+                }
+                Ok(Some(archive)) => {
+                    if bound_acp_stop2_check::write_archive(&archive, io::stdout().lock()).is_ok() {
+                        return;
+                    }
+                }
+                Err(()) => {}
             }
             eprintln!("{}", bound_acp_stop2_check::SAME_STORE_FAILED);
             std::process::exit(1);

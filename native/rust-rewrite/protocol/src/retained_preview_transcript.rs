@@ -64,6 +64,165 @@ impl RetainedPreviewTranscript {
     }
 }
 
+/// An inert prompt/reply pair in the two-turn archive format.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedPreviewTurn {
+    prompt: String,
+    reply: String,
+    completed_at: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TurnWire {
+    prompt: String,
+    reply: String,
+    completed_at: String,
+}
+
+impl<'de> Deserialize<'de> for RetainedPreviewTurn {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire: TurnWire = deserialize_object(deserializer)?;
+        Self::new(wire.prompt, wire.reply, wire.completed_at).map_err(serde::de::Error::custom)
+    }
+}
+
+impl RetainedPreviewTurn {
+    pub fn new(prompt: String, reply: String, completed_at: String) -> Result<Self, &'static str> {
+        let turn = Self {
+            prompt,
+            reply,
+            completed_at,
+        };
+        if !turn.is_valid() {
+            return Err(INVALID);
+        }
+        Ok(turn)
+    }
+
+    fn is_valid(&self) -> bool {
+        text(&self.prompt, 4 * 1024, true)
+            && text(&self.reply, 16 * 1024, true)
+            && timestamp(&self.completed_at)
+    }
+
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+
+    pub fn reply(&self) -> &str {
+        &self.reply
+    }
+
+    pub fn completed_at(&self) -> &str {
+        &self.completed_at
+    }
+}
+
+/// Distinct, display-only two-turn format. Version 1 stays independently encoded.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedPreviewTranscriptV2 {
+    format_version: u8,
+    title: String,
+    turns: [RetainedPreviewTurn; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TranscriptV2Wire {
+    format_version: u8,
+    title: String,
+    turns: [RetainedPreviewTurn; 2],
+}
+
+impl<'de> Deserialize<'de> for RetainedPreviewTranscriptV2 {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = deserialize_object(deserializer)?;
+        Self::from_wire(wire).map_err(serde::de::Error::custom)
+    }
+}
+
+// A derived struct decoder can accept a positional sequence as an alternative
+// representation. Both archive levels must instead be named JSON objects.
+fn deserialize_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    struct Object<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a saved preview object")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+
+    deserializer.deserialize_map(Object(std::marker::PhantomData))
+}
+
+impl RetainedPreviewTranscriptV2 {
+    pub fn new(title: String, turns: [RetainedPreviewTurn; 2]) -> Result<Self, &'static str> {
+        Self::from_wire(TranscriptV2Wire {
+            format_version: 2,
+            title,
+            turns,
+        })
+    }
+
+    fn from_wire(wire: TranscriptV2Wire) -> Result<Self, &'static str> {
+        let transcript = Self {
+            format_version: wire.format_version,
+            title: wire.title,
+            turns: wire.turns,
+        };
+        transcript.validate()?;
+        Ok(transcript)
+    }
+
+    /// Bound the original bytes before calling the consumer's exact JSON parser
+    /// (normally `serde_json::from_slice`). The protocol crate uses only serde.
+    /// Do not parse through a generic JSON value: duplicate fields must be rejected.
+    pub fn decode<E>(
+        bytes: &[u8],
+        parse: impl FnOnce(&[u8]) -> Result<Self, E>,
+    ) -> Result<Self, &'static str> {
+        if bytes.is_empty() || bytes.len() > RETAINED_PREVIEW_MAX_JSON_BYTES {
+            return Err(INVALID);
+        }
+        let transcript = parse(bytes).map_err(|_| INVALID)?;
+        transcript.validate()?;
+        Ok(transcript)
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.format_version != 2
+            || self.title.trim() != self.title
+            || !text(&self.title, 160, false)
+            || !self.turns.iter().all(RetainedPreviewTurn::is_valid)
+            // The validator only accepts fixed-width millisecond UTC. With
+            // those offsets and widths verified, lexical and UTC order agree.
+            || self.turns[0].completed_at > self.turns[1].completed_at
+        {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn turns(&self) -> &[RetainedPreviewTurn; 2] {
+        &self.turns
+    }
+}
+
 fn text(text: &str, limit: usize, multiline: bool) -> bool {
     text.len() <= limit
         && !text.trim().is_empty()
@@ -135,5 +294,72 @@ mod tests {
         assert!(create("Preview", "a", "\u{202e}b", stamp).is_err());
         assert!(create("Preview", "a", &"x".repeat(16 * 1024 + 1), stamp).is_err());
         assert!(create("Preview", "a", "b", "2026-02-29T00:00:00.000Z").is_err());
+    }
+
+    const EARLY: &str = "2028-02-29T12:59:59.999Z";
+    const LATE: &str = "2028-02-29T13:00:00.000Z";
+
+    fn turn(prompt: &str, reply: &str, time: &str) -> RetainedPreviewTurn {
+        RetainedPreviewTurn::new(prompt.into(), reply.into(), time.into()).unwrap()
+    }
+
+    fn two_times(first: &str, second: &str) -> [RetainedPreviewTurn; 2] {
+        [
+            turn(" first \n", "answer <1>", first),
+            turn("second\t", " answer 2 ", second),
+        ]
+    }
+
+    #[test]
+    fn two_turn_archive_keeps_literal_order_and_demands_canonical_times() {
+        let archive =
+            RetainedPreviewTranscriptV2::new("Archive".into(), two_times(EARLY, LATE)).unwrap();
+        assert_eq!(archive.title(), "Archive");
+        assert_eq!(archive.turns()[0].prompt(), " first \n");
+        assert_eq!(archive.turns()[0].reply(), "answer <1>");
+        assert_eq!(archive.turns()[1].prompt(), "second\t");
+        assert_eq!(archive.turns()[1].reply(), " answer 2 ");
+        assert_eq!(archive.turns()[1].completed_at(), LATE);
+        assert!(
+            RetainedPreviewTranscriptV2::new("Archive".into(), two_times(EARLY, EARLY)).is_ok()
+        );
+        assert!(
+            RetainedPreviewTranscriptV2::new("Archive".into(), two_times(LATE, EARLY)).is_err()
+        );
+        assert!(
+            RetainedPreviewTranscriptV2::new(" Archive".into(), two_times(EARLY, LATE)).is_err()
+        );
+        assert!(
+            RetainedPreviewTurn::new("ok".into(), "ok".into(), "2028-02-29T13:00:00Z".into())
+                .is_err()
+        );
+        assert!(
+            RetainedPreviewTurn::new("ok".into(), "\u{202e}spoof".into(), LATE.into()).is_err()
+        );
+        assert!(
+            RetainedPreviewTurn::new("ok".into(), "x".repeat(16 * 1024 + 1), LATE.into()).is_err()
+        );
+    }
+
+    #[test]
+    fn two_turn_archive_rejects_legacy_versions_and_oversized_raw_input() {
+        assert!(
+            RetainedPreviewTranscriptV2::from_wire(TranscriptV2Wire {
+                format_version: 1,
+                title: "Archive".into(),
+                turns: two_times(EARLY, LATE),
+            })
+            .is_err()
+        );
+        let too_large = vec![b' '; RETAINED_PREVIEW_MAX_JSON_BYTES + 1];
+        for bytes in [too_large.as_slice(), b""] {
+            assert!(
+                RetainedPreviewTranscriptV2::decode(bytes, |_| -> Result<_, ()> {
+                    panic!("invalid byte length must not reach the parser");
+                })
+                .is_err()
+            );
+        }
+        assert!(RetainedPreviewTranscriptV2::decode(b"invalid", |_| Err(())).is_err());
     }
 }

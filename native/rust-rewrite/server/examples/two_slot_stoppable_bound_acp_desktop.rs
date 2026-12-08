@@ -52,7 +52,8 @@ async fn main() -> std::process::ExitCode {
         }
         (Some(flag), Some(directory), Some(path), None)
             if flag == "--save-original-transcript"
-                || flag == "--headless-save-original-transcript" =>
+                || flag == "--headless-save-original-transcript"
+                || flag == "--headless-save-original-transcript-two" =>
         {
             let directory = PathBuf::from(directory);
             if !directory.is_absolute() {
@@ -60,7 +61,9 @@ async fn main() -> std::process::ExitCode {
                 return ExitCode::FAILURE;
             }
             save = Some(directory);
-            let mode = if flag == "--headless-save-original-transcript" {
+            let mode = if flag == "--headless-save-original-transcript-two" {
+                demo::Mode::OriginalTwoArchive
+            } else if flag == "--headless-save-original-transcript" {
                 demo::Mode::OriginalHistory
             } else {
                 demo::Mode::OriginalWindowReopen
@@ -153,6 +156,9 @@ fn usage() {
         "--open-original-transcript <existing private archive directory> <desktop path> opens only the saved display text."
     );
     eprintln!("Prefix either save or open mode with --headless- to check it without a window.");
+    eprintln!(
+        "--headless-save-original-transcript-two <new private archive directory> <desktop path> saves both completed simulated turns."
+    );
     eprintln!("Uses a disposable scratch thread and a synthetic peer, not a real provider.");
 }
 
@@ -173,6 +179,7 @@ mod demo {
 
     use serde::Serialize;
     use serde_json::{Value, json};
+    use t3_native_protocol::{RETAINED_PREVIEW_MAX_JSON_BYTES, RetainedPreviewTranscriptV2};
     use t3_native_server::{
         acp_transport::{AcpTransport, Frame, RequestId},
         retained_preview_transcript,
@@ -217,6 +224,7 @@ mod demo {
         OriginalStop,
         OriginalHistory,
         OriginalTwo,
+        OriginalTwoArchive,
         OriginalTwoStop,
         OriginalWindow,
         OriginalWindowReopen,
@@ -230,6 +238,7 @@ mod demo {
                 Self::OriginalStop
                     | Self::OriginalHistory
                     | Self::OriginalTwo
+                    | Self::OriginalTwoArchive
                     | Self::OriginalTwoStop
                     | Self::OriginalWindow
                     | Self::OriginalWindowReopen
@@ -239,7 +248,10 @@ mod demo {
 
         pub(super) fn receipt(self) -> Option<&'static str> {
             match self {
-                Self::Manual | Self::OriginalWindow | Self::OriginalWindowReopen => None,
+                Self::Manual
+                | Self::OriginalWindow
+                | Self::OriginalWindowReopen
+                | Self::OriginalTwoArchive => None,
                 Self::Headless => Some(HEADLESS_RECEIPT),
                 Self::OriginalStop
                 | Self::OriginalHistory
@@ -406,7 +418,7 @@ mod demo {
                         address, transport, deliver,
                     )
                     .await?
-                } else if matches!(mode, Mode::OriginalTwo) {
+                } else if matches!(mode, Mode::OriginalTwo | Mode::OriginalTwoArchive) {
                     provision_generated_event_shell_two_slot_history_app(
                         address, transport, deliver,
                     )
@@ -534,7 +546,7 @@ mod demo {
             drop(access);
             let launched = run_desktop(&desktop, cwd.path(), &bytes, mode).await;
             bytes.fill(0);
-            launched.map(|()| live_ids)
+            launched.map(|capture| (live_ids, capture))
         }
         .await;
 
@@ -554,13 +566,23 @@ mod demo {
             peer.abort();
             let _ = peer.await;
         }
-        let live_scope = launch?;
+        let (live_scope, capture) = launch?;
         if !server_ok || !peer_ok {
             return Err("synthetic demo did not finish cleanly");
         }
         let retired = retired
             .map_err(|_| "owner cleanup deadline")?
             .map_err(|_| "owner task did not finish")??;
+        if matches!(mode, Mode::OriginalTwoArchive) {
+            let directory = save.ok_or("two-turn preview needs a new private archive directory")?;
+            if retired.is_some() {
+                return Err("unexpected read-only reopen for the two-turn snapshot");
+            }
+            let record = capture.ok_or("missing verified two-turn snapshot")?;
+            retained_preview_transcript::write_new_two(directory, &record)?;
+            println!("Both completed synthetic turns saved to the new private archive.");
+            return Ok(());
+        }
         if let Some(directory) = save {
             if !matches!(mode, Mode::OriginalHistory | Mode::OriginalWindowReopen) {
                 return Err("saved preview requires the retired original chat mode");
@@ -608,9 +630,13 @@ mod demo {
         headless: bool,
     ) -> Result<()> {
         let desktop = trusted_binary(desktop)?;
-        let transcript = retained_preview_transcript::read(directory)?;
-        let bytes = serde_json::to_vec(&transcript).map_err(|_| "archived preview encoding")?;
-        if bytes.len() > t3_native_protocol::RETAINED_PREVIEW_MAX_JSON_BYTES {
+        use retained_preview_transcript::RetainedPreviewArchive;
+        let bytes = match retained_preview_transcript::read_archive(directory)? {
+            RetainedPreviewArchive::One(transcript) => serde_json::to_vec(&transcript),
+            RetainedPreviewArchive::Two(transcript) => serde_json::to_vec(&transcript),
+        }
+        .map_err(|_| "archived preview encoding")?;
+        if bytes.len() > RETAINED_PREVIEW_MAX_JSON_BYTES {
             return Err("archived preview size");
         }
         let cwd = tempfile::tempdir().map_err(|_| "archived preview directory")?;
@@ -805,7 +831,12 @@ mod demo {
         Ok(canonical)
     }
 
-    async fn run_desktop(binary: &Path, cwd: &Path, bytes: &[u8], mode: Mode) -> Result<()> {
+    async fn run_desktop(
+        binary: &Path,
+        cwd: &Path,
+        bytes: &[u8],
+        mode: Mode,
+    ) -> Result<Option<RetainedPreviewTranscriptV2>> {
         let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "desktop signal guard")?;
         let mut terminate = signal(SignalKind::terminate()).map_err(|_| "desktop signal guard")?;
         let mut command = Command::new(trusted_binary(binary)?);
@@ -847,6 +878,9 @@ mod demo {
                             "--private-bound-acp-original-thread-two-stop-check-stdin"
                         }
                         Mode::OriginalTwo => "--private-bound-acp-original-thread-two-check-stdin",
+                        Mode::OriginalTwoArchive => {
+                            "--private-bound-acp-original-thread-two-archive-stdin"
+                        }
                         Mode::Manual | Mode::OriginalWindow | Mode::OriginalWindowReopen => {
                             unreachable!("manual handled above")
                         }
@@ -865,18 +899,30 @@ mod demo {
             drop(input);
             let stdout = child.stdout.take();
             let completed = async {
-                if let Some(expected) = mode.receipt() {
-                    let stdout = stdout.ok_or("headless desktop stdout pipe")?;
-                    let mut receipt = Vec::with_capacity(expected.len() + 1);
+                let capture = if matches!(mode, Mode::OriginalTwoArchive) {
+                    let stdout = stdout.ok_or("two-turn desktop snapshot pipe")?;
+                    let mut record = Vec::new();
                     stdout
-                        .take((expected.len() + 1) as u64)
-                        .read_to_end(&mut receipt)
+                        .take((RETAINED_PREVIEW_MAX_JSON_BYTES + 1) as u64)
+                        .read_to_end(&mut record)
                         .await
-                        .map_err(|_| "headless desktop receipt read")?;
-                    if receipt.as_slice() != expected.as_bytes() {
-                        return Err("headless desktop receipt mismatch");
+                        .map_err(|_| "two-turn desktop snapshot read")?;
+                    Some(exact_two_turn_capture(&record)?)
+                } else {
+                    if let Some(expected) = mode.receipt() {
+                        let stdout = stdout.ok_or("headless desktop stdout pipe")?;
+                        let mut receipt = Vec::with_capacity(expected.len() + 1);
+                        stdout
+                            .take((expected.len() + 1) as u64)
+                            .read_to_end(&mut receipt)
+                            .await
+                            .map_err(|_| "headless desktop receipt read")?;
+                        if receipt.as_slice() != expected.as_bytes() {
+                            return Err("headless desktop receipt mismatch");
+                        }
                     }
-                }
+                    None
+                };
                 let status = child.wait().await.map_err(|_| "desktop wait")?;
                 if !status.success() {
                     return Err(match mode {
@@ -886,14 +932,13 @@ mod demo {
                         _ => "headless desktop check failed",
                     });
                 }
-                Ok(())
+                Ok(capture)
             };
             tokio::select! {
-                outcome = completed => outcome?,
-                _ = interrupt.recv() => return Err("demo interrupted"),
-                _ = terminate.recv() => return Err("demo interrupted"),
+                outcome = completed => outcome,
+                _ = interrupt.recv() => Err("demo interrupted"),
+                _ = terminate.recv() => Err("demo interrupted"),
             }
-            Ok(())
         })
         .await;
         if !child.try_wait().is_ok_and(|status| status.is_some()) {
@@ -903,6 +948,45 @@ mod demo {
                 .map_err(|_| "desktop reap")?;
         }
         result.unwrap_or(Err("desktop viewing deadline"))
+    }
+
+    fn exact_two_turn_capture(bytes: &[u8]) -> Result<RetainedPreviewTranscriptV2> {
+        let capture =
+            RetainedPreviewTranscriptV2::decode(bytes, |bytes| serde_json::from_slice(bytes))?;
+        let [first, second] = capture.turns();
+        if capture.title() != "Original Rust thread"
+            || first.prompt() != "Check the original thread."
+            || first.reply() != "The original thread replied."
+            || second.prompt() != "Continue the original thread."
+            || second.reply() != "The same original thread replied again."
+        {
+            return Err("captured preview did not match the exact simulated conversation");
+        }
+        Ok(capture)
+    }
+
+    #[cfg(test)]
+    mod capture_tests {
+        use super::*;
+
+        #[test]
+        fn archive_capture_requires_one_exact_disposable_pair() {
+            let mut record = json!({
+                "formatVersion": 2,
+                "title": "Original Rust thread",
+                "turns": [
+                    {"prompt":"Check the original thread.", "reply":"The original thread replied.", "completedAt":"2026-12-08T00:00:00.000Z"},
+                    {"prompt":"Continue the original thread.", "reply":"The same original thread replied again.", "completedAt":"2026-12-08T00:00:01.000Z"}
+                ]
+            });
+            let bytes = serde_json::to_vec(&record).unwrap();
+            assert!(exact_two_turn_capture(&bytes).is_ok());
+            assert!(
+                exact_two_turn_capture(&[bytes.as_slice(), bytes.as_slice()].concat()).is_err()
+            );
+            record["turns"][1]["reply"] = json!("Other text");
+            assert!(exact_two_turn_capture(&serde_json::to_vec(&record).unwrap()).is_err());
+        }
     }
 
     async fn request(peer: &mut PeerIn, expected: &str) -> Result<Option<(RequestId, Value)>> {
@@ -1028,7 +1112,7 @@ mod demo {
         } else {
             update(&mut output, json!({
             "sessionUpdate":"agent_message_chunk","messageId":"synthetic-first-reply",
-            "content":{"type":"text","text":match mode { Mode::OriginalStop => "The original thread replied with a preview before Stop.", Mode::OriginalHistory | Mode::OriginalTwo | Mode::OriginalTwoStop | Mode::CreatedTitle => "The original thread replied.", _ => "Synthetic reply saved. Send one more message, then click Stop." }}
+            "content":{"type":"text","text":match mode { Mode::OriginalStop => "The original thread replied with a preview before Stop.", Mode::OriginalHistory | Mode::OriginalTwo | Mode::OriginalTwoArchive | Mode::OriginalTwoStop | Mode::CreatedTitle => "The original thread replied.", _ => "Synthetic reply saved. Send one more message, then click Stop." }}
         })).await?;
             if matches!(mode, Mode::OriginalStop) {
                 match input
@@ -1084,7 +1168,9 @@ mod demo {
             &second,
             match mode {
                 Mode::Headless => Some(SECOND),
-                Mode::OriginalTwo | Mode::OriginalTwoStop => Some("Continue the original thread."),
+                Mode::OriginalTwo | Mode::OriginalTwoArchive | Mode::OriginalTwoStop => {
+                    Some("Continue the original thread.")
+                }
                 _ => None,
             },
         )?;
@@ -1095,7 +1181,7 @@ mod demo {
         if matches!(mode, Mode::OriginalWindow) {
             return finish_original_second_window(&mut input, &mut output).await;
         }
-        if matches!(mode, Mode::OriginalTwo) {
+        if matches!(mode, Mode::OriginalTwo | Mode::OriginalTwoArchive) {
             // This disposable peer models a reply that starts on a later
             // clock tick than Start. The production projection continues to
             // reject a terminal event that cannot advance its app clock.

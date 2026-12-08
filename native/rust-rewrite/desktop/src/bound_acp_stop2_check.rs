@@ -3,9 +3,12 @@
 
 use std::{
     ffi::OsString,
+    io::Write,
     thread,
     time::{Duration, Instant},
 };
+
+use t3_native_protocol::{RETAINED_PREVIEW_MAX_JSON_BYTES, RetainedPreviewTranscriptV2};
 
 use crate::{
     bound_acp_project_client::BoundAcpProjectClient,
@@ -18,6 +21,7 @@ pub(crate) const FAILED: &str = "The private synthetic second Stop check failed.
 const SAME_STORE_STOP: &str = "--private-bound-acp-original-thread-stop-check-stdin";
 const SAME_STORE_COMPLETE: &str = "--private-bound-acp-original-thread-history-check-stdin";
 const SAME_STORE_TWO: &str = "--private-bound-acp-original-thread-two-check-stdin";
+const SAME_STORE_TWO_ARCHIVE: &str = "--private-bound-acp-original-thread-two-archive-stdin";
 const SAME_STORE_TWO_STOP: &str = "--private-bound-acp-original-thread-two-stop-check-stdin";
 const SAME_STORE_TITLE_CHECK: &str = "--private-original-created-title-check-stdin";
 pub(crate) const SAME_STORE_SUCCESS: &str = "Native client verified the original Rust thread.";
@@ -32,6 +36,7 @@ pub(crate) enum SameStoreCheck {
     Stop,
     History,
     Two,
+    TwoArchive,
     TwoStop,
     CreatedTitle,
 }
@@ -41,6 +46,7 @@ pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreC
         arg == SAME_STORE_STOP
             || arg == SAME_STORE_COMPLETE
             || arg == SAME_STORE_TWO
+            || arg == SAME_STORE_TWO_ARCHIVE
             || arg == SAME_STORE_TWO_STOP
             || arg == SAME_STORE_TITLE_CHECK
     }) {
@@ -50,16 +56,18 @@ pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreC
         [only] if only == SAME_STORE_STOP => Ok(Some(SameStoreCheck::Stop)),
         [only] if only == SAME_STORE_COMPLETE => Ok(Some(SameStoreCheck::History)),
         [only] if only == SAME_STORE_TWO => Ok(Some(SameStoreCheck::Two)),
+        [only] if only == SAME_STORE_TWO_ARCHIVE => Ok(Some(SameStoreCheck::TwoArchive)),
         [only] if only == SAME_STORE_TWO_STOP => Ok(Some(SameStoreCheck::TwoStop)),
         [only] if only == SAME_STORE_TITLE_CHECK => Ok(Some(SameStoreCheck::CreatedTitle)),
         _ => Err(()),
     }
 }
 
-pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
+pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<Option<RetainedPreviewTranscriptV2>> {
     let handoff = BoundAcpProjectHandoff::load_stdin().map_err(|_| ())?;
     let stopping_second = matches!(mode, SameStoreCheck::TwoStop);
-    if handoff.second_command.is_some() != (matches!(mode, SameStoreCheck::Two) || stopping_second)
+    let completes_second = matches!(mode, SameStoreCheck::Two | SameStoreCheck::TwoArchive);
+    if handoff.second_command.is_some() != (completes_second || stopping_second)
         || handoff.allow_second_stop != stopping_second
     {
         return Err(());
@@ -94,6 +102,7 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
         }
         SameStoreCheck::History
         | SameStoreCheck::Two
+        | SameStoreCheck::TwoArchive
         | SameStoreCheck::TwoStop
         | SameStoreCheck::CreatedTitle => {
             let completed = match sent {
@@ -155,12 +164,23 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
         {
             return Err(());
         }
-        if matches!(mode, SameStoreCheck::Two) {
+        if completes_second {
             let (BoundRun::Completed(first_turn), BoundRun::Completed(second_turn)) =
                 (&expected, &result)
             else {
                 return Err(());
             };
+            if matches!(mode, SameStoreCheck::TwoArchive) {
+                return step(by, || {
+                    client.capture_original_two_turn_history(
+                        by,
+                        &handoff.thread,
+                        [first_turn, second_turn],
+                        catalog.threads[0].title.clone(),
+                    )
+                })
+                .map(Some);
+            }
             step(by, || {
                 client.verify_original_two_turn_history(
                     by,
@@ -170,7 +190,21 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
             })?;
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+// The private supervisor expects exactly one bounded JSON object, not a line,
+// receipt or token. Serialize and bound it before touching stdout at all.
+pub(crate) fn write_archive(
+    archive: &RetainedPreviewTranscriptV2,
+    mut output: impl Write,
+) -> Result<()> {
+    let encoded = serde_json::to_vec(archive).map_err(|_| ())?;
+    if encoded.is_empty() || encoded.len() > RETAINED_PREVIEW_MAX_JSON_BYTES {
+        return Err(());
+    }
+    output.write_all(&encoded).map_err(|_| ())?;
+    output.flush().map_err(|_| ())
 }
 
 const FIRST: &str = "First synthetic desktop check.";
@@ -353,6 +387,12 @@ mod tests {
             parse(&[SAME_STORE_TWO_STOP]),
             Ok(Some(SameStoreCheck::TwoStop))
         ));
+        assert!(matches!(
+            parse(&[SAME_STORE_TWO_ARCHIVE]),
+            Ok(Some(SameStoreCheck::TwoArchive))
+        ));
+        assert!(parse(&[SAME_STORE_TWO_ARCHIVE, SAME_STORE_TWO]).is_err());
+        assert!(parse(&[SAME_STORE_TWO_ARCHIVE, "--app"]).is_err());
         assert!(parse(&[SAME_STORE_STOP, SAME_STORE_COMPLETE]).is_err());
         assert!(parse(&[SAME_STORE_STOP, FLAG]).is_err());
         assert_eq!(
@@ -374,6 +414,46 @@ mod tests {
             Err(())
         );
         assert_eq!(Goal::FirstStopped.reached(&BoundRun::Stopping), Ok(false));
+    }
+
+    #[test]
+    fn archive_stdout_is_exactly_one_display_record() {
+        use t3_native_protocol::RetainedPreviewTurn;
+
+        let archive = RetainedPreviewTranscriptV2::new(
+            SAME_STORE_TITLE.into(),
+            [
+                RetainedPreviewTurn::new(
+                    SAME_STORE_TEXT.into(),
+                    SAME_STORE_REPLY.into(),
+                    "2026-12-08T05:00:00.000Z".into(),
+                )
+                .unwrap(),
+                RetainedPreviewTurn::new(
+                    "Continue the original thread.".into(),
+                    "The same original thread replied again.".into(),
+                    "2026-12-08T05:00:01.000Z".into(),
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap();
+
+        let mut bytes = Vec::new();
+        assert_eq!(write_archive(&archive, &mut bytes), Ok(()));
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({
+                "formatVersion": 2,
+                "title": SAME_STORE_TITLE,
+                "turns": [
+                    {"prompt": SAME_STORE_TEXT, "reply": SAME_STORE_REPLY, "completedAt": "2026-12-08T05:00:00.000Z"},
+                    {"prompt": "Continue the original thread.", "reply": "The same original thread replied again.", "completedAt": "2026-12-08T05:00:01.000Z"}
+                ]
+            })
+        );
+        assert_eq!(bytes.last(), Some(&b'}'));
     }
 
     #[test]

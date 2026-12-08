@@ -1,7 +1,21 @@
 //! Private handoff for an offline, inert synthetic transcript excerpt.
 //! The desktop does not open an artifact path or use a network credential.
 
-use t3_native_protocol::RetainedPreviewTranscript;
+use t3_native_protocol::{RetainedPreviewTranscript, RetainedPreviewTranscriptV2};
+
+pub(crate) enum PreviewRecord {
+    V1(RetainedPreviewTranscript),
+    V2(RetainedPreviewTranscriptV2),
+}
+
+impl PreviewRecord {
+    pub(crate) fn title(&self) -> &str {
+        match self {
+            Self::V1(transcript) => transcript.title(),
+            Self::V2(transcript) => transcript.title(),
+        }
+    }
+}
 
 #[cfg(any(
     test,
@@ -28,14 +42,20 @@ const INVALID_RECORD: &str = "The saved synthetic preview record is invalid.";
         any(target_arch = "x86_64", target_arch = "aarch64")
     )
 ))]
-fn parse_record(input: &[u8]) -> Result<RetainedPreviewTranscript, &'static str> {
+fn parse_record(input: &[u8]) -> Result<PreviewRecord, &'static str> {
     if input.len() > RETAINED_PREVIEW_MAX_JSON_BYTES {
         return Err(INVALID_RECORD);
     }
-    let record: RetainedPreviewTranscript =
-        serde_json::from_slice(input).map_err(|_| INVALID_RECORD)?;
-    record.validate().map_err(|_| INVALID_RECORD)?;
-    Ok(record)
+    // Each version parses the original bytes as its own strict typed map.
+    // Do not use Value to select a version: it erases duplicate field names.
+    if let Ok(record) = serde_json::from_slice::<RetainedPreviewTranscript>(input)
+        && record.validate().is_ok()
+    {
+        return Ok(PreviewRecord::V1(record));
+    }
+    RetainedPreviewTranscriptV2::decode(input, |bytes| serde_json::from_slice(bytes))
+        .map(PreviewRecord::V2)
+        .map_err(|_| INVALID_RECORD)
 }
 
 // Use the same Linux anonymous-pipe identity and deadline checks as the
@@ -44,7 +64,7 @@ fn parse_record(input: &[u8]) -> Result<RetainedPreviewTranscript, &'static str>
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub(crate) fn load_stdin() -> Result<RetainedPreviewTranscript, &'static str> {
+pub(crate) fn load_stdin() -> Result<PreviewRecord, &'static str> {
     use std::{
         fs::{self, OpenOptions},
         io::{ErrorKind, Read},
@@ -105,7 +125,7 @@ pub(crate) fn load_stdin() -> Result<RetainedPreviewTranscript, &'static str> {
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
-pub(crate) fn load_stdin() -> Result<RetainedPreviewTranscript, &'static str> {
+pub(crate) fn load_stdin() -> Result<PreviewRecord, &'static str> {
     Err("Anonymous saved synthetic preview launch is unavailable on this platform.")
 }
 
@@ -122,9 +142,57 @@ mod tests {
         }"#,
         )
         .unwrap();
+        let PreviewRecord::V1(record) = record else {
+            panic!("expected an unchanged v1 record");
+        };
         assert_eq!(record.title(), "Titled preview");
         assert_eq!(record.prompt(), "<user>");
         assert_eq!(record.reply(), "**literal**");
+    }
+
+    #[test]
+    fn accepts_exact_two_turn_record_in_literal_order() {
+        let PreviewRecord::V2(record) = parse_record(
+            br#"{
+                "formatVersion":2,"title":"Two turns",
+                "turns":[
+                    {"prompt":"<first>","reply":"**first reply**","completedAt":"2026-12-08T04:00:00.000Z"},
+                    {"prompt":"<second>","reply":"**second reply**","completedAt":"2026-12-08T04:01:00.000Z"}
+                ]
+            }"#,
+        )
+        .unwrap() else {
+            panic!("expected an exact v2 record");
+        };
+        let [first, second] = record.turns();
+        assert_eq!(
+            [
+                first.prompt(),
+                first.reply(),
+                second.prompt(),
+                second.reply()
+            ],
+            ["<first>", "**first reply**", "<second>", "**second reply**"]
+        );
+    }
+
+    #[test]
+    fn rejects_wrong_mixed_duplicate_and_incomplete_versions() {
+        let turn =
+            r#"{"prompt":"prompt","reply":"reply","completedAt":"2026-12-08T04:00:00.000Z"}"#;
+        for input in [
+            format!(r#"{{"formatVersion":1,"title":"Archive","turns":[{turn},{turn}]}}"#),
+            format!(r#"{{"formatVersion":2,"title":"Archive","turns":[{turn}]}}"#),
+            format!(
+                r#"{{"formatVersion":2,"title":"Archive","prompt":"not allowed","turns":[{turn},{turn}]}}"#
+            ),
+            format!(
+                r#"{{"formatVersion":1,"formatVersion":2,"title":"Archive","turns":[{turn},{turn}]}}"#
+            ),
+            format!(r#"{{"formatVersion":3,"title":"Archive","turns":[{turn},{turn}]}}"#),
+        ] {
+            assert!(parse_record(input.as_bytes()).is_err());
+        }
     }
 
     #[test]
