@@ -38,6 +38,15 @@ provider can use the no-egress contract. A cloud-backed provider needs a
 separate explicit credential and egress policy; do not relax the existing
 disposable contract to make a cloud login work.
 
+The first Linux supervisor primitives stage bounded, SHA-256-verified
+bytes in a kernel-sealed, non-executable descriptor and decode cgroup-v2
+accounting for aggregate CPU, process count, memory, and population. The
+sealed descriptor is not a loadable runtime or permission to execute; the
+counter snapshots do not prove which cgroup produced them or that limits
+and cleanup were enforced. Next bind both to one trusted supervisor
+instance and independently verify its generated-only canary on a suitable
+host. No provider mode is enabled by these prerequisites.
+
 The bound ACP first-turn path now has an isolated application adapter:
 a private scratch project and thread, one already-bound peer, scoped Send
 and Stop, and receipt-backed status and history. Its separately constructed

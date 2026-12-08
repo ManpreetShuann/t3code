@@ -671,6 +671,28 @@ struct ProjectChat {
 }
 
 impl ProjectChat {
+    fn complete_saved_turns(&self) -> Option<&[ChatTurn]> {
+        (self.initialized
+            && !self.loading
+            && !self.writing
+            && !self.stop_pending
+            && self.pending.is_none()
+            && self.history_error.is_none()
+            && self.before.is_none()
+            && !matches!(
+                self.phase,
+                Some(RunPhase::Running | RunPhase::Stopping | RunPhase::Committing)
+            )
+            && !self.turns.is_empty()
+            && self.turns.len() <= MAX_SHOWN_TURNS
+            && self
+                .turns
+                .iter()
+                .enumerate()
+                .all(|(index, turn)| turn.ordinal == (index + 1) as u64))
+        .then_some(self.turns.as_slice())
+    }
+
     fn suppress_running_snapshot(&self, observed: RunPhase) -> bool {
         observed == RunPhase::Running
             && (self.stop_pending || self.phase.is_some_and(|phase| phase != RunPhase::Running))
@@ -794,6 +816,19 @@ impl ProjectChat {
         self.initialized = true;
         Ok(())
     }
+}
+
+// Export only committed user/assistant text, not connection IDs, drafts, live
+// provider output, permissions, or the metadata of a different thread.
+fn saved_conversation_text(title: &str, turns: &[ChatTurn]) -> String {
+    let mut text = String::from(title);
+    for turn in turns {
+        text.push_str("\n\nUser:\n");
+        text.push_str(&turn.text);
+        text.push_str("\n\nAssistant:\n");
+        text.push_str(&turn.reply);
+    }
+    text
 }
 
 /// Keep loaded older messages when a fresh latest page confirms the exact
@@ -1158,6 +1193,7 @@ struct ProjectView {
     chat_mode_focus: [FocusHandle; 2],
     chat_poll: Option<Task<()>>,
     chat_copy_focus: BTreeMap<MessageKey, FocusHandle>,
+    chat_copy_conversation_focus: FocusHandle,
     chat_copy_feedback: CopyFeedback,
     chat_copy_task: Option<Task<()>>,
     busy: bool,
@@ -3398,8 +3434,12 @@ impl ProjectView {
         let Some(payload) = key.copy_source(&self.chat.turns) else {
             return;
         };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(payload.to_owned()));
-        let generation = self.chat_copy_feedback.mark(&id);
+        self.copy_chat_payload(&id, payload.to_owned(), epoch, cx);
+    }
+
+    fn copy_chat_payload(&mut self, id: &str, payload: String, epoch: u64, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(payload));
+        let generation = self.chat_copy_feedback.mark(id);
         let timer = cx.background_executor().timer(Duration::from_secs(1));
         self.chat_copy_task = Some(cx.spawn(async move |view, cx| {
             timer.await;
@@ -3410,6 +3450,35 @@ impl ProjectView {
             });
         }));
         cx.notify();
+    }
+
+    fn saved_conversation(&self, thread_id: &str, epoch: u64) -> Option<(&str, &[ChatTurn])> {
+        if self.chat.epoch != epoch
+            || self.chat.thread_id.as_deref() != Some(thread_id)
+            || self.stale
+            || self.busy
+            || self.picker.open
+            || self.transcript_search_open
+            || self.edit.is_some()
+            || self.pending.is_some()
+            || self.selected_bound().is_some()
+        {
+            return None;
+        }
+        let selected = self
+            .selected_thread()
+            .filter(|thread| thread.id == thread_id)?;
+        Some((&selected.title, self.chat.complete_saved_turns()?))
+    }
+
+    fn copy_saved_conversation(&mut self, thread_id: &str, epoch: u64, cx: &mut Context<Self>) {
+        let Some((title, turns)) = self.saved_conversation(thread_id, epoch) else {
+            return;
+        };
+        let id = format!("project-copy-conversation:{thread_id}");
+        if !self.chat_copy_feedback.is_active(&id) {
+            self.copy_chat_payload(&id, saved_conversation_text(title, turns), epoch, cx);
+        }
     }
 
     fn render_chat_copy(
@@ -3838,6 +3907,27 @@ impl ProjectView {
                 })
             })
             .flatten();
+        let copy_conversation = self
+            .saved_conversation(thread_id, self.chat.epoch)
+            .map(|_| {
+                let id = format!("project-copy-conversation:{thread_id}");
+                let thread_id = thread_id.to_owned();
+                let epoch = self.chat.epoch;
+                let copied = self.chat_copy_feedback.is_active(&id);
+                control(
+                    palette,
+                    SharedString::from(id),
+                    if copied {
+                        "Copied".into()
+                    } else {
+                        "Copy saved conversation".into()
+                    },
+                    &self.chat_copy_conversation_focus,
+                    window,
+                    cx,
+                    move |view, _, cx| view.copy_saved_conversation(&thread_id, epoch, cx),
+                )
+            });
         let scroll_to_end = (!self.chat_find.open && !self.chat.turns.is_empty()).then(|| {
             let epoch = self.chat.epoch;
             control(
@@ -3981,6 +4071,7 @@ impl ProjectView {
                 .children(find_toggle)
                 .children(find)
                 .children(history)
+                .children(copy_conversation)
                 .children(
                     saved_message_status
                         .map(|status| div().text_sm().text_color(rgb(palette.muted)).child(status)),
@@ -6514,6 +6605,7 @@ pub fn run(
                         chat_mode_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_poll: None,
                         chat_copy_focus: BTreeMap::new(),
+                        chat_copy_conversation_focus: cx.focus_handle(),
                         chat_copy_feedback: CopyFeedback::default(),
                         chat_copy_task: None,
                         snapshot: None,
@@ -7377,6 +7469,42 @@ mod tests {
             chat.reconcile_saved_reply(&request, true, &request.text),
             Some(true)
         );
+    }
+
+    #[test]
+    fn conversation_copy_requires_complete_settled_saved_history() {
+        let mut chat = ProjectChat {
+            initialized: true,
+            turns: vec![ChatTurn {
+                ordinal: 1,
+                command_id: new_id(),
+                text: "  original prompt ".into(),
+                reply: "Saved café\nline 2".into(),
+                profile: ProjectAcpProfile::default(),
+                model: ProjectAcpModel::default(),
+                mode: ProjectAcpMode::default(),
+            }],
+            partial: "not a saved reply".into(),
+            ..ProjectChat::default()
+        };
+        assert_eq!(
+            saved_conversation_text("Thread title", chat.complete_saved_turns().unwrap()),
+            "Thread title\n\nUser:\n  original prompt \n\nAssistant:\nSaved café\nline 2",
+        );
+        chat.before = Some(1);
+        assert!(chat.complete_saved_turns().is_none());
+        chat.before = None;
+        chat.history_error = Some("could not refresh");
+        assert!(chat.complete_saved_turns().is_none());
+        chat.history_error = None;
+        chat.writing = true;
+        assert!(chat.complete_saved_turns().is_none());
+        chat.writing = false;
+        chat.phase = Some(RunPhase::Committing);
+        assert!(chat.complete_saved_turns().is_none());
+        chat.phase = Some(RunPhase::Completed);
+        chat.turns[0].ordinal = 2;
+        assert!(chat.complete_saved_turns().is_none());
     }
 
     #[test]

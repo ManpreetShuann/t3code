@@ -275,7 +275,10 @@ state, which the launcher removes on exit. Headless with an explicit state
 directory remains read-only.
 
 Completed replies render supported Markdown. Use the message's **Copy**
-control to copy its original text, not the rendered formatting.
+control to copy its original text, not the rendered formatting. After all
+saved pages are loaded, **Copy saved conversation** copies the selected
+thread’s title and saved user and assistant text. It excludes unsent drafts,
+live replies, and provider details.
 
 In a thread, Ctrl/Cmd+F searches the loaded saved messages. Load older
 messages to include them in Find. Escape closes Find and returns focus.
