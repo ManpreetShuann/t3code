@@ -455,6 +455,7 @@ pub(super) async fn begin_bound_second_acp_stop<'scope, 'a>(
             cancel_unsettled: plan.cancel_unsettled.as_ref(),
         },
         |tx, events| {
+            scope.require_original_genesis(tx)?;
             let occupied: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox
                    WHERE effect_id=?1 OR command_id=?2)",

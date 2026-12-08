@@ -38,6 +38,9 @@ async fn main() -> std::process::ExitCode {
         (Some(flag), Some(path), None) if flag == "--original-thread" => {
             (path, demo::Mode::OriginalWindow)
         }
+        (Some(flag), Some(path), None) if flag == "--headless-original-thread-stop-two" => {
+            (path, demo::Mode::OriginalTwoStop)
+        }
         _ => {
             usage();
             return ExitCode::FAILURE;
@@ -62,7 +65,7 @@ async fn main() -> std::process::ExitCode {
 ))]
 fn usage() {
     eprintln!(
-        "Usage: two_slot_stoppable_bound_acp_desktop [--original-thread | --headless | --headless-original-thread-stop | --headless-original-thread-history | --headless-original-thread-two] <absolute canonical freshly built t3-native-desktop executable>"
+        "Usage: two_slot_stoppable_bound_acp_desktop [--original-thread | --headless | --headless-original-thread-stop | --headless-original-thread-history | --headless-original-thread-two | --headless-original-thread-stop-two] <absolute canonical freshly built t3-native-desktop executable>"
     );
     eprintln!(
         "Send one message and wait for the canned reply. Send a second, click Stop, then close the window."
@@ -97,6 +100,7 @@ mod demo {
                 BoundAcpAppHost, provision_generated_event_shell_bound_acp_app,
                 provision_generated_event_shell_reopen_app,
                 provision_generated_event_shell_two_slot_app,
+                provision_generated_event_shell_two_slot_stoppable_app,
                 provision_two_slot_stoppable_bound_acp_app,
             },
             bound_acp_native_history::BoundAcpNativeTurn,
@@ -128,6 +132,7 @@ mod demo {
         OriginalStop,
         OriginalHistory,
         OriginalTwo,
+        OriginalTwoStop,
         OriginalWindow,
     }
 
@@ -138,6 +143,7 @@ mod demo {
                 Self::OriginalStop
                     | Self::OriginalHistory
                     | Self::OriginalTwo
+                    | Self::OriginalTwoStop
                     | Self::OriginalWindow
             )
         }
@@ -146,7 +152,10 @@ mod demo {
             match self {
                 Self::Manual | Self::OriginalWindow => None,
                 Self::Headless => Some(HEADLESS_RECEIPT),
-                Self::OriginalStop | Self::OriginalHistory | Self::OriginalTwo => {
+                Self::OriginalStop
+                | Self::OriginalHistory
+                | Self::OriginalTwo
+                | Self::OriginalTwoStop => {
                     Some("Native client verified the original Rust thread.\n")
                 }
             }
@@ -198,7 +207,12 @@ mod demo {
                         (router, owner)
                     })
             } else {
-                let (router, task) = if matches!(mode, Mode::OriginalTwo | Mode::OriginalWindow) {
+                let (router, task) = if matches!(mode, Mode::OriginalTwoStop) {
+                    provision_generated_event_shell_two_slot_stoppable_app(
+                        address, transport, deliver,
+                    )
+                    .await?
+                } else if matches!(mode, Mode::OriginalTwo | Mode::OriginalWindow) {
                     provision_generated_event_shell_two_slot_app(address, transport, deliver)
                         .await?
                 } else if mode.original() {
@@ -299,7 +313,11 @@ mod demo {
                 thread_id: ids[1],
                 command_id: ids[2],
                 second_command_id: second,
-                allow_second_stop: matches!(mode, Mode::Manual | Mode::Headless).then_some(true),
+                allow_second_stop: matches!(
+                    mode,
+                    Mode::Manual | Mode::Headless | Mode::OriginalTwoStop
+                )
+                .then_some(true),
             })
             .map_err(|_| "desktop handoff encoding")?;
             drop(access);
@@ -410,6 +428,9 @@ mod demo {
                         }
                         Mode::OriginalHistory => {
                             "--private-bound-acp-original-thread-history-check-stdin"
+                        }
+                        Mode::OriginalTwoStop => {
+                            "--private-bound-acp-original-thread-two-stop-check-stdin"
                         }
                         Mode::OriginalTwo => "--private-bound-acp-original-thread-two-check-stdin",
                         Mode::Manual | Mode::OriginalWindow => unreachable!("manual handled above"),
@@ -588,7 +609,7 @@ mod demo {
         } else {
             update(&mut output, json!({
             "sessionUpdate":"agent_message_chunk","messageId":"synthetic-first-reply",
-            "content":{"type":"text","text":match mode { Mode::OriginalStop => "The original thread replied with a preview before Stop.", Mode::OriginalHistory | Mode::OriginalTwo => "The original thread replied.", _ => "Synthetic reply saved. Send one more message, then click Stop." }}
+            "content":{"type":"text","text":match mode { Mode::OriginalStop => "The original thread replied with a preview before Stop.", Mode::OriginalHistory | Mode::OriginalTwo | Mode::OriginalTwoStop => "The original thread replied.", _ => "Synthetic reply saved. Send one more message, then click Stop." }}
         })).await?;
             if matches!(mode, Mode::OriginalStop) {
                 match input
@@ -641,7 +662,7 @@ mod demo {
             &second,
             match mode {
                 Mode::Headless => Some(SECOND),
-                Mode::OriginalTwo => Some("Continue the original thread."),
+                Mode::OriginalTwo | Mode::OriginalTwoStop => Some("Continue the original thread."),
                 _ => None,
             },
         )?;

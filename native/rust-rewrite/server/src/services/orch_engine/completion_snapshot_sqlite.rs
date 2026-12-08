@@ -166,8 +166,9 @@ pub(super) fn load_bound_second_interrupted_snapshot(
     tx: &Transaction<'_>,
     input: &BoundAcpContinuationInput<'_>,
     scope: &RootCompletionScope<'_>,
+    genesis: SecondGenesis<'_>,
 ) -> Stored<ThreadState> {
-    let history = prove_bound_second_interrupted_terminal(store, tx, input, scope)?;
+    let history = prove_bound_second_interrupted_terminal(store, tx, input, scope, genesis)?;
     let state = load_ordinary_terminal_snapshot(
         tx,
         scope,

@@ -10,6 +10,7 @@ use super::super::orchestration::db::{Store, StoreError, Stored};
 use super::{
     bound_acp_continuation_checkpoint::CANCELLED_BOUND_ACP_CHECKPOINT_REASON,
     bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
+    bound_acp_second_owner::SecondGenesis,
     bound_acp_start::BoundAcpStart,
     effect::EffectStatus,
     event::StoredEvent,
@@ -185,6 +186,7 @@ pub(super) struct BoundSecondInterruptScope<'a> {
     send: &'a CommandId,
     stop: &'a CommandId,
     running: &'a StoredEvent,
+    genesis: SecondGenesis<'a>,
     start_ack: &'a Timestamp,
 }
 
@@ -218,8 +220,28 @@ impl<'a> BoundSecondInterruptScope<'a> {
         self.native
     }
 
+    pub(super) fn genesis(&self) -> SecondGenesis<'a> {
+        self.genesis
+    }
+
+    pub(super) fn require_original_genesis(&self, tx: &Transaction<'_>) -> Stored<()> {
+        verify_second_stop_genesis(self.genesis, tx, self.native)
+    }
+
     pub(super) fn command(&self) -> &'a CommandId {
         self.stop
+    }
+}
+
+fn verify_second_stop_genesis(
+    genesis: SecondGenesis<'_>,
+    tx: &Transaction<'_>,
+    binding: &BoundAcpStart,
+) -> Stored<()> {
+    match genesis {
+        SecondGenesis::Native(_) => Ok(()),
+        #[cfg(unix)]
+        SecondGenesis::EventShell(witness) => witness.verify_activated_in_transaction(tx, binding),
     }
 }
 
@@ -234,8 +256,9 @@ pub(super) fn authorize_bound_second_interrupt<'a>(
     running: &'a StoredEvent,
     start_lease: &EffectRow,
     start_ack: &'a Timestamp,
-    stop_command_id: &'a CommandId,
+    authority: (&'a CommandId, SecondGenesis<'a>),
 ) -> Stored<BoundSecondInterruptScope<'a>> {
+    let (stop_command_id, genesis) = authority;
     let b = input.binding;
     let ids = input.second.target;
     if stop_command_id == input.first_command.command_id()
@@ -253,7 +276,9 @@ pub(super) fn authorize_bound_second_interrupt<'a>(
         start_lease,
         start_ack,
     )?;
-    let occupied: bool = store.connection().query_row(
+    let tx = store.connection().unchecked_transaction()?;
+    verify_second_stop_genesis(genesis, &tx, b)?;
+    let occupied: bool = tx.query_row(
         "SELECT EXISTS(
             SELECT 1 FROM orchestration_command_receipts WHERE command_id=?1
             UNION ALL SELECT 1 FROM orchestration_v2_command_receipts WHERE command_id=?1
@@ -266,6 +291,7 @@ pub(super) fn authorize_bound_second_interrupt<'a>(
     if occupied {
         return Err(conflict());
     }
+    tx.commit()?;
     Ok(BoundSecondInterruptScope {
         owner: store,
         live: input.live,
@@ -285,6 +311,7 @@ pub(super) fn authorize_bound_second_interrupt<'a>(
         stop: stop_command_id,
         running,
         start_ack,
+        genesis,
     })
 }
 
@@ -301,6 +328,7 @@ pub(super) fn require_claimed_bound_second_interrupt(
     {
         return Err(conflict());
     }
+    scope.require_original_genesis(tx)?;
     require_claimed_interrupt(
         tx,
         claim,

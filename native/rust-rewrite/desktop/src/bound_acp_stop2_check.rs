@@ -18,6 +18,7 @@ pub(crate) const FAILED: &str = "The private synthetic second Stop check failed.
 const SAME_STORE_STOP: &str = "--private-bound-acp-original-thread-stop-check-stdin";
 const SAME_STORE_COMPLETE: &str = "--private-bound-acp-original-thread-history-check-stdin";
 const SAME_STORE_TWO: &str = "--private-bound-acp-original-thread-two-check-stdin";
+const SAME_STORE_TWO_STOP: &str = "--private-bound-acp-original-thread-two-stop-check-stdin";
 pub(crate) const SAME_STORE_SUCCESS: &str = "Native client verified the original Rust thread.";
 pub(crate) const SAME_STORE_FAILED: &str = "The private original-thread check failed.";
 const SAME_STORE_TEXT: &str = "Check the original thread.";
@@ -30,27 +31,32 @@ pub(crate) enum SameStoreCheck {
     Stop,
     History,
     Two,
+    TwoStop,
 }
 
 pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreCheck>> {
-    if !args
-        .iter()
-        .any(|arg| arg == SAME_STORE_STOP || arg == SAME_STORE_COMPLETE || arg == SAME_STORE_TWO)
-    {
+    if !args.iter().any(|arg| {
+        arg == SAME_STORE_STOP
+            || arg == SAME_STORE_COMPLETE
+            || arg == SAME_STORE_TWO
+            || arg == SAME_STORE_TWO_STOP
+    }) {
         return Ok(None);
     }
     match args {
         [only] if only == SAME_STORE_STOP => Ok(Some(SameStoreCheck::Stop)),
         [only] if only == SAME_STORE_COMPLETE => Ok(Some(SameStoreCheck::History)),
         [only] if only == SAME_STORE_TWO => Ok(Some(SameStoreCheck::Two)),
+        [only] if only == SAME_STORE_TWO_STOP => Ok(Some(SameStoreCheck::TwoStop)),
         _ => Err(()),
     }
 }
 
 pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
     let handoff = BoundAcpProjectHandoff::load_stdin().map_err(|_| ())?;
-    if handoff.second_command.is_some() != matches!(mode, SameStoreCheck::Two)
-        || handoff.allow_second_stop
+    let stopping_second = matches!(mode, SameStoreCheck::TwoStop);
+    if handoff.second_command.is_some() != (matches!(mode, SameStoreCheck::Two) || stopping_second)
+        || handoff.allow_second_stop != stopping_second
     {
         return Err(());
     }
@@ -77,7 +83,7 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
                 _ => return Err(()),
             }
         }
-        SameStoreCheck::History | SameStoreCheck::Two => {
+        SameStoreCheck::History | SameStoreCheck::Two | SameStoreCheck::TwoStop => {
             let completed = match sent {
                 BoundRun::Completed(_) => sent,
                 BoundRun::Running { .. } | BoundRun::Unconfirmed => {
@@ -103,17 +109,35 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
             return Err(());
         }
         let sent = step(by, || client.send_slot(second, text, 2))?;
-        let result = match sent {
-            BoundRun::Completed(_) => sent,
-            BoundRun::Running { .. } | BoundRun::Unconfirmed => {
-                wait(by, client, second, text, Goal::SecondCompleted)?
+        let result = if stopping_second {
+            if !client.can_stop_second(second)
+                || !matches!(sent, BoundRun::Running { .. } | BoundRun::Unconfirmed)
+            {
+                return Err(());
             }
-            _ => return Err(()),
+            wait(by, client, second, text, Goal::SecondRunning)?;
+            match step(by, || client.stop_slot(second, Some(text), 2))? {
+                BoundRun::Stopping => wait(by, client, second, text, Goal::SecondStopped)?,
+                BoundRun::Stopped => BoundRun::Stopped,
+                _ => return Err(()),
+            }
+        } else {
+            let result = match sent {
+                BoundRun::Completed(_) => sent,
+                BoundRun::Running { .. } | BoundRun::Unconfirmed => {
+                    wait(by, client, second, text, Goal::SecondCompleted)?
+                }
+                _ => return Err(()),
+            };
+            if !matches!(&result, BoundRun::Completed(turn) if
+                turn.ordinal == 2 && turn.command_id == second && turn.text == text
+                && turn.reply == "The same original thread replied again.")
+            {
+                return Err(());
+            }
+            result
         };
-        if !matches!(&result, BoundRun::Completed(turn) if
-            turn.ordinal == 2 && turn.command_id == second && turn.text == text
-            && turn.reply == "The same original thread replied again.")
-            || step(by, || client.history_slot(second, Some(text), 2))? != result
+        if step(by, || client.history_slot(second, Some(text), 2))? != result
             || step(by, || client.history_slot(first, Some(SAME_STORE_TEXT), 1))? != expected
             || step(by, || client.second_eligible(second))?
         {
@@ -298,6 +322,10 @@ mod tests {
         assert!(matches!(
             parse(&[SAME_STORE_COMPLETE]),
             Ok(Some(SameStoreCheck::History))
+        ));
+        assert!(matches!(
+            parse(&[SAME_STORE_TWO_STOP]),
+            Ok(Some(SameStoreCheck::TwoStop))
         ));
         assert!(parse(&[SAME_STORE_STOP, SAME_STORE_COMPLETE]).is_err());
         assert!(parse(&[SAME_STORE_STOP, FLAG]).is_err());

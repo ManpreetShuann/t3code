@@ -334,6 +334,7 @@ pub(super) fn new_generated_event_shell_two_slot_owner(
     live: Arc<dyn ProviderSession>,
     first: CommandId,
     second: CommandId,
+    second_stop: Option<CommandId>,
 ) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
     let witness = owned.capture_event_shell_genesis(&binding)?;
     new_two_slot_bound_acp_owner_inner(
@@ -344,7 +345,7 @@ pub(super) fn new_generated_event_shell_two_slot_owner(
         TwoSlots {
             first,
             second,
-            second_stop: None,
+            second_stop,
             event_shell: Some(witness),
         },
     )

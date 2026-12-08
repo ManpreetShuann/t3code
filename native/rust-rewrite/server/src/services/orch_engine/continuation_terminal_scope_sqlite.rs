@@ -104,6 +104,7 @@ pub(super) fn prove_bound_second_interrupted_terminal(
     tx: &Transaction<'_>,
     input: &BoundAcpContinuationInput<'_>,
     terminal: &RootCompletionScope<'_>,
+    genesis: SecondGenesis<'_>,
 ) -> Stored<ProvedHistory> {
     prove_bound_second_terminal_for(
         store,
@@ -111,7 +112,7 @@ pub(super) fn prove_bound_second_interrupted_terminal(
         input,
         terminal,
         BoundTerminalStatus::Interrupted,
-        SecondGenesis::native(),
+        genesis,
     )
 }
 

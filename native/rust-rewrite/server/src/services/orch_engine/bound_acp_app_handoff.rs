@@ -79,6 +79,8 @@ enum ProvisionMode {
     #[cfg(unix)]
     GeneratedEventShellTwoSlot(Box<BoundAcpOwnedStore>),
     #[cfg(unix)]
+    GeneratedEventShellTwoSlotStoppable(Box<BoundAcpOwnedStore>),
+    #[cfg(unix)]
     ReopeningEventShell(Box<BoundAcpOwnedStore>, tokio::sync::oneshot::Receiver<()>),
     SelectedRetained(Box<BoundAcpOwnedStore>),
 }
@@ -454,6 +456,29 @@ pub async fn provision_generated_event_shell_two_slot_app(
     Ok((router, task))
 }
 
+/// Explicit in-memory original-thread fixture with one generated second Stop
+/// capability. The ordinary generated two-Send supervisor still cannot Stop
+/// its second slot; neither variant participates in default startup.
+#[cfg(unix)]
+pub async fn provision_generated_event_shell_two_slot_stoppable_app(
+    bind: SocketAddr,
+    peer: tokio::io::DuplexStream,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, OwnerTask)> {
+    let (host, owned) = generate_event_shell_thread(bind)?;
+    let (router, owner) = provision(
+        host,
+        peer,
+        deliver,
+        ProvisionMode::GeneratedEventShellTwoSlotStoppable(Box::new(owned)),
+    )
+    .await?;
+    let ProvisionedOwner::Temporary(task) = owner else {
+        return Err(refused());
+    };
+    Ok((router, task))
+}
+
 /// One-shot fresh SQLite read-only reopen after the exact in-memory peer
 /// and live writer have both ended. The trusted supervisor sends peer_eof
 /// only after observing the one correct prompt and a clean transport EOF.
@@ -545,10 +570,12 @@ where
     authorization.set_sensitive(true);
     let command = CommandId::new(uuid::Uuid::new_v4().to_string());
     let stop_command = CommandId::new(uuid::Uuid::new_v4().to_string());
-    let generated_two_slots = match &mode {
+    let (generated_two_slots, generated_second_stop) = match &mode {
         #[cfg(unix)]
-        ProvisionMode::GeneratedEventShellTwoSlot(_) => true,
-        _ => false,
+        ProvisionMode::GeneratedEventShellTwoSlot(_) => (true, false),
+        #[cfg(unix)]
+        ProvisionMode::GeneratedEventShellTwoSlotStoppable(_) => (true, true),
+        _ => (false, false),
     };
     let second_command = (generated_two_slots
         || matches!(
@@ -556,8 +583,9 @@ where
             ProvisionMode::TwoSlot | ProvisionMode::TwoSlotStoppable
         ))
     .then(|| CommandId::new(uuid::Uuid::new_v4().to_string()));
-    let second_stop_command = matches!(mode, ProvisionMode::TwoSlotStoppable)
-        .then(|| CommandId::new(uuid::Uuid::new_v4().to_string()));
+    let second_stop_command = (generated_second_stop
+        || matches!(mode, ProvisionMode::TwoSlotStoppable))
+    .then(|| CommandId::new(uuid::Uuid::new_v4().to_string()));
     if second_stop_command.as_ref().is_some_and(|stop| {
         stop == &command || stop == &stop_command || Some(stop) == second_command.as_ref()
     }) {
@@ -579,7 +607,8 @@ where
         | ProvisionMode::SelectedRetained(owned)
         | ProvisionMode::GeneratedEventShell(owned) => *owned,
         #[cfg(unix)]
-        ProvisionMode::GeneratedEventShellTwoSlot(owned) => *owned,
+        ProvisionMode::GeneratedEventShellTwoSlot(owned)
+        | ProvisionMode::GeneratedEventShellTwoSlotStoppable(owned) => *owned,
         #[cfg(unix)]
         ProvisionMode::ReopeningEventShell(owned, eof) => {
             event_shell_eof = Some(eof);
@@ -694,15 +723,35 @@ where
     }
     let (router, actor) = if let Some(second_stop) = second_stop_command {
         let second = second_command.as_ref().ok_or_else(refused)?;
-        let (owner, task) = new_two_slot_stoppable_bound_acp_owner(
-            owned,
-            binding,
-            adapter,
-            live,
-            command.clone(),
-            second.clone(),
-            second_stop.clone(),
-        )?;
+        let (owner, task): (_, OwnerTask) = if generated_second_stop {
+            #[cfg(unix)]
+            {
+                let (owner, task) =
+                    super::bound_acp_actor::new_generated_event_shell_two_slot_owner(
+                        owned,
+                        binding,
+                        adapter,
+                        live,
+                        command.clone(),
+                        second.clone(),
+                        Some(second_stop.clone()),
+                    )?;
+                (owner, Box::pin(task))
+            }
+            #[cfg(not(unix))]
+            return Err(refused());
+        } else {
+            let (owner, task) = new_two_slot_stoppable_bound_acp_owner(
+                owned,
+                binding,
+                adapter,
+                live,
+                command.clone(),
+                second.clone(),
+                second_stop.clone(),
+            )?;
+            (owner, Box::pin(task))
+        };
         let router = bound_acp_two_slot_stoppable_http_router_with_catalog(
             owner,
             BoundAcpTwoSlotStoppableHttpConfig {
@@ -714,7 +763,7 @@ where
             },
             catalog,
         )?;
-        (router, ProvisionedOwner::Temporary(Box::pin(task)))
+        (router, ProvisionedOwner::Temporary(task))
     } else if let Some(second) = &second_command {
         let (owner, task): (_, OwnerTask) = if generated_two_slots {
             #[cfg(unix)]
@@ -727,6 +776,7 @@ where
                         live,
                         command.clone(),
                         second.clone(),
+                        None,
                     )?;
                 (owner, Box::pin(task))
             }

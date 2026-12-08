@@ -281,7 +281,8 @@ pub(super) fn settle_bound_acp_second_interruption(
     )?;
     let provider =
         persist_interrupted_provider_turn_in(&tx, &held.binding(), scope.attempt, &provider)?;
-    let snapshot = load_bound_second_interrupted_snapshot(store, &tx, input, &scope)?;
+    let snapshot =
+        load_bound_second_interrupted_snapshot(store, &tx, input, &scope, held.genesis())?;
     let plan = plan_bound_second_interrupted_root_run(
         &snapshot,
         scope,

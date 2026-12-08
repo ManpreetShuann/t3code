@@ -272,7 +272,7 @@ impl BoundAcpSecondRunning<'_> {
             &self.persisted,
             &self.lease,
             &self.acknowledged_at,
-            command.command_id(),
+            (command.command_id(), self.genesis),
         )
         .map_err(|_| unresolved())?;
         let prepared = begin_bound_second_acp_stop(outbox, &scope, adapter, command, ids)
