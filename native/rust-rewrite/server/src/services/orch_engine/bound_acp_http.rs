@@ -71,6 +71,7 @@ struct SecondHttpSlot {
 
 enum OriginalSurface {
     None,
+    SelectedNaturalOnly,
     Projects(BoundAcpOriginalProjectSnapshot),
     #[cfg(unix)]
     GeneratedTwoTurnHistory,
@@ -121,6 +122,21 @@ pub(super) fn bound_acp_two_slot_http_router_with_catalog(
         config.first,
         Some(catalog),
         OriginalSurface::None,
+        Some(config.second_command),
+        None,
+    )
+}
+
+pub(super) fn bound_acp_selected_natural_two_slot_router(
+    owner: BoundAcpOwner,
+    config: BoundAcpTwoSlotHttpConfig,
+    catalog: BoundAcpCatalog,
+) -> Stored<Router> {
+    build_router(
+        owner,
+        config.first,
+        Some(catalog),
+        OriginalSurface::SelectedNaturalOnly,
         Some(config.second_command),
         None,
     )
@@ -185,11 +201,12 @@ fn build_router(
     second_command: Option<CommandId>,
     second_stop_command: Option<CommandId>,
 ) -> Stored<Router> {
-    let (original_projects, generated_two_turn_history) = match original {
-        OriginalSurface::None => (None, false),
-        OriginalSurface::Projects(snapshot) => (Some(snapshot), false),
+    let (original_projects, generated_two_turn_history, selected_natural_only) = match original {
+        OriginalSurface::None => (None, false, false),
+        OriginalSurface::SelectedNaturalOnly => (None, false, true),
+        OriginalSurface::Projects(snapshot) => (Some(snapshot), false, false),
         #[cfg(unix)]
-        OriginalSurface::GeneratedTwoTurnHistory => (None, true),
+        OriginalSurface::GeneratedTwoTurnHistory => (None, true, false),
     };
     let authority = config.bind.to_string();
     let exact_owner_slots = match (owner.ordered_commands(), &second_command) {
@@ -200,6 +217,9 @@ fn build_router(
         _ => false,
     };
     if !exact_owner_slots
+        || selected_natural_only != owner.selected_natural_only()
+        || (selected_natural_only
+            && (catalog.is_none() || second_command.is_none() || second_stop_command.is_some()))
         || (generated_two_turn_history
             && (catalog.is_none() || second_command.is_none() || second_stop_command.is_none()))
         || owner.ordered_second_stop_command() != second_stop_command.as_ref()
@@ -268,9 +288,13 @@ fn build_router(
     });
     let router = Router::new()
         .route("/bound-acp/send", post(send))
-        .route("/bound-acp/{command}/stop", post(stop))
         .route("/bound-acp/{command}/status", get(status))
         .route("/bound-acp/{command}/history", get(history));
+    let router = if selected_natural_only {
+        router
+    } else {
+        router.route("/bound-acp/{command}/stop", post(stop))
+    };
     let router = if has_catalog {
         router.route("/api/native-projects", get(catalog_snapshot))
     } else {

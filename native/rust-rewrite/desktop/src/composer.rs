@@ -5,9 +5,9 @@ use std::{collections::VecDeque, ops::Range};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
-    EventEmitter, FocusHandle, KeyBinding, MouseButton, Pixels, Point, ShapedLine, SharedString,
-    TextRun, UTF16Selection, Window, actions, canvas, div, fill, point, prelude::*, px, rgb, rgba,
-    size,
+    EventEmitter, FocusHandle, KeyBinding, KeyDownEvent, MouseButton, Pixels, Point, ShapedLine,
+    SharedString, TextRun, UTF16Selection, Window, actions, canvas, div, fill, point, prelude::*,
+    px, rgb, rgba, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -60,8 +60,16 @@ const WORD_MODIFIER: &str = "ctrl";
 
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("enter", Submit, Some("TestComposer")),
-        KeyBinding::new("shift-enter", NewLine, Some("MultilineComposer")),
+        KeyBinding::new(
+            "enter",
+            Submit,
+            Some("TestComposer && !ProjectSendShortcut"),
+        ),
+        KeyBinding::new(
+            "shift-enter",
+            NewLine,
+            Some("MultilineComposer && !ProjectSendShortcut"),
+        ),
         KeyBinding::new("up", Up, Some("MultilineComposer")),
         KeyBinding::new("down", Down, Some("MultilineComposer")),
         KeyBinding::new("shift-up", SelectUp, Some("MultilineComposer")),
@@ -158,11 +166,99 @@ pub struct HistoryRequested {
     caret: usize,
 }
 
+/// A per-window native Projects composer choice, not a server setting.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SendShortcut {
+    #[default]
+    Enter,
+    ModifierForMultiline,
+    ModifierAlways,
+}
+
+impl SendShortcut {
+    pub const CHOICES: [Self; 3] = [
+        Self::Enter,
+        Self::ModifierForMultiline,
+        Self::ModifierAlways,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Enter => "Enter",
+            Self::ModifierForMultiline if cfg!(target_os = "macos") => "⌘+Enter for multiline",
+            Self::ModifierForMultiline => "Ctrl+Enter for multiline",
+            Self::ModifierAlways if cfg!(target_os = "macos") => "⌘+Enter always",
+            Self::ModifierAlways => "Ctrl+Enter always",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Enter => "Enter to send · Shift+Enter for a new line",
+            Self::ModifierForMultiline if cfg!(target_os = "macos") => {
+                "Enter sends one line · ⌘+Enter sends multiline · Shift+Enter adds a line"
+            }
+            Self::ModifierForMultiline => {
+                "Enter sends one line · Ctrl+Enter sends multiline · Shift+Enter adds a line"
+            }
+            Self::ModifierAlways if cfg!(target_os = "macos") => {
+                "⌘+Enter to send · Enter or Shift+Enter for a new line"
+            }
+            Self::ModifierAlways => "Ctrl+Enter to send · Enter or Shift+Enter for a new line",
+        }
+    }
+
+    fn requires_modifier(self, draft: &str) -> bool {
+        self == Self::ModifierAlways
+            || (self == Self::ModifierForMultiline && draft.contains(['\r', '\n']))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProjectEnter {
+    Send,
+    NewLine,
+    Consume,
+    Propagate,
+}
+
+fn project_enter(
+    shortcut: SendShortcut,
+    draft: &str,
+    event: &KeyDownEvent,
+    composing: bool,
+    locked: bool,
+) -> ProjectEnter {
+    let modifiers = event.keystroke.modifiers;
+    if event.keystroke.key != "enter" || composing {
+        return ProjectEnter::Propagate;
+    }
+    let count = modifiers.number_of_modifiers();
+    let plain = count == 0;
+    let modifier = count == 1 && modifiers.secondary();
+    let shift = count == 1 && modifiers.shift;
+    if !plain && !modifier && !shift {
+        // Alternate/out-of-composer shortcuts are not native Send actions.
+        return ProjectEnter::Propagate;
+    }
+    if event.is_held || locked {
+        return ProjectEnter::Consume;
+    }
+    if shift || (plain && shortcut.requires_modifier(draft)) {
+        ProjectEnter::NewLine
+    } else if draft.trim().is_empty() {
+        ProjectEnter::Consume
+    } else {
+        ProjectEnter::Send
+    }
+}
+
 pub struct Composer {
     focus: FocusHandle,
     placeholder: SharedString,
     allow_empty: bool,
     multiline: bool,
+    send_shortcut: Option<SendShortcut>,
     text: String,
     anchor: usize,
     caret: usize,
@@ -193,6 +289,23 @@ impl Composer {
         input
     }
 
+    pub fn project_chat(label: &'static str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::multiline(label, cx);
+        input.send_shortcut = Some(SendShortcut::Enter);
+        input
+    }
+
+    pub fn send_shortcut(&self) -> SendShortcut {
+        self.send_shortcut.unwrap_or_default()
+    }
+
+    pub fn set_send_shortcut(&mut self, shortcut: SendShortcut, cx: &mut Context<Self>) {
+        if self.send_shortcut.is_some() && !self.locked && !self.is_composing() {
+            self.send_shortcut = Some(shortcut);
+            cx.notify();
+        }
+    }
+
     pub fn with_placeholder(
         label: &'static str,
         allow_empty: bool,
@@ -203,6 +316,7 @@ impl Composer {
             placeholder: label.into(),
             allow_empty,
             multiline: false,
+            send_shortcut: None,
             text: String::new(),
             anchor: 0,
             caret: 0,
@@ -1193,7 +1307,9 @@ impl Render for Composer {
         let extra_height = window.line_height() * (self.display_rows - 1);
         div()
             .id("test-composer")
-            .key_context(if self.multiline {
+            .key_context(if self.send_shortcut.is_some() {
+                "TestComposer MultilineComposer ProjectSendShortcut"
+            } else if self.multiline {
                 "TestComposer MultilineComposer"
             } else {
                 "TestComposer"
@@ -1238,6 +1354,27 @@ impl Render for Composer {
                     input.pointer_selecting = false;
                 }),
             )
+            .on_key_down(cx.listener(|input, event: &KeyDownEvent, window, cx| {
+                let Some(shortcut) = input.send_shortcut else {
+                    return;
+                };
+                if !input.is_focused(window) {
+                    return;
+                }
+                match project_enter(
+                    shortcut,
+                    &input.text,
+                    event,
+                    input.is_composing(),
+                    input.locked,
+                ) {
+                    ProjectEnter::Propagate => return,
+                    ProjectEnter::Consume => {}
+                    ProjectEnter::Send => cx.emit(SendRequested),
+                    ProjectEnter::NewLine => input.replace(input.selection(), "\n", cx),
+                }
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|input, _: &Submit, _, cx| {
                 if input.can_send() {
                     cx.emit(SendRequested);
@@ -1527,6 +1664,128 @@ impl Render for Composer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_send_shortcut_preserves_logical_lines_ime_and_modifier_scope() {
+        use super::{ProjectEnter as Result, SendShortcut as Mode, project_enter};
+        use gpui::{KeyDownEvent, Keystroke, Modifiers};
+
+        let event = |key: &str, modifiers, is_held| KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers,
+                key: key.into(),
+                key_char: None,
+            },
+            is_held,
+        };
+        let plain = event("enter", Modifiers::default(), false);
+        let secondary = Modifiers {
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
+            ..Modifiers::default()
+        };
+        let modified = event("enter", secondary, false);
+        let shift = event(
+            "enter",
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            false,
+        );
+        assert_eq!(Mode::default(), Mode::Enter);
+        for (mode, draft, plain_decision) in [
+            (Mode::Enter, "one line", Result::Send),
+            (Mode::Enter, "two\nlines", Result::Send),
+            (
+                Mode::ModifierForMultiline,
+                "visually wrapped text",
+                Result::Send,
+            ),
+            (Mode::ModifierForMultiline, "two\nlines", Result::NewLine),
+            (Mode::ModifierForMultiline, "two\rlines", Result::NewLine),
+            (Mode::ModifierAlways, "one line", Result::NewLine),
+        ] {
+            assert_eq!(
+                project_enter(mode, draft, &plain, false, false),
+                plain_decision
+            );
+            assert_eq!(
+                project_enter(mode, draft, &modified, false, false),
+                Result::Send
+            );
+            assert_eq!(
+                project_enter(mode, draft, &shift, false, false),
+                Result::NewLine
+            );
+            assert_eq!(
+                project_enter(mode, draft, &plain, true, false),
+                Result::Propagate
+            );
+            assert_eq!(
+                project_enter(mode, draft, &modified, false, true),
+                Result::Consume
+            );
+        }
+        assert_eq!(
+            project_enter(Mode::Enter, " ", &plain, false, false),
+            Result::Consume
+        );
+        assert_eq!(
+            project_enter(Mode::ModifierAlways, "", &plain, false, false),
+            Result::NewLine
+        );
+        assert_eq!(
+            project_enter(
+                Mode::Enter,
+                "draft",
+                &event("enter", secondary, true),
+                false,
+                false
+            ),
+            Result::Consume
+        );
+        for modifiers in [
+            Modifiers {
+                alt: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                shift: true,
+                ..secondary
+            },
+            Modifiers {
+                control: true,
+                platform: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                function: true,
+                ..Modifiers::default()
+            },
+        ] {
+            assert_eq!(
+                project_enter(
+                    Mode::Enter,
+                    "draft",
+                    &event("enter", modifiers, false),
+                    false,
+                    false
+                ),
+                Result::Propagate
+            );
+        }
+        assert_eq!(
+            project_enter(
+                Mode::Enter,
+                "draft",
+                &event("a", secondary, false),
+                false,
+                false
+            ),
+            Result::Propagate
+        );
+    }
+
     use super::{
         DRAFT_HISTORY_LIMIT, DraftHistory, DraftSnapshot, PointerClick, SelectionShortcut,
         adjacent_line, can_select_pending_draft, clipboard_text, draft_target, entire_draft,

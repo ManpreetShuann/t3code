@@ -34,7 +34,14 @@ pub fn settle_bound_acp_continuation_completion(
     frames: BoundAcpCompletionFrames<'_>,
     ids: &mut IdAllocator,
 ) -> Stored<Vec<StoredEvent>> {
-    settle_bound_continuation_with_genesis(store, preparation, frames, ids, SecondGenesis::native())
+    settle_bound_continuation_with_genesis(
+        store,
+        preparation,
+        frames,
+        ids,
+        SecondGenesis::native(),
+        None,
+    )
 }
 
 pub(super) fn settle_bound_continuation_with_genesis(
@@ -43,7 +50,13 @@ pub(super) fn settle_bound_continuation_with_genesis(
     frames: BoundAcpCompletionFrames<'_>,
     ids: &mut IdAllocator,
     genesis: SecondGenesis<'_>,
+    selected_start: Option<&Timestamp>,
 ) -> Stored<Vec<StoredEvent>> {
+    let selected = match (genesis, selected_start) {
+        (SecondGenesis::Selected(witness), Some(started)) => Some((witness, started)),
+        (SecondGenesis::Selected(_), None) | (_, Some(_)) => return Err(conflict()),
+        (_, None) => None,
+    };
     let predecessor = preparation.predecessor;
     let bound = predecessor.binding();
     let live = predecessor.live();
@@ -214,6 +227,11 @@ pub(super) fn settle_bound_continuation_with_genesis(
         started,
         completed,
     )?;
+    if let Some((witness, local_start)) = selected {
+        // The local Start time is held by the owner, not supplied by the
+        // provider frame (which can start later). Prove before any writes.
+        witness.verify_completed_scope_in(&tx, bound, local_start.as_str())?;
+    }
     let mut events =
         persist_bound_acp_second_assistant_text_in(&tx, &binding(), scope.attempt, &reply)?;
     let item = persist_bound_acp_second_assistant_item_in(
@@ -256,6 +274,11 @@ pub(super) fn settle_bound_continuation_with_genesis(
         &at,
         ids,
     )?);
+    if let Some((witness, _)) = selected {
+        // Reject if any later settlement projection changed the selected
+        // row beyond its terminal clock, in the same writer transaction.
+        witness.verify_completed_scope_in(&tx, bound, completed)?;
+    }
     tx.commit()?;
     Ok(events)
 }

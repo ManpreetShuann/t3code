@@ -13,16 +13,22 @@ use super::{
     active_interrupt_claim_sqlite::{
         authorize_bound_second_interrupt, require_bound_second_active_start,
     },
-    bound_acp_continuation_intake::{BoundAcpContinuationInput, admit_bound_acp_second_send},
+    bound_acp_continuation_intake::{
+        BoundAcpContinuationInput, admit_bound_acp_second_send,
+        admit_selected_bound_acp_second_send,
+    },
     bound_acp_continuation_outcome::settle_bound_continuation_with_genesis,
     bound_acp_continuation_prepare::{
         BoundAcpContinuationPreparation, prepare_bound_acp_continuation,
     },
     bound_acp_continuation_running::persist_bound_acp_continuation_running,
-    bound_acp_continuation_start::prepare_bound_acp_continuation_start,
+    bound_acp_continuation_start::{
+        prepare_bound_acp_continuation_start, prepare_selected_continuation_start,
+    },
     bound_acp_dispatch::BoundAcpRunning,
     bound_acp_progress_view::{BoundAcpProgressScope, BoundAcpProgressView},
     bound_acp_run_outcome::BoundAcpCompletionFrames,
+    bound_acp_selected_enrollment::SelectedEnrollmentProof,
     bound_acp_start::BoundAcpStart,
     bound_acp_stop_begin::begin_bound_second_acp_stop,
     bound_acp_stop_outcome::{BoundAcpStopFrames, settle_bound_acp_second_interruption},
@@ -55,11 +61,17 @@ pub(super) enum SecondGenesis<'a> {
     Native(std::marker::PhantomData<&'a ()>),
     #[cfg(unix)]
     EventShell(&'a super::bound_acp_event_shell_reopen::EventShellGenesis),
+    #[allow(dead_code, reason = "selected two-slot owner is not provisioned yet")]
+    Selected(&'a SelectedEnrollmentProof),
 }
 
 impl SecondGenesis<'_> {
     pub(super) fn native() -> Self {
         Self::Native(std::marker::PhantomData)
+    }
+
+    pub(super) fn allows_stop(self) -> bool {
+        !matches!(self, Self::Selected(_))
     }
 }
 
@@ -104,7 +116,13 @@ pub(super) async fn start_bound_acp_second_send<'a>(
                 .map_err(|_| unresolved())?;
         }
         let mut frames = live.subscribe();
-        admit_bound_acp_second_send(store, input, ids).map_err(|_| unresolved())?;
+        match genesis {
+            SecondGenesis::Selected(witness) => {
+                admit_selected_bound_acp_second_send(store, input, ids, witness)
+            }
+            _ => admit_bound_acp_second_send(store, input, ids),
+        }
+        .map_err(|_| unresolved())?;
         // An admission observer can acknowledge durable intake immediately;
         // it must not treat this as delivery or block the owner.
         admitted();
@@ -139,6 +157,9 @@ pub(super) async fn start_bound_acp_second_send<'a>(
                 super::bound_acp_continuation_start::prepare_generated_event_shell_continuation_start(
                     store, input, &lease, &started_at, ids, witness,
                 )
+            }
+            SecondGenesis::Selected(witness) => {
+                prepare_selected_continuation_start(store, input, &lease, &started_at, ids, witness)
             }
         }.map_err(|_| unresolved())?;
         let (peer, turn, provider_turn) =
@@ -214,6 +235,7 @@ pub(super) async fn start_bound_acp_second_send<'a>(
             deadline,
             progress_seen: false,
             suffix: Vec::with_capacity(3),
+            selected_start: matches!(genesis, SecondGenesis::Selected(_)).then_some(started_at),
             genesis,
         })
     })
@@ -239,6 +261,7 @@ pub(super) struct BoundAcpSecondRunning<'a> {
     progress_seen: bool,
     suffix: Vec<AdapterEvent>,
     genesis: SecondGenesis<'a>,
+    selected_start: Option<Timestamp>,
 }
 
 impl BoundAcpSecondRunning<'_> {
@@ -262,7 +285,7 @@ impl BoundAcpSecondRunning<'_> {
         ids: &mut IdAllocator,
         admitted: impl FnOnce(),
     ) -> Stored<()> {
-        if !self.is_running() {
+        if !self.genesis.allows_stop() || !self.is_running() {
             return Err(unresolved());
         }
         let scope = authorize_bound_second_interrupt(
@@ -376,6 +399,7 @@ impl BoundAcpSecondRunning<'_> {
             },
             ids,
             self.genesis,
+            self.selected_start.as_ref(),
         )
         .map_err(|_| unresolved())?;
         Ok(true)

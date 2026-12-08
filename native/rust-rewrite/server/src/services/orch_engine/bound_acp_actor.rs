@@ -140,6 +140,7 @@ pub struct BoundAcpOwner {
     thread: ThreadId,
     ordered_commands: Option<(CommandId, CommandId)>,
     ordered_second_stop_command: Option<CommandId>,
+    selected_natural_only: bool,
 }
 
 impl BoundAcpOwner {
@@ -155,6 +156,10 @@ impl BoundAcpOwner {
 
     pub(super) fn ordered_second_stop_command(&self) -> Option<&CommandId> {
         self.ordered_second_stop_command.as_ref()
+    }
+
+    pub(super) fn selected_natural_only(&self) -> bool {
+        self.selected_natural_only
     }
 
     pub async fn send(&self, send: BoundAcpOwnerSend) -> Stored<BoundAcpRouteStatus> {
@@ -177,7 +182,7 @@ impl BoundAcpOwner {
     }
 
     pub async fn stop(&self, command: ServerCommand) -> Stored<BoundAcpRouteStatus> {
-        if !bounded(command.body()) {
+        if self.selected_natural_only || !bounded(command.body()) {
             return Err(refused());
         }
         self.submit(|respond| Request::Stop(command, respond)).await
@@ -270,17 +275,24 @@ struct TwoSlots {
     first: CommandId,
     second: CommandId,
     second_stop: Option<CommandId>,
+    selected_natural_only: bool,
     #[cfg(unix)]
     event_shell: Option<super::bound_acp_event_shell_reopen::EventShellGenesis>,
 }
 
 impl TwoSlots {
-    fn genesis(&self) -> SecondGenesis<'_> {
+    fn genesis<'a>(&'a self, owned: &'a BoundAcpOwnedStore) -> Stored<SecondGenesis<'a>> {
+        if self.selected_natural_only {
+            return owned
+                .selected_enrollment()
+                .map(SecondGenesis::Selected)
+                .ok_or_else(refused);
+        }
         #[cfg(unix)]
         if let Some(witness) = &self.event_shell {
-            return SecondGenesis::EventShell(witness);
+            return Ok(SecondGenesis::EventShell(witness));
         }
-        SecondGenesis::native()
+        Ok(SecondGenesis::native())
     }
 }
 
@@ -303,6 +315,7 @@ pub fn new_two_slot_bound_acp_owner(
             first: first_command,
             second: second_command,
             second_stop: None,
+            selected_natural_only: false,
             #[cfg(unix)]
             event_shell: None,
         },
@@ -330,6 +343,7 @@ pub(super) fn new_two_slot_stoppable_bound_acp_owner(
             first: first_command,
             second: second_command,
             second_stop: Some(second_stop_command),
+            selected_natural_only: false,
             #[cfg(unix)]
             event_shell: None,
         },
@@ -356,7 +370,38 @@ pub(super) fn new_generated_event_shell_two_slot_owner(
             first,
             second,
             second_stop,
+            selected_natural_only: false,
             event_shell: Some(witness),
+        },
+    )
+}
+
+/// Only the one-use selected disposable app handoff may use this owner.
+pub(super) fn new_selected_natural_two_slot_owner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+    first: CommandId,
+    second: CommandId,
+) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
+    owned.selected_enrollment().ok_or_else(refused)?.verify(
+        owned.store().connection(),
+        &binding,
+        None,
+    )?;
+    new_two_slot_bound_acp_owner_inner(
+        owned,
+        binding,
+        adapter,
+        live,
+        TwoSlots {
+            first,
+            second,
+            second_stop: None,
+            selected_natural_only: true,
+            #[cfg(unix)]
+            event_shell: None,
         },
     )
 }
@@ -368,8 +413,13 @@ fn new_two_slot_bound_acp_owner_inner(
     live: Arc<dyn ProviderSession>,
     slots: TwoSlots,
 ) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
+    #[cfg(unix)]
+    if slots.selected_natural_only && slots.event_shell.is_some() {
+        return Err(refused());
+    }
     if owned.retention_enrolled()
-        || owned.selected_enrollment().is_some()
+        || owned.selected_enrollment().is_some() != slots.selected_natural_only
+        || (slots.selected_natural_only && slots.second_stop.is_some())
         || slots.first == slots.second
         || bound_project_command_id(slots.first.as_str()).is_err()
         || bound_project_command_id(slots.second.as_str()).is_err()
@@ -384,6 +434,7 @@ fn new_two_slot_bound_acp_owner_inner(
     let (mut owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
     owner.ordered_commands = Some((slots.first.clone(), slots.second.clone()));
     owner.ordered_second_stop_command = slots.second_stop.clone();
+    owner.selected_natural_only = slots.selected_natural_only;
     Ok((owner, async move {
         let (owned, _, _) = run(
             owned,
@@ -591,6 +642,7 @@ fn owner_channel(
             thread,
             ordered_commands: None,
             ordered_second_stop_command: None,
+            selected_natural_only: false,
         },
         rx,
     ))
@@ -653,6 +705,10 @@ async fn run(
                         let _ = respond.send(Err(refused()));
                         continue;
                     }
+                    let Ok(genesis) = slots.genesis(&owned) else {
+                        let _ = respond.send(Err(refused()));
+                        continue;
+                    };
                     let mut held = SecondSlot {
                         send,
                         accepted_at: canonical_now(),
@@ -668,7 +724,7 @@ async fn run(
                             completed,
                             first,
                             held: &held,
-                            genesis: slots.genesis(),
+                            genesis,
                         },
                         slots.second_stop.as_ref(),
                         &mut rx,
@@ -729,6 +785,13 @@ async fn run(
                 }
             }
             Some(Request::Stop(command, respond)) => {
+                if slots
+                    .as_ref()
+                    .is_some_and(|slots| slots.selected_natural_only)
+                {
+                    let _ = respond.send(Err(refused()));
+                    continue;
+                }
                 // A preissued second-stop command can never fall through to
                 // the first-run authority, even if relabeled with its run ID.
                 if slots.as_ref().and_then(|slots| slots.second_stop.as_ref())
@@ -1351,6 +1414,9 @@ fn eligible(
         &first.status_request(binding, &at),
         held.live(),
     )?;
+    if let Some(selection) = owned.selected_enrollment() {
+        selection.verify_completed_scope_in(&tx, binding, &finished)?;
+    }
     let checkpoint = format!("effect:checkpoint.capture:{}", first.run);
     let start = format!(
         "effect:{}:provider-turn.start:{}",
@@ -1445,14 +1511,22 @@ fn pair(
     completed: &BoundAcpFinalizer<'_>,
     held: &SecondSlot,
 ) -> Stored<BoundAcpTwoTurnHistory> {
-    read_pair(
+    let pair = read_pair(
         owned,
         binding,
         first,
         completed,
         held,
         read_bound_acp_two_turn_history,
-    )
+    )?;
+    if let Some(selection) = owned.selected_enrollment() {
+        selection.verify_completed_scope_in(
+            owned.store().connection(),
+            binding,
+            &pair.turns[1].completed_at,
+        )?;
+    }
+    Ok(pair)
 }
 
 fn read_pair<T>(

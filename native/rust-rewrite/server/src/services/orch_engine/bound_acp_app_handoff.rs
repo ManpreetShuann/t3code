@@ -23,12 +23,14 @@ use super::bound_acp_http::bound_acp_generated_two_turn_history_router;
 
 use super::{
     bound_acp_actor::{
-        new_bound_acp_owner, new_retained_bound_acp_owner, new_selected_retained_bound_acp_owner,
-        new_two_slot_bound_acp_owner, new_two_slot_stoppable_bound_acp_owner,
+        new_bound_acp_owner, new_retained_bound_acp_owner, new_selected_natural_two_slot_owner,
+        new_selected_retained_bound_acp_owner, new_two_slot_bound_acp_owner,
+        new_two_slot_stoppable_bound_acp_owner,
     },
     bound_acp_http::{
         BoundAcpHttpConfig, BoundAcpTwoSlotHttpConfig, BoundAcpTwoSlotStoppableHttpConfig,
-        bound_acp_http_router_with_catalog, bound_acp_two_slot_http_router_with_catalog,
+        bound_acp_http_router_with_catalog, bound_acp_selected_natural_two_slot_router,
+        bound_acp_two_slot_http_router_with_catalog,
         bound_acp_two_slot_stoppable_http_router_with_catalog,
     },
     bound_acp_http_intake::BoundAcpHttpIntake,
@@ -83,6 +85,7 @@ enum ProvisionMode {
     TwoSlot,
     TwoSlotStoppable,
     Selected(Box<BoundAcpOwnedStore>),
+    SelectedNaturalTwoSlot(Box<BoundAcpOwnedStore>),
     GeneratedEventShell(Box<BoundAcpOwnedStore>),
     #[cfg(unix)]
     GeneratedEventShellTwoSlot(Box<BoundAcpOwnedStore>),
@@ -335,6 +338,28 @@ where
 {
     let (host, owned) = prepared.into_parts(witness)?;
     let (router, owner) = provision(host, peer, deliver, ProvisionMode::Selected(owned)).await?;
+    let ProvisionedOwner::Temporary(owner) = owner else {
+        return Err(refused());
+    };
+    Ok((router, owner))
+}
+
+/// Activate one prepared disposable selection on one injected in-memory
+/// peer. Both ordered Sends may complete naturally; no Stop is exposed.
+pub async fn activate_selected_natural_two_slot_bound_acp_app(
+    prepared: PreparedSelectedAcp,
+    witness: SelectedAcpActivationWitness,
+    peer: tokio::io::DuplexStream,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, OwnerTask)> {
+    let (host, owned) = prepared.into_parts(witness)?;
+    let (router, owner) = provision(
+        host,
+        peer,
+        deliver,
+        ProvisionMode::SelectedNaturalTwoSlot(owned),
+    )
+    .await?;
     let ProvisionedOwner::Temporary(owner) = owner else {
         return Err(refused());
     };
@@ -693,7 +718,9 @@ where
         | ProvisionMode::GeneratedEventShellTwoSlotStoppableWithHistory(_) => (true, true),
         _ => (false, false),
     };
+    let selected_natural_two_slot = matches!(mode, ProvisionMode::SelectedNaturalTwoSlot(_));
     let second_command = (generated_two_slots
+        || selected_natural_two_slot
         || matches!(
             mode,
             ProvisionMode::TwoSlot | ProvisionMode::TwoSlotStoppable
@@ -702,9 +729,13 @@ where
     let second_stop_command = (generated_second_stop
         || matches!(mode, ProvisionMode::TwoSlotStoppable))
     .then(|| CommandId::new(uuid::Uuid::new_v4().to_string()));
-    if second_stop_command.as_ref().is_some_and(|stop| {
-        stop == &command || stop == &stop_command || Some(stop) == second_command.as_ref()
-    }) {
+    if second_command
+        .as_ref()
+        .is_some_and(|second| second == &command || second == &stop_command)
+        || second_stop_command.as_ref().is_some_and(|stop| {
+            stop == &command || stop == &stop_command || Some(stop) == second_command.as_ref()
+        })
+    {
         return Err(refused());
     }
     #[cfg(unix)]
@@ -725,6 +756,7 @@ where
     let mut event_shell_eof = None;
     let mut owned = match mode {
         ProvisionMode::Selected(owned)
+        | ProvisionMode::SelectedNaturalTwoSlot(owned)
         | ProvisionMode::SelectedRetained(owned)
         | ProvisionMode::GeneratedEventShell(owned) => *owned,
         #[cfg(unix)]
@@ -797,7 +829,9 @@ where
     .await
     .map_err(|_| refused())??;
 
-    if original_projects || (second_command.is_some() && !generated_two_slots) {
+    if original_projects
+        || (second_command.is_some() && !generated_two_slots && !selected_natural_two_slot)
+    {
         let verified = authorize_first_model(preference, live.confirmed_startup_model(), true)
             .map_err(|_| refused())?;
         if second_command.is_some() {
@@ -843,7 +877,26 @@ where
         .map_err(|_| refused())?;
         return Ok((router, ProvisionedOwner::EventShellReopen(Box::pin(task))));
     }
-    let (router, actor) = if let Some(second_stop) = second_stop_command {
+    let (router, actor) = if selected_natural_two_slot {
+        let second = second_command.as_ref().ok_or_else(refused)?;
+        let (owner, task) = new_selected_natural_two_slot_owner(
+            owned,
+            binding,
+            adapter,
+            live,
+            command.clone(),
+            second.clone(),
+        )?;
+        let router = bound_acp_selected_natural_two_slot_router(
+            owner,
+            BoundAcpTwoSlotHttpConfig {
+                first: config,
+                second_command: second.clone(),
+            },
+            catalog,
+        )?;
+        (router, ProvisionedOwner::Temporary(Box::pin(task)))
+    } else if let Some(second_stop) = second_stop_command {
         let second = second_command.as_ref().ok_or_else(refused)?;
         let (owner, task): (_, OwnerTask) = if generated_second_stop {
             #[cfg(unix)]

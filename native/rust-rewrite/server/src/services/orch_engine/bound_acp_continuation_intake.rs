@@ -9,6 +9,7 @@ use super::{
         BoundAcpCheckpointPredecessor, cancel_bound_acp_predecessor_checkpoint_in,
     },
     bound_acp_continuation_proof::{BoundAcpContinuationPhase, prove_bound_acp_continuation},
+    bound_acp_selected_enrollment::SelectedEnrollmentProof,
     continuation_plan::{ContinuationPredecessor, plan_continuation_in_cwd},
     continuation_sqlite::project_proved_continuation_root,
     ids::IdAllocator,
@@ -29,6 +30,27 @@ pub fn admit_bound_acp_second_send(
     input: &BoundAcpContinuationInput<'_>,
     ids: &mut IdAllocator,
 ) -> Stored<SqliteCommitted> {
+    admit_continuation(store, input, ids, None)
+}
+
+/// Private preparation seam only. A selected owner is still prohibited from
+/// dispatching a second prompt until it also has a checked settlement path.
+#[allow(dead_code, reason = "selected second-run ownership is not enabled yet")]
+pub(super) fn admit_selected_bound_acp_second_send(
+    store: &Store,
+    input: &BoundAcpContinuationInput<'_>,
+    ids: &mut IdAllocator,
+    enrollment: &SelectedEnrollmentProof,
+) -> Stored<SqliteCommitted> {
+    admit_continuation(store, input, ids, Some(enrollment))
+}
+
+fn admit_continuation(
+    store: &Store,
+    input: &BoundAcpContinuationInput<'_>,
+    ids: &mut IdAllocator,
+    selection: Option<&SelectedEnrollmentProof>,
+) -> Stored<SqliteCommitted> {
     let request = &input.second;
     let command = input.second_command;
     let bound = input.binding;
@@ -37,6 +59,9 @@ pub fn admit_bound_acp_second_send(
     let read = Transaction::new_unchecked(store.connection(), TransactionBehavior::Deferred)?;
     let before =
         prove_bound_acp_continuation(store, &read, input, BoundAcpContinuationPhase::Fresh)?;
+    if let Some(selection) = selection {
+        selection.verify_completed_scope_in(&read, bound, before.completed_at.as_str())?;
+    }
     read.commit()?;
     let plan = plan_continuation_in_cwd(
         &dispatch,
@@ -69,6 +94,9 @@ pub fn admit_bound_acp_second_send(
                 prove_bound_acp_continuation(store, tx, input, BoundAcpContinuationPhase::Staged)?;
             if current != before || events.len() != 7 {
                 return Err(refused());
+            }
+            if let Some(selection) = selection {
+                selection.verify_completed_scope_in(tx, bound, current.completed_at.as_str())?;
             }
             let occupied: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox
@@ -105,6 +133,12 @@ pub fn admit_bound_acp_second_send(
                 root,
             )?;
             project_first_send_prompt_in_cwd(tx, request.thread, prompt, bound.cwd())?;
+            // The admission write changes the provider-run ordinal, not the
+            // app-thread clock. Re-prove at the same exact completion time so
+            // a later projection or trigger cannot invalidate the witness.
+            if let Some(selection) = selection {
+                selection.verify_completed_scope_in(tx, bound, current.completed_at.as_str())?;
+            }
             cancelled = Some(effect);
             Ok(())
         },

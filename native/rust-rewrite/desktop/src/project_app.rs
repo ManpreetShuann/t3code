@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::{
     appearance::{self, Appearance, Palette},
-    composer::{self, Composer, HistoryRequested, SendRequested},
+    composer::{self, Composer, HistoryRequested, SendRequested, SendShortcut},
     project_chat_data::{
         self, ChatPage, ChatRequest, ChatTurn, PermissionDecision, PermissionPrompt,
         ProjectAcpMode, ProjectAcpModel, ProjectAcpProfile, RunPhase, RunSnapshot,
@@ -1179,6 +1179,7 @@ struct ProjectView {
     chat_options_focus: FocusHandle,
     chat_saved_draft_focus: [FocusHandle; 6],
     chat_send_focus: FocusHandle,
+    chat_send_shortcut_focus: [FocusHandle; 3],
     chat_history_focus: FocusHandle,
     chat_end_focus: FocusHandle,
     chat_reload_focus: FocusHandle,
@@ -3695,11 +3696,93 @@ impl ProjectView {
         ))
     }
 
+    fn can_choose_send_shortcut(&self, cx: &App) -> bool {
+        self.selected_thread()
+            .is_some_and(|thread| thread.archived_sequence.is_none())
+            && !self.stale
+            && !self.busy
+            && self.edit.is_none()
+            && self.pending.is_none()
+            && !self.files_open
+            && !self.providers_open
+            && !self.transcript_search_open
+            && self.git_index.target().is_none()
+            && !self.picker.open
+            && !self.chat_find.open
+            && !self.chat.saved_draft.open
+            && !self.chat.writing
+            && self.chat.pending.is_none()
+            && !self.chat_input.read(cx).is_composing()
+            && self.selected_bound().map_or_else(
+                || {
+                    !self.chat.loading
+                        && self.chat.initialized
+                        && !self.generated_thread_exhausted()
+                },
+                |handoff| handoff.can_send(),
+            )
+    }
+
+    fn render_send_shortcut(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.can_choose_send_shortcut(cx) {
+            return None;
+        }
+        let palette = appearance::current(cx);
+        let active = self.chat_input.read(cx).send_shortcut();
+        let epoch = self.chat.epoch;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.muted))
+                        .child("Send shortcut · this window"),
+                )
+                .children(
+                    SendShortcut::CHOICES
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, choice)| {
+                            control(
+                                palette,
+                                ("project-send-shortcut", index),
+                                if choice == active {
+                                    format!("✓ {}", choice.label()).into()
+                                } else {
+                                    choice.label().into()
+                                },
+                                &self.chat_send_shortcut_focus[index],
+                                window,
+                                cx,
+                                move |view, window, cx| {
+                                    if view.chat.epoch != epoch
+                                        || !view.can_choose_send_shortcut(cx)
+                                    {
+                                        return;
+                                    }
+                                    view.chat_input.update(cx, |input, cx| {
+                                        input.set_send_shortcut(choice, cx);
+                                        input.focus(window);
+                                    });
+                                    cx.notify();
+                                },
+                            )
+                        }),
+                ),
+        )
+    }
+
     fn render_chat(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let thread_id = self.chat.thread_id.as_deref()?;
         let bound = self.selected_bound();
         let archived = self.selected_thread()?.archived_sequence.is_some();
         let palette = appearance::current(cx);
+        let shortcut_picker = self.render_send_shortcut(window, cx);
+        let shortcut_hint = self.chat_input.read(cx).send_shortcut().hint();
         let find_toggle =
             (bound.is_none() && !self.chat_find.open && self.can_open_find(cx)).then(|| {
                 control(
@@ -4166,14 +4249,17 @@ impl ProjectView {
                             div()
                                 .text_xs()
                                 .text_color(rgb(palette.muted))
-                                .child(if let Some(handoff) = bound {
-                                    handoff.composer_hint()
-                                } else if !self.chat.turns.is_empty() {
-                                    "Enter to send · Shift+Enter for a new line · ↑ from empty recalls loaded prompts"
-                                } else {
-                                    "Enter to send · Shift+Enter for a new line"
+                                .child(match bound {
+                                    Some(handoff) if !handoff.can_send() => {
+                                        handoff.composer_hint().to_owned()
+                                    }
+                                    None if !self.chat.turns.is_empty() => {
+                                        format!("{shortcut_hint} · ↑ from empty recalls loaded prompts")
+                                    }
+                                    _ => shortcut_hint.to_owned(),
                                 }),
                         )
+                        .children(shortcut_picker)
                 }))
                 .children(
                     self.chat
@@ -6400,7 +6486,7 @@ pub fn run(
                     )
                     .detach();
                     let chat_input = cx.new(|cx| {
-                        Composer::multiline(
+                        Composer::project_chat(
                             if bound_handoff.is_some() {
                                 "Type a message…"
                             } else {
@@ -6591,6 +6677,7 @@ pub fn run(
                         chat_options_focus: cx.focus_handle(),
                         chat_saved_draft_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_send_focus: cx.focus_handle(),
+                        chat_send_shortcut_focus: std::array::from_fn(|_| cx.focus_handle()),
                         chat_history_focus: cx.focus_handle(),
                         chat_end_focus: cx.focus_handle(),
                         chat_reload_focus: cx.focus_handle(),

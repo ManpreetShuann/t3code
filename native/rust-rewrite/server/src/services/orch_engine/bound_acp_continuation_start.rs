@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::{
     bound_acp_continuation_checkpoint::CANCELLED_BOUND_ACP_CHECKPOINT_REASON,
     bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
+    bound_acp_selected_enrollment::SelectedEnrollmentProof,
     bound_acp_start::BoundAcpStart,
     command_replay_sqlite::read_early_thread_replay,
     continuation_plan::{ContinuationPredecessor, plan_continuation_in_cwd},
@@ -35,8 +36,71 @@ struct Replayed {
     first_completed: String,
 }
 
-type VerifyGeneratedGenesis<'a> =
-    dyn Fn(&Transaction<'_>, &BoundAcpStart, &Value) -> Stored<()> + 'a;
+enum StartGenesis<'a> {
+    Native,
+    #[cfg(unix)]
+    EventShell(&'a super::bound_acp_event_shell_reopen::EventShellGenesis),
+    Selected(&'a SelectedEnrollmentProof),
+}
+
+#[derive(Clone, Copy)]
+enum HistorySource {
+    Native,
+    #[cfg(unix)]
+    EventShell,
+    Selected,
+}
+
+impl StartGenesis<'_> {
+    fn source(&self) -> HistorySource {
+        match self {
+            Self::Native => HistorySource::Native,
+            #[cfg(unix)]
+            Self::EventShell(_) => HistorySource::EventShell,
+            Self::Selected(_) => HistorySource::Selected,
+        }
+    }
+
+    fn verify(
+        &self,
+        tx: &Transaction<'_>,
+        binding: &BoundAcpStart,
+        _app: &Value,
+        exact_app_time: &str,
+    ) -> Stored<()> {
+        match self {
+            Self::Native => Ok(()),
+            #[cfg(unix)]
+            Self::EventShell(witness) => witness.verify_continuation_genesis(tx, binding, _app),
+            Self::Selected(witness) => {
+                witness.verify_completed_scope_in(tx, binding, exact_app_time)
+            }
+        }
+    }
+}
+
+impl HistorySource {
+    fn matches(self, app: &Value, model: &Value) -> bool {
+        match self {
+            Self::Native => app["historyOrigin"] == "native",
+            #[cfg(unix)]
+            Self::EventShell => {
+                app.get("historyOrigin").is_none()
+                    && app["createdBy"] == "user"
+                    && app["creationSource"] == "web"
+                    && app.get("modelSelection") == Some(model)
+            }
+            Self::Selected => {
+                // The trusted witness independently proves the entire app
+                // payload against the stored creation plus its two allowed
+                // mutable fields (active provider thread and app clock).
+                app.get("historyOrigin").is_none()
+                    && app["creationSource"] == "server"
+                    && app.get("modelSelection") == Some(model)
+            }
+        }
+    }
+}
 
 pub fn prepare_bound_acp_continuation_start(
     store: &Store,
@@ -45,7 +109,7 @@ pub fn prepare_bound_acp_continuation_start(
     started_at: &Timestamp,
     ids: &mut IdAllocator,
 ) -> Stored<Vec<StoredEvent>> {
-    prepare_continuation_start(store, input, lease, started_at, ids, None)
+    prepare_continuation_start(store, input, lease, started_at, ids, StartGenesis::Native)
 }
 
 /// Only the privately captured generated Event Shell birth may authorize
@@ -59,10 +123,35 @@ pub(super) fn prepare_generated_event_shell_continuation_start(
     ids: &mut IdAllocator,
     genesis: &super::bound_acp_event_shell_reopen::EventShellGenesis,
 ) -> Stored<Vec<StoredEvent>> {
-    let verify = |tx: &Transaction<'_>, binding: &BoundAcpStart, app: &Value| {
-        genesis.verify_continuation_genesis(tx, binding, app)
-    };
-    prepare_continuation_start(store, input, lease, started_at, ids, Some(&verify))
+    prepare_continuation_start(
+        store,
+        input,
+        lease,
+        started_at,
+        ids,
+        StartGenesis::EventShell(genesis),
+    )
+}
+
+/// Private Start preparation only: it grants no peer delivery authority.
+/// A selected owner still needs an explicitly scoped terminal settlement.
+#[allow(dead_code, reason = "selected second-run ownership is not enabled yet")]
+pub(super) fn prepare_selected_continuation_start(
+    store: &Store,
+    input: &BoundAcpContinuationInput<'_>,
+    lease: &EffectRow,
+    started_at: &Timestamp,
+    ids: &mut IdAllocator,
+    enrollment: &SelectedEnrollmentProof,
+) -> Stored<Vec<StoredEvent>> {
+    prepare_continuation_start(
+        store,
+        input,
+        lease,
+        started_at,
+        ids,
+        StartGenesis::Selected(enrollment),
+    )
 }
 
 fn prepare_continuation_start(
@@ -71,7 +160,7 @@ fn prepare_continuation_start(
     lease: &EffectRow,
     started_at: &Timestamp,
     ids: &mut IdAllocator,
-    verify_genesis: Option<&VerifyGeneratedGenesis<'_>>,
+    genesis: StartGenesis<'_>,
 ) -> Stored<Vec<StoredEvent>> {
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
     let b = input.binding;
@@ -110,15 +199,8 @@ fn prepare_continuation_start(
         .map_err(|_| refused())?;
     let app: Value = serde_json::from_str(&app_raw).map_err(|_| refused())?;
     let app_at = checked_time(&app_updated)?;
-    let history_matches = match verify_genesis {
-        None => app["historyOrigin"] == "native",
-        Some(_) => {
-            app.get("historyOrigin").is_none()
-                && app["createdBy"] == "user"
-                && app["creationSource"] == "web"
-                && app.get("modelSelection") == Some(&json!(s.model))
-        }
-    };
+    let model = json!(s.model);
+    let history_matches = genesis.source().matches(&app, &model);
     if app["id"] != thread
         || app["projectId"] != b.project().as_str()
         || app["providerInstanceId"] != b.instance().as_str()
@@ -129,7 +211,7 @@ fn prepare_continuation_start(
         || !history_matches
         || app
             .get("modelSelection")
-            .is_some_and(|model| model != &json!(s.model))
+            .is_some_and(|candidate| candidate != &model)
         || ["archivedAt", "deletedAt", "forkedFrom", "worktreePath"]
             .into_iter()
             .any(|key| app.get(key) != Some(&Value::Null))
@@ -140,9 +222,7 @@ fn prepare_continuation_start(
         return Err(refused());
     }
 
-    if let Some(verify) = verify_genesis {
-        verify(&tx, b, &app)?;
-    }
+    genesis.verify(&tx, b, &app, &replay.first_completed)?;
 
     // Each indexed row must be the exact canonical payload proved by the
     // accepted seven-event group, not an independently fetched lookalike.
@@ -323,7 +403,7 @@ fn prepare_continuation_start(
     if replay_claimed_intake(store, &tx, input, lease)? != replay {
         return Err(refused());
     }
-    if let Some(verify) = verify_genesis {
+    if !matches!(genesis, StartGenesis::Native) {
         let raw: String = tx
             .query_row(
                 "SELECT payload_json FROM orchestration_v2_projection_threads
@@ -348,7 +428,9 @@ fn prepare_continuation_start(
         if actual != expected {
             return Err(refused());
         }
-        verify(&tx, b, &actual)?;
+        // Start advances only the app clock; checking the predecessor's
+        // old time here would reject the exact valid post-write birth row.
+        genesis.verify(&tx, b, &actual, at)?;
     }
     tx.commit()?;
     Ok(committed)
@@ -587,4 +669,33 @@ fn checked_time(value: &str) -> Stored<jiff::Timestamp> {
 
 fn refused() -> StoreError {
     StoreError("bound ACP second Start preparation conflict".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continuation_start_history_sources_do_not_overlap() {
+        let model = json!({"instanceId":"acp-local","model":"checked-model"});
+        let native = json!({"historyOrigin":"native"});
+        let web = json!({"createdBy":"user","creationSource":"web","modelSelection":model});
+        let selected = json!({"createdBy":"user","creationSource":"server","modelSelection":model});
+        assert!(HistorySource::Native.matches(&native, &model));
+        assert!(!HistorySource::Native.matches(&selected, &model));
+        assert!(!HistorySource::Selected.matches(&native, &model));
+        assert!(!HistorySource::Selected.matches(&web, &model));
+        assert!(HistorySource::Selected.matches(&selected, &model));
+        let different = json!({"instanceId":"acp-local","model":"another-model"});
+        assert!(!HistorySource::Selected.matches(&selected, &different));
+        let mut unproven = selected;
+        unproven["historyOrigin"] = Value::Null;
+        assert!(!HistorySource::Selected.matches(&unproven, &model));
+        #[cfg(unix)]
+        {
+            assert!(!HistorySource::EventShell.matches(&unproven, &model));
+            assert!(HistorySource::EventShell.matches(&web, &model));
+            assert!(!HistorySource::EventShell.matches(&web, &different));
+        }
+    }
 }

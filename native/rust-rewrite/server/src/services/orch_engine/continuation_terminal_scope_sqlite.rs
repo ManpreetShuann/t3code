@@ -149,7 +149,8 @@ fn prove_bound_second_terminal_for(
     let command = input.second_command;
     let first_command = input.first_command;
     let second_turn = format!("acp-text-turn:{}:2", next.attempt);
-    if !std::ptr::eq(store.connection(), &**tx)
+    if (matches!(status, BoundTerminalStatus::Interrupted) && !genesis.allows_stop())
+        || !std::ptr::eq(store.connection(), &**tx)
         || tx.is_autocommit()
         || terminal.thread != bound.thread()
         || terminal.thread != second.thread
@@ -177,13 +178,17 @@ fn prove_bound_second_terminal_for(
         return Err(refused());
     }
 
-    // The native scratch stream starts with its first Send. The only
-    // alternate stream is the exact generated event-shell birth at version 0.
+    // Native scratch starts with its first Send. Both alternate streams
+    // must independently prove their own exact creation event at version 0.
     let first_offset = match genesis {
         SecondGenesis::Native(_) => 0,
         #[cfg(unix)]
         SecondGenesis::EventShell(witness) => {
             witness.verify_activated_in_transaction(tx, bound)?;
+            1
+        }
+        SecondGenesis::Selected(witness) => {
+            witness.verify_immutable_creation_in(tx)?;
             1
         }
     };
@@ -463,6 +468,11 @@ fn prove_bound_second_terminal_for(
         || turn["completedAt"] != ended
     {
         return Err(refused());
+    }
+    if let SecondGenesis::Selected(witness) = genesis {
+        // The prior projector may advance only the clock of the exact
+        // enrolled thread. Recheck the whole scope at the terminal clock.
+        witness.verify_completed_scope_in(tx, bound, &ended)?;
     }
     Ok(history)
 }

@@ -242,6 +242,7 @@ fn verify_second_stop_genesis(
         SecondGenesis::Native(_) => Ok(()),
         #[cfg(unix)]
         SecondGenesis::EventShell(witness) => witness.verify_activated_in_transaction(tx, binding),
+        SecondGenesis::Selected(_) => Err(conflict()),
     }
 }
 
@@ -261,7 +262,8 @@ pub(super) fn authorize_bound_second_interrupt<'a>(
     let (stop_command_id, genesis) = authority;
     let b = input.binding;
     let ids = input.second.target;
-    if stop_command_id == input.first_command.command_id()
+    if !genesis.allows_stop()
+        || stop_command_id == input.first_command.command_id()
         || stop_command_id == input.second_command.command_id()
         || super::bound_acp_project_wire::bound_project_command_id(stop_command_id.as_str())
             .is_err()

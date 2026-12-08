@@ -1,4 +1,4 @@
-//! An exact selected catalog thread reaches one bound synthetic ACP Send.
+//! An exact selected catalog thread reaches bounded synthetic ACP Sends.
 //! The supervisor owns fresh private state and injects in-memory duplex data.
 
 #![cfg(unix)]
@@ -13,20 +13,22 @@ use axum::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use t3_native_server::{
-    acp_transport::{AcpTransport, Frame},
+    acp_transport::{AcpTransport, Frame, RequestId},
     native_project_store::{Command, SupervisorDisposableCatalog},
     services::orch_engine::{
         bound_acp_app_handoff::{
             BoundAcpAppAccess, BoundAcpAppHost, activate_selected_bound_acp_app,
-            prepare_selected_bound_acp_app, provision_selected_bound_acp_app,
-            provision_selected_retained_bound_acp_app,
+            activate_selected_natural_two_slot_bound_acp_app, prepare_selected_bound_acp_app,
+            provision_selected_bound_acp_app, provision_selected_retained_bound_acp_app,
         },
         bound_acp_retained_http::{BoundAcpRetainedAccess, provision_selected_retained_readonly},
         ids::{CommandId, ProviderInstanceId},
     },
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex, split},
+    io::{
+        AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf, duplex, split,
+    },
     net::{TcpListener, TcpStream},
     sync::oneshot,
     task::LocalSet,
@@ -40,6 +42,8 @@ const PROJECT_TITLE: &str = "Selected project with its authored title";
 const THREAD_TITLE: &str = "Selected thread with its authored title";
 const PROMPT: &str = "Show exactly this selected synthetic thread.";
 const REPLY: &str = "One response on the selected fixture only.";
+const SECOND_PROMPT: &str = "Continue this exact selected synthetic thread.";
+const SECOND_REPLY: &str = "A second response on the same selected fixture.";
 const PEER_SESSION: &str = "selected-disposable-transport";
 const TEST_LIMIT: Duration = Duration::from_secs(10);
 
@@ -238,7 +242,344 @@ async fn exercise_selected() {
 }
 
 #[tokio::test]
+async fn selected_exact_catalog_thread_completes_two_natural_turns_without_replay_or_stop() {
+    timeout(
+        TEST_LIMIT,
+        LocalSet::new().run_until(exercise_selected_two()),
+    )
+    .await
+    .expect("selected ACP two-turn test deadline");
+}
+
+async fn exercise_selected_two() {
+    let catalog = SupervisorDisposableCatalog::new().unwrap();
+    let (project, thread) = create_pair(&catalog, PROJECT_TITLE, THREAD_TITLE);
+    let (foreign, _) = create_pair(&catalog, "Foreign selected test project", "Foreign thread");
+    let sibling = create_thread(
+        &catalog,
+        &project,
+        "A sibling cannot be selected implicitly",
+    );
+    let selected = catalog.select(&project, &thread).unwrap();
+    // Reserve the private loopback authority; exercise its actual router
+    // in-process so the only ACP I/O is the one owned duplex connection.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut prepared = prepare_selected_bound_acp_app(host(address), catalog, selected).unwrap();
+    let witness = prepared.activation_witness().unwrap();
+    assert!(prepared.activation_witness().is_err());
+    let expected_cwd = prepared.cwd().to_path_buf();
+    let (wire, peer) = duplex(4096);
+    let (first_reply, first_gate) = oneshot::channel();
+    let (second_reply, second_gate) = oneshot::channel();
+    let (observed_first, first_seen) = oneshot::channel();
+    let (observed_second, second_seen) = oneshot::channel();
+    let peer = tokio::spawn(async move {
+        let mut peer = start_selected_peer(peer, Some(expected_cwd)).await;
+        let first_call = selected_prompt(&mut peer, PROMPT).await;
+        observed_first.send(()).unwrap();
+        first_gate.await.unwrap();
+        selected_complete(&mut peer, "selected-first-pair-fixture", REPLY).await;
+        let second_call = selected_prompt(&mut peer, SECOND_PROMPT).await;
+        assert_ne!(first_call, second_call);
+        observed_second.send(()).unwrap();
+        second_gate.await.unwrap();
+        selected_complete(&mut peer, "selected-second-pair-fixture", SECOND_REPLY).await;
+        assert!(
+            peer.read_frame().await.unwrap().is_none(),
+            "a replay, unauthorized Stop, extra negotiation or other Send reached the peer"
+        );
+    });
+    let mut handed = None;
+    let (router, owner) =
+        activate_selected_natural_two_slot_bound_acp_app(prepared, witness, wire, |access| {
+            assert!(handed.replace(access).is_none());
+            Ok(())
+        })
+        .await
+        .expect("one trusted selected natural two-slot handoff");
+    let owner = tokio::task::spawn_local(owner);
+    let access = handed.expect("explicit selected capability");
+    assert!(access.authorization().is_sensitive());
+    assert_eq!(access.project.as_str(), project);
+    assert_eq!(access.thread.as_str(), thread);
+    let first = access.command.clone();
+    let second = access
+        .second_command
+        .clone()
+        .expect("issued second Send slot");
+    assert_ne!(first, second);
+    let api = Api {
+        address,
+        router,
+        access,
+    };
+
+    let catalog = api.read("/api/native-projects").await;
+    let projects = catalog["projects"].as_array().unwrap();
+    let threads = catalog["threads"].as_array().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(threads.len(), 1);
+    assert_eq!(projects[0]["id"], project);
+    assert_eq!(projects[0]["title"], PROJECT_TITLE);
+    assert_ne!(projects[0]["id"], foreign);
+    assert_eq!(threads[0]["id"], thread);
+    assert_eq!(threads[0]["projectId"], project);
+    assert_eq!(threads[0]["title"], THREAD_TITLE);
+    assert_ne!(threads[0]["id"], sibling);
+    let pair_path = format!("/bound-acp/{second}/two-turn-history");
+    let eligible = format!("/bound-acp/{second}/eligibility");
+    let first_status = format!("/bound-acp/{first}/status");
+    let second_status = format!("/bound-acp/{second}/status");
+    let first_stop = format!("/bound-acp/{first}/stop");
+    let second_stop = format!("/bound-acp/{second}/stop");
+    for path in [
+        "/api/projects".to_owned(),
+        format!("/api/orchestration/threads/{thread}/history"),
+        format!("/api/orchestration/threads/{sibling}/history"),
+        format!("/bound-acp/{sibling}/status"),
+        format!("/bound-acp/{first}/two-turn-history"),
+    ] {
+        assert_eq!(
+            api.request("GET", &path, None, Access::Exact)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND,
+        );
+    }
+    for denied in [Access::Anonymous, Access::ForeignOrigin] {
+        assert_eq!(
+            api.request("GET", &pair_path, None, denied).await.status(),
+            StatusCode::FORBIDDEN,
+        );
+    }
+    let first_send = json!({"commandId":first.as_str(),"text":PROMPT});
+    let second_send = json!({"commandId":second.as_str(),"text":SECOND_PROMPT});
+    assert_eq!(
+        api.request(
+            "POST",
+            "/bound-acp/send",
+            Some(json!({"commandId":sibling,"text":PROMPT})),
+            Access::Exact,
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST,
+    );
+    assert_eq!(api.read(&eligible).await, json!({"eligible":false}));
+    assert_eq!(
+        api.request(
+            "POST",
+            "/bound-acp/send",
+            Some(second_send.clone()),
+            Access::Exact
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT,
+    );
+    for stop in [&first_stop, &second_stop] {
+        assert_eq!(
+            api.request("POST", stop, None, Access::Exact)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND,
+        );
+    }
+    let started = body(
+        api.request(
+            "POST",
+            "/bound-acp/send",
+            Some(first_send.clone()),
+            Access::Exact,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(started["phase"], "running");
+    first_seen.await.unwrap();
+    assert_eq!(api.read(&eligible).await, json!({"eligible":false}));
+    assert_eq!(
+        api.request("POST", &first_stop, None, Access::Exact)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+    );
+    assert_eq!(
+        api.request(
+            "POST",
+            "/bound-acp/send",
+            Some(second_send.clone()),
+            Access::Exact
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT,
+    );
+    assert_eq!(
+        api.request("GET", &pair_path, None, Access::Exact)
+            .await
+            .status(),
+        StatusCode::CONFLICT,
+    );
+    first_reply.send(()).unwrap();
+    let first_terminal = selected_completion(&api, &first_status).await;
+    assert_selected_turn(&first_terminal["turn"], &first, 1, PROMPT, REPLY);
+    assert_eq!(first_terminal["text"], REPLY);
+    assert_eq!(api.read(&eligible).await, json!({"eligible":true}));
+    assert_eq!(
+        body(
+            api.request(
+                "POST",
+                "/bound-acp/send",
+                Some(second_send.clone()),
+                Access::Exact
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await,
+        json!({"phase":"unconfirmed","text":"","turn":null}),
+    );
+    second_seen.await.unwrap();
+    assert_eq!(api.read(&eligible).await, json!({"eligible":false}));
+    for stop in [&first_stop, &second_stop] {
+        assert_eq!(
+            api.request("POST", stop, None, Access::Exact)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND,
+        );
+    }
+    assert_eq!(
+        api.request(
+            "POST",
+            "/bound-acp/send",
+            Some(second_send.clone()),
+            Access::Exact
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT,
+    );
+    assert_eq!(
+        api.request("GET", &pair_path, None, Access::Exact)
+            .await
+            .status(),
+        StatusCode::CONFLICT,
+    );
+    second_reply.send(()).unwrap();
+    let second_terminal = selected_completion(&api, &second_status).await;
+    assert_selected_turn(
+        &second_terminal["turn"],
+        &second,
+        2,
+        SECOND_PROMPT,
+        SECOND_REPLY,
+    );
+    assert_eq!(second_terminal["text"], SECOND_REPLY);
+
+    let pair = api.read(&pair_path).await;
+    assert!(
+        pair["snapshotSequence"]
+            .as_u64()
+            .is_some_and(|seq| seq > 22)
+    );
+    let turns = pair["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    for (index, (command, prompt, reply, terminal)) in [
+        (&first, PROMPT, REPLY, &first_terminal),
+        (&second, SECOND_PROMPT, SECOND_REPLY, &second_terminal),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ordinal = index as u64 + 1;
+        let turn = &turns[index];
+        assert_selected_turn(turn, command, ordinal, prompt, reply);
+        assert_eq!(turn["completedAt"], terminal["turn"]["completedAt"]);
+        let user = intake_id(&thread, command, "message");
+        let assistant = format!(
+            "acp-text-reply:acp-text-turn:{}:{ordinal}",
+            intake_id(&thread, command, "attempt"),
+        );
+        assert_eq!(turn["userMessageId"], user);
+        assert_eq!(turn["assistantMessageId"], assistant);
+        assert_eq!(
+            turn["userItemId"],
+            format!("turn-item:message:{}", user.replace(':', "%3A"))
+        );
+        assert_eq!(
+            turn["assistantItemId"],
+            format!("turn-item:message:{}", assistant.replace(':', "%3A")),
+        );
+        assert_eq!(turn["userItemOrdinal"], ordinal * 2 - 1);
+        assert_eq!(turn["assistantItemOrdinal"], ordinal * 2);
+    }
+    assert_ne!(turns[0]["userMessageId"], turns[1]["userMessageId"]);
+    assert_ne!(
+        turns[0]["assistantMessageId"],
+        turns[1]["assistantMessageId"]
+    );
+    for replay in [first_send, second_send] {
+        assert_eq!(
+            api.request("POST", "/bound-acp/send", Some(replay), Access::Exact)
+                .await
+                .status(),
+            StatusCode::CONFLICT,
+        );
+    }
+    assert_eq!(api.read(&pair_path).await, pair);
+    assert_eq!(api.read("/api/native-projects").await, catalog);
+    drop(api);
+    drop(listener);
+    owner.await.unwrap();
+    peer.await.unwrap();
+}
+
+fn assert_selected_turn(
+    turn: &Value,
+    command: &CommandId,
+    ordinal: u64,
+    prompt: &str,
+    reply: &str,
+) {
+    assert_eq!(turn["commandId"], command.as_str());
+    assert_eq!(turn["ordinal"], ordinal);
+    assert_eq!(turn["text"], prompt);
+    assert_eq!(turn["reply"], reply);
+    assert!(
+        turn["completedAt"]
+            .as_str()
+            .is_some_and(|date| date.parse::<jiff::Timestamp>().is_ok())
+    );
+}
+
+async fn selected_completion(api: &Api, status: &str) -> Value {
+    loop {
+        let current = api.read(status).await;
+        match current["phase"].as_str() {
+            Some("completed") => return current,
+            Some("running" | "unconfirmed") => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            _ => panic!("the selected generated turn did not settle naturally"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn crossed_preparation_witness_is_refused_before_peer_input_or_handoff() {
+    crossed_selected_witness(false).await;
+}
+
+#[tokio::test]
+async fn crossed_two_slot_preparation_witness_never_reaches_the_injected_peer() {
+    crossed_selected_witness(true).await;
+}
+
+async fn crossed_selected_witness(two_natural: bool) {
     timeout(
         TEST_LIMIT,
         LocalSet::new().run_until(async {
@@ -286,13 +627,19 @@ async fn crossed_preparation_witness_is_refused_before_peer_input_or_handoff() {
                     "crossed witness reached ACP negotiation"
                 );
             });
-            assert!(
-                activate_selected_bound_acp_app(second, first_witness, wire, |_| {
-                    panic!("crossed witness produced private access")
-                })
+            let refuse = |_| panic!("crossed witness produced private access");
+            let attempt = if two_natural {
+                activate_selected_natural_two_slot_bound_acp_app(
+                    second,
+                    first_witness,
+                    wire,
+                    refuse,
+                )
                 .await
-                .is_err()
-            );
+            } else {
+                activate_selected_bound_acp_app(second, first_witness, wire, refuse).await
+            };
+            assert!(attempt.is_err());
             peer.await.unwrap();
         }),
     )
@@ -841,12 +1188,9 @@ enum Finish {
     },
 }
 
-async fn synthetic_peer(
-    stream: DuplexStream,
-    observed: oneshot::Sender<()>,
-    finish: Finish,
-    expected_cwd: Option<PathBuf>,
-) {
+type SelectedPeer = AcpTransport<BufReader<ReadHalf<DuplexStream>>, WriteHalf<DuplexStream>>;
+
+async fn start_selected_peer(stream: DuplexStream, expected_cwd: Option<PathBuf>) -> SelectedPeer {
     let (read, write) = split(stream);
     let mut peer = AcpTransport::new(BufReader::new(read), write);
     for (want, result) in [
@@ -861,7 +1205,6 @@ async fn synthetic_peer(
                 "type":"select","currentValue":MODEL,"options":[{"value":MODEL,"name":"Selected fixture model"}]
             }]}),
         ),
-        ("session/prompt", json!({})),
     ] {
         let Some(Frame::Request {
             id,
@@ -869,12 +1212,12 @@ async fn synthetic_peer(
             params: Some(params),
         }) = peer.read_frame().await.unwrap()
         else {
-            panic!("missing fixture wire request");
+            panic!("missing fixture negotiation request");
         };
         assert_eq!(method, want);
         if want == "initialize" {
             assert_eq!(params["protocolVersion"], 2);
-        } else if want == "session/new" {
+        } else {
             let cwd = std::path::Path::new(params["cwd"].as_str().unwrap());
             assert!(cwd.is_absolute() && cwd.read_dir().unwrap().next().is_none());
             if let Some(expected) = &expected_cwd {
@@ -884,29 +1227,78 @@ async fn synthetic_peer(
                 );
             }
             assert_eq!(params["mcpServers"], json!([]));
-        } else {
-            assert_eq!(
-                params,
-                json!({"sessionId":PEER_SESSION,"prompt":[{"type":"text","text":PROMPT}]})
-            );
         }
         peer.write_frame(&Frame::Success { id, result })
             .await
             .unwrap();
     }
+    peer
+}
+
+async fn selected_prompt(peer: &mut SelectedPeer, expected: &str) -> RequestId {
+    let Some(Frame::Request {
+        id,
+        method,
+        params: Some(params),
+    }) = peer.read_frame().await.unwrap()
+    else {
+        panic!("missing the exact selected fixture prompt");
+    };
+    assert_eq!(method, "session/prompt");
+    assert_eq!(
+        params,
+        json!({"sessionId":PEER_SESSION,"prompt":[{"type":"text","text":expected}]})
+    );
+    peer.write_frame(&Frame::Success {
+        id: id.clone(),
+        result: json!({}),
+    })
+    .await
+    .unwrap();
+    id
+}
+
+async fn selected_reply(peer: &mut SelectedPeer, message_id: &str, text: &str) {
+    peer.write_frame(&Frame::Notification {
+        method: "session/update".to_owned(),
+        params: Some(json!({"sessionId":PEER_SESSION,"update":{
+            "sessionUpdate":"agent_message_chunk","messageId":message_id,
+            "content":{"type":"text","text":text}
+        }})),
+    })
+    .await
+    .unwrap();
+}
+
+async fn selected_terminal(peer: &mut SelectedPeer, stop_reason: &str) {
+    peer.write_frame(&Frame::Notification {
+        method: "session/update".to_owned(),
+        params: Some(json!({"sessionId":PEER_SESSION,"update":{
+            "sessionUpdate":"state_update","state":"idle","stopReason":stop_reason
+        }})),
+    })
+    .await
+    .unwrap();
+}
+
+async fn selected_complete(peer: &mut SelectedPeer, message_id: &str, text: &str) {
+    selected_reply(peer, message_id, text).await;
+    selected_terminal(peer, "end_turn").await;
+}
+
+async fn synthetic_peer(
+    stream: DuplexStream,
+    observed: oneshot::Sender<()>,
+    finish: Finish,
+    expected_cwd: Option<PathBuf>,
+) {
+    let mut peer = start_selected_peer(stream, expected_cwd).await;
+    selected_prompt(&mut peer, PROMPT).await;
     observed.send(()).unwrap();
     let stop_reason = match finish {
         Finish::Natural(gate) => {
             gate.await.unwrap();
-            peer.write_frame(&Frame::Notification {
-                method: "session/update".to_owned(),
-                params: Some(json!({"sessionId":PEER_SESSION,"update":{
-                    "sessionUpdate":"agent_message_chunk","messageId":"selected-fixture-reply",
-                    "content":{"type":"text","text":REPLY}
-                }})),
-            })
-            .await
-            .unwrap();
+            selected_reply(&mut peer, "selected-fixture-reply", REPLY).await;
             "end_turn"
         }
         Finish::Stopped {
@@ -924,14 +1316,7 @@ async fn synthetic_peer(
             "cancelled"
         }
     };
-    peer.write_frame(&Frame::Notification {
-        method: "session/update".to_owned(),
-        params: Some(json!({"sessionId":PEER_SESSION,"update":{
-            "sessionUpdate":"state_update","state":"idle","stopReason":stop_reason
-        }})),
-    })
-    .await
-    .unwrap();
+    selected_terminal(&mut peer, stop_reason).await;
     assert!(
         peer.read_frame().await.unwrap().is_none(),
         "duplicate Send or Stop must not reach the exact peer"
