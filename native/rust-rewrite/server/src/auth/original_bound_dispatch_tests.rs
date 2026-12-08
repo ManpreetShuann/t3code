@@ -415,7 +415,13 @@ async fn exercise_phased() {
     let create_scope = supervisor.scope().clone();
     let create_actor = spawn_local(create_task.run());
     let router = routes(auth);
+    // Prove that an admitted prebuilt bundle and the same phased RPC owner
+    // actually share this TCP listener, without executing any browser code.
+    #[cfg(target_os = "linux")]
+    let (_renderer, router) = attach_phased_renderer_fixture(router, address);
     let (shutdown, server) = serve(listener, router.clone());
+    #[cfg(target_os = "linux")]
+    assert_phased_renderer_assets(address).await;
     let cookie = sign_in(&router, address, &origin, &nonce).await;
     let project = project_reads::assert_snapshot(&router, address, &cookie, create_scope.project.as_str()).await;
     let ticket = mint(&router, address, &origin, &cookie).await;
@@ -457,6 +463,80 @@ async fn exercise_phased() {
     let startup_shell: Value = serde_json::from_slice(&startup_shell).unwrap();
     assert_eq!(startup_shell["snapshotSequence"], create_sequence);
     assert_eq!(startup_shell["threads"][0]["id"], thread);
+    for (origins, sites, authenticated, protocol, expected) in [
+        (&[][..], &["same-origin"][..], true, "2", StatusCode::OK),
+        (&[][..], &[][..], true, "2", StatusCode::FORBIDDEN),
+        (
+            &[][..],
+            &["cross-site"][..],
+            true,
+            "2",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &[][..],
+            &["same-origin", "same-origin"][..],
+            true,
+            "2",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &["https://foreign.invalid"][..],
+            &["same-origin"][..],
+            true,
+            "2",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &[origin.as_str(), origin.as_str()][..],
+            &["same-origin"][..],
+            true,
+            "2",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &[][..],
+            &["same-origin"][..],
+            false,
+            "2",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &[][..],
+            &["same-origin"][..],
+            true,
+            "1",
+            StatusCode::UPGRADE_REQUIRED,
+        ),
+    ] {
+        let mut request = Request::get(shell_path)
+            .header(header::HOST, address.to_string())
+            .header("x-t3-orchestration-protocol", protocol);
+        for origin in origins {
+            request = request.header(header::ORIGIN, *origin);
+        }
+        for site in sites {
+            request = request.header("sec-fetch-site", *site);
+        }
+        if authenticated {
+            request = request.header(header::COOKIE, &cookie);
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::OK {
+            let bytes = axum::body::to_bytes(response.into_body(), HTTP_LIMIT as usize)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap(),
+                startup_shell
+            );
+        }
+    }
     assert_eq!(project_reads::assert_snapshot(&router, address, &cookie, create_scope.project.as_str()).await, project);
     let command = bound.command().as_str();
     let message = Uuid::new_v4().to_string();
@@ -1077,4 +1157,65 @@ async fn frame_json(socket: &mut BufReader<TcpStream>) -> Value {
     let (opcode, frame) = read_frame(socket).await;
     assert_eq!(opcode, 1);
     serde_json::from_slice(&frame).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+const PHASED_RENDERER_JS: &str = "export const localFixture = true;";
+#[cfg(target_os = "linux")]
+const PHASED_RENDERER_INDEX: &str =
+    r#"<!doctype html><script type="module" src="/assets/phase-Loopback1.js"></script>"#;
+
+#[cfg(target_os = "linux")]
+fn attach_phased_renderer_fixture(
+    router: Router,
+    address: SocketAddr,
+) -> (tempfile::TempDir, Router) {
+    let renderer = tempfile::tempdir().unwrap();
+    let dist = renderer.path();
+    std::fs::create_dir(dist.join("assets")).unwrap();
+    std::fs::create_dir(dist.join(".vite")).unwrap();
+    std::fs::write(dist.join("index.html"), PHASED_RENDERER_INDEX).unwrap();
+    std::fs::write(
+        dist.join(".vite/manifest.json"),
+        r#"{"index.html":{"file":"assets/phase-Loopback1.js"}}"#,
+    )
+    .unwrap();
+    std::fs::write(dist.join("assets/phase-Loopback1.js"), PHASED_RENDERER_JS).unwrap();
+    let router = crate::renderer_static::RendererDist::open(dist)
+        .unwrap()
+        .mount_for_origin(router, address);
+    (renderer, router)
+}
+
+#[cfg(target_os = "linux")]
+async fn assert_phased_renderer_assets(address: SocketAddr) {
+    for (path, mime, expected) in [
+        ("/", "text/html; charset=utf-8", PHASED_RENDERER_INDEX),
+        (
+            "/assets/phase-Loopback1.js",
+            "text/javascript; charset=utf-8",
+            PHASED_RENDERER_JS,
+        ),
+    ] {
+        let mut socket = TcpStream::connect(address).await.unwrap();
+        socket
+            .write_all(
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: {address}\r\nAccept: {mime}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        socket.take(8192).read_to_end(&mut response).await.unwrap();
+        let body = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let headers = std::str::from_utf8(&response[..body])
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(headers.starts_with("http/1.1 200 "));
+        assert!(headers.contains(&format!("\r\ncontent-type: {mime}\r\n")));
+        assert!(headers.contains("\r\nx-content-type-options: nosniff\r\n"));
+        assert_eq!(&response[body..], expected.as_bytes());
+    }
 }

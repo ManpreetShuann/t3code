@@ -1771,9 +1771,27 @@ async fn bound_dispatch_startup_shell(
     if method != axum::http::Method::GET {
         return no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]));
     }
-    if !auth.local_request(&headers)
-        || unique_header(&headers, header::ORIGIN) != Some(Some(auth.shared.origin.as_str()))
-    {
+    let origin_allowed = match unique_header(&headers, header::ORIGIN) {
+        Some(Some(origin)) => origin == auth.shared.origin,
+        // An ordinary same-origin renderer GET may omit Origin. Extend only
+        // the configured phased read, not any mutation, ticket or upgrade.
+        Some(None) => {
+            auth.phased_discovery.is_some()
+                && auth
+                    .project_rpc_event_shell
+                    .as_deref()
+                    .is_some_and(|lane| matches!(lane, EventShellLane::Phased(_)))
+                && uri.scheme().is_none()
+                && uri.authority().is_none()
+                && !["forwarded", "x-forwarded-host", "x-forwarded-proto"]
+                    .iter()
+                    .any(|name| headers.contains_key(*name))
+                && unique_header(&headers, header::HeaderName::from_static("sec-fetch-site"))
+                    == Some(Some("same-origin"))
+        }
+        None => false,
+    };
+    if !auth.local_request(&headers) || !origin_allowed {
         return no_store(StatusCode::FORBIDDEN);
     }
     let Some(event_lane) = auth.project_rpc_event_shell.as_ref() else {
