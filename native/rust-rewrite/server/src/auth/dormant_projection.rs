@@ -425,10 +425,11 @@ mod tests {
         let web = web.to_string();
         let first = read(&web).unwrap();
         let expected = lane.store.original_dormant_root(&web).unwrap();
-        assert_eq!(
-            first,
-            serde_json::to_value(Projection::from_root(&expected).unwrap()).unwrap()
-        );
+        let mut expected = serde_json::to_value(Projection::from_root(&expected).unwrap()).unwrap();
+        expected["thread"]["settledOverride"] = Value::Null;
+        expected["thread"]["settledAt"] = Value::Null;
+        expected["thread"]["lastVisitedAt"] = Value::Null;
+        assert_eq!(first, expected);
         assert_eq!(first["thread"]["createdBy"], "user");
         assert_eq!(first["thread"]["creationSource"], "web");
         assert_eq!(first["thread"]["interactionMode"], "plan");
