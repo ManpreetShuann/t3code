@@ -17,7 +17,7 @@ use super::{
     command::ServerCommand,
     first_send::FirstSendIds,
     first_send_sqlite::{FirstSendOutcome, FirstSendRequest, read_scoped_first_send_outcome},
-    ids::{ThreadId, TurnItemId},
+    ids::{ProjectId, ThreadId, TurnItemId},
     ordinary_text_dispatch::bind_ordinary_text_dispatch,
 };
 
@@ -66,6 +66,13 @@ pub struct BoundAcpOriginalHistoryItem {
     pub item: Value,
 }
 
+/// Actor-only view of two naturally completed pairs. The first-Send
+/// bounded reader still owns its original fixed two-item page.
+pub struct BoundAcpOriginalTwoTurnPage {
+    pub snapshot_sequence: u64,
+    pub items: [BoundAcpOriginalHistoryItem; 4],
+}
+
 pub fn read_bound_acp_original_history(
     store: &Store,
     scope: BoundAcpNativeHistoryScope<'_>,
@@ -110,7 +117,7 @@ pub(super) fn read_bound_acp_original_history_in(
     }
     let dispatch =
         bind_ordinary_text_dispatch(command, scope.thread, message).map_err(|_| conflict())?;
-    require_local_root(tx, &scope)?;
+    require_local_root(tx, scope.project, scope.thread)?;
     Ok(
         match read_scoped_first_send_outcome(store, scope.project, command, request)
             .map_err(|_| conflict())?
@@ -179,8 +186,12 @@ pub(super) fn read_bound_acp_original_history_in(
     )
 }
 
-fn require_local_root(tx: &Transaction<'_>, scope: &BoundAcpNativeHistoryScope<'_>) -> Stored<()> {
-    let thread = scope.thread.as_str();
+pub(super) fn require_local_root(
+    tx: &Transaction<'_>,
+    project: &ProjectId,
+    thread: &ThreadId,
+) -> Stored<()> {
+    let thread = thread.as_str();
     let raw: String = tx
         .query_row(
             "SELECT t.payload_json
@@ -189,7 +200,7 @@ fn require_local_root(tx: &Transaction<'_>, scope: &BoundAcpNativeHistoryScope<'
          WHERE t.thread_id=?1 AND t.project_id=?2 AND p.archived_at IS NULL AND p.deleted_at IS NULL
            AND t.fork_run_ids_json IS NULL
            AND typeof(t.payload_json)='text' AND octet_length(t.payload_json)<=131072",
-            params![thread, scope.project.as_str()],
+            params![thread, project.as_str()],
             |row| row.get(0),
         )
         .map_err(|_| conflict())?;

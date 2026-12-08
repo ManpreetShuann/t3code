@@ -5,14 +5,15 @@
 
 use std::{net::SocketAddr, time::Duration};
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use t3_native_server::{
     acp_transport::{AcpTransport, Frame, RequestId},
     services::orch_engine::{
         bound_acp_app_handoff::{
             BoundAcpAppAccess, BoundAcpAppHost, provision_bound_acp_app,
-            provision_retained_bound_acp_app, provision_two_slot_bound_acp_app,
-            provision_two_slot_stoppable_bound_acp_app,
+            provision_generated_event_shell_two_slot_history_app, provision_retained_bound_acp_app,
+            provision_two_slot_bound_acp_app, provision_two_slot_stoppable_bound_acp_app,
         },
         ids::{CommandId, ProviderInstanceId},
     },
@@ -244,7 +245,7 @@ async fn exercise_two_slots() {
 async fn explicit_second_stop_preserves_the_first_durable_turn() {
     timeout(
         TEST_LIMIT,
-        LocalSet::new().run_until(exercise_stoppable_second(true)),
+        LocalSet::new().run_until(exercise_stoppable_second(true, false)),
     )
     .await
     .expect("stoppable second-slot loopback deadline");
@@ -254,13 +255,33 @@ async fn explicit_second_stop_preserves_the_first_durable_turn() {
 async fn explicit_second_stop_does_not_cancel_an_already_completed_second_turn() {
     timeout(
         TEST_LIMIT,
-        LocalSet::new().run_until(exercise_stoppable_second(false)),
+        LocalSet::new().run_until(exercise_stoppable_second(false, false)),
     )
     .await
     .expect("completed second-slot loopback deadline");
 }
 
-async fn exercise_stoppable_second(cancel: bool) {
+#[tokio::test]
+async fn generated_two_slot_original_history_releases_four_exact_items_only_when_complete() {
+    timeout(
+        TEST_LIMIT,
+        LocalSet::new().run_until(exercise_stoppable_second(false, true)),
+    )
+    .await
+    .expect("generated original history loopback deadline");
+}
+
+#[tokio::test]
+async fn generated_two_slot_original_history_refuses_stopped_second_turn() {
+    timeout(
+        TEST_LIMIT,
+        LocalSet::new().run_until(exercise_stoppable_second(true, true)),
+    )
+    .await
+    .expect("generated original stopped history loopback deadline");
+}
+
+async fn exercise_stoppable_second(cancel: bool, original_history_opt_in: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (wire, peer) = duplex(4096);
@@ -268,7 +289,12 @@ async fn exercise_stoppable_second(cancel: bool) {
     let (seen_cancel, cancel_seen) = oneshot::channel();
     let (release_terminal, terminal_gate) = oneshot::channel();
     let peer = tokio::spawn(async move {
-        let mut peer = startup(peer).await;
+        let model = if original_history_opt_in {
+            "inert-dormant-model"
+        } else {
+            MODEL
+        };
+        let mut peer = startup_for_model(peer, model).await;
         let first = prompt(&mut peer, FIRST).await;
         complete(&mut peer, "private-first-reply-id", FIRST_REPLY).await;
         let second = prompt(&mut peer, SECOND).await;
@@ -302,13 +328,16 @@ async fn exercise_stoppable_second(cancel: bool) {
     });
 
     let mut handed = None;
-    let (router, owner) =
-        provision_two_slot_stoppable_bound_acp_app(host(address), wire, |access| {
-            assert!(handed.replace(access).is_none());
-            Ok(())
-        })
-        .await
-        .unwrap();
+    let deliver = |access| {
+        assert!(handed.replace(access).is_none());
+        Ok(())
+    };
+    let (router, owner) = if original_history_opt_in {
+        provision_generated_event_shell_two_slot_history_app(address, wire, deliver).await
+    } else {
+        provision_two_slot_stoppable_bound_acp_app(host(address), wire, deliver).await
+    }
+    .unwrap();
     let access = handed.unwrap();
     let second = access.second_command.as_ref().unwrap();
     let actor = tokio::task::spawn_local(owner);
@@ -325,6 +354,48 @@ async fn exercise_stoppable_second(cancel: bool) {
     let second_stop = format!("/bound-acp/{second}/stop");
     let pair_path = format!("/bound-acp/{second}/two-turn-history");
     let eligibility = format!("/bound-acp/{second}/eligibility");
+    let original_thread = format!("/api/orchestration/threads/{}", access.thread);
+    let original_path = format!("{original_thread}/history");
+    let precompletion_cursor = cursor_query(
+        &original_path,
+        json!({
+            "v":1, "seq":0, "st":access.thread, "si":"not-a-completed-anchor",
+            "p":3, "o":4, "inclusive":true
+        }),
+    );
+    let unavailable = if original_history_opt_in { 409 } else { 404 };
+    client
+        .get(&precompletion_cursor)
+        .await
+        .assert_code(unavailable);
+    if original_history_opt_in {
+        client
+            .request("GET", &precompletion_cursor, None, false, None)
+            .await
+            .assert_code(403);
+        client
+            .request(
+                "GET",
+                &precompletion_cursor,
+                None,
+                true,
+                Some("http://foreign.invalid"),
+            )
+            .await
+            .assert_code(403);
+        for absent in [
+            "/api/projects".into(),
+            original_thread,
+            format!("/api/orchestration/threads/{}/transcript", access.thread),
+            format!("/api/orchestration/threads/{}/bounded", access.thread),
+            format!(
+                "/api/orchestration/threads/{}/history",
+                uuid::Uuid::new_v4()
+            ),
+        ] {
+            client.get(&absent).await.assert_code(404);
+        }
+    }
 
     client
         .request("POST", &second_stop, None, true, None)
@@ -332,6 +403,10 @@ async fn exercise_stoppable_second(cancel: bool) {
         .assert_code(409);
     client.send(&access.command, FIRST).await.assert_code(200);
     let first = client.completed(&first_status).await;
+    client
+        .get(&precompletion_cursor)
+        .await
+        .assert_code(unavailable);
     assert_native_turn(&first["turn"], &access.command, 1, FIRST, FIRST_REPLY);
     let history = client.get(&first_history).await.json(200);
     assert_eq!(history["turns"], json!([first["turn"]]));
@@ -402,6 +477,10 @@ async fn exercise_stoppable_second(cancel: bool) {
         .await
         .assert_code(409);
     client.get(&pair_path).await.assert_code(409);
+    client
+        .get(&precompletion_cursor)
+        .await
+        .assert_code(unavailable);
 
     if cancel {
         let response = client.request("POST", &second_stop, None, true, None);
@@ -446,11 +525,20 @@ async fn exercise_stoppable_second(cancel: bool) {
             json!({"phase":"stopped","turns":[],"before":null})
         );
         client.get(&pair_path).await.assert_code(409);
+        client
+            .get(&precompletion_cursor)
+            .await
+            .assert_code(unavailable);
     } else {
         release_terminal.send(()).unwrap();
         let second = client.completed(&second_status).await;
         assert_eq!(second["text"], SECOND_REPLY);
         let pair = client.get(&pair_path).await.json(200);
+        if original_history_opt_in {
+            assert_original_pair(&client, &original_path, &pair).await;
+        } else {
+            client.get(&precompletion_cursor).await.assert_code(404);
+        }
         client
             .request("POST", &second_stop, None, true, None)
             .await
@@ -479,6 +567,74 @@ async fn exercise_stoppable_second(cancel: bool) {
     server.await.unwrap().unwrap();
     actor.await.unwrap();
     peer.await.unwrap();
+}
+
+fn cursor_query(path: &str, value: Value) -> String {
+    let cursor = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value).unwrap());
+    format!("{path}?cursor={cursor}")
+}
+
+async fn assert_original_pair(client: &Client<'_>, path: &str, pair: &Value) {
+    let turns = pair["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["assistantItemOrdinal"], 4);
+    let sequence = pair["snapshotSequence"].as_u64().unwrap();
+    let thread = client.access.thread.as_str();
+    let cursor = json!({
+        "v":1, "seq":sequence, "st":thread, "si":turns[1]["assistantItemId"],
+        "p":3, "o":4, "inclusive":true
+    });
+    let inclusive = cursor_query(path, cursor.clone());
+    let page = client.get(&inclusive).await.json(200);
+    assert_eq!(page["snapshotSequence"], sequence);
+    assert_eq!(page["nextCursor"], Value::Null);
+    assert_eq!(page["hasMoreHistory"], false);
+    let rows = page["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for (position, (key, kind, text)) in [
+        ("userItemId", "user_message", FIRST),
+        ("assistantItemId", "assistant_message", FIRST_REPLY),
+        ("userItemId", "user_message", SECOND),
+        ("assistantItemId", "assistant_message", SECOND_REPLY),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = &rows[position];
+        let source = &turns[position / 2][key];
+        assert_eq!(row["position"], position);
+        assert_eq!(row["visibility"], "local");
+        assert_eq!(row["sourceThreadId"], thread);
+        assert_eq!(&row["sourceItemId"], source);
+        assert_eq!(&row["item"]["id"], source);
+        assert_eq!(row["item"]["ordinal"], position + 1);
+        assert_eq!(row["item"]["type"], kind);
+        assert_eq!(row["item"]["text"], text);
+    }
+    let mut exclusive = cursor.clone();
+    exclusive["inclusive"] = json!(false);
+    let page = client.get(&cursor_query(path, exclusive)).await.json(200);
+    assert_eq!(page["items"], json!(rows[..3]));
+    for (field, value) in [
+        ("seq", json!(sequence - 1)),
+        ("st", json!(uuid::Uuid::new_v4().to_string())),
+        ("si", json!(turns[0]["assistantItemId"])),
+        ("o", json!(3)),
+    ] {
+        let mut invalid = cursor.clone();
+        invalid[field] = value;
+        client
+            .get(&cursor_query(path, invalid))
+            .await
+            .assert_code(400);
+    }
+    let suffix = &path["/api/orchestration/threads/".len()..];
+    let hex = suffix.as_bytes()[0];
+    let alias = format!("/api/orchestration/threads/%{hex:02X}{}", &suffix[1..]);
+    client
+        .get(&cursor_query(&alias, cursor))
+        .await
+        .assert_code(404);
 }
 
 #[tokio::test]
@@ -729,6 +885,10 @@ async fn request_frame(peer: &mut Peer, expected: &str) -> (RequestId, Value) {
 }
 
 async fn startup(stream: DuplexStream) -> Peer {
+    startup_for_model(stream, MODEL).await
+}
+
+async fn startup_for_model(stream: DuplexStream, model: &str) -> Peer {
     let (read, write) = split(stream);
     let mut peer = AcpTransport::new(BufReader::new(read), write);
     let (id, init) = request_frame(&mut peer, "initialize").await;
@@ -750,8 +910,8 @@ async fn startup(stream: DuplexStream) -> Peer {
         id,
         result: json!({"sessionId":WIRE_SESSION,"configOptions":[{
             "configId":"model","name":"Fixture model","category":"model",
-            "type":"select","currentValue":MODEL,
-            "options":[{"value":MODEL,"name":"Fixture model"}]
+            "type":"select","currentValue":model,
+            "options":[{"value":model,"name":"Fixture model"}]
         }]}),
     })
     .await

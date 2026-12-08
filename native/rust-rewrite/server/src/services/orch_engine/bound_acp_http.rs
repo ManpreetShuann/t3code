@@ -23,7 +23,7 @@ use super::{
     bound_acp_native_history::{BoundAcpNativeHistory, BoundAcpNativeTurn},
     bound_acp_original_bounded::BoundAcpOriginalBounded,
     bound_acp_original_cursor::BoundAcpOriginalCursor,
-    bound_acp_original_history::{BoundAcpOriginalHistory, BoundAcpOriginalHistoryPage},
+    bound_acp_original_history::{BoundAcpOriginalHistory, BoundAcpOriginalHistoryItem},
     bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
     bound_acp_owned_store::BoundAcpCatalog,
     bound_acp_project_wire::{
@@ -69,6 +69,13 @@ struct SecondHttpSlot {
     stop_command: Option<CommandId>,
 }
 
+enum OriginalSurface {
+    None,
+    Projects(BoundAcpOriginalProjectSnapshot),
+    #[cfg(unix)]
+    GeneratedTwoTurnHistory,
+}
+
 struct HttpState {
     authority: String,
     config: BoundAcpHttpConfig,
@@ -77,6 +84,7 @@ struct HttpState {
     catalog: Option<BoundAcpCatalog>,
     original_projects: Option<BoundAcpOriginalProjectSnapshot>,
     second: Option<SecondHttpSlot>,
+    generated_two_turn_history: bool,
 }
 
 /// Construct the private router only. An exact loopback Host and same Origin
@@ -84,7 +92,7 @@ struct HttpState {
 /// even for read-only status. A rejected request never polls the request body
 /// or addresses the owner.
 pub fn bound_acp_http_router(owner: BoundAcpOwner, config: BoundAcpHttpConfig) -> Stored<Router> {
-    build_router(owner, config, None, None, None, None)
+    build_router(owner, config, None, OriginalSurface::None, None, None)
 }
 
 /// Ordinary private routes with exactly two preissued ordered slots. This
@@ -97,7 +105,7 @@ pub fn bound_acp_two_slot_http_router(
         owner,
         config.first,
         None,
-        None,
+        OriginalSurface::None,
         Some(config.second_command),
         None,
     )
@@ -112,7 +120,7 @@ pub(super) fn bound_acp_two_slot_http_router_with_catalog(
         owner,
         config.first,
         Some(catalog),
-        None,
+        OriginalSurface::None,
         Some(config.second_command),
         None,
     )
@@ -127,7 +135,25 @@ pub(super) fn bound_acp_two_slot_stoppable_http_router_with_catalog(
         owner,
         config.two_slot.first,
         Some(catalog),
-        None,
+        OriginalSurface::None,
+        Some(config.two_slot.second_command),
+        Some(config.second_stop_command),
+    )
+}
+
+/// An isolated generated Event Shell owner may expose only the original
+/// history cursor read of two settled turns, never the project surfaces.
+#[cfg(unix)]
+pub(super) fn bound_acp_generated_two_turn_history_router(
+    owner: BoundAcpOwner,
+    config: BoundAcpTwoSlotStoppableHttpConfig,
+    catalog: BoundAcpCatalog,
+) -> Stored<Router> {
+    build_router(
+        owner,
+        config.two_slot.first,
+        Some(catalog),
+        OriginalSurface::GeneratedTwoTurnHistory,
         Some(config.two_slot.second_command),
         Some(config.second_stop_command),
     )
@@ -141,17 +167,30 @@ pub(super) fn bound_acp_http_router_with_catalog(
     catalog: BoundAcpCatalog,
     original_projects: Option<BoundAcpOriginalProjectSnapshot>,
 ) -> Stored<Router> {
-    build_router(owner, config, Some(catalog), original_projects, None, None)
+    build_router(
+        owner,
+        config,
+        Some(catalog),
+        original_projects.map_or(OriginalSurface::None, OriginalSurface::Projects),
+        None,
+        None,
+    )
 }
 
 fn build_router(
     owner: BoundAcpOwner,
     config: BoundAcpHttpConfig,
     catalog: Option<BoundAcpCatalog>,
-    original_projects: Option<BoundAcpOriginalProjectSnapshot>,
+    original: OriginalSurface,
     second_command: Option<CommandId>,
     second_stop_command: Option<CommandId>,
 ) -> Stored<Router> {
+    let (original_projects, generated_two_turn_history) = match original {
+        OriginalSurface::None => (None, false),
+        OriginalSurface::Projects(snapshot) => (Some(snapshot), false),
+        #[cfg(unix)]
+        OriginalSurface::GeneratedTwoTurnHistory => (None, true),
+    };
     let authority = config.bind.to_string();
     let exact_owner_slots = match (owner.ordered_commands(), &second_command) {
         (None, None) => true,
@@ -161,6 +200,8 @@ fn build_router(
         _ => false,
     };
     if !exact_owner_slots
+        || (generated_two_turn_history
+            && (catalog.is_none() || second_command.is_none() || second_stop_command.is_none()))
         || owner.ordered_second_stop_command() != second_stop_command.as_ref()
         || second_stop_command.as_ref().is_some_and(|stop| {
             second_command.as_ref().is_none_or(|second| stop == second)
@@ -223,6 +264,7 @@ fn build_router(
         catalog,
         original_projects,
         second,
+        generated_two_turn_history,
     });
     let router = Router::new()
         .route("/bound-acp/send", post(send))
@@ -256,13 +298,17 @@ fn build_router(
                 get(original_transcript),
             )
             .route(
-                "/api/orchestration/threads/{threadId}/history",
-                get(original_history),
-            )
-            .route(
                 "/api/orchestration/threads/{threadId}/bounded",
                 get(original_bounded),
             )
+    } else {
+        router
+    };
+    let router = if has_original_projects || generated_two_turn_history {
+        router.route(
+            "/api/orchestration/threads/{threadId}/history",
+            get(original_history),
+        )
     } else {
         router
     };
@@ -389,8 +435,9 @@ async fn original_thread_view(
     }
 }
 
-/// A bounded first-turn page in the original response schema, strictly
-/// anchored to the completed local timeline. No cursor is minted here.
+/// A bounded original-format page strictly anchored to the completed local
+/// timeline. No cursor is minted here. Generated two-slot mode must prove
+/// both turns have settled naturally before releasing any history.
 async fn original_history(State(state): State<Arc<HttpState>>, request: Request) -> Response {
     if !authorized_authority(&state, &request) {
         return rejected(StatusCode::FORBIDDEN);
@@ -400,7 +447,7 @@ async fn original_history(State(state): State<Arc<HttpState>>, request: Request)
     }
     // Compare the raw path before reading the body or addressing the actor.
     // Do not accept an encoded alias or route another thread into this owner.
-    if state.original_projects.is_none()
+    if (state.original_projects.is_none() && !state.generated_two_turn_history)
         || request.uri().path()
             != format!(
                 "/api/orchestration/threads/{}/history",
@@ -422,29 +469,42 @@ async fn original_history(State(state): State<Arc<HttpState>>, request: Request)
     if let Err(response) = require_empty(request).await {
         return response;
     }
-    match state.owner.original_history().await {
-        Ok(BoundAcpOriginalHistory::Completed(page)) => original_history_slice(&page, &cursor),
-        Ok(BoundAcpOriginalHistory::Absent) => rejected(StatusCode::NOT_FOUND),
-        Ok(BoundAcpOriginalHistory::Pending | BoundAcpOriginalHistory::Interrupted) | Err(_) => {
-            rejected(StatusCode::CONFLICT)
+    use super::bound_acp_actor::BoundAcpOriginalHistoryRead as Read;
+    let result = state.owner.original_history().await;
+    if state.generated_two_turn_history {
+        return match result {
+            Ok(Read::Two(page)) => {
+                original_history_slice(page.snapshot_sequence, &page.items, &cursor)
+            }
+            _ => rejected(StatusCode::CONFLICT),
+        };
+    }
+    match result {
+        Ok(Read::One(BoundAcpOriginalHistory::Completed(page))) => {
+            if page.has_more_history || page.next_cursor.is_some() {
+                return rejected(StatusCode::CONFLICT);
+            }
+            original_history_slice(page.snapshot_sequence, &page.items, &cursor)
         }
+        Ok(Read::One(BoundAcpOriginalHistory::Absent)) => rejected(StatusCode::NOT_FOUND),
+        Ok(Read::One(BoundAcpOriginalHistory::Pending | BoundAcpOriginalHistory::Interrupted))
+        | Ok(Read::Two(_))
+        | Err(_) => rejected(StatusCode::CONFLICT),
     }
 }
 
 fn original_history_slice(
-    page: &BoundAcpOriginalHistoryPage,
+    snapshot_sequence: u64,
+    items: &[BoundAcpOriginalHistoryItem],
     cursor: &BoundAcpOriginalCursor,
 ) -> Response {
-    if page.has_more_history || page.next_cursor.is_some() {
-        return rejected(StatusCode::CONFLICT);
-    }
     let Some(index) = usize::try_from(cursor.position)
         .ok()
-        .filter(|index| *index < page.items.len())
+        .filter(|index| *index < items.len())
     else {
         return rejected(StatusCode::BAD_REQUEST);
     };
-    let item = &page.items[index];
+    let item = &items[index];
     if item.visibility != "local" {
         return rejected(StatusCode::CONFLICT);
     }
@@ -452,7 +512,7 @@ fn original_history_slice(
         return rejected(StatusCode::CONFLICT);
     };
     let expected = BoundAcpOriginalCursor {
-        snapshot_sequence: page.snapshot_sequence,
+        snapshot_sequence,
         source_thread: item.source_thread_id.clone(),
         source_item: item.source_item_id.clone(),
         position: item.position,
@@ -465,8 +525,8 @@ fn original_history_slice(
     let end = index + usize::from(cursor.inclusive);
     private(
         Json(json!({
-            "snapshotSequence": page.snapshot_sequence,
-            "items": &page.items[..end],
+            "snapshotSequence": snapshot_sequence,
+            "items": &items[..end],
             "nextCursor": null,
             "hasMoreHistory": false,
         }))
@@ -971,6 +1031,70 @@ mod original_thread_view_tests {
             let mut cursor = bounded();
             cursor["historyCursor"] = Value::String("a-page".to_owned());
             assert!(view.project(cursor, THREAD).is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod original_history_tests {
+    use super::*;
+    use crate::services::orch_engine::ids::{ThreadId, TurnItemId};
+
+    #[tokio::test]
+    async fn exact_two_turn_cursor_slices_without_accepting_a_stale_or_foreign_anchor() {
+        let seq = 50;
+        let thread = ThreadId::new("proved-local-thread");
+        let items: [_; 4] = std::array::from_fn(|position| {
+            let id = TurnItemId::new(format!("proved-item-{position}"));
+            BoundAcpOriginalHistoryItem {
+                position: position as u64,
+                visibility: "local",
+                source_thread_id: thread.clone(),
+                source_item_id: id.clone(),
+                item: json!({"id":id, "ordinal": position + 1}),
+            }
+        });
+        let mut cursor = BoundAcpOriginalCursor {
+            snapshot_sequence: seq,
+            source_thread: thread,
+            source_item: items[3].source_item_id.clone(),
+            position: 3,
+            ordinal: Some(4),
+            inclusive: true,
+        };
+        for count in [4, 3] {
+            let response = original_history_slice(seq, &items, &cursor);
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(page["snapshotSequence"], seq);
+            assert_eq!(page["items"], json!(&items[..count]));
+            assert_eq!(page["nextCursor"], Value::Null);
+            assert_eq!(page["hasMoreHistory"], false);
+            cursor.inclusive = false;
+        }
+        for bad in [
+            BoundAcpOriginalCursor {
+                snapshot_sequence: seq - 1,
+                ..cursor.clone()
+            },
+            BoundAcpOriginalCursor {
+                ordinal: Some(3),
+                ..cursor.clone()
+            },
+            BoundAcpOriginalCursor {
+                source_item: items[2].source_item_id.clone(),
+                ..cursor.clone()
+            },
+            BoundAcpOriginalCursor {
+                source_thread: ThreadId::new("foreign-thread"),
+                ..cursor
+            },
+        ] {
+            assert_eq!(
+                original_history_slice(seq, &items, &bad).status(),
+                StatusCode::BAD_REQUEST
+            );
         }
     }
 }

@@ -18,6 +18,9 @@ use axum::{Router, http::HeaderValue};
 use serde_json::{Map, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+#[cfg(unix)]
+use super::bound_acp_http::bound_acp_generated_two_turn_history_router;
+
 use super::{
     bound_acp_actor::{
         new_bound_acp_owner, new_retained_bound_acp_owner, new_selected_retained_bound_acp_owner,
@@ -85,6 +88,8 @@ enum ProvisionMode {
     GeneratedEventShellTwoSlot(Box<BoundAcpOwnedStore>),
     #[cfg(unix)]
     GeneratedEventShellTwoSlotStoppable(Box<BoundAcpOwnedStore>),
+    #[cfg(unix)]
+    GeneratedEventShellTwoSlotStoppableWithHistory(Box<BoundAcpOwnedStore>),
     #[cfg(unix)]
     ReopeningEventShell(Box<BoundAcpOwnedStore>, tokio::sync::oneshot::Receiver<()>),
     SelectedRetained(Box<BoundAcpOwnedStore>),
@@ -556,6 +561,29 @@ pub async fn provision_titled_event_shell_two_slot_stoppable_app(
     Ok((router, task))
 }
 
+/// Opt in to original-format cursor history for two naturally settled turns
+/// on a fresh disposable Event Shell owner with an injected in-memory peer.
+/// This does not mount original project/detail/bounded routes.
+#[cfg(unix)]
+pub async fn provision_generated_event_shell_two_slot_history_app(
+    bind: SocketAddr,
+    peer: tokio::io::DuplexStream,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, OwnerTask)> {
+    let (host, owned) = generate_event_shell_thread(bind)?;
+    let (router, owner) = provision(
+        host,
+        peer,
+        deliver,
+        ProvisionMode::GeneratedEventShellTwoSlotStoppableWithHistory(Box::new(owned)),
+    )
+    .await?;
+    let ProvisionedOwner::Temporary(task) = owner else {
+        return Err(refused());
+    };
+    Ok((router, task))
+}
+
 /// One-shot fresh SQLite read-only reopen after the exact in-memory peer
 /// and live writer have both ended. The trusted supervisor sends peer_eof
 /// only after observing the one correct prompt and a clean transport EOF.
@@ -661,7 +689,8 @@ where
         #[cfg(unix)]
         ProvisionMode::GeneratedEventShellTwoSlot(_) => (true, false),
         #[cfg(unix)]
-        ProvisionMode::GeneratedEventShellTwoSlotStoppable(_) => (true, true),
+        ProvisionMode::GeneratedEventShellTwoSlotStoppable(_)
+        | ProvisionMode::GeneratedEventShellTwoSlotStoppableWithHistory(_) => (true, true),
         _ => (false, false),
     };
     let second_command = (generated_two_slots
@@ -678,6 +707,11 @@ where
     }) {
         return Err(refused());
     }
+    #[cfg(unix)]
+    let generated_two_turn_history = matches!(
+        mode,
+        ProvisionMode::GeneratedEventShellTwoSlotStoppableWithHistory(_)
+    );
     let retain = matches!(mode, ProvisionMode::Retained);
     let selected_retain = matches!(mode, ProvisionMode::SelectedRetained(_));
     let original_projects = matches!(
@@ -695,7 +729,8 @@ where
         | ProvisionMode::GeneratedEventShell(owned) => *owned,
         #[cfg(unix)]
         ProvisionMode::GeneratedEventShellTwoSlot(owned)
-        | ProvisionMode::GeneratedEventShellTwoSlotStoppable(owned) => *owned,
+        | ProvisionMode::GeneratedEventShellTwoSlotStoppable(owned)
+        | ProvisionMode::GeneratedEventShellTwoSlotStoppableWithHistory(owned) => *owned,
         #[cfg(unix)]
         ProvisionMode::ReopeningEventShell(owned, eof) => {
             event_shell_eof = Some(eof);
@@ -839,17 +874,21 @@ where
             )?;
             (owner, Box::pin(task))
         };
-        let router = bound_acp_two_slot_stoppable_http_router_with_catalog(
-            owner,
-            BoundAcpTwoSlotStoppableHttpConfig {
-                two_slot: BoundAcpTwoSlotHttpConfig {
-                    first: config,
-                    second_command: second.clone(),
-                },
-                second_stop_command: second_stop,
+        let http = BoundAcpTwoSlotStoppableHttpConfig {
+            two_slot: BoundAcpTwoSlotHttpConfig {
+                first: config,
+                second_command: second.clone(),
             },
-            catalog,
-        )?;
+            second_stop_command: second_stop,
+        };
+        let build = bound_acp_two_slot_stoppable_http_router_with_catalog;
+        #[cfg(unix)]
+        let build = if generated_two_turn_history {
+            bound_acp_generated_two_turn_history_router
+        } else {
+            build
+        };
+        let router = build(owner, http, catalog)?;
         (router, ProvisionedOwner::Temporary(task))
     } else if let Some(second) = &second_command {
         let (owner, task): (_, OwnerTask) = if generated_two_slots {

@@ -20,7 +20,9 @@ use super::{
         read_bound_acp_native_history,
     },
     bound_acp_original_bounded::{BoundAcpOriginalBounded, read_bound_acp_original_bounded},
-    bound_acp_original_history::{BoundAcpOriginalHistory, read_bound_acp_original_history},
+    bound_acp_original_history::{
+        BoundAcpOriginalHistory, BoundAcpOriginalTwoTurnPage, read_bound_acp_original_history,
+    },
     bound_acp_owned_store::{
         BoundAcpOwnedStore, BoundAcpRetainedArtifact, SelectedRetiredArtifact,
     },
@@ -32,7 +34,10 @@ use super::{
     bound_acp_selected_retained_snapshot::SelectedRetiredProof,
     bound_acp_start::BoundAcpStart,
     bound_acp_stop_begin::begin_bound_acp_stop,
-    bound_acp_two_turn_history::{BoundAcpTwoTurnHistory, read_bound_acp_two_turn_history},
+    bound_acp_two_turn_history::{
+        BoundAcpTwoTurnHistory, read_bound_acp_two_turn_history,
+        read_bound_acp_two_turn_original_history,
+    },
     command::ServerCommand,
     continuation_sqlite::ContinuationRequest,
     first_send::FirstSendIds,
@@ -45,7 +50,7 @@ use super::{
 };
 use crate::{
     acp_provider_adapter::AcpProviderAdapter,
-    services::orchestration::db::{StoreError, Stored},
+    services::orchestration::db::{Store, StoreError, Stored},
 };
 
 const MAILBOX_LIMIT: usize = 8;
@@ -111,12 +116,17 @@ pub enum BoundAcpTwoTurnRead {
     Completed(Box<BoundAcpTwoTurnHistory>),
 }
 
+pub enum BoundAcpOriginalHistoryRead {
+    One(BoundAcpOriginalHistory),
+    Two(Box<BoundAcpOriginalTwoTurnPage>),
+}
+
 enum Request {
     Send(Box<BoundAcpOwnerSend>, Reply),
     Stop(ServerCommand, Reply),
     Status(CommandId, Reply),
     History(CommandId, oneshot::Sender<Stored<BoundAcpNativeHistory>>),
-    OriginalHistory(oneshot::Sender<Stored<BoundAcpOriginalHistory>>),
+    OriginalHistory(oneshot::Sender<Stored<BoundAcpOriginalHistoryRead>>),
     OriginalBounded(oneshot::Sender<Stored<BoundAcpOriginalBounded>>),
     TwoTurnHistory(oneshot::Sender<Stored<BoundAcpTwoTurnRead>>),
     SecondEligible(oneshot::Sender<Stored<bool>>),
@@ -192,9 +202,9 @@ impl BoundAcpOwner {
         response.await.map_err(|_| unresolved())?
     }
 
-    /// Read original-contract history for this owner's one retained send.
+    /// Read original-contract history for this owner's one or two proved Sends.
     /// No caller-supplied scope, cursor, or alternate command is accepted.
-    pub async fn original_history(&self) -> Stored<BoundAcpOriginalHistory> {
+    pub async fn original_history(&self) -> Stored<BoundAcpOriginalHistoryRead> {
         let (respond, response) = oneshot::channel();
         self.tx
             .try_send(Request::OriginalHistory(respond))
@@ -865,8 +875,24 @@ async fn run(
                     let _ = respond.send(Err(refused()));
                     continue;
                 }
-                if second.is_some() {
-                    let _ = respond.send(Err(refused()));
+                if let Some(held) = &second {
+                    let answer = match (saved.as_deref(), naturally_completed.as_ref()) {
+                        (Some(first), Some(completed))
+                            if held.outcome == SecondOutcome::Completed =>
+                        {
+                            read_pair(
+                                &owned,
+                                binding,
+                                first,
+                                completed,
+                                held,
+                                read_bound_acp_two_turn_original_history,
+                            )
+                            .map(|page| BoundAcpOriginalHistoryRead::Two(Box::new(page)))
+                        }
+                        _ => Err(refused()),
+                    };
+                    let _ = respond.send(answer);
                     continue;
                 }
                 let answer = match &saved {
@@ -883,7 +909,7 @@ async fn run(
                     ),
                     None => Ok(BoundAcpOriginalHistory::Absent),
                 };
-                let _ = respond.send(answer);
+                let _ = respond.send(answer.map(BoundAcpOriginalHistoryRead::One));
             }
             Some(Request::OriginalBounded(respond)) => {
                 if owned.selected_enrollment().is_some() {
@@ -1419,6 +1445,24 @@ fn pair(
     completed: &BoundAcpFinalizer<'_>,
     held: &SecondSlot,
 ) -> Stored<BoundAcpTwoTurnHistory> {
+    read_pair(
+        owned,
+        binding,
+        first,
+        completed,
+        held,
+        read_bound_acp_two_turn_history,
+    )
+}
+
+fn read_pair<T>(
+    owned: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    first: &BoundAcpOwnerSend,
+    completed: &BoundAcpFinalizer<'_>,
+    held: &SecondSlot,
+    read: impl FnOnce(&Store, &BoundAcpContinuationInput<'_>) -> Stored<T>,
+) -> Stored<T> {
     let launch = SecondAdmission {
         first,
         completed,
@@ -1426,7 +1470,7 @@ fn pair(
         genesis: SecondGenesis::native(),
     };
     let first_at = first_accepted_at(owned.store().connection(), binding, first)?;
-    read_bound_acp_two_turn_history(owned.store(), &launch.input(binding, &first_at))
+    read(owned.store(), &launch.input(binding, &first_at))
 }
 
 fn second_history(

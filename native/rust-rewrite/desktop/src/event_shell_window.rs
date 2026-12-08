@@ -181,6 +181,17 @@ impl Sidebar {
         let id = self.visible_rows().nth(next)?.id.clone();
         self.select(&id)
     }
+
+    fn move_selection_to_edge(&mut self, last: bool) -> Option<usize> {
+        let id = if last {
+            self.visible_rows().last()
+        } else {
+            self.visible_rows().next()
+        }?
+        .id
+        .clone();
+        self.select(&id)
+    }
 }
 
 struct EventShellView {
@@ -588,6 +599,18 @@ impl Render for EventShellView {
                             cx.stop_propagation();
                         }
                     }
+                    // Keep Home and End as caret controls while editing the filter.
+                    "home" | "end" if view.focus.is_focused(window) => {
+                        if let Some(index) = view
+                            .state
+                            .move_selection_to_edge(event.keystroke.key == "end")
+                        {
+                            view.cancel_unselected_open();
+                            view.scroll.scroll_to_item(index);
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    }
                     "enter" if !event.is_held => {
                         if view.open_selected(cx) {
                             cx.stop_propagation();
@@ -743,6 +766,39 @@ mod tests {
         assert!(sidebar.set_filter(""));
         assert_eq!(sidebar.visible_rows().count(), 2);
         assert_eq!(sidebar.selected().unwrap().id, "d");
+    }
+
+    #[test]
+    fn edge_navigation_only_selects_visible_rows_without_opening() {
+        let mut sidebar = Sidebar::default();
+        assert_eq!(sidebar.move_selection_to_edge(false), None);
+        assert_eq!(sidebar.move_selection_to_edge(true), None);
+
+        let mut first = snapshot(1, "project", &["a", "b", "c", "d", "e"]);
+        first.rows[1].title = "Native Composer".into();
+        first.rows[3].title = "Native Sidebar".into();
+        assert!(sidebar.replace("project", first));
+
+        assert_eq!(sidebar.move_selection_to_edge(true), Some(4));
+        assert_eq!(sidebar.selected().unwrap().id, "e");
+        assert_eq!(sidebar.move_selection_to_edge(false), Some(0));
+        assert_eq!(sidebar.selected().unwrap().id, "a");
+        assert!(sidebar.set_filter("native"));
+        let stale = sidebar.begin_open().unwrap();
+        assert_eq!(sidebar.move_selection_to_edge(false), Some(0));
+        assert_eq!(sidebar.detail, Detail::Loading(stale.clone()));
+        assert_eq!(sidebar.move_selection_to_edge(true), Some(1));
+        assert_eq!(sidebar.selected().unwrap().id, "d");
+        assert_eq!(sidebar.detail, Detail::NotOpened);
+        assert!(!sidebar.finish_open(&stale, Some(stale.selected.clone())));
+        assert_eq!(sidebar.move_selection_to_edge(false), Some(0));
+        assert_eq!(sidebar.selected().unwrap().id, "b");
+        assert_eq!(sidebar.detail, Detail::NotOpened);
+
+        assert!(sidebar.set_filter("no match"));
+        assert_eq!(sidebar.move_selection_to_edge(false), None);
+        assert_eq!(sidebar.move_selection_to_edge(true), None);
+        assert!(sidebar.selected().is_none());
     }
 
     #[test]

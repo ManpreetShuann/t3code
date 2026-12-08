@@ -29,6 +29,9 @@ use t3_native_server::{
             },
             bound_acp_run_outcome::BoundAcpCompletionFrames,
             bound_acp_start::BoundAcpStart,
+            bound_acp_two_turn_history::{
+                read_bound_acp_two_turn_history, read_bound_acp_two_turn_original_history,
+            },
             command::ServerCommand,
             continuation_sqlite::ContinuationRequest,
             effect::EffectStatus,
@@ -553,6 +556,32 @@ async fn same_owned_peer_handles_two_prompts_and_both_replies_commit() {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).unwrap();
         assert_eq!((runs, items, second_reply.as_str()), (2, 4, "Confirmed second reply."));
+        let native = read_bound_acp_two_turn_history(&store, &second).unwrap();
+        let original = read_bound_acp_two_turn_original_history(&store, &second).unwrap();
+        assert_eq!(original.snapshot_sequence, native.snapshot_sequence);
+        for (position, visible) in original.items.iter().enumerate() {
+            assert_eq!(visible.position, position as u64);
+            assert_eq!(visible.source_thread_id, thread);
+            assert_eq!(visible.visibility, "local");
+            let raw: String = store.connection().query_row(
+                "SELECT payload_json FROM orchestration_v2_projection_turn_items
+                 WHERE thread_id=?1 AND turn_item_id=?2",
+                params![thread.as_str(), visible.source_item_id.as_str()],
+                |row| row.get(0),
+            ).unwrap();
+            assert_eq!(visible.item, serde_json::from_str::<Value>(&raw).unwrap());
+            assert_eq!(visible.item["ordinal"], position as u64 + 1);
+        }
+        assert_eq!(original.items[3].item["text"], "Confirmed second reply.");
+        store.connection().execute(
+            "INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
+             VALUES (?1,'unproved-extra-item',1000)",
+            [thread.as_str()],
+        ).unwrap();
+        assert!(read_bound_acp_two_turn_original_history(&store, &second).is_err());
+        assert!(read_bound_acp_two_turn_history(&store, &second).is_ok(),
+            "the native pair endpoint must retain its preexisting proof and shape");
+
         drop(finalizer);
         drop(session);
         peer.await.unwrap();

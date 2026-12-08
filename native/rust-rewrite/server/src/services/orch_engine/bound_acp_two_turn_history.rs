@@ -1,5 +1,5 @@
-//! Exact native read of two completed user/assistant pairs on one still
-//! owned ACP binding. No transport, replay, cursor, or synthetic rows.
+//! Exact read of two completed user/assistant pairs on one still owned ACP
+//! binding. Both shapes share one snapshot. No transport, cursor, or synthetic rows.
 
 use rusqlite::{Transaction, params};
 use serde::Serialize;
@@ -12,11 +12,14 @@ use crate::services::orchestration::{
 
 use super::{
     bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
+    bound_acp_original_history::{
+        BoundAcpOriginalHistoryItem, BoundAcpOriginalTwoTurnPage, require_local_root,
+    },
     command::ServerCommand,
     command_replay_sqlite::read_early_thread_replay,
     first_send::FirstSendIds,
     first_send_sqlite::{FirstSendOutcome, project_bound_send_outcome},
-    ids::{CommandId, MessageId, TurnItemId},
+    ids::{CommandId, MessageId, ThreadId, TurnItemId},
     ordinary_text_dispatch::{OrdinaryTextDispatch, bind_ordinary_text_dispatch},
 };
 
@@ -50,6 +53,34 @@ pub fn read_bound_acp_two_turn_history(
     store: &Store,
     input: &BoundAcpContinuationInput<'_>,
 ) -> Stored<BoundAcpTwoTurnHistory> {
+    Ok(read_proved_pair(store, input, false)?.0)
+}
+
+/// Read the original visible envelope for the same proved, finished pairs.
+/// The returned payloads are exact stored TurnItems, not inferred messages.
+pub fn read_bound_acp_two_turn_original_history(
+    store: &Store,
+    input: &BoundAcpContinuationInput<'_>,
+) -> Stored<BoundAcpOriginalTwoTurnPage> {
+    let (proved, items) = read_proved_pair(store, input, true)?;
+    let [user_one, assistant_one, user_two, assistant_two] = items;
+    let thread = input.binding.thread();
+    Ok(BoundAcpOriginalTwoTurnPage {
+        snapshot_sequence: proved.snapshot_sequence,
+        items: [
+            user_one.into_original(thread, 0),
+            assistant_one.into_original(thread, 1),
+            user_two.into_original(thread, 2),
+            assistant_two.into_original(thread, 3),
+        ],
+    })
+}
+
+fn read_proved_pair(
+    store: &Store,
+    input: &BoundAcpContinuationInput<'_>,
+    original: bool,
+) -> Stored<(BoundAcpTwoTurnHistory, [Item; 4])> {
     let b = input.binding;
     let first = &input.first;
     let second = &input.second;
@@ -76,6 +107,9 @@ pub fn read_bound_acp_two_turn_history(
         .connection()
         .unchecked_transaction()
         .map_err(|_| refused())?;
+    if original {
+        require_local_root(&tx, b.project(), b.thread())?;
+    }
     let first_completed =
         require_bound_predecessor_terminal(store, &tx, b, input.first_command, first, input.live)?;
     let first_dispatch =
@@ -103,8 +137,16 @@ pub fn read_bound_acp_two_turn_history(
         tx: &tx,
         input,
     };
-    let one = ctx.completed(input.first_command, &first_dispatch, a, 1)?;
-    let two = ctx.completed(input.second_command, &second_dispatch, z, 2)?;
+    let CompletedPair {
+        turn: one,
+        items: [user_one, assistant_one],
+        sequences: one_sequences,
+    } = ctx.completed(input.first_command, &first_dispatch, a, 1)?;
+    let CompletedPair {
+        turn: two,
+        items: [user_two, assistant_two],
+        sequences: two_sequences,
+    } = ctx.completed(input.second_command, &second_dispatch, z, 2)?;
     if one.completed_at != first_completed
         || one.assistant_item_ordinal >= two.user_item_ordinal
         || parsed(&one.completed_at)? > parsed(second.accepted_at.as_str())?
@@ -117,11 +159,36 @@ pub fn read_bound_acp_two_turn_history(
             .ok()
             .filter(|n| (1..=MAX_SAFE).contains(n))
             .ok_or_else(refused)?;
+    let items = [user_one, assistant_one, user_two, assistant_two];
+    if original {
+        let [authored_one, final_one] = one_sequences;
+        let [authored_two, final_two] = two_sequences;
+        if !(0 < authored_one
+            && authored_one < final_one
+            && final_one < authored_two
+            && authored_two < final_two
+            && final_two <= snapshot_sequence)
+            || items[0].ordinal != 1
+            || !items.iter().all(Item::has_exact_original_fields)
+            || !exact_original_positions(&tx, b.thread(), &items)?
+        {
+            return Err(refused());
+        }
+    }
     tx.commit().map_err(|_| refused())?;
-    Ok(BoundAcpTwoTurnHistory {
-        snapshot_sequence,
-        turns: [one, two],
-    })
+    Ok((
+        BoundAcpTwoTurnHistory {
+            snapshot_sequence,
+            turns: [one, two],
+        },
+        items,
+    ))
+}
+
+struct CompletedPair {
+    turn: BoundAcpTwoTurn,
+    items: [Item; 2],
+    sequences: [u64; 2],
 }
 
 struct ReadContext<'a, 'db> {
@@ -137,7 +204,7 @@ impl ReadContext<'_, '_> {
         dispatch: &OrdinaryTextDispatch<'_>,
         ids: FirstSendIds<'_>,
         ordinal: u64,
-    ) -> Stored<BoundAcpTwoTurn> {
+    ) -> Stored<CompletedPair> {
         let b = self.input.binding;
         let accepted = if ordinal == 1 {
             self.input.first.accepted_at
@@ -217,20 +284,25 @@ impl ReadContext<'_, '_> {
         {
             return Err(refused());
         }
-        self.require_intake(command, ids, &user)?;
-        self.require_event(ids, &assistant)?;
-        Ok(BoundAcpTwoTurn {
+        let authored = self.require_intake(command, ids, &user)?;
+        let finalized = self.require_event(ids, &assistant)?;
+        let turn = BoundAcpTwoTurn {
             ordinal,
             command_id: command.command_id().clone(),
-            user_message_id: user.message,
-            assistant_message_id: assistant.message,
-            user_item_id: user.id,
-            assistant_item_id: assistant.id,
+            user_message_id: user.message.clone(),
+            assistant_message_id: assistant.message.clone(),
+            user_item_id: user.id.clone(),
+            assistant_item_id: assistant.id.clone(),
             user_item_ordinal: user.ordinal,
             assistant_item_ordinal: assistant.ordinal,
             text: dispatch.text().to_owned(),
             reply,
             completed_at,
+        };
+        Ok(CompletedPair {
+            turn,
+            items: [user, assistant],
+            sequences: [authored, finalized],
         })
     }
 
@@ -313,7 +385,7 @@ impl ReadContext<'_, '_> {
         command: &ServerCommand,
         ids: FirstSendIds<'_>,
         user: &Item,
-    ) -> Stored<()> {
+    ) -> Stored<u64> {
         let counts: (u64, u64) = self.tx.query_row(
             "SELECT count(*),COALESCE(SUM(typeof(payload_json)='text' AND octet_length(payload_json)<=?2
                   AND typeof(metadata_json)='text' AND octet_length(metadata_json)<=16384),0)
@@ -361,13 +433,13 @@ impl ReadContext<'_, '_> {
         {
             return Err(refused());
         }
-        Ok(())
+        Ok(item.sequence)
     }
 
-    fn require_event(&self, ids: FirstSendIds<'_>, item: &Item) -> Stored<()> {
+    fn require_event(&self, ids: FirstSendIds<'_>, item: &Item) -> Stored<u64> {
         let b = self.input.binding;
-        let count: u64 = self.tx.query_row(
-            "SELECT count(*) FROM (
+        let (count, sequence): (u64, Option<u64>) = self.tx.query_row(
+            "SELECT count(*), max(sequence) FROM (
                 SELECT sequence FROM (
                   SELECT sequence,event_type,command_id,occurred_at,payload_json,metadata_json
                   FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
@@ -385,12 +457,12 @@ impl ReadContext<'_, '_> {
                 LIMIT 2
              )",
             params![b.thread().as_str(), item.updated, item.raw, ids.run.as_str(), ids.root.as_str(),
-                b.instance().as_str()], |row| row.get(0),
+                b.instance().as_str()], |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(|_| refused())?;
         if count != 1 {
             return Err(refused());
         }
-        Ok(())
+        sequence.ok_or_else(refused)
     }
 }
 
@@ -401,6 +473,79 @@ struct Item {
     updated: String,
     value: Value,
     raw: String,
+}
+
+impl Item {
+    fn has_exact_original_fields(&self) -> bool {
+        let Some(fields) = self.value.as_object() else {
+            return false;
+        };
+        let common = [
+            "id",
+            "threadId",
+            "runId",
+            "nodeId",
+            "providerThreadId",
+            "providerTurnId",
+            "nativeItemRef",
+            "parentItemId",
+            "ordinal",
+            "status",
+            "title",
+            "startedAt",
+            "completedAt",
+            "updatedAt",
+            "type",
+            "messageId",
+            "text",
+            "attachments",
+        ];
+        let extra: &[&str] = match fields.get("type").and_then(Value::as_str) {
+            Some("user_message") => &["inputIntent", "createdBy", "creationSource"],
+            Some("assistant_message") => &["phase", "streaming"],
+            _ => return false,
+        };
+        fields.len() == common.len() + extra.len()
+            && common
+                .iter()
+                .chain(extra)
+                .all(|name| fields.contains_key(*name))
+    }
+
+    fn into_original(self, thread: &ThreadId, position: u64) -> BoundAcpOriginalHistoryItem {
+        BoundAcpOriginalHistoryItem {
+            position,
+            visibility: "local",
+            source_thread_id: thread.clone(),
+            source_item_id: self.id,
+            item: self.value,
+        }
+    }
+}
+
+fn exact_original_positions(
+    tx: &Transaction<'_>,
+    thread: &ThreadId,
+    items: &[Item; 4],
+) -> Stored<bool> {
+    tx.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM orchestration_v2_turn_item_positions WHERE thread_id=?1
+            AND NOT ((turn_item_id=?2 AND ordinal=?3) OR (turn_item_id=?4 AND ordinal=?5)
+              OR (turn_item_id=?6 AND ordinal=?7) OR (turn_item_id=?8 AND ordinal=?9)))",
+        params![
+            thread.as_str(),
+            items[0].id.as_str(),
+            items[0].ordinal,
+            items[1].id.as_str(),
+            items[1].ordinal,
+            items[2].id.as_str(),
+            items[2].ordinal,
+            items[3].id.as_str(),
+            items[3].ordinal
+        ],
+        |row| row.get(0),
+    )
+    .map_err(|_| refused())
 }
 
 fn item_id_for_message(message: &str) -> String {
