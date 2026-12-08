@@ -32,6 +32,34 @@ pub fn project_running_provider_turn(
     )
 }
 
+/// Private first launch only, after a peer-observed terminal and exact
+/// generation-one launch+release fence in this same transaction.
+pub(super) fn project_running_private_launch(
+    tx: &Transaction<'_>,
+    bound: &super::bound_acp_start::BoundAcpStart,
+    target: &RunStartTarget<'_>,
+    turn: &ProviderTurnId,
+    events: &[StoredEvent],
+) -> Stored<()> {
+    if target.thread != bound.thread()
+        || target.provider_thread != bound.provider_thread()
+        || target.provider_session != bound.session()
+        || target.instance != bound.instance()
+        || target.driver != "acp"
+        || turn.as_str() != format!("acp-text-turn:{}:1", target.attempt)
+    {
+        return Err(unsupported());
+    }
+    project_running_turn(
+        tx,
+        target,
+        turn,
+        bound.native_session(),
+        events,
+        RunningTurnKind::PrivateLaunch,
+    )
+}
+
 /// Internal projection after the exact prepared continuation snapshot/claim
 /// was rechecked by the owning writer in this same immediate transaction.
 pub(super) fn project_running_generated_continuation(
@@ -117,6 +145,7 @@ pub(super) fn project_running_bound_acp_continuation(
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum RunningTurnKind {
     First,
+    PrivateLaunch,
     GeneratedContinuation,
     WireContinuation,
 }
@@ -130,7 +159,7 @@ fn project_running_turn(
     kind: RunningTurnKind,
 ) -> Stored<()> {
     let ordinal = match kind {
-        RunningTurnKind::First => 1,
+        RunningTurnKind::First | RunningTurnKind::PrivateLaunch => 1,
         RunningTurnKind::GeneratedContinuation => 2,
         RunningTurnKind::WireContinuation => 2,
     };
@@ -206,13 +235,15 @@ fn project_running_turn(
     {
         return Err(unsupported());
     }
-    if kind == RunningTurnKind::WireContinuation
-        && (payload.get("nativeTurnRef") != Some(&Value::Null)
-            || payload
-                .get("nativeThreadRef")
-                .and_then(|reference| strong_ref(reference, driver))
-                != Some(native_thread_id)
-            || base.raw_event_id.is_some())
+    if matches!(
+        kind,
+        RunningTurnKind::WireContinuation | RunningTurnKind::PrivateLaunch
+    ) && (payload.get("nativeTurnRef") != Some(&Value::Null)
+        || payload
+            .get("nativeThreadRef")
+            .and_then(|reference| strong_ref(reference, driver))
+            != Some(native_thread_id)
+        || base.raw_event_id.is_some())
     {
         return Err(unsupported());
     }

@@ -237,6 +237,8 @@ enum EventShellLane {
     Dormant(rpc::dormant_shell::Lane),
     #[cfg(unix)]
     ClientCreate(rpc::client_create_lane::Lane),
+    #[cfg(all(test, unix))]
+    FirstMessageFixture(Box<crate::services::orch_engine::client_thread_create_intake::first_message_fixture_intake::FirstMessageFixture>),
     #[cfg(unix)]
     Phased(crate::services::orch_engine::ids::ProjectId),
     #[cfg(unix)]
@@ -250,6 +252,8 @@ impl EventShellLane {
     fn can_operate(&self) -> bool {
         match self {
             Self::Dormant(lane) => lane.can_operate(),
+            #[cfg(all(test, unix))]
+            Self::FirstMessageFixture(_) => true,
             #[cfg(unix)]
             Self::BoundDispatch { .. } | Self::ClientCreate(_) | Self::Phased(_) => true,
         }
@@ -258,6 +262,12 @@ impl EventShellLane {
     fn allowed_session(&self, session: &Session) -> bool {
         match self {
             Self::Dormant(lane) => lane.allowed_session(session),
+            #[cfg(all(test, unix))]
+            Self::FirstMessageFixture(_) => {
+                let expected: &[&str] = &["orchestration:read", "orchestration:operate"];
+                let response = session.response();
+                response.scopes == expected && response.permissions == expected
+            }
             #[cfg(unix)]
             Self::BoundDispatch { .. } | Self::ClientCreate(_) | Self::Phased(_) => {
                 let expected: &[&str] = &["orchestration:read", "orchestration:operate"];
@@ -270,6 +280,8 @@ impl EventShellLane {
     fn project_id(&self) -> &str {
         match self {
             Self::Dormant(lane) => lane.project_id(),
+            #[cfg(all(test, unix))]
+            Self::FirstMessageFixture(lane) => lane.scope().project.as_str(),
             #[cfg(unix)]
             Self::BoundDispatch { project, .. } | Self::Phased(project) => project.as_str(),
             #[cfg(unix)]
@@ -280,6 +292,8 @@ impl EventShellLane {
     fn dormant(&self) -> Option<&rpc::dormant_shell::Lane> {
         match self {
             Self::Dormant(lane) => Some(lane),
+            #[cfg(all(test, unix))]
+            Self::FirstMessageFixture(_) => None,
             #[cfg(unix)]
             Self::BoundDispatch { .. } | Self::ClientCreate(_) | Self::Phased(_) => None,
         }
@@ -1656,6 +1670,8 @@ async fn bound_dispatch_startup_shell(
             no_store(StatusCode::SERVICE_UNAVAILABLE)
         }
         EventShellLane::Dormant(_) => no_store(StatusCode::NOT_FOUND),
+        #[cfg(all(test, unix))]
+        EventShellLane::FirstMessageFixture(_) => no_store(StatusCode::NOT_FOUND),
     }
 }
 

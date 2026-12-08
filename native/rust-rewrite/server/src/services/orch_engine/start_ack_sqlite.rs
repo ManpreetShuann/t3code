@@ -25,6 +25,21 @@ pub fn acknowledge_claimed_start(
     provider_turn: &ProviderTurnId,
     acknowledged_at: &Timestamp,
 ) -> Stored<()> {
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    acknowledge_claimed_start_in(&tx, scope, lease, provider_turn, acknowledged_at)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Exact disposition usable within a transaction that appends the observed
+/// Running fact and its matching projection before acknowledging the lease.
+pub(super) fn acknowledge_claimed_start_in(
+    tx: &Transaction<'_>,
+    scope: &RunStartTarget<'_>,
+    lease: &EffectRow,
+    provider_turn: &ProviderTurnId,
+    acknowledged_at: &Timestamp,
+) -> Stored<()> {
     let owner = lease.lease_owner.as_deref().ok_or_else(conflict)?;
     if &lease.thread_id != scope.thread
         || lease.status != EffectStatus::Running
@@ -53,14 +68,13 @@ pub fn acknowledge_claimed_start(
         return Err(conflict());
     }
 
-    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
     let claim = StartDeliveryClaim {
         effect: &lease.id,
         worker_id: owner,
         claim_attempt_count: lease.attempt_count,
     };
-    require_current_start_claim(&tx, &claim, scope)?;
-    require_current_running_attempt(&tx, scope.thread, scope.run, scope.attempt)?;
+    require_current_start_claim(tx, &claim, scope)?;
+    require_current_running_attempt(tx, scope.thread, scope.run, scope.attempt)?;
     let applied = tx.execute(
         "UPDATE orchestration_v2_effect_outbox
          SET status='succeeded',lease_owner=NULL,lease_expires_at=NULL,
@@ -103,7 +117,6 @@ pub fn acknowledge_claimed_start(
     if applied != 1 {
         return Err(conflict());
     }
-    tx.commit()?;
     Ok(())
 }
 

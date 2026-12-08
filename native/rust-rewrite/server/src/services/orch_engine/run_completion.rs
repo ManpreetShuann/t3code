@@ -6,6 +6,8 @@
 
 use serde_json::{Value, json};
 
+use super::completion_snapshot_sqlite::LaunchTerminalItems;
+
 use crate::services::orch_engine::errors::{Decoded, Invalid};
 use crate::services::orch_engine::event::{DomainEvent, EventBase, EventKind};
 use crate::services::orch_engine::ids::{
@@ -81,6 +83,35 @@ pub fn plan_completed_root_run(
         completed_at,
         ids,
         Outcome::Completed,
+    )?;
+    Ok(CompletedRootRunPlan {
+        events: [plan.attempt, plan.run, plan.node, plan.provider_thread],
+        checkpoint: plan.checkpoint,
+    })
+}
+
+/// Completion from a real launch-specific SQLite snapshot. Only the exact
+/// proved preparation item is allowed; the ordinary planner remains strict.
+pub(super) fn plan_completed_launched_root_run(
+    snapshot: &ThreadState,
+    scope: RootCompletionScope<'_>,
+    source: &ProviderInstanceId,
+    terminal: &AdapterEvent,
+    completed_at: &Timestamp,
+    ids: &mut IdAllocator,
+    proof: &LaunchTerminalItems,
+) -> Decoded<CompletedRootRunPlan> {
+    if !proof.matches(snapshot) {
+        return Err(invalid("launch terminal item proof changed"));
+    }
+    let plan = plan_root_run(
+        snapshot,
+        scope,
+        source,
+        terminal,
+        completed_at,
+        ids,
+        Outcome::Launch(proof),
     )?;
     Ok(CompletedRootRunPlan {
         events: [plan.attempt, plan.run, plan.node, plan.provider_thread],
@@ -214,13 +245,14 @@ fn plan_interruption(
 #[derive(Clone, Copy)]
 enum Outcome<'a> {
     Completed,
+    Launch(&'a LaunchTerminalItems),
     Interrupted(InterruptResultScope<'a>),
 }
 
 impl Outcome<'_> {
     fn status(self) -> &'static str {
         match self {
-            Self::Completed => "completed",
+            Self::Completed | Self::Launch(_) => "completed",
             Self::Interrupted(_) => "interrupted",
         }
     }
@@ -459,7 +491,9 @@ fn plan_root_run(
         || !field(provider_turn, "completedAt").is_some_and(timestamp)
     {
         return Err(invalid(match outcome {
-            Outcome::Completed => "provider thread or already completed provider turn is not bound",
+            Outcome::Completed | Outcome::Launch(_) => {
+                "provider thread or already completed provider turn is not bound"
+            }
             Outcome::Interrupted(_) => {
                 "provider thread or already interrupted provider turn is not bound"
             }
@@ -508,6 +542,8 @@ fn plan_root_run(
                     || match field(item, "type") {
                         Some("user_message" | "assistant_message") => false,
                         Some("run_interrupt_request") if interrupted => false,
+                        Some("command_execution")
+                            if matches!(outcome, Outcome::Launch(proof) if item == proof.preparation()) => false,
                         _ => true,
                     })
         })
@@ -528,7 +564,7 @@ fn plan_root_run(
     }
 
     let normalize = match outcome {
-        Outcome::Completed => normalize_completed_root_terminal,
+        Outcome::Completed | Outcome::Launch(_) => normalize_completed_root_terminal,
         Outcome::Interrupted(_) => normalize_interrupted_root_terminal,
     };
     let no_ingest_events = normalize(
@@ -557,7 +593,7 @@ fn plan_root_run(
     // Validate the result before consuming event IDs. Its temporary ID is
     // replaced below using the pinned allocator order.
     let mut result = match outcome {
-        Outcome::Completed => None,
+        Outcome::Completed | Outcome::Launch(_) => None,
         Outcome::Interrupted(kind) => {
             let input = InterruptResultInput {
                 snapshot,

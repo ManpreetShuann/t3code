@@ -646,6 +646,28 @@ async fn upgrade(
                             )
                             .await
                         }
+                        #[cfg(all(test, unix))]
+                        super::EventShellLane::FirstMessageFixture(first) => {
+                            let active = || {
+                                shared.state.lock().is_ok_and(|state| {
+                                    event_outer.as_ref().is_some_and(|outer| {
+                                        super::event_phase_is_current(&state, outer, &lane)
+                                    }) && state.session.as_ref().is_some_and(|session| {
+                                        session.id == session_parent
+                                            && session.deadline == expiry
+                                            && session.deadline > Instant::now()
+                                            && lane.allowed_session(session)
+                                    })
+                                })
+                            };
+                            tokio::time::timeout_at(
+                                expiry.into(),
+                                client_create_lane::first_message_fixture_socket::serve(
+                                    first, &mut socket, active,
+                                ),
+                            )
+                            .await
+                        }
                         // A routing marker is never a selected handler.
                         #[cfg(unix)]
                         super::EventShellLane::Phased(_) => Ok(Some("Session expired")),

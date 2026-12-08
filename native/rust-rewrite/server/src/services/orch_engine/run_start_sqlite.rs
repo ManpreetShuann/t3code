@@ -169,7 +169,7 @@ pub fn write_ordinary_root_start(
     Ok(stored)
 }
 
-fn write_ordinary_root_start_in(
+pub(super) fn write_ordinary_root_start_in(
     tx: &Transaction<'_>,
     target: RunStartTarget<'_>,
     events: &[DomainEvent; 5],

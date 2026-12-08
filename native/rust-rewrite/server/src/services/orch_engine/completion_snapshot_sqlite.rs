@@ -19,10 +19,15 @@ use super::{
     },
 };
 use crate::services::orch_engine::{
-    ids::Timestamp, run_completion::RootCompletionScope,
-    run_fence_sqlite::require_current_running_attempt, state::ThreadState,
+    ids::{CommandId, Timestamp},
+    run_completion::RootCompletionScope,
+    run_fence_sqlite::require_current_running_attempt,
+    state::ThreadState,
 };
-use crate::services::orchestration::db::{Store, StoreError, Stored};
+use crate::services::orchestration::{
+    db::{Store, StoreError, Stored},
+    receipts::{Aggregate, ReceiptStore},
+};
 
 const ROW_BYTES: i64 = 128 * 1024;
 const SNAPSHOT_BYTES: usize = 1024 * 1024;
@@ -193,18 +198,232 @@ fn require_bound_second_interrupted_authorship(state: &ThreadState, message: &st
     Ok(())
 }
 
+/// Only the sealed launch owner can supply its immutable admissions and live
+/// native binding. Its caller must separately prove the current delivery
+/// claim/ACK before terminal ingestion in the same immediate transaction.
+pub(super) struct LaunchTerminalEvidence<'a> {
+    pub launch: &'a CommandId,
+    pub launch_sequence: i64,
+    pub release: &'a CommandId,
+    pub release_sequence: i64,
+    pub user: &'a Value,
+    pub preparation: &'a Value,
+    pub binding: &'a BoundAcpStart,
+}
+
+pub(super) struct LaunchTerminalItems {
+    state: ThreadState,
+}
+
+impl LaunchTerminalItems {
+    pub(super) fn matches(&self, state: &ThreadState) -> bool {
+        self.state == *state
+    }
+
+    pub(super) fn preparation(&self) -> &Value {
+        &self.state.turn_items[1]
+    }
+}
+
+/// Load the actual completed native turn and all three terminal items. The
+/// proof authorizes only the one retained preparation item, not other commands.
+pub(super) fn load_launched_completion_snapshot(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    evidence: &LaunchTerminalEvidence<'_>,
+) -> Stored<(ThreadState, LaunchTerminalItems)> {
+    prove_launch_receipts(tx, scope, evidence)?;
+    let state = load_ordinary_terminal_snapshot(
+        tx,
+        scope,
+        TerminalPhase::Completed,
+        TerminalHistory::Launch(evidence),
+    )?;
+    let reply = format!("acp-text-reply:{}", scope.provider_turn);
+    let user_id = str_field(evidence.user, "messageId").ok_or_else(refused)?;
+    let proof = prove_launched_items(
+        &state,
+        evidence.user,
+        evidence.preparation,
+        user_id,
+        &reply,
+        scope.provider_turn.as_str(),
+    )?;
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM orchestration_v2_turn_item_positions WHERE thread_id=?1",
+        [scope.thread.as_str()],
+        |row| row.get(0),
+    )?;
+    if count != 3 {
+        return Err(refused());
+    }
+    for item in &proof.state.turn_items {
+        let id = str_field(item, "id").ok_or_else(refused)?;
+        let stored: String = tx.query_row(
+            "SELECT i.payload_json FROM orchestration_v2_projection_turn_items i
+             JOIN orchestration_v2_turn_item_positions p USING(thread_id,turn_item_id,ordinal)
+             WHERE i.thread_id=?1 AND i.turn_item_id=?2 AND i.ordinal=?3
+               AND i.type=?4 AND i.status='completed' AND octet_length(i.payload_json)<=?5",
+            params![
+                scope.thread.as_str(),
+                id,
+                item["ordinal"].as_i64(),
+                str_field(item, "type"),
+                ROW_BYTES
+            ],
+            |row| row.get(0),
+        )?;
+        if serde_json::from_str::<Value>(&stored).map_err(|_| refused())? != *item {
+            return Err(refused());
+        }
+    }
+    Ok((state, proof))
+}
+
+fn prove_launch_receipts(
+    tx: &Transaction<'_>,
+    scope: &RootCompletionScope<'_>,
+    e: &LaunchTerminalEvidence<'_>,
+) -> Stored<()> {
+    if e.launch_sequence <= 0
+        || e.release_sequence <= e.launch_sequence
+        || e.release_sequence > 9_007_199_254_740_991
+        || e.release.as_str() != format!("{}:release", e.launch)
+        || e.binding.thread() != scope.thread
+        || e.binding.instance() != scope.instance
+        || e.binding.provider_thread() != scope.provider_thread
+    {
+        return Err(refused());
+    }
+    let receipts = ReceiptStore::on_connection(tx);
+    for (cmd, seq, version, kind, terminal, item) in [
+        (
+            e.launch,
+            e.launch_sequence,
+            7,
+            "thread.create",
+            "turn-item.updated",
+            e.user,
+        ),
+        (
+            e.release,
+            e.release_sequence,
+            11,
+            "prepared-run.release",
+            "run.updated",
+            e.preparation,
+        ),
+    ] {
+        let receipt = receipts.get(cmd.as_str())?.ok_or_else(refused)?;
+        if receipt.aggregate_kind != Aggregate::Thread
+            || receipt.aggregate_id != scope.thread.as_str()
+            || receipt.command_type != kind
+            || receipt.result_sequence != seq
+            || receipt.status != "accepted"
+            || receipt.error.is_some()
+        {
+            return Err(refused());
+        }
+        let terminal_exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM orchestration_events WHERE sequence=?1 AND stream_version=?2
+             AND event_type=?3 AND stream_id=?4 AND aggregate_kind='thread' AND actor_kind='server'
+             AND application_event_version=2 AND command_id=?5 AND correlation_id=?5
+             AND causation_event_id IS NULL AND occurred_at=?6)",
+            params![seq,version,terminal,scope.thread.as_str(),cmd.as_str(),receipt.accepted_at],
+            |row| row.get(0),
+        )?;
+        if !terminal_exists {
+            return Err(refused());
+        }
+        let payload: String = tx.query_row(
+            "SELECT payload_json FROM orchestration_events WHERE stream_version=?1
+             AND event_type='turn-item.updated' AND stream_id=?2 AND aggregate_kind='thread'
+             AND actor_kind='server' AND application_event_version=2
+             AND command_id=?3 AND correlation_id=?3 AND causation_event_id IS NULL
+             AND occurred_at=?4 AND sequence<?5 AND octet_length(payload_json)<=?6",
+            params![
+                version - 1,
+                scope.thread.as_str(),
+                cmd.as_str(),
+                receipt.accepted_at,
+                seq,
+                ROW_BYTES
+            ],
+            |row| row.get(0),
+        )?;
+        if serde_json::from_str::<Value>(&payload).map_err(|_| refused())? != *item {
+            return Err(refused());
+        }
+    }
+    Ok(())
+}
+
+fn prove_launched_items(
+    state: &ThreadState,
+    expected_user: &Value,
+    expected_preparation: &Value,
+    user_id: &str,
+    reply: &str,
+    turn: &str,
+) -> Stored<LaunchTerminalItems> {
+    if !matches!(state.turn_items.as_slice(), [user, prep, assistant]
+        if user == expected_user && prep == expected_preparation
+            && valid_launch_turn_items(user,prep,assistant, user_id,reply,turn))
+        || !matches!(state.messages.as_slice(), [first, second]
+            if (str_field(first,"id") == Some(user_id) && first["role"] == "user"
+                && str_field(second,"id") == Some(reply) && second["role"] == "assistant")
+            || (str_field(second,"id") == Some(user_id) && second["role"] == "user"
+                && str_field(first,"id") == Some(reply) && first["role"] == "assistant"))
+    {
+        return Err(refused());
+    }
+    Ok(LaunchTerminalItems {
+        state: state.clone(),
+    })
+}
+
+fn valid_launch_turn_items(
+    user: &Value,
+    prep: &Value,
+    assistant: &Value,
+    user_id: &str,
+    reply: &str,
+    turn: &str,
+) -> bool {
+    user["ordinal"] == 1_000_001
+        && user["type"] == "user_message"
+        && user["messageId"] == user_id
+        && user["status"] == "completed"
+        && prep["ordinal"] == 1_000_002
+        && prep["type"] == "command_execution"
+        // The original release updates the display title, retaining its
+        // original input. Compare the completed fact, not its preparing label.
+        && prep["title"] == "Workspace ready"
+        && prep["input"] == "Preparing workspace"
+        && prep["output"] == "Workspace preparation completed."
+        && prep["exitCode"] == 0
+        && prep["status"] == "completed"
+        && assistant["ordinal"] == 1_000_003
+        && assistant["type"] == "assistant_message"
+        && assistant["status"] == "completed"
+        && assistant["phase"] == "final_answer"
+        && assistant["providerTurnId"] == turn
+        && assistant["messageId"] == reply
+}
+
 #[derive(Clone, Copy)]
 enum TerminalHistory<'a> {
     Ordinary,
     Generated(&'a ProvedHistory),
     Wire(&'a ProvedHistory),
     Bound(&'a ProvedHistory, &'a BoundAcpStart),
+    Launch(&'a LaunchTerminalEvidence<'a>),
 }
 
 impl<'a> TerminalHistory<'a> {
     fn proved(self) -> Option<&'a ProvedHistory> {
         match self {
-            Self::Ordinary => None,
+            Self::Ordinary | Self::Launch(_) => None,
             Self::Generated(history) => Some(history),
             Self::Wire(history) | Self::Bound(history, _) => Some(history),
         }
@@ -505,11 +724,13 @@ fn load_ordinary_terminal_snapshot(
                  GROUP BY key HAVING COUNT(*)>1
              )
          ELSE 0 END";
+    let completed_launch_predicate = completed_wire_predicate.replacen("ordinal=2", "ordinal=1", 1);
     let terminal = reader.one(
         "orchestration_v2_projection_provider_turns", "provider_turn_id",
         "thread_id=?1 OR node_id=?4 OR run_attempt_id=?3 OR provider_thread_id=?5 OR provider_turn_id=?6",
         match phase {
             TerminalPhase::Completed if matches!(fixture, TerminalHistory::Wire(_) | TerminalHistory::Bound(..)) => completed_wire_predicate,
+            TerminalPhase::Completed if matches!(fixture, TerminalHistory::Launch(_)) => completed_launch_predicate.as_str(),
             TerminalPhase::Completed =>
                 "provider_turn_id=?6 AND thread_id=?1 AND provider_thread_id=?5 AND node_id=?4
                  AND run_attempt_id=?3 AND status='completed' AND completed_at IS NOT NULL",
@@ -536,7 +757,7 @@ fn load_ordinary_terminal_snapshot(
 
     if history.is_some() {
         let (native_thread_id, valid_turn) = match fixture {
-            TerminalHistory::Ordinary => return Err(refused()),
+            TerminalHistory::Ordinary | TerminalHistory::Launch(_) => return Err(refused()),
             TerminalHistory::Generated(_) => (
                 thread.to_owned(),
                 terminal["nativeTurnRef"]
@@ -576,6 +797,23 @@ fn load_ordinary_terminal_snapshot(
         }
     }
 
+    if let TerminalHistory::Launch(e) = fixture {
+        let native_ref = serde_json::json!({"driver":"acp","nativeId":e.binding.native_session(),"strength":"strong"});
+        if driver != "acp"
+            || root_run["ordinal"] != 1
+            || terminal["ordinal"] != 1
+            || root_run["workspacePreparation"] != serde_json::json!({"type":"root"})
+            || turn != format!("acp-text-turn:{attempt}:1")
+            || root_attempt["nativeThreadId"] != e.binding.native_session()
+            || native["nativeThreadRef"] != native_ref
+            || terminal["nativeThreadRef"] != native_ref
+            || terminal.get("nativeTurnRef") != Some(&Value::Null)
+            || !bound_ready_session_matches(&provider_sessions, session_id, e.binding)
+        {
+            return Err(refused());
+        }
+    }
+
     let capture_scope = reader.one(
         "orchestration_v2_projection_checkpoint_scopes",
         "scope_id",
@@ -607,6 +845,12 @@ fn load_ordinary_terminal_snapshot(
         return Err(refused());
     }
 
+    if let TerminalHistory::Launch(e) = fixture
+        && (capture_scope["cwd"] != e.binding.cwd() || capture_scope["ordinalWithinParent"] != 0)
+    {
+        return Err(refused());
+    }
+
     let messages = reader.read(
         "orchestration_v2_projection_messages", "message_id",
         "thread_id=?1 OR run_id=?2 OR node_id=?4",
@@ -629,6 +873,13 @@ fn load_ordinary_terminal_snapshot(
         "turn_item_id",
         "thread_id=?1 OR run_id=?2 OR node_id=?4 OR provider_thread_id=?5 OR provider_turn_id=?6",
         match phase {
+            TerminalPhase::Completed if matches!(fixture, TerminalHistory::Launch(_)) => {
+                "thread_id=?1 AND run_id=?2 AND node_id=?4 AND status='completed'
+                 AND type IN ('user_message','command_execution','assistant_message')
+                 AND parent_item_id IS NULL
+                 AND (provider_thread_id IS NULL OR provider_thread_id=?5)
+                 AND (provider_turn_id IS NULL OR provider_turn_id=?6)"
+            }
             TerminalPhase::Completed => {
                 "thread_id=?1 AND run_id=?2 AND node_id=?4 AND status='completed'
                  AND type IN ('user_message','assistant_message') AND parent_item_id IS NULL
@@ -667,6 +918,8 @@ fn load_ordinary_terminal_snapshot(
         )?;
         match str_field(item, "type") {
             Some("user_message" | "assistant_message") => {}
+            Some("command_execution") if matches!(fixture, TerminalHistory::Launch(e) if item == e.preparation) =>
+                {}
             Some("run_interrupt_request") if phase == TerminalPhase::Interrupted => {
                 requests += 1;
                 validate_interrupt_request(item, run, provider_thread, turn, &terminal)?;
@@ -919,5 +1172,68 @@ mod bound_second_interrupted_authorship_tests {
             require_bound_second_interrupted_authorship(&wrong_prompt_item, "second-message")
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod launched_timeline_tests {
+    use super::{ThreadState, prove_launched_items};
+    use serde_json::json;
+
+    #[test]
+    fn launched_terminal_timeline_retains_only_exact_preparation_at_pinned_ordinals() {
+        let user = json!({"ordinal":1_000_001,"type":"user_message","status":"completed","messageId":"prompt"});
+        let prep = json!({"ordinal":1_000_002,"type":"command_execution","status":"completed",
+            "title":"Workspace ready","input":"Preparing workspace",
+            "output":"Workspace preparation completed.","exitCode":0});
+        let assistant = json!({"ordinal":1_000_003,"type":"assistant_message","status":"completed",
+            "phase":"final_answer","providerTurnId":"turn","messageId":"reply"});
+        let original = ThreadState {
+            turn_items: vec![user.clone(), prep.clone(), assistant],
+            messages: vec![
+                json!({"id":"prompt","role":"user"}),
+                json!({"id":"reply","role":"assistant"}),
+            ],
+            ..Default::default()
+        };
+        let prove = |state: &ThreadState| {
+            prove_launched_items(state, &user, &prep, "prompt", "reply", "turn")
+        };
+        let evidence = prove(&original).unwrap();
+        assert_eq!(evidence.preparation(), &prep);
+        assert!(evidence.matches(&original));
+        // Matching injected evidence alone cannot redefine the required
+        // original completed preparation shape.
+        for (field, value) in [
+            ("title", json!("Preparing workspace")),
+            ("output", json!("Not prepared")),
+            ("exitCode", json!(1)),
+        ] {
+            let mut wrong = original.clone();
+            wrong.turn_items[1][field] = value;
+            assert!(
+                prove_launched_items(
+                    &wrong,
+                    &user,
+                    &wrong.turn_items[1],
+                    "prompt",
+                    "reply",
+                    "turn",
+                )
+                .is_err()
+            );
+        }
+        let mut wrong = original.clone();
+        wrong.turn_items[1]["input"] = json!("Not the original workspace preparation");
+        assert!(prove(&wrong).is_err());
+        assert!(!evidence.matches(&wrong));
+        wrong = original.clone();
+        wrong.turn_items[2]["ordinal"] = json!(1_000_004);
+        assert!(prove(&wrong).is_err());
+        wrong = original.clone();
+        wrong.turn_items[2]["providerTurnId"] = json!("different");
+        assert!(prove(&wrong).is_err());
+        wrong.turn_items = original.turn_items[..2].into();
+        assert!(prove(&wrong).is_err());
     }
 }

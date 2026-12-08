@@ -1,6 +1,15 @@
 //! Opt-in original thread.create and root-only empty launch on an authorized signed socket.
 //! No ticket issuance, cookie parsing, network setup, Send, or provider boot.
 
+// Parsed in isolation until the full launch owner and settlement are wired.
+#[cfg(test)]
+#[path = "first_message_launch.rs"]
+mod first_message_launch;
+
+#[cfg(test)]
+#[path = "first_message_fixture_socket.rs"]
+pub(in crate::auth::rpc) mod first_message_fixture_socket;
+
 use std::{net::SocketAddr, time::Instant};
 
 use axum::extract::ws::{Message, WebSocket};

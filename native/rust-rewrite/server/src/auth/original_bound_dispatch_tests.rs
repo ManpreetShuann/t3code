@@ -109,6 +109,124 @@ async fn signed_client_thread_create_persists_and_reads_the_same_catalog() {
 }
 
 #[tokio::test]
+async fn signed_first_message_launch_prepares_and_transfers_on_real_loopback() {
+    use std::{
+        sync::{Arc, OnceLock},
+        time::Instant,
+    };
+
+    use crate::services::orch_engine::client_thread_create_intake::first_message_fixture_intake::FirstMessageFixture;
+
+    timeout(
+        Duration::from_secs(8),
+        LocalSet::new().run_until(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let origin = format!("http://{address}");
+            let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+            let mut auth = BrowserAuth::new(address, Uuid::new_v4(), Some(&nonce)).unwrap();
+            auth.require_fresh_event_shell().unwrap();
+            let shared = auth.shared.clone();
+            let pinned = Arc::new(OnceLock::<(Uuid, Instant)>::new());
+            let active_pin = pinned.clone();
+            let (fixture, supervisor, task) = FirstMessageFixture::new(
+                Instant::now() + Duration::from_secs(7),
+                Arc::new(move || {
+                    // Construction precedes browser bootstrap. No dispatcher is
+                    // reachable before the exact session is bound below.
+                    shared.state.lock().is_ok_and(|state| match active_pin.get() {
+                        Some((id, deadline)) => state.session.as_ref().is_some_and(|session| {
+                            session.id == *id
+                                && session.deadline == *deadline
+                                && *deadline > Instant::now()
+                        }),
+                        None => state.session.is_none(),
+                    })
+                }),
+            )
+            .unwrap();
+            let scope = fixture.scope().clone();
+            auth.project_rpc_event_shell =
+                Some(Arc::new(super::EventShellLane::FirstMessageFixture(Box::new(fixture))));
+            let shared = auth.shared.clone();
+            let router = routes(auth);
+            let cookie = sign_in(&router, address, &origin, &nonce).await;
+            {
+                let state = shared.state.lock().unwrap();
+                let session = state.session.as_ref().unwrap();
+                pinned.set((session.id, session.deadline)).unwrap();
+            }
+            let ticket = mint(&router, address, &origin, &cookie).await;
+            let task = spawn_local(task.run());
+            let (shutdown, server) = serve(listener, router);
+            assert_eq!(upgrade(address, &origin, None, Some(&cookie)).await.0, 400);
+            assert_eq!(
+                upgrade(address, "http://invalid.example", Some(&ticket), None)
+                    .await
+                    .0,
+                403
+            );
+            let (status, mut socket) = upgrade(address, &origin, Some(&ticket), None).await;
+            assert_eq!(status, 101);
+            let reused = upgrade(address, &origin, Some(&ticket), None).await.0;
+            assert!(matches!(reused, 401 | 403));
+
+            let message = Uuid::new_v4().to_string();
+            let text = "  Save this first prompt.\nPreserve the spacing.  ";
+            let original = json!({
+                "_tag":"Request", "id":"launch", "tag":"orchestration.launchThread", "headers":[],
+                "payload":{
+                    "commandId":scope.launch_command, "threadId":scope.thread, "projectId":scope.project,
+                    "title":"First signed launch", "creationSource":"web",
+                    "runtimeMode":"approval-required", "interactionMode":"default",
+                    "modelSelection":{"instanceId":scope.instance,"model":scope.model},
+                    "workspaceStrategy":{"type":"root"},
+                    "initialMessage":{"messageId":message,"text":text,"attachments":[]}
+                }
+            });
+            send_json(&mut socket, original.clone()).await;
+            let first = frame_json(&mut socket).await;
+            assert_eq!(first["requestId"], "launch");
+            assert_eq!(first["exit"]["_tag"], "Success");
+            let initial = &first["exit"]["value"];
+            assert_eq!(initial["resumed"], false);
+            assert_eq!(initial["threadId"], scope.thread.as_str());
+            assert_eq!(initial["projection"]["runs"][0]["status"], "preparing");
+            assert_eq!(initial["projection"]["messages"][0]["text"], text);
+            assert_eq!(initial["projection"]["providerSessions"], json!([]));
+
+            let mut retry = original;
+            retry["id"] = json!("retry");
+            send_json(&mut socket, retry.clone()).await;
+            let retry_reply = frame_json(&mut socket).await;
+            let mut expected = initial.clone();
+            expected["resumed"] = json!(true);
+            assert_eq!(retry_reply["requestId"], "retry");
+            assert_eq!(retry_reply["exit"]["value"], expected);
+            retry["id"] = json!("changed");
+            retry["payload"]["initialMessage"]["text"] = json!("A different first prompt.");
+            send_json(&mut socket, retry).await;
+            assert_eq!(
+                frame_json(&mut socket).await["exit"]["cause"][0]["error"]["_tag"],
+                "OrchestrationV2ThreadLaunchError"
+            );
+            // No provider work kicked off before the explicit authorized handoff.
+            supervisor.handoff().await.unwrap().assert_preparing_owner(
+                &scope,
+                initial["sequence"].as_u64().unwrap(),
+                &message,
+            );
+            drop(socket);
+            shutdown.send(()).unwrap();
+            server.await.unwrap().unwrap();
+            task.await.unwrap();
+        }),
+    )
+    .await
+    .expect("bounded authenticated first-message launch");
+}
+
+#[tokio::test]
 async fn phased_signed_dispatch_creates_then_sends_on_one_listener_after_reconnect() {
     timeout(
         Duration::from_secs(12),

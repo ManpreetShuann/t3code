@@ -5,7 +5,8 @@ use tokio::sync::{broadcast, oneshot};
 
 use super::worker::WorkerHandle;
 use crate::services::orch_engine::{
-    ids::{ProviderInstanceId, ThreadId},
+    ReleasedRootLaunchWireIdentity,
+    ids::{ProviderInstanceId, ProviderThreadId, ThreadId},
     provider::{
         Adapted, AdapterError, AdapterEvent, EnsureThreadInput, ForkInput, InterruptInput,
         ModelSelection, OpenSessionInput, ProviderCapabilities, ProviderSession,
@@ -34,6 +35,50 @@ impl WireSession {
         worker: WorkerHandle,
         cwd: &str,
         bound_transport: bool,
+    ) -> Adapted<Self> {
+        let provider_thread_id =
+            ProviderThreadId::new(format!("wire-acp:{}", input.provider_session_id));
+        Self::new_with_thread(
+            instance,
+            input,
+            capabilities,
+            worker,
+            (cwd, bound_transport),
+            provider_thread_id,
+        )
+    }
+
+    /// The alternate identity comes only from the sealed, already released
+    /// private launch. This does not open a transport or register readiness.
+    pub(super) fn new_for_released_root(
+        instance: ProviderInstanceId,
+        input: OpenSessionInput,
+        capabilities: ProviderCapabilities,
+        worker: WorkerHandle,
+        cwd: &str,
+        proof: &ReleasedRootLaunchWireIdentity<'_>,
+    ) -> Adapted<Self> {
+        let provider_thread_id = proof
+            .matching_thread(&instance, &input, cwd)
+            .ok_or_else(invalid)?
+            .clone();
+        Self::new_with_thread(
+            instance,
+            input,
+            capabilities,
+            worker,
+            (cwd, true),
+            provider_thread_id,
+        )
+    }
+
+    fn new_with_thread(
+        instance: ProviderInstanceId,
+        input: OpenSessionInput,
+        capabilities: ProviderCapabilities,
+        worker: WorkerHandle,
+        (cwd, bound_transport): (&str, bool),
+        provider_thread_id: ProviderThreadId,
     ) -> Adapted<Self> {
         if !entity(instance.as_str())
             || !entity(input.thread_id.as_str())
@@ -65,7 +110,7 @@ impl WireSession {
             "extensionStatuses":[],"createdAt":now,"updatedAt":now,"lastError":null
         });
         let provider_thread = json!({
-            "id":format!("wire-acp:{}", input.provider_session_id),"driver":"acp",
+            "id":provider_thread_id,"driver":"acp",
             "providerInstanceId":instance,"providerSessionId":input.provider_session_id,
             "appThreadId":input.thread_id,"ownerNodeId":null,
             "nativeThreadRef":{"driver":"acp","nativeId":worker.native_session_id(),"strength":"strong"},

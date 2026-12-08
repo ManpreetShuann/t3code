@@ -35,6 +35,9 @@ use crate::services::orchestration::{
     events::EventStore,
 };
 
+#[path = "root_launch_readonly_reopen.rs"]
+pub(in crate::services::orch_engine) mod root_launch_file;
+
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 #[derive(Eq, PartialEq)]
@@ -307,26 +310,14 @@ impl EventShellGenesis {
         } = input;
         self.require_identity()?;
         drop(outbox);
-        close_writer(store)?;
-        self.require_closed_file()?;
-        let reader = Connection::open_with_flags(
+        close_and_read_same_file(
+            directory,
+            store,
             &self.database,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            || self.require_identity(),
+            || self.require_closed_file(),
+            read,
         )
-        .map_err(|_| refused())?;
-        reader.busy_timeout(std::time::Duration::from_millis(150))?;
-        reader.pragma_update(None, "trusted_schema", false)?;
-        reader.pragma_update(None, "query_only", true)?;
-        let readonly = Store::from_retained_readonly(reader, self.database.clone())?;
-        check_manifest(readonly.connection())?;
-        self.require_identity()?;
-        let reopened = read(&readonly)?;
-        drop(readonly);
-        self.require_closed_file()?;
-        drop(directory);
-        Ok(reopened)
     }
 
     fn require_identity(&self) -> Stored<()> {
@@ -342,34 +333,7 @@ impl EventShellGenesis {
 
     fn require_closed_file(&self) -> Stored<()> {
         self.require_identity()?;
-        for suffix in SIDECARS {
-            let sidecar = self
-                .database
-                .with_file_name(format!("{DATABASE_FILE}{suffix}"));
-            if !fs::symlink_metadata(sidecar)
-                .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
-            {
-                return Err(refused());
-            }
-        }
-        // No raw descriptor is opened while SQLite reader/writer locks exist.
-        let mut file = OpenOptions::new()
-            .read(true)
-            .custom_flags(
-                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
-            )
-            .open(&self.database)
-            .map_err(|_| refused())?;
-        let meta = file.metadata().map_err(|_| refused())?;
-        let mut header = [0; 100];
-        file.read_exact(&mut header).map_err(|_| refused())?;
-        if (meta.dev(), meta.ino()) != (self.file.device, self.file.inode)
-            || &header[..16] != b"SQLite format 3\0"
-            || header[18..20] != [1, 1]
-        {
-            return Err(refused());
-        }
-        Ok(())
+        check_closed_file(&self.database, &self.file)
     }
 
     fn read_completed(
@@ -456,6 +420,68 @@ impl EventShellGenesis {
             turn,
         })
     }
+}
+
+fn close_and_read_same_file<T>(
+    directory: tempfile::TempDir,
+    store: Store,
+    database: &Path,
+    check_identity: impl Fn() -> Stored<()>,
+    check_closed: impl Fn() -> Stored<()>,
+    read: impl FnOnce(&Store) -> Stored<T>,
+) -> Stored<T> {
+    // Store precedes the owning directory in the destruction order, even if
+    // the very first identity check fails.
+    let owned = (store, directory);
+    check_identity()?;
+    let (store, directory) = owned;
+    close_writer(store)?;
+    check_closed()?;
+    let reader = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|_| refused())?;
+    reader.busy_timeout(std::time::Duration::from_millis(150))?;
+    reader.pragma_update(None, "trusted_schema", false)?;
+    reader.pragma_update(None, "query_only", true)?;
+    let readonly = Store::from_retained_readonly(reader, database.to_path_buf())?;
+    check_manifest(readonly.connection())?;
+    check_identity()?;
+    let answer = read(&readonly)?;
+    drop(readonly);
+    check_closed()?;
+    drop(directory);
+    Ok(answer)
+}
+
+fn check_closed_file(database: &Path, expected: &FileIdentity) -> Stored<()> {
+    for suffix in SIDECARS {
+        let sidecar = database.with_file_name(format!("{DATABASE_FILE}{suffix}"));
+        if !fs::symlink_metadata(sidecar)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(refused());
+        }
+    }
+    // No raw descriptor is opened while SQLite reader/writer locks exist.
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(database)
+        .map_err(|_| refused())?;
+    let meta = file.metadata().map_err(|_| refused())?;
+    let mut header = [0; 100];
+    file.read_exact(&mut header).map_err(|_| refused())?;
+    if (meta.dev(), meta.ino()) != (expected.device, expected.inode)
+        || &header[..16] != b"SQLite format 3\0"
+        || header[18..20] != [1, 1]
+    {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 fn store_path(store: &Store) -> Option<PathBuf> {

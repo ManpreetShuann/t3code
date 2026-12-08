@@ -24,6 +24,7 @@ use tokio::io::{AsyncRead, AsyncWrite, BufReader, split};
 use crate::{
     acp_transport::{ClientInfo, ProtocolGeneration},
     services::orch_engine::{
+        ReleasedRootLaunchWireIdentity,
         ids::ProviderInstanceId,
         provider::{
             Adapted, AdapterError, ModelSelection, OpenSessionInput, ProviderAdapter,
@@ -352,6 +353,55 @@ impl AcpProviderAdapter {
         }
         Ok(Arc::new(session))
     }
+}
+
+/// Prepare only one injected in-memory handshake for an already released
+/// root launch. No generic adapter or transport factory is installed.
+#[allow(dead_code)] // Private launch consumer is not mounted yet.
+pub(crate) async fn open_released_root_fixture_peer(
+    instance: &ProviderInstanceId,
+    input: OpenSessionInput,
+    cwd: &Path,
+    proof: &ReleasedRootLaunchWireIdentity<'_>,
+    peer: tokio::io::DuplexStream,
+) -> Adapted<Arc<WireSession>> {
+    let spelling = cwd.to_str().ok_or_else(invalid)?;
+    if !instance_slug(instance.as_str())
+        || proof.matching_thread(instance, &input, spelling).is_none()
+        || private_directory(cwd).as_deref() != Some(cwd)
+    {
+        return Err(invalid());
+    }
+    let (read, write) = split(peer);
+    let client = ClientInfo {
+        name: "t3-rust-acp".to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        title: None,
+    };
+    let worker = worker::launch_configured(
+        BufReader::new(read),
+        write,
+        &client,
+        spelling,
+        ProtocolGeneration::V2,
+        worker::LaunchOptions {
+            progress: None,
+            allow_fixture_close: false,
+            budget: worker::RuntimeBudget::BOUND_TRANSPORT,
+        },
+    )
+    .await?;
+    if private_directory(cwd).as_deref() != Some(cwd) {
+        return Err(invalid());
+    }
+    Ok(Arc::new(WireSession::new_for_released_root(
+        instance.clone(),
+        input,
+        capabilities(),
+        worker,
+        spelling,
+        proof,
+    )?))
 }
 
 enum LiteralRevisionHandoff {

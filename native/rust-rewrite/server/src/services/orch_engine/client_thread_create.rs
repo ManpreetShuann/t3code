@@ -2,6 +2,10 @@
 //! its one preissued thread, then move exactly that ledger to the ACP owner.
 //! This is not an auth check, RPC mount, runtime launcher, or Send admission.
 
+#[cfg(test)]
+#[path = "first_message_fixture_intake.rs"]
+pub(crate) mod first_message_fixture_intake;
+
 use serde_json::Value;
 use uuid::Uuid;
 

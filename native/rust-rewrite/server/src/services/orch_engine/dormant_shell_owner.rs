@@ -21,6 +21,11 @@ use super::{
     ids::{CommandId, IdAllocator, ProjectId, ProviderInstanceId, ThreadId, Timestamp},
     store_sqlite::agent_event,
 };
+#[path = "root_launch_admission.rs"]
+#[allow(dead_code)] // Opt-in launch admission; no transport invokes it yet.
+pub(super) mod root_launch_admission;
+pub(crate) use root_launch_admission::ReleasedRootLaunchWireIdentity;
+
 use crate::services::orchestration::{
     db::{Store, StoreError, Stored},
     events::{EventStore, ProjectEvent},

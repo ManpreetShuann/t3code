@@ -15,6 +15,10 @@ use super::{
     first_send_sqlite::FirstSendRequest,
 };
 
+#[path = "bound_acp_original_starting.rs"]
+mod starting;
+pub use starting::{BoundAcpStartingProjection, read_bound_acp_original_starting};
+
 const MAX_ROW_BYTES: i64 = 128 * 1024;
 const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
 

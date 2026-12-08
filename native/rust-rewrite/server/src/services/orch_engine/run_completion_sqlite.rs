@@ -249,7 +249,7 @@ pub fn write_ordinary_root_completion(
     Ok(stored)
 }
 
-fn write_ordinary_root_completion_in(
+pub(super) fn write_ordinary_root_completion_in(
     tx: &Transaction<'_>,
     target: CompletionTarget<'_>,
     plan: &CompletedRootRunPlan,
