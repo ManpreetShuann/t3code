@@ -26,6 +26,7 @@ mod provider_ui;
 mod quick_switch;
 mod retained_acp_client;
 mod retained_acp_window;
+mod retained_preview_viewer;
 mod rpc;
 mod sample_attachment_data;
 mod scripted_engine_fixture;
@@ -4263,6 +4264,36 @@ fn parse_scripted_engine_fixture(
 
 fn main() {
     let args = std::env::args_os().collect::<Vec<_>>();
+    let private_args = args.get(1..).unwrap_or_default();
+    const ARCHIVE_CHECK: &str = "--private-preview-archive-check-stdin";
+    const ARCHIVE_VIEW: &str = "--private-preview-archive-stdin";
+    if private_args.iter().any(|arg| {
+        let bytes = arg.as_encoded_bytes();
+        [ARCHIVE_CHECK, ARCHIVE_VIEW].iter().any(|flag| {
+            bytes == flag.as_bytes()
+                || bytes
+                    .strip_prefix(flag.as_bytes())
+                    .is_some_and(|suffix| suffix.starts_with(b"="))
+        })
+    }) {
+        let check = match private_args {
+            [flag] if flag == ARCHIVE_CHECK => true,
+            [flag] if flag == ARCHIVE_VIEW => false,
+            _ => {
+                eprintln!("Use one private saved preview flag by itself.");
+                std::process::exit(2);
+            }
+        };
+        match retained_preview_viewer::load_stdin() {
+            Ok(_) if check => println!("Native offline preview transcript accepted."),
+            Ok(transcript) => retained_acp_window::run_saved_preview(transcript),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     match event_shell_launch::selected(args.get(1..).unwrap_or_default()) {
         Ok(Some(mode)) => {
             if let Err(error) = event_shell_launch::run(mode) {

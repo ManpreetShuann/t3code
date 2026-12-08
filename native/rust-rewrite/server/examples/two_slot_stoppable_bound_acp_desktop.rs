@@ -16,9 +16,13 @@ fn main() -> std::process::ExitCode {
 ))]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
-    use std::{path::Path, process::ExitCode};
+    use std::{
+        path::{Path, PathBuf},
+        process::ExitCode,
+    };
 
     let mut args = std::env::args_os().skip(1);
+    let mut save = None;
     let (argument, mode, title) = match (args.next(), args.next(), args.next(), args.next()) {
         (Some(flag), None, None, None) if flag == "--help" => {
             usage();
@@ -45,6 +49,37 @@ async fn main() -> std::process::ExitCode {
         }
         (Some(flag), Some(path), None, None) if flag == "--original-thread-reopen" => {
             (path, demo::Mode::OriginalWindowReopen, None)
+        }
+        (Some(flag), Some(directory), Some(path), None)
+            if flag == "--save-original-transcript"
+                || flag == "--headless-save-original-transcript" =>
+        {
+            let directory = PathBuf::from(directory);
+            if !directory.is_absolute() {
+                eprintln!("Choose an absolute path for a new private archive directory.");
+                return ExitCode::FAILURE;
+            }
+            save = Some(directory);
+            let mode = if flag == "--headless-save-original-transcript" {
+                demo::Mode::OriginalHistory
+            } else {
+                demo::Mode::OriginalWindowReopen
+            };
+            (path, mode, None)
+        }
+        (Some(flag), Some(directory), Some(path), None)
+            if flag == "--open-original-transcript"
+                || flag == "--headless-open-original-transcript" =>
+        {
+            let headless = flag == "--headless-open-original-transcript";
+            return match demo::open_preview(Path::new(&directory), Path::new(&path), headless).await
+            {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("Could not open the archived preview: {error}.");
+                    ExitCode::FAILURE
+                }
+            };
         }
         (Some(flag), Some(title), Some(path), None) if flag == "--new-thread" => {
             let Some(title) = title.to_str().and_then(demo::checked_title) else {
@@ -75,7 +110,12 @@ async fn main() -> std::process::ExitCode {
         }
     };
     let result = tokio::task::LocalSet::new()
-        .run_until(demo::run(Path::new(&argument), mode, title))
+        .run_until(demo::run(
+            Path::new(&argument),
+            mode,
+            title,
+            save.as_deref(),
+        ))
         .await;
     if let Err(error) = result {
         eprintln!("Synthetic two-turn desktop demo stopped: {error}.");
@@ -106,6 +146,13 @@ fn usage() {
     eprintln!(
         "--headless-new-thread <desktop path> verifies a titled creation with the native client."
     );
+    eprintln!(
+        "--save-original-transcript <new private archive directory> <desktop path> saves one completed synthetic preview."
+    );
+    eprintln!(
+        "--open-original-transcript <existing private archive directory> <desktop path> opens only the saved display text."
+    );
+    eprintln!("Prefix either save or open mode with --headless- to check it without a window.");
     eprintln!("Uses a disposable scratch thread and a synthetic peer, not a real provider.");
 }
 
@@ -128,6 +175,7 @@ mod demo {
     use serde_json::{Value, json};
     use t3_native_server::{
         acp_transport::{AcpTransport, Frame, RequestId},
+        retained_preview_transcript,
         services::orch_engine::{
             bound_acp_app_handoff::{
                 BoundAcpAppHost, EventShellPreviewTitle,
@@ -296,6 +344,7 @@ mod demo {
         path: &Path,
         mode: Mode,
         title: Option<EventShellPreviewTitle>,
+        save: Option<&Path>,
     ) -> Result<()> {
         let desktop = trusted_binary(path)?;
         let cwd = tempfile::tempdir().map_err(|_| "disposable desktop directory")?;
@@ -510,6 +559,24 @@ mod demo {
         let retired = retired
             .map_err(|_| "owner cleanup deadline")?
             .map_err(|_| "owner task did not finish")??;
+        if let Some(directory) = save {
+            if !matches!(mode, Mode::OriginalHistory | Mode::OriginalWindowReopen) {
+                return Err("saved preview requires the retired original chat mode");
+            }
+            let exact = retired.ok_or("no completed original preview to save")?;
+            let turn = exact.turn();
+            if turn.ordinal != 1
+                || (matches!(mode, Mode::OriginalHistory)
+                    && (turn.text != "Check the original thread."
+                        || turn.reply != "The original thread replied."))
+            {
+                return Err("retired preview did not match the exact completed scope");
+            }
+            let record = exact.display_export()?;
+            retained_preview_transcript::write_new(directory, &record)?;
+            println!("Completed synthetic preview saved to the new private archive.");
+            return Ok(());
+        }
         match (mode, retired) {
             (Mode::OriginalHistory, Some(turn))
                 if turn.turn().ordinal == 1
@@ -529,6 +596,26 @@ mod demo {
             }
             (_, None) => {}
             (_, Some(_)) => return Err("unexpected read-only reopen"),
+        }
+        Ok(())
+    }
+
+    pub(super) async fn open_preview(
+        directory: &Path,
+        desktop: &Path,
+        headless: bool,
+    ) -> Result<()> {
+        let desktop = trusted_binary(desktop)?;
+        let transcript = retained_preview_transcript::read(directory)?;
+        let bytes = serde_json::to_vec(&transcript).map_err(|_| "archived preview encoding")?;
+        if bytes.len() > t3_native_protocol::RETAINED_PREVIEW_MAX_JSON_BYTES {
+            return Err("archived preview size");
+        }
+        let cwd = tempfile::tempdir().map_err(|_| "archived preview directory")?;
+        // This mode creates no catalog, socket, provider or launch credential.
+        run_saved_child(&desktop, cwd.path(), &bytes, headless, true).await?;
+        if headless {
+            println!("Native viewer verified the archived preview offline.");
         }
         Ok(())
     }
@@ -582,7 +669,7 @@ mod demo {
                 })
                 .await
         });
-        let result = run_saved_child(desktop, cwd, &record, headless).await;
+        let result = run_saved_child(desktop, cwd, &record, headless, false).await;
         record.fill(0);
         let _ = stop.send(());
         let clean = matches!(timeout(CLEANUP, &mut listener_task).await, Ok(Ok(Ok(()))));
@@ -603,6 +690,7 @@ mod demo {
         cwd: &Path,
         record: &[u8],
         headless: bool,
+        offline: bool,
     ) -> Result<()> {
         let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "viewer signal guard")?;
         let mut terminate = signal(SignalKind::terminate()).map_err(|_| "viewer signal guard")?;
@@ -615,12 +703,20 @@ mod demo {
             .kill_on_drop(true);
         let limit = if headless {
             command
-                .arg("--private-original-reopened-viewer-check-stdin")
+                .arg(if offline {
+                    "--private-preview-archive-check-stdin"
+                } else {
+                    "--private-original-reopened-viewer-check-stdin"
+                })
                 .stdout(Stdio::piped());
             HEADLESS_LIMIT
         } else {
             command
-                .arg("--retained-bound-acp-stdin")
+                .arg(if offline {
+                    "--private-preview-archive-stdin"
+                } else {
+                    "--retained-bound-acp-stdin"
+                })
                 .stdout(Stdio::null());
             for key in [
                 "DISPLAY",
@@ -645,15 +741,18 @@ mod demo {
             let completed = async {
                 if headless {
                     let stdout = child.stdout.take().ok_or("viewer stdout pipe")?;
-                    const RECEIPT: &[u8] =
-                        b"Native read-only viewer verified the original saved reply.\n";
-                    let mut buf = Vec::with_capacity(RECEIPT.len() + 1);
+                    let receipt: &[u8] = if offline {
+                        b"Native offline preview transcript accepted.\n"
+                    } else {
+                        b"Native read-only viewer verified the original saved reply.\n"
+                    };
+                    let mut buf = Vec::with_capacity(receipt.len() + 1);
                     stdout
-                        .take((RECEIPT.len() + 1) as u64)
+                        .take((receipt.len() + 1) as u64)
                         .read_to_end(&mut buf)
                         .await
                         .map_err(|_| "viewer receipt read")?;
-                    if buf.as_slice() != RECEIPT {
+                    if buf.as_slice() != receipt {
                         return Err("viewer receipt mismatch");
                     }
                 }

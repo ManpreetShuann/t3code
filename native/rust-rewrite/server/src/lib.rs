@@ -5,6 +5,9 @@ pub mod acp_cgroup_counters;
 pub mod acp_instance_draft;
 pub mod acp_instance_store;
 pub mod acp_launch_contract;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod acp_linux_host_preflight;
 pub mod acp_option_update;
 pub mod acp_owned_stdio;
 pub mod acp_provider_adapter;
@@ -35,6 +38,9 @@ pub mod linked_git_index;
 pub mod local_workspace;
 pub mod native_project_store;
 mod preview_wire_peer;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod retained_preview_transcript;
 pub mod services;
 pub mod settings_client_patch;
 pub mod settings_read_fixture;

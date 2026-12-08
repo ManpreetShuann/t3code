@@ -47,6 +47,11 @@ and cleanup were enforced. Next bind both to one trusted supervisor
 instance and independently verify its generated-only canary on a suitable
 host. No provider mode is enabled by these prerequisites.
 
+The passive Linux host check is available with
+`cargo run -p t3-native-server --example acp_host_preflight`.
+A candidate result is a prerequisite only. It does not validate the mount,
+process, storage, network, or cleanup isolation of a provider run.
+
 The bound ACP first-turn path now has an isolated application adapter:
 a private scratch project and thread, one already-bound peer, scoped Send
 and Stop, and receipt-backed status and history. Its separately constructed

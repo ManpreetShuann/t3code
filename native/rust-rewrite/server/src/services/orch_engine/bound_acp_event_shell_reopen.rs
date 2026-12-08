@@ -76,12 +76,26 @@ pub struct EventShellReopenedTranscript {
     user_message: MessageId,
     assistant_message: MessageId,
     sequence: u64,
+    title: String,
     turn: BoundAcpNativeTurn,
 }
 
 impl EventShellReopenedTranscript {
     pub fn turn(&self) -> &BoundAcpNativeTurn {
         &self.turn
+    }
+
+    /// Copy only inert display fields out of the verified, retired preview.
+    /// The returned record cannot authorize a reopened chat or a new Send.
+    pub fn display_export(
+        &self,
+    ) -> Result<t3_native_protocol::RetainedPreviewTranscript, &'static str> {
+        t3_native_protocol::RetainedPreviewTranscript::new(
+            self.title.clone(),
+            self.turn.text.clone(),
+            self.turn.reply.clone(),
+            self.turn.completed_at.clone(),
+        )
     }
 
     pub(super) fn into_view(self) -> SelectedCompletedTranscript {
@@ -405,6 +419,9 @@ impl EventShellGenesis {
         .ok()
         .filter(|n| (1..=9_007_199_254_740_991).contains(n))
         .ok_or_else(refused)?;
+        let authoring: Value =
+            serde_json::from_str(&self.rows[1].payload).map_err(|_| refused())?;
+        let title = authoring["title"].as_str().ok_or_else(refused)?.to_owned();
         tx.commit()?;
         Ok(EventShellReopenedTranscript {
             project: binding.project().clone(),
@@ -412,6 +429,7 @@ impl EventShellGenesis {
             user_message,
             assistant_message,
             sequence,
+            title,
             turn,
         })
     }

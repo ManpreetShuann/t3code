@@ -127,6 +127,36 @@ uses a new local SQLite database and a simulated ACP peer. It deletes the demo
 data on exit and never opens your existing projects, provider account, or T3
 database. These commands do not ship a production app or claim visual parity.
 
+### Save a synthetic preview and open it later
+
+From the Rust rewrite directory on Linux, build the desktop and archive
+one completed preview:
+
+```sh
+cargo build --locked --manifest-path desktop/Cargo.toml
+desktop="$(realpath desktop/target/debug/t3-native-desktop)"
+cargo run --locked -p t3-native-server --example two_slot_stoppable_bound_acp_desktop -- \
+  --save-original-transcript "$HOME/t3-preview-archive" "$desktop"
+```
+
+Send one test message, wait for the simulated reply, and close the window.
+The archive uses a new, private directory: it will not overwrite anything.
+Choose an unused path under your own home directory. If you close before
+the reply is saved, nothing is archived. Later, open the saved preview:
+
+```sh
+cargo run --locked -p t3-native-server --example two_slot_stoppable_bound_acp_desktop -- \
+  --open-original-transcript "$HOME/t3-preview-archive" "$desktop"
+```
+
+The archived preview is display-only. It stores the title, prompt, reply,
+and completion time as plain text in a private JSON file, not the database,
+tokens, project path, or provider session. You cannot resume the chat from the
+archive. It opens without starting a server or provider. Substitute
+`--headless-save-original-transcript` and
+`--headless-open-original-transcript` to verify both steps without
+drawing a window; the headless save uses generated test text.
+
 ## Check the scripted Rust backend
 
 ```sh

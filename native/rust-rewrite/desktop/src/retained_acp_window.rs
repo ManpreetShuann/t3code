@@ -6,6 +6,8 @@ use gpui::{
     prelude::*, px, rgb, rgba, size,
 };
 
+use t3_native_protocol::RetainedPreviewTranscript;
+
 use crate::{
     appearance::{self, Appearance, Palette},
     retained_acp_client::{self, RetainedHandoff, RetainedTranscript},
@@ -14,6 +16,7 @@ use crate::{
 enum State {
     Loading,
     Saved(Box<RetainedTranscript>),
+    SavedPreview(Box<RetainedPreviewTranscript>),
     Unavailable,
 }
 
@@ -102,6 +105,34 @@ impl Render for RetainedView {
                         palette,
                     ))
             }
+            State::SavedPreview(transcript) => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(div().text_sm().child(transcript.title().to_owned()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.muted))
+                        .child(format!("Completed · {}", transcript.completed_at())),
+                )
+                .child(saved_row(
+                    "You",
+                    transcript.prompt(),
+                    palette.user_message,
+                    palette,
+                ))
+                .child(saved_row(
+                    "Assistant",
+                    transcript.reply(),
+                    palette.composer_surface,
+                    palette,
+                )),
+        };
+        let heading = if matches!(&self.state, State::SavedPreview(_)) {
+            "Saved synthetic preview"
+        } else {
+            "Saved ACP transcript"
         };
         div()
             .size_full()
@@ -111,7 +142,7 @@ impl Render for RetainedView {
             .p_5()
             .bg(rgb(palette.canvas))
             .text_color(rgb(palette.foreground))
-            .child(div().text_lg().child("Saved ACP transcript"))
+            .child(div().text_lg().child(heading))
             .child(
                 div()
                     .text_sm()
@@ -131,6 +162,22 @@ impl Render for RetainedView {
 }
 
 pub(crate) fn run(handoff: RetainedHandoff) {
+    run_window("T3 Code — Saved ACP Transcript", |cx| {
+        RetainedView::open(handoff, cx)
+    });
+}
+
+pub(crate) fn run_saved_preview(transcript: RetainedPreviewTranscript) {
+    run_window("T3 Code — Saved synthetic preview", |_| RetainedView {
+        state: State::SavedPreview(Box::new(transcript)),
+        scroll: ScrollHandle::new(),
+    });
+}
+
+fn run_window(
+    title: &'static str,
+    create: impl FnOnce(&mut Context<RetainedView>) -> RetainedView + 'static,
+) {
     Application::new().run(move |cx: &mut App| {
         appearance::install(cx, Appearance::System);
         let bounds = Bounds::centered(None, size(px(740.), px(560.)), cx);
@@ -138,14 +185,14 @@ pub(crate) fn run(handoff: RetainedHandoff) {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("T3 Code — Saved ACP Transcript".into()),
+                    title: Some(title.into()),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
             move |window, cx| {
                 appearance::follow_window(window, cx);
-                cx.new(|cx| RetainedView::open(handoff, cx))
+                cx.new(create)
             },
         );
         if opened.is_ok() {
