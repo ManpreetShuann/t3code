@@ -1,4 +1,4 @@
-//! Bounded snapshot and history on the same private, phased loopback listener.
+//! Scoped thread detail, transcript, bounded snapshot, and anchored history.
 //! These routes are never mounted for the ordinary application or a static lane.
 
 use std::time::{Duration, Instant};
@@ -18,7 +18,7 @@ use super::{
     resolve_event_lane, unique_header,
 };
 use crate::services::orch_engine::{
-    bound_acp_http::original_single_history_for_owner,
+    bound_acp_http::{OriginalThreadView, original_single_history_for_owner},
     bound_acp_original_bounded::BoundAcpOriginalBounded,
 };
 
@@ -27,6 +27,11 @@ const READ_LIMIT: Duration = Duration::from_secs(5);
 
 pub(super) fn routes() -> Router<BrowserAuth> {
     Router::new()
+        .route("/api/orchestration/threads/{threadId}", get(detail))
+        .route(
+            "/api/orchestration/threads/{threadId}/transcript",
+            get(transcript),
+        )
         .route(
             "/api/orchestration/threads/{threadId}/bounded",
             get(bounded),
@@ -35,6 +40,14 @@ pub(super) fn routes() -> Router<BrowserAuth> {
             "/api/orchestration/threads/{threadId}/history",
             get(history),
         )
+}
+
+async fn detail(State(auth): State<BrowserAuth>, request: Request) -> Response {
+    read(&auth, request, View::Detail).await
+}
+
+async fn transcript(State(auth): State<BrowserAuth>, request: Request) -> Response {
+    read(&auth, request, View::Transcript).await
 }
 
 async fn bounded(State(auth): State<BrowserAuth>, request: Request) -> Response {
@@ -47,6 +60,8 @@ async fn history(State(auth): State<BrowserAuth>, request: Request) -> Response 
 
 #[derive(Clone, Copy)]
 enum View {
+    Detail,
+    Transcript,
     Bounded,
     History,
 }
@@ -54,8 +69,10 @@ enum View {
 impl View {
     fn suffix(self) -> &'static str {
         match self {
-            Self::Bounded => "bounded",
-            Self::History => "history",
+            Self::Detail => "",
+            Self::Transcript => "/transcript",
+            Self::Bounded => "/bounded",
+            Self::History => "/history",
         }
     }
 }
@@ -114,7 +131,7 @@ async fn read(auth: &BrowserAuth, request: Request, view: View) -> Response {
     };
     let owner = lane.owner_for_read();
     let thread = owner.thread().as_str();
-    if request.uri().path() != format!("/api/orchestration/threads/{thread}/{}", view.suffix()) {
+    if request.uri().path() != format!("/api/orchestration/threads/{thread}{}", view.suffix()) {
         return no_store(StatusCode::NOT_FOUND);
     }
     let Ok(cursor) = read_query(view, request.uri().query()) else {
@@ -146,7 +163,16 @@ async fn read(auth: &BrowserAuth, request: Request, view: View) -> Response {
                 Ok(BoundAcpOriginalBounded::Completed(snapshot))
                     if snapshot["projection"]["thread"]["id"].as_str() == Some(thread) =>
                 {
-                    no_store(Json(snapshot))
+                    let projector = match view {
+                        View::Detail => OriginalThreadView::Detail,
+                        View::Transcript => OriginalThreadView::Transcript,
+                        View::Bounded => OriginalThreadView::Bounded,
+                        View::History => return no_store(StatusCode::BAD_REQUEST),
+                    };
+                    match projector.project(*snapshot, thread) {
+                        Some(body) => no_store(Json(body)),
+                        None => no_store(StatusCode::CONFLICT),
+                    }
                 }
                 // No Send receipt yet is not evidence the existing thread was
                 // deleted. Pending/interrupted projections are not proved here.
@@ -170,10 +196,13 @@ async fn read(auth: &BrowserAuth, request: Request, view: View) -> Response {
 fn read_query(view: View, query: Option<&str>) -> Result<Option<&str>, ()> {
     let Some(query) = query else {
         return match view {
-            View::Bounded => Ok(None),
+            View::Detail | View::Transcript | View::Bounded => Ok(None),
             View::History => Err(()),
         };
     };
+    if matches!(view, View::Detail | View::Transcript) {
+        return Err(());
+    }
     let mut seen: u8 = 0;
     let mut cursor = None;
     for part in query.split('&') {
@@ -207,6 +236,11 @@ mod tests {
     #[test]
     fn accepts_only_known_hints_and_one_history_cursor() {
         assert_eq!(read_query(View::Bounded, None), Ok(None));
+        for view in [View::Detail, View::Transcript] {
+            assert_eq!(read_query(view, None), Ok(None));
+            assert_eq!(read_query(view, Some("compactIds=1")), Err(()));
+            assert_eq!(read_query(view, Some("cursor=YQ")), Err(()));
+        }
         assert_eq!(
             read_query(
                 View::Bounded,
@@ -289,6 +323,12 @@ pub(super) mod wire_test {
         assert_eq!(get(addr, &path, None, false).await.0, 401);
         assert_eq!(get(addr, &path, Some(cookie), true).await.0, 401);
         assert_eq!(get(addr, &path, Some(cookie), false).await.0, 409);
+        let detail = format!("/api/orchestration/threads/{thread}");
+        for path in [&detail, &thread_path(thread, "transcript")] {
+            assert_eq!(get(addr, path, None, false).await.0, 401);
+            assert_eq!(get(addr, path, Some(cookie), true).await.0, 401);
+            assert_eq!(get(addr, path, Some(cookie), false).await.0, 409);
+        }
         let other = thread_path("another-thread", "bounded");
         assert_eq!(get(addr, &other, Some(cookie), false).await.0, 404);
     }
@@ -322,6 +362,36 @@ pub(super) mod wire_test {
         assert_eq!(items.len(), 2);
         let assistant = &items[1];
         assert_eq!(assistant["item"]["text"], reply);
+
+        let detail = format!("/api/orchestration/threads/{thread}");
+        let (status, body) = get(addr, &detail, Some(cookie), false).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({
+                "snapshotSequence": bounded["snapshotSequence"],
+                "projection": bounded["projection"],
+            })
+        );
+        let transcript = thread_path(thread, "transcript");
+        let (status, body) = get(addr, &transcript, Some(cookie), false).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({
+                "threadId": thread,
+                "title": bounded["projection"]["thread"]["title"],
+                "updatedAt": bounded["projection"]["updatedAt"],
+                "items": items,
+            })
+        );
+        let unexpected_query = format!("{transcript}?compactIds=1");
+        assert_eq!(
+            get(addr, &unexpected_query, Some(cookie), false).await.0,
+            400
+        );
+        let other = thread_path("another-thread", "transcript");
+        assert_eq!(get(addr, &other, Some(cookie), false).await.0, 404);
 
         let mut cursor = json!({
             "v":1,

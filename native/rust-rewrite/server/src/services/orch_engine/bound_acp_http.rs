@@ -395,7 +395,7 @@ async fn original_project_snapshot(
 /// The private proof permits one complete, local, settled turn, with the same
 /// scoped snapshot as the bounded reader. It is not a general thread export.
 #[derive(Clone, Copy)]
-enum OriginalThreadView {
+pub(crate) enum OriginalThreadView {
     Detail,
     Transcript,
     Bounded,
@@ -411,7 +411,7 @@ impl OriginalThreadView {
         format!("/api/orchestration/threads/{owned_thread_id}{suffix}")
     }
 
-    fn project(self, mut bounded: Value, owned_thread_id: &str) -> Option<Value> {
+    pub(crate) fn project(self, mut bounded: Value, owned_thread_id: &str) -> Option<Value> {
         if matches!(self, Self::Bounded) {
             return Some(bounded);
         }
