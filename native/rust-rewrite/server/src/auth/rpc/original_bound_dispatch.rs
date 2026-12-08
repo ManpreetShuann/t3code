@@ -312,6 +312,31 @@ impl Lane {
                     };
                     completed_thread_find::reply(&id, result)
                 }
+                Frame::TurnItem(id, thread, item_id) => {
+                    if !self.has_startup_config() {
+                        return Some(MALFORMED);
+                    }
+                    if !active() {
+                        return None;
+                    }
+                    let result = if thread == self.thread {
+                        self.owner
+                            .original_completed_turn_item(thread.clone(), item_id)
+                            .await
+                            .ok()
+                            .flatten()
+                    } else {
+                        None
+                    };
+                    match result {
+                        Some(value) => success(&id, value),
+                        None => failure(
+                            &id,
+                            json!({"_tag":"OrchestrationV2GetThreadProjectionError",
+                                   "threadId":thread,"message":"Failed to load turn item"}),
+                        ),
+                    }
+                }
                 Frame::Family(id, thread) => {
                     if !self.has_startup_config() {
                         return Some(MALFORMED);
@@ -553,6 +578,7 @@ enum Frame {
     Dispatch(Value, ServerCommand),
     Stop(Value, ServerCommand),
     Projection(Value, ThreadId),
+    TurnItem(Value, ThreadId, String),
     Family(Value, ThreadId),
     Find(Value, crate::services::orchestration::thread_find::Request),
     Labels(Value, crate::services::orch_engine::original_thread_labels::ThreadLabels, Vec<String>),
@@ -570,6 +596,7 @@ impl Frame {
             | Self::Find(id, _)
             | Self::Labels(id, _, _)
             | Self::Family(id, _)
+            | Self::TurnItem(id, _, _)
             | Self::Projection(id, _)
             | Self::Subscribe(id, _, _) => Some(id),
             Self::Ping | Self::Ack(_) | Self::Interrupt(_) => None,
@@ -604,6 +631,26 @@ enum ProjectionMethod {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProjectionPayload {
     thread_id: String,
+}
+
+#[derive(Deserialize)]
+enum TurnItemMethod {
+    #[serde(rename = "orchestration.getTurnItem")]
+    GetTurnItem,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TurnItemPayload {
+    thread_id: String,
+    item_id: String,
+    // The pinned store keys by thread/item only; revision is a cache hint.
+    #[serde(default, rename = "revision", deserialize_with = "present_revision")]
+    _revision: Option<String>,
+}
+
+fn present_revision<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(value).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -746,6 +793,19 @@ fn decode(raw: &str) -> Result<Frame, ()> {
             return Err(());
         }
         return Ok(Frame::Projection(frame.id, ThreadId::new(thread)));
+    }
+    if let Ok(frame) = serde_json::from_str::<RequestFrame<TurnItemPayload, TurnItemMethod>>(raw) {
+        let TurnItemPayload { thread_id, item_id, .. } = frame.payload;
+        if !valid_request_id(&frame.id)
+            || !valid_scope_id(&thread_id)
+            || item_id.is_empty()
+            || item_id.len() > 4096
+            || crate::services::orchestration::decode::js_trim(&item_id) != item_id
+            || item_id.chars().any(char::is_control)
+        {
+            return Err(());
+        }
+        return Ok(Frame::TurnItem(frame.id, ThreadId::new(thread_id), item_id));
     }
     if let Ok(frame) = serde_json::from_str::<RequestFrame<ProjectionPayload, FamilyMethod>>(raw) {
         if !valid_request_id(&frame.id) || !valid_scope_id(&frame.payload.thread_id) {

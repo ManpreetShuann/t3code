@@ -149,6 +149,8 @@ enum Request {
     #[cfg(unix)]
     OriginalLabels(super::original_thread_labels::ThreadLabels, Vec<String>, oneshot::Sender<Stored<Value>>),
     #[cfg(unix)]
+    OriginalCompletedTurnItem(ThreadId, String, oneshot::Sender<Stored<Option<Value>>>),
+    #[cfg(unix)]
     OriginalThreadFamily(ThreadId, oneshot::Sender<Stored<Option<Value>>>),
     #[cfg(unix)]
     OriginalCompletedShell(oneshot::Sender<Stored<Option<Value>>>),
@@ -362,6 +364,19 @@ impl BoundAcpOwner {
     ) -> Stored<Value> {
         let (respond, response) = oneshot::channel();
         self.tx.try_send(Request::OriginalLabels(kind, ids, respond)).map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn original_completed_turn_item(
+        &self,
+        thread: ThreadId,
+        item_id: String,
+    ) -> Stored<Option<Value>> {
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalCompletedTurnItem(thread, item_id, respond))
+            .map_err(|_| refused())?;
         response.await.map_err(|_| unresolved())?
     }
 
@@ -1695,6 +1710,22 @@ async fn run_inner(
                 let _ = respond.send(answer);
             }
             #[cfg(unix)]
+            Some(Request::OriginalCompletedTurnItem(thread, item_id, respond)) => {
+                let result = match saved.as_deref() {
+                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
+                        super::bound_acp_original_shell::read_completed_turn_item(
+                            &owned,
+                            binding,
+                            &send.command,
+                            send.status_request(binding, &canonical_now()),
+                            &thread,
+                            &item_id,
+                        ),
+                    _ => Ok(None),
+                };
+                let _ = respond.send(result);
+            }
+            #[cfg(unix)]
             Some(Request::OriginalThreadFamily(thread, respond)) => {
                 let result = match saved.as_deref() {
                     Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
@@ -2143,6 +2174,10 @@ fn answer_second_in_progress(
         #[cfg(unix)]
         Request::OriginalLabels(_, _, respond) => {
             let _ = respond.send(Err(refused()));
+        }
+        #[cfg(unix)]
+        Request::OriginalCompletedTurnItem(_, _, respond) => {
+            let _ = respond.send(Ok(None));
         }
         #[cfg(unix)]
         Request::OriginalThreadFamily(_, respond) => {

@@ -19,6 +19,52 @@ use crate::services::orchestration::{
 
 const MAX_SAFE_SEQUENCE: i64 = 9_007_199_254_740_991;
 
+/// Load one persisted plain item in the same transaction as the completed
+/// no-fork proof. The generic loader cannot widen the proved two-item timeline.
+pub(super) fn read_completed_turn_item(
+    owner: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+    thread_id: &ThreadId,
+    item_id: &str,
+) -> Stored<Option<Value>> {
+    if thread_id != binding.thread() {
+        return Ok(None);
+    }
+    let store = owner.store();
+    let tx = store.connection().unchecked_transaction()?;
+    let scope = BoundAcpNativeHistoryScope {
+        project: binding.project(),
+        thread: binding.thread(),
+        command: command.command_id(),
+    };
+    let BoundAcpOriginalBounded::Completed(bounded) =
+        read_bound_acp_original_bounded_in(store, &tx, scope, binding, command, request)?
+    else {
+        return Ok(None);
+    };
+    let items = bounded["projection"]["visibleTurnItems"]
+        .as_array()
+        .ok_or_else(refused)?;
+    let expected = items
+        .iter()
+        .find(|row| row["sourceItemId"].as_str() == Some(item_id));
+    // The original lookup ignores revision and returns null only for a miss.
+    let result = crate::services::orchestration::reads::turn_item(
+        &tx, thread_id.as_str(), item_id,
+    )?;
+    let actual = result.get("item").ok_or_else(refused)?;
+    match expected {
+        Some(row) if row["sourceThreadId"].as_str() == Some(thread_id.as_str())
+            && row["item"].is_object() && actual == &row["item"] => {}
+        None if actual.is_null() => {}
+        _ => return Err(refused()),
+    }
+    tx.commit()?;
+    Ok(Some(result))
+}
+
 /// Resolve actual family rows only for this proved completed, no-fork owner.
 pub(super) fn read_completed_thread_family(
     owner: &BoundAcpOwnedStore,

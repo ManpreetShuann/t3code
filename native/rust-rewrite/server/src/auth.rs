@@ -1,5 +1,7 @@
 mod acp_chat;
 mod acp_fixture;
+#[cfg(target_os = "linux")]
+mod browser_trace_ingest;
 #[cfg(all(test, unix))]
 mod original_bound_dispatch_tests;
 #[cfg(all(test, unix))]
@@ -9,16 +11,17 @@ mod original_bound_stop_tests;
 #[cfg(all(test, unix))]
 mod original_bound_stream_tests;
 mod original_projects;
+#[cfg(all(test, target_os = "linux"))]
+mod persisted_project_navigation_fixture;
 #[cfg(unix)]
 mod phased_bound_reads;
 #[cfg(unix)]
 mod phased_project_reads;
-#[cfg(all(test, target_os = "linux"))]
-mod persisted_project_navigation_fixture;
 mod project_acp_drafts;
 mod project_metadata;
 mod project_mutation_http;
 mod rpc;
+mod voice_credential_status_http;
 
 #[doc(hidden)]
 pub use rpc::dormant_shell::EventShellDeltaFixture;
@@ -156,6 +159,8 @@ pub struct BrowserAuth {
     synthetic_project_chat: bool,
     test_acp_chat: Option<Arc<acp_chat::Turns>>,
     workspace_services: Option<Arc<crate::services::Lane>>,
+    #[cfg(target_os = "linux")]
+    local_trace_ingest: bool,
     native_keybindings_scratch: Option<Arc<crate::services::settings::ScratchStore>>,
 }
 
@@ -282,7 +287,8 @@ impl EventShellLane {
             Self::FirstMessageFixture(fixture) => {
                 let expected: &[&str] = &["orchestration:read", "orchestration:operate"];
                 let response = session.response();
-                response.scopes == expected && response.permissions == expected
+                response.scopes == expected
+                    && response.permissions == expected
                     && fixture.allows_socket(session.id, session.deadline)
             }
             #[cfg(unix)]
@@ -433,7 +439,9 @@ impl PhasedClientCreateSupervisor {
         .with_startup_shell(scope.startup_shell().clone());
         let dispatch = if let Some(environment) = self.startup_environment {
             let config = rpc::original_bound_startup::ConfigFixture::new(
-                environment, self.bind, scope.startup_shell(),
+                environment,
+                self.bind,
+                scope.startup_shell(),
             )
             .filter(|fixture| fixture.matches_cookie(&self.shared.cookie_name))
             .ok_or_else(BrowserAuth::event_shell_refused)?;
@@ -526,6 +534,8 @@ impl BrowserAuth {
             synthetic_project_chat: false,
             test_acp_chat: None,
             workspace_services: None,
+            #[cfg(target_os = "linux")]
+            local_trace_ingest: false,
             native_keybindings_scratch: None,
             shared: Arc::new(Shared {
                 authority: address.to_string(),
@@ -1096,24 +1106,44 @@ impl BrowserAuth {
 
         self.require_fresh_event_shell()?;
         let now = Instant::now();
-        let address: SocketAddr = self.shared.authority.parse().map_err(|_| Self::event_shell_refused())?;
-        if address.ip() != std::net::Ipv4Addr::LOCALHOST || address.port() == 0
-            || expiry <= now || expiry > now + Duration::from_secs(60)
+        let address: SocketAddr = self
+            .shared
+            .authority
+            .parse()
+            .map_err(|_| Self::event_shell_refused())?;
+        if address.ip() != std::net::Ipv4Addr::LOCALHOST
+            || address.port() == 0
+            || expiry <= now
+            || expiry > now + Duration::from_secs(60)
         {
             return Err(Self::event_shell_refused());
         }
         let shared = self.shared.clone();
         let pin = Arc::new(OnceLock::<(Uuid, Instant)>::new());
         let active_pin = pin.clone();
-        let (fixture, supervisor, task) = FirstMessageFixture::new(expiry, Arc::new(move || {
-            shared.state.lock().is_ok_and(|state| match active_pin.get() {
-                Some((id, deadline)) => state.session.as_ref().is_some_and(|session| {
-                    session.id == *id && session.deadline == *deadline && *deadline > Instant::now()
-                }),
-                None => state.session.is_none()
-                    && state.bootstrap.as_ref().is_some_and(|bootstrap| bootstrap.deadline > Instant::now()),
-            })
-        })).map_err(|_| Self::event_shell_refused())?;
+        let (fixture, supervisor, task) = FirstMessageFixture::new(
+            expiry,
+            Arc::new(move || {
+                shared
+                    .state
+                    .lock()
+                    .is_ok_and(|state| match active_pin.get() {
+                        Some((id, deadline)) => state.session.as_ref().is_some_and(|session| {
+                            session.id == *id
+                                && session.deadline == *deadline
+                                && *deadline > Instant::now()
+                        }),
+                        None => {
+                            state.session.is_none()
+                                && state
+                                    .bootstrap
+                                    .as_ref()
+                                    .is_some_and(|bootstrap| bootstrap.deadline > Instant::now())
+                        }
+                    })
+            }),
+        )
+        .map_err(|_| Self::event_shell_refused())?;
         let scope = fixture.scope().clone();
         let (close, closed) = tokio::sync::oneshot::channel();
         self.project_rpc_event_shell = Some(Arc::new(EventShellLane::FirstMessageFixture(
@@ -1125,7 +1155,9 @@ impl BrowserAuth {
     #[cfg(unix)]
     fn uses_developer_first_message_fixture(&self) -> bool {
         #[cfg(any(test, feature = "private-first-message-fixture"))]
-        if let Some(EventShellLane::FirstMessageFixture(fixture)) = self.project_rpc_event_shell.as_deref() {
+        if let Some(EventShellLane::FirstMessageFixture(fixture)) =
+            self.project_rpc_event_shell.as_deref()
+        {
             return fixture.requires_authenticated_close();
         }
         false
@@ -1457,6 +1489,30 @@ impl BrowserAuth {
         Ok(self)
     }
 
+    /// Enable local-only trace recording on the explicitly configured workspace owner.
+    pub fn with_local_trace_ingest(self) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            if self.workspace_services.is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Local trace ingestion requires explicit workspace services.",
+                ));
+            }
+            Ok(Self {
+                local_trace_ingest: true,
+                ..self
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Local trace ingestion is not supported on this platform.",
+            ))
+        }
+    }
+
     pub fn with_native_keybindings_scratch(
         mut self,
         admission: NativeKeybindingsScratchAdmission,
@@ -1617,7 +1673,26 @@ pub fn routes(state: BrowserAuth) -> Router {
     let router = if state.workspace_services.is_some() {
         router
             .merge(project_mutation_http::routes())
+            .merge(voice_credential_status_http::routes(cfg!(unix)))
             .merge(original_projects::workspace_snapshot_routes())
+    } else {
+        router
+    };
+    #[cfg(target_os = "linux")]
+    let router = if state.local_trace_ingest && state.workspace_services.is_some() {
+        router.merge(browser_trace_ingest::routes(|state_dir, body| async move {
+            use crate::services::server_misc::{trace_ingest, trace_ingest_store};
+            use browser_trace_ingest::TraceIngestError;
+
+            let records = trace_ingest::decode_otlp_trace_records(&body)
+                .map_err(|_| TraceIngestError::InvalidPayload)?;
+            if records.is_empty() {
+                return Err(TraceIngestError::InvalidPayload);
+            }
+            trace_ingest_store::append_trace_batch(&state_dir, records)
+                .await
+                .map_err(|_| TraceIngestError::WriteFailed)
+        }))
     } else {
         router
     };
@@ -1745,7 +1820,7 @@ async fn bound_dispatch_startup_shell(
                 Ok(Ok(Some(snapshot))) => no_store(Json(snapshot)),
                 _ => no_store(StatusCode::CONFLICT),
             }
-        },
+        }
         EventShellLane::ClientCreate(lane) => match lane.snapshot(expiry, live).await {
             Some(snapshot) => no_store(Json(snapshot)),
             None => no_store(StatusCode::SERVICE_UNAVAILABLE),
@@ -1957,8 +2032,9 @@ async fn create_session(
         workspace_services: auth.workspace_services.is_some(),
     };
     let response = session.response();
-#[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
-    if let Some(EventShellLane::FirstMessageFixture(fixture)) = auth.project_rpc_event_shell.as_deref()
+    #[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
+    if let Some(EventShellLane::FirstMessageFixture(fixture)) =
+        auth.project_rpc_event_shell.as_deref()
         && !fixture.pin_session(session.id, session.deadline)
     {
         return denied();

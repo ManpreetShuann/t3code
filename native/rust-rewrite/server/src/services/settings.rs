@@ -30,6 +30,7 @@ const DIAGNOSTICS_READ: &str = "diagnostics:read";
 const ENVIRONMENT_MAINTAIN: &str = "environment:maintain";
 
 pub use store::SECRET_REDACTED;
+pub(crate) use store::read_cloud_voice_key_flags;
 
 pub async fn dispatch(ctx: &ServiceContext, tag: &str, payload: &Value) -> Option<Dispatch> {
     let dispatch = match tag {

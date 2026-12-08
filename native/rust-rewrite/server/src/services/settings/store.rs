@@ -245,10 +245,7 @@ pub struct Loaded {
     pub trusted: bool,
 }
 
-/// Decodes stored settings over the defaults: missing keys and nulls take the
-/// default, nested structs are filled field by field, and atomic keys are
-/// taken whole. Used for the file and to normalize a patched result.
-pub fn decode(mut value: Value) -> Result<Map<String, Value>, String> {
+fn normalize_legacy_streaming_modes(value: &mut Value) {
     if value.get("responseStreamingMode").and_then(Value::as_str) == Some("token") {
         value["responseStreamingMode"] = "paragraph".into();
     }
@@ -262,6 +259,13 @@ pub fn decode(mut value: Value) -> Result<Map<String, Value>, String> {
             }
         }
     }
+}
+
+/// Decodes stored settings over the defaults: missing keys and nulls take the
+/// default, nested structs are filled field by field, and atomic keys are
+/// taken whole. Used for the file and to normalize a patched result.
+pub fn decode(mut value: Value) -> Result<Map<String, Value>, String> {
+    normalize_legacy_streaming_modes(&mut value);
     json_schema::check(settings_schema(), &value)?;
     let Value::Object(file) = json_schema::project(settings_schema(), &value) else {
         return Err("expected an object".into());
@@ -338,6 +342,105 @@ pub fn load(state_dir: &Path) -> Result<Loaded, SettingsError> {
         settings = moved;
     }
     Ok(Loaded { settings, trusted })
+}
+
+/// Read only whether OpenAI, xAI and OpenRouter (in that order) are configured.
+/// The caller supplies its trusted server state directory, never a request path.
+/// Unlike `load`, this does not migrate settings or retrieve credential bytes.
+pub(crate) fn read_cloud_voice_key_flags(state_dir: &Path) -> Result<[bool; 3], SettingsError> {
+    #[cfg(not(unix))]
+    {
+        let _ = state_dir;
+        Err(SettingsError::new(
+            "read-file",
+            "Unsupported settings storage",
+        ))
+    }
+    #[cfg(unix)]
+    {
+        use std::{fs::File, io::Read as _, os::unix::fs::MetadataExt as _};
+
+        use rustix::{
+            fs::{AtFlags, FileType, Mode, OFlags, open, openat, statat},
+            io::Errno,
+        };
+
+        const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
+        const DIRECTORY: OFlags = OFlags::RDONLY
+            .union(OFlags::DIRECTORY)
+            .union(OFlags::NOFOLLOW)
+            .union(OFlags::CLOEXEC);
+        let unavailable = || SettingsError::new("read-file", "Settings storage is unavailable");
+        let invalid = || SettingsError::new("decode", "Settings file is invalid");
+        if !state_dir.is_absolute() || state_dir.parent().is_none() {
+            return Err(unavailable());
+        }
+        let state = match open(state_dir, DIRECTORY, Mode::empty()) {
+            Ok(state) => state,
+            Err(Errno::NOENT) => return Ok([false; 3]),
+            Err(_) => return Err(unavailable()),
+        };
+        let settings = match openat(
+            &state,
+            "settings.json",
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(settings) => File::from(settings),
+            Err(Errno::NOENT) => return Ok([false; 3]),
+            Err(_) => return Err(unavailable()),
+        };
+        let metadata = settings.metadata().map_err(|_| unavailable())?;
+        if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > MAX_SETTINGS_BYTES {
+            return Err(unavailable());
+        }
+        let mut raw = String::new();
+        let count = settings
+            .take(MAX_SETTINGS_BYTES + 1)
+            .read_to_string(&mut raw)
+            .map_err(|_| invalid())?;
+        if count as u64 != metadata.len() || count as u64 > MAX_SETTINGS_BYTES {
+            return Err(unavailable());
+        }
+        let mut settings = lenient_json(&raw).ok_or_else(invalid)?;
+        normalize_legacy_streaming_modes(&mut settings);
+        json_schema::check(settings_schema(), &settings).map_err(|_| invalid())?;
+        let credentials = &settings["cloudSpeechCredentials"];
+        let mut flags = [false; 3];
+        let mut secrets = None;
+        for (flag, field) in flags.iter_mut().zip(VOICE_FIELDS) {
+            let value = &credentials[field];
+            *flag = match value.as_str() {
+                Some(SECRET_REDACTED) => {
+                    if secrets.is_none() {
+                        match openat(&state, "secrets", DIRECTORY, Mode::empty()) {
+                            Ok(directory) => secrets = Some(directory),
+                            Err(Errno::NOENT) => continue,
+                            Err(_) => return Err(unavailable()),
+                        }
+                    }
+                    let name = format!("voice-cloud-{field}.bin");
+                    match statat(
+                        secrets.as_ref().ok_or_else(unavailable)?,
+                        name.as_str(),
+                        AtFlags::SYMLINK_NOFOLLOW,
+                    ) {
+                        Ok(stat)
+                            if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+                                && stat.st_nlink == 1 =>
+                        {
+                            stat.st_size > 0
+                        }
+                        Err(Errno::NOENT) => false,
+                        _ => return Err(unavailable()),
+                    }
+                }
+                Some(typed) => !typed.is_empty(),
+                None => is_secret_reference(value),
+            };
+        }
+        Ok(flags)
+    }
 }
 
 fn has_inline_voice_secret(settings: &Map<String, Value>) -> bool {
@@ -684,6 +787,81 @@ mod tests {
             Some(json!({"a": "http://x//y", "b": [1, 2]}))
         );
         assert_eq!(lenient_json("[,1]"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn voice_flags_read_real_settings_without_migrating_or_resolving() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        assert_eq!(
+            read_cloud_voice_key_flags(dir)
+                .unwrap_or_else(|_| panic!("fixture settings flags must load")),
+            [false; 3]
+        );
+
+        let body = json!({
+            "responseStreamingMode": "token",
+            "cloudSpeechCredentials": {
+                "openai": "inline-fixture",
+                "xai": SECRET_REDACTED,
+                "openrouter": {"provider": "fixture", "reference": "op://does/not/exist"}
+            }
+        })
+        .to_string();
+        fs::write(settings_path(dir), &body).unwrap();
+        assert_eq!(
+            read_cloud_voice_key_flags(dir)
+                .unwrap_or_else(|_| panic!("fixture settings flags must load")),
+            [true, false, true]
+        );
+        assert!(!dir.join("secrets").exists());
+
+        fs::create_dir(dir.join("secrets")).unwrap();
+        let marker = secret_path(dir, "voice-cloud-xai");
+        fs::write(&marker, b"").unwrap();
+        assert_eq!(
+            read_cloud_voice_key_flags(dir)
+                .unwrap_or_else(|_| panic!("fixture settings flags must load")),
+            [true, false, true]
+        );
+        fs::write(&marker, b"fixture").unwrap();
+        assert_eq!(
+            read_cloud_voice_key_flags(dir)
+                .unwrap_or_else(|_| panic!("fixture settings flags must load")),
+            [true, true, true]
+        );
+        assert_eq!(fs::read_to_string(settings_path(dir)).unwrap(), body);
+        assert!(!secret_path(dir, "voice-cloud-openai").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn voice_flags_reject_malformed_unbounded_and_symlinked_storage() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let settings = settings_path(dir);
+        fs::write(&settings, r#"{"cloudSpeechCredentials":{"xai":25}}"#).unwrap();
+        assert!(read_cloud_voice_key_flags(dir).is_err());
+        fs::File::create(&settings)
+            .unwrap()
+            .set_len(1024 * 1024 + 1)
+            .unwrap();
+        assert!(read_cloud_voice_key_flags(dir).is_err());
+
+        fs::remove_file(&settings).unwrap();
+        std::os::unix::fs::symlink(dir.join("other-settings"), &settings).unwrap();
+        assert!(read_cloud_voice_key_flags(dir).is_err());
+
+        fs::remove_file(&settings).unwrap();
+        fs::write(
+            &settings,
+            json!({"cloudSpeechCredentials": {"xai": SECRET_REDACTED}}).to_string(),
+        )
+        .unwrap();
+        fs::create_dir(dir.join("secrets")).unwrap();
+        std::os::unix::fs::symlink(&settings, secret_path(dir, "voice-cloud-xai")).unwrap();
+        assert!(read_cloud_voice_key_flags(dir).is_err());
     }
 
     #[test]

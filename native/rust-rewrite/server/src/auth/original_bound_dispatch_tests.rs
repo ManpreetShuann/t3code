@@ -351,6 +351,42 @@ async fn exercise_phased() {
     assert_completed_thread_find(&mut socket, thread, &projection["messages"][1]["id"]).await;
     assert_original_labels(&mut socket, thread, create_scope.project.as_str()).await;
     phase_reads::after_reply(address, &cookie, thread, REPLY).await;
+    let assistant = &projection["visibleTurnItems"][1];
+    let assistant_id = assistant["sourceItemId"].as_str().unwrap();
+    let turn_item = |id, thread, item, revision: Option<&str>| {
+        let mut payload = json!({"threadId":thread,"itemId":item});
+        if let Some(revision) = revision {
+            payload["revision"] = json!(revision);
+        }
+        json!({"_tag":"Request","id":id,"tag":"orchestration.getTurnItem",
+               "headers":[],"payload":payload})
+    };
+    for (id, revision) in [
+        ("saved-item", None),
+        ("saved-item-revision", Some(assistant["item"]["updatedAt"].as_str().unwrap())),
+        ("saved-item-stale", Some("stale-client-cache-hint")),
+    ] {
+        send_json(&mut socket, turn_item(id, thread, assistant_id, revision)).await;
+        let reply = frame_json(&mut socket).await;
+        assert_eq!(reply["requestId"], id);
+        assert_eq!(reply["exit"]["_tag"], "Success");
+        assert_eq!(reply["exit"]["value"], json!({"item":assistant["item"]}));
+        assert_eq!(reply["exit"]["value"]["item"]["text"], REPLY);
+    }
+    send_json(&mut socket, turn_item("missing-item", thread, "not-in-this-thread", None)).await;
+    let missing = frame_json(&mut socket).await;
+    assert_eq!(missing["requestId"], "missing-item");
+    assert_eq!(missing["exit"]["_tag"], "Success");
+    assert_eq!(missing["exit"]["value"], json!({"item":null}));
+    send_json(&mut socket, turn_item("foreign-item", "other-thread", assistant_id, None)).await;
+    let denied = frame_json(&mut socket).await;
+    assert_eq!(denied["requestId"], "foreign-item");
+    assert_eq!(denied["exit"]["_tag"], "Failure");
+    assert_eq!(
+        denied["exit"]["cause"][0]["error"],
+        json!({"_tag":"OrchestrationV2GetThreadProjectionError",
+               "threadId":"other-thread","message":"Failed to load turn item"})
+    );
     let (status, shell) = phase_reads::get(address, shell_path, Some(&cookie), false).await;
     assert_eq!(status, 200);
     let shell: Value = serde_json::from_slice(&shell).unwrap();

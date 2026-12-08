@@ -20,6 +20,10 @@ pub mod signer;
 mod telemetry;
 mod tools;
 mod trace;
+#[cfg(target_os = "linux")]
+pub(crate) mod trace_ingest;
+#[cfg(target_os = "linux")]
+pub(crate) mod trace_ingest_store;
 mod usage;
 mod wire;
 

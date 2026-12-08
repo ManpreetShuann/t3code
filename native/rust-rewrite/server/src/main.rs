@@ -321,6 +321,9 @@ struct Args {
         ]
     )]
     workspace_services: Option<PathBuf>,
+    /// Record scoped browser OTLP traces locally; never forwards to a collector.
+    #[arg(long, requires = "workspace_services")]
+    local_trace_ingest: bool,
     /// Enable inactive scratch editing in an existing absolute Linux state directory.
     #[arg(long, requires = "workspace_services", conflicts_with_all = [
         "enable_search_stream_fixture", "enable_generated_project_composer",
@@ -615,6 +618,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         Some(_) => return Err("--workspace-services needs an absolute existing directory.".into()),
         None => auth,
+    };
+    let auth = if args.local_trace_ingest {
+        auth.with_local_trace_ingest()?
+    } else {
+        auth
     };
     let auth = if let Some(admission) = scratch_admission {
         auth.with_native_keybindings_scratch(admission)?
