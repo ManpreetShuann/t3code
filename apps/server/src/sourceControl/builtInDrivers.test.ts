@@ -36,6 +36,10 @@ vi.mock("@t3tools/source-control-gitlab/server/driver", async () => {
   const Effect = await import("effect/Effect");
   return { driver: { make: Effect.suspend(() => mock.make!("gitlab")) } };
 });
+vi.mock("@t3tools/source-control-bitbucket-server/server/driver", async () => {
+  const Effect = await import("effect/Effect");
+  return { driver: { make: Effect.suspend(() => mock.make!("bitbucket-server")) } };
+});
 
 const kind = SourceControlProviderKind.make;
 const layerTest = Layer.mergeAll(
