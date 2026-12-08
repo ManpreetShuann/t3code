@@ -80,6 +80,12 @@ impl Lane {
         self
     }
 
+    pub(in crate::auth) fn environment(
+        &self,
+    ) -> Option<&t3_native_protocol::EnvironmentDescriptor> {
+        Some(self.startup_config.as_ref()?.environment())
+    }
+
     pub(in crate::auth) fn has_startup_config(&self) -> bool {
         self.startup_config.is_some()
     }

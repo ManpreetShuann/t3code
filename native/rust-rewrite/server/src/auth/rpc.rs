@@ -77,6 +77,74 @@ pub(super) fn ticket_routes() -> Router<BrowserAuth> {
         .route("/ws", get(upgrade))
 }
 
+/// Original HTTP entry points for the generated signed local browser.
+/// Issue only a local RPC ticket. Media and remote credentials do not
+/// pass through to the ordinary cookie-backed mint.
+#[cfg(unix)]
+pub(super) fn original_ticket_compat_routes() -> Router<BrowserAuth> {
+    Router::new()
+        .route("/api/auth/websocket-ticket", post(original_rpc_ticket))
+        .route(
+            "/api/auth/websocket-ticket/{use}",
+            post(original_ticket_for),
+        )
+}
+
+#[cfg(unix)]
+async fn original_rpc_ticket(
+    State(auth): State<BrowserAuth>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if uri.query().is_some()
+        || headers.contains_key(header::AUTHORIZATION)
+        || headers.contains_key("dpop")
+    {
+        return denied();
+    }
+    mint(State(auth), headers).await
+}
+
+#[cfg(unix)]
+async fn original_ticket_for(
+    State(auth): State<BrowserAuth>,
+    headers: HeaderMap,
+    uri: Uri,
+    axum::extract::Path(usage): axum::extract::Path<String>,
+) -> Response {
+    match usage.as_str() {
+        "rpc" => original_rpc_ticket(State(auth), headers, uri).await,
+        "media" => {
+            if !auth.local_request(&headers) || !metadata_compat_origin(&auth, &headers) {
+                return no_store(StatusCode::FORBIDDEN);
+            }
+            if uri.query().is_some()
+                || headers.contains_key(header::AUTHORIZATION)
+                || headers.contains_key("dpop")
+            {
+                return denied();
+            }
+            let Ok(state) = auth.shared.state.lock() else {
+                return no_store(StatusCode::SERVICE_UNAVAILABLE);
+            };
+            let Some(session) =
+                authenticated_session(&state, &headers, &auth.shared.cookie_name, Instant::now())
+            else {
+                return denied();
+            };
+            if !auth
+                .project_rpc_event_shell
+                .as_ref()
+                .is_some_and(|lane| lane.allowed_session(session))
+            {
+                return no_store(StatusCode::FORBIDDEN);
+            }
+            no_store(StatusCode::NOT_IMPLEMENTED)
+        }
+        _ => no_store(StatusCode::NOT_FOUND),
+    }
+}
+
 pub(super) fn routes() -> Router<BrowserAuth> {
     ticket_routes()
         .route("/api/orchestration/shell", get(http_shell))

@@ -87,7 +87,52 @@ async fn exercise() {
         .with_private_original_bound_dispatch_configured(owner, scope, environment.clone())
         .unwrap();
     let router = routes(auth);
+    let discovery = router
+        .clone()
+        .oneshot(
+            Request::get(t3_native_protocol::ENVIRONMENT_PATH)
+                .header(header::HOST, address.to_string())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(discovery.status(), StatusCode::OK);
+    let discovery = axum::body::to_bytes(discovery.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&discovery).unwrap(),
+        serde_json::to_value(&environment).unwrap()
+    );
+
     let cookie = sign_in(&router, address, &origin, &nonce).await;
+    let original = "/api/auth/websocket-ticket";
+    let base = browser_post(&router, address, &origin, original, Some(&cookie), None).await;
+    assert_eq!(base.status(), StatusCode::OK);
+    let raw = axum::body::to_bytes(base.into_body(), 4096).await.unwrap();
+    let ticket_result: Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(ticket_result["ticket"].as_str().unwrap().len(), 64);
+    assert!(ticket_result["expiresAt"].as_str().is_some());
+    assert_eq!(
+        browser_post(&router, address, &origin, original, None, None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        browser_post(
+            &router,
+            address,
+            &origin,
+            "/api/auth/websocket-ticket/media",
+            Some(&cookie),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::NOT_IMPLEMENTED
+    );
     let ticket = mint(&router, address, &origin, &cookie).await;
     let startup = |cookie: Option<&str>| {
         let mut req = Request::get("/api/orchestration/shell")
@@ -462,7 +507,7 @@ async fn upgrade(
     let suffix = ticket.map_or_else(String::new, |ticket| format!("&wsTicket={ticket}"));
     let cookie = cookie.map_or_else(String::new, |cookie| format!("Cookie: {cookie}\r\n"));
     let request = format!(
-        "GET /ws?orchestrationProtocol=2&frameParts=1{suffix} HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{cookie}\r\n"
+        "GET /ws?orchestrationProtocol=2&frameParts=1&clientCapabilities=settings-secret-references%2Chttp-usage-limit-sources{suffix} HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{cookie}\r\n"
     );
     tcp.write_all(request.as_bytes()).await.unwrap();
     let mut socket = BufReader::new(tcp);

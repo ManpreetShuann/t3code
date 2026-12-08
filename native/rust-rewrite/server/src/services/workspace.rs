@@ -954,11 +954,13 @@ async fn read_project(
     }
 }
 
-async fn mutate(ctx: &ServiceContext, mutation: Mutation) -> Dispatch {
+async fn apply_mutation(
+    ctx: &ServiceContext,
+    mutation: &Mutation,
+) -> Result<store::ProjectRow, ProjectError> {
     let state_dir = ctx.state_dir.as_path();
     let base = ctx.workspace_root.as_path();
-    let command_id = mutation.command_id().to_owned();
-    let result = match &mutation {
+    match mutation {
         Mutation::Create(input) => store::create(state_dir, base, input).await,
         Mutation::Update(input) => store::update(state_dir, base, input).await,
         Mutation::Delete {
@@ -972,11 +974,53 @@ async fn mutate(ctx: &ServiceContext, mutation: Mutation) -> Dispatch {
             }
             deleted
         }
-    };
-    match result {
-        Ok(row) => Dispatch::Success(store::to_project(&row)),
-        Err(error) => Dispatch::Failure(mutation_error(&command_id, error.mutation_message())),
     }
+}
+
+async fn mutate(ctx: &ServiceContext, mutation: Mutation) -> Dispatch {
+    match apply_mutation(ctx, &mutation).await {
+        Ok(row) => Dispatch::Success(store::to_project(&row)),
+        Err(error) => Dispatch::Failure(mutation_error(
+            mutation.command_id(),
+            error.mutation_message(),
+        )),
+    }
+}
+
+pub(crate) enum HttpProjectMutationError {
+    InvalidCommand,
+    MissingScope(&'static str),
+    DeleteUnavailable,
+    Internal,
+}
+
+/// HTTP uses the same decoder, permissions and command receipts as the RPC.
+/// Keep the typed failure until the transport maps it to its original union.
+pub(crate) async fn http_project_mutation(
+    ctx: &ServiceContext,
+    payload: &Value,
+) -> Result<Value, HttpProjectMutationError> {
+    use HttpProjectMutationError as Error;
+    let mutation = decode_mutation(payload).map_err(|_| Error::InvalidCommand)?;
+    for scope in mutation.required_scopes() {
+        if !ctx.has_scope(scope) {
+            return Err(Error::MissingScope(scope));
+        }
+    }
+    // The current workspace catalog alone cannot prove that a project is
+    // empty in the orchestration store. Do not delete without that guard.
+    if matches!(mutation, Mutation::Delete { .. }) {
+        return Err(Error::DeleteUnavailable);
+    }
+    apply_mutation(ctx, &mutation)
+        .await
+        .map(|row| store::to_project(&row))
+        .map_err(|error| match error {
+            ProjectError::NotFound
+            | ProjectError::Conflict { .. }
+            | ProjectError::Invalid { .. } => Error::InvalidCommand,
+            ProjectError::Operation { .. } => Error::Internal,
+        })
 }
 
 #[cfg(test)]

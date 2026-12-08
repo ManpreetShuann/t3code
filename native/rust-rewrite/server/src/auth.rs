@@ -3,16 +3,17 @@ mod acp_fixture;
 #[cfg(all(test, unix))]
 mod original_bound_dispatch_tests;
 #[cfg(all(test, unix))]
+mod original_bound_live_tests;
+#[cfg(all(test, unix))]
 mod original_bound_stop_tests;
 #[cfg(all(test, unix))]
 mod original_bound_stream_tests;
-#[cfg(all(test, unix))]
-mod original_bound_live_tests;
 mod original_projects;
 #[cfg(all(test, target_os = "linux"))]
 mod persisted_project_navigation_fixture;
 mod project_acp_drafts;
 mod project_metadata;
+mod project_mutation_http;
 mod rpc;
 
 #[doc(hidden)]
@@ -1170,10 +1171,19 @@ pub fn routes(state: BrowserAuth) -> Router {
         } else {
             #[cfg(unix)]
             {
-                router.route(
+                let router = router.route(
                     "/api/orchestration/shell",
                     get(bound_dispatch_startup_shell),
-                )
+                );
+                if matches!(lane.as_ref(), EventShellLane::BoundDispatch { lane, .. } if lane.has_startup_config())
+                {
+                    router.merge(rpc::original_ticket_compat_routes()).route(
+                        t3_native_protocol::ENVIRONMENT_PATH,
+                        get(bound_dispatch_environment),
+                    )
+                } else {
+                    router
+                }
             }
             #[cfg(not(unix))]
             router
@@ -1211,9 +1221,34 @@ pub fn routes(state: BrowserAuth) -> Router {
     } else {
         router
     };
+    let router = if state.workspace_services.is_some() {
+        router.merge(project_mutation_http::routes())
+    } else {
+        router
+    };
     router
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .with_state(state)
+}
+
+/// Public descriptor for the exact configured loopback server. This does not
+/// release auth state or workspace paths, and cannot select another tenant.
+#[cfg(unix)]
+async fn bound_dispatch_environment(
+    State(auth): State<BrowserAuth>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    if uri.query().is_some() || !auth.local_request(&headers) {
+        return no_store(StatusCode::FORBIDDEN);
+    }
+    match auth.project_rpc_event_shell.as_deref() {
+        Some(EventShellLane::BoundDispatch { lane, .. }) => match lane.environment() {
+            Some(environment) => no_store(Json(environment.clone())),
+            None => no_store(StatusCode::NOT_FOUND),
+        },
+        _ => no_store(StatusCode::NOT_FOUND),
+    }
 }
 
 // An honest single startup read. Admission closes this view before queuing

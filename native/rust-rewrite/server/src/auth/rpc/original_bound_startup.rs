@@ -124,6 +124,7 @@ struct SignedUpgrade {
     orchestration_protocol: String,
     ws_ticket: String,
     frame_parts: Option<String>,
+    client_capabilities: Option<String>,
 }
 
 /// The unchanged session factory advertises frameParts=1. Treat it only as
@@ -134,6 +135,10 @@ pub(in crate::auth) fn allowed_configured_upgrade_query(uri: &Uri) -> bool {
     };
     query.orchestration_protocol == "2"
         && query.frame_parts.as_deref().is_none_or(|hint| hint == "1")
+        && query
+            .client_capabilities
+            .as_deref()
+            .is_none_or(|hint| hint == "settings-secret-references,http-usage-limit-sources")
         && query.ws_ticket.len() == 64
         && query
             .ws_ticket
@@ -195,6 +200,10 @@ impl ConfigFixture {
             logs_path: state.join("logs").to_str()?.to_owned(),
             cookie_name: format!("t3_native_{}_{}", id.simple(), bind.port()),
         })
+    }
+
+    pub(in crate::auth) fn environment(&self) -> &EnvironmentDescriptor {
+        &self.environment
     }
 
     pub(in crate::auth) fn matches_cookie(&self, cookie_name: &str) -> bool {
