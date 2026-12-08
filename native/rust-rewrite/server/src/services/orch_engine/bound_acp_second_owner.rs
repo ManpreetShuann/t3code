@@ -237,6 +237,7 @@ pub(super) async fn start_bound_acp_second_send<'a>(
             frames,
             deadline,
             progress_seen: false,
+            selected_preview_prefix: None,
             suffix: Vec::with_capacity(3),
             selected_start: matches!(
                 genesis,
@@ -269,6 +270,7 @@ pub(super) struct BoundAcpSecondRunning<'a> {
     frames: Receiver<AdapterEvent>,
     deadline: Instant,
     progress_seen: bool,
+    selected_preview_prefix: Option<String>,
     suffix: Vec<AdapterEvent>,
     genesis: SecondGenesis<'a>,
     selected_start: Option<Timestamp>,
@@ -279,6 +281,16 @@ pub(super) struct BoundAcpSecondRunning<'a> {
 impl BoundAcpSecondRunning<'_> {
     pub(super) fn is_running(&self) -> bool {
         self.suffix.is_empty() && Instant::now() < self.deadline
+    }
+
+    /// A view of the explicit selected-and-stoppable run only. The hint is
+    /// live process state and must never be carried into completed history.
+    pub(super) fn selected_preview_prefix(&self) -> Option<&str> {
+        if self.is_running() && !self.selected_stop_consumed {
+            self.selected_preview_prefix.as_deref()
+        } else {
+            None
+        }
     }
 
     pub(super) fn deadline(&self) -> Instant {
@@ -308,6 +320,7 @@ impl BoundAcpSecondRunning<'_> {
             // Never retry a selected stop after proof, a commit, or an
             // ambiguous delivery. The actor prechecks the preissued ID.
             self.selected_stop_consumed = true;
+            self.selected_preview_prefix = None;
         }
         let scope = authorize_bound_second_interrupt(
             store,
@@ -336,7 +349,8 @@ impl BoundAcpSecondRunning<'_> {
         // allowed after intent, including a late competing EndTurn.
         let mut provider = self.frames.try_recv().map_err(|_| unresolved())?;
         if provider.kind == AdapterEventKind::BOUND_ACP_PREVIEW_PREFIX {
-            if self.progress_seen || !valid_second_prefix(&self.provider_turn, &provider) {
+            if self.progress_seen || decode_second_prefix(&self.provider_turn, &provider).is_none()
+            {
                 return Err(unresolved());
             }
             provider = self.frames.try_recv().map_err(|_| unresolved())?;
@@ -387,8 +401,11 @@ impl BoundAcpSecondRunning<'_> {
             if self.progress_seen || !self.suffix.is_empty() {
                 return Err(unresolved());
             }
-            if !valid_second_prefix(&self.provider_turn, &frame) {
-                return Err(unresolved());
+            let scope = second_progress_scope(&self.provider_turn);
+            let mut view =
+                decode_second_prefix(&self.provider_turn, &frame).ok_or_else(unresolved)?;
+            if matches!(self.genesis, SecondGenesis::SelectedStoppable(_)) {
+                self.selected_preview_prefix = view.visible(Some(scope)).map(str::to_owned);
             }
             self.progress_seen = true;
             return Ok(());
@@ -402,6 +419,7 @@ impl BoundAcpSecondRunning<'_> {
         if frame.kind.as_str() != expected {
             return Err(unresolved());
         }
+        self.selected_preview_prefix = None;
         self.suffix.push(frame);
         Ok(())
     }
@@ -434,12 +452,20 @@ impl BoundAcpSecondRunning<'_> {
     }
 }
 
-fn valid_second_prefix(provider_turn: &ProviderTurnId, frame: &AdapterEvent) -> bool {
-    let scope = BoundAcpProgressScope {
+fn second_progress_scope(provider_turn: &ProviderTurnId) -> BoundAcpProgressScope<'_> {
+    BoundAcpProgressScope {
         provider_turn,
         ordinal: 2,
-    };
-    BoundAcpProgressView::new(scope).is_some_and(|mut view| view.observe(Some(scope), frame))
+    }
+}
+
+fn decode_second_prefix(
+    provider_turn: &ProviderTurnId,
+    frame: &AdapterEvent,
+) -> Option<BoundAcpProgressView> {
+    let scope = second_progress_scope(provider_turn);
+    let mut view = BoundAcpProgressView::new(scope)?;
+    view.observe(Some(scope), frame).then_some(view)
 }
 
 fn prepare<'a>(

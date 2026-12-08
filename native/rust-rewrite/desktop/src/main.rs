@@ -4325,27 +4325,40 @@ fn parse_scripted_engine_fixture(
 
 const SELECTED_TWO_WINDOW: &str = "--private-selected-two-window-stdin";
 
-fn selected_two_window(args: &[std::ffi::OsString]) -> Result<bool, ()> {
-    let flag = SELECTED_TWO_WINDOW.as_bytes();
+const SELECTED_SECOND_STOP_WINDOW: &str = "--private-selected-second-stop-window-stdin";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectedWindow {
+    NaturalOnly,
+    SecondStop,
+}
+
+fn selected_window(args: &[std::ffi::OsString]) -> Result<Option<SelectedWindow>, ()> {
     if !args.iter().any(|arg| {
         let bytes = arg.as_encoded_bytes();
-        bytes == flag
-            || bytes
-                .strip_prefix(flag)
-                .is_some_and(|suffix| suffix.starts_with(b"="))
+        [SELECTED_TWO_WINDOW, SELECTED_SECOND_STOP_WINDOW]
+            .iter()
+            .any(|flag| {
+                let flag = flag.as_bytes();
+                bytes == flag
+                    || bytes
+                        .strip_prefix(flag)
+                        .is_some_and(|suffix| suffix.starts_with(b"="))
+            })
     }) {
-        return Ok(false);
+        return Ok(None);
     }
     match args {
-        [only] if only == SELECTED_TWO_WINDOW => Ok(true),
+        [only] if only == SELECTED_TWO_WINDOW => Ok(Some(SelectedWindow::NaturalOnly)),
+        [only] if only == SELECTED_SECOND_STOP_WINDOW => Ok(Some(SelectedWindow::SecondStop)),
         _ => Err(()),
     }
 }
 
 #[test]
-fn selected_two_window_flag_requires_exact_standalone_argument() {
+fn selected_window_flags_require_exact_standalone_arguments() {
     let parse = |args: &[&str]| {
-        selected_two_window(
+        selected_window(
             &args
                 .iter()
                 .copied()
@@ -4353,15 +4366,34 @@ fn selected_two_window_flag_requires_exact_standalone_argument() {
                 .collect::<Vec<_>>(),
         )
     };
-    assert_eq!(parse(&[]), Ok(false));
-    assert_eq!(parse(&["--private-selected-two-check-stdin"]), Ok(false));
-    assert_eq!(parse(&[SELECTED_TWO_WINDOW]), Ok(true));
+    assert_eq!(parse(&[]), Ok(None));
+    assert_eq!(parse(&["--private-selected-two-check-stdin"]), Ok(None));
+    assert_eq!(
+        parse(&[SELECTED_TWO_WINDOW]),
+        Ok(Some(SelectedWindow::NaturalOnly))
+    );
     assert_eq!(parse(&[SELECTED_TWO_WINDOW, "--native-projects"]), Err(()));
     assert_eq!(parse(&[SELECTED_TWO_WINDOW, SELECTED_TWO_WINDOW]), Err(()));
     assert_eq!(parse(&["--private-selected-two-window-stdin=1"]), Err(()));
+    assert_eq!(
+        parse(&[SELECTED_SECOND_STOP_WINDOW]),
+        Ok(Some(SelectedWindow::SecondStop))
+    );
+    assert_eq!(
+        parse(&[SELECTED_TWO_WINDOW, SELECTED_SECOND_STOP_WINDOW]),
+        Err(())
+    );
+    assert_eq!(
+        parse(&[SELECTED_SECOND_STOP_WINDOW, "--native-projects"]),
+        Err(())
+    );
+    assert_eq!(
+        parse(&["--private-selected-second-stop-window-stdin=1"]),
+        Err(())
+    );
 }
 
-fn run_selected_two_window() -> Result<(), &'static str> {
+fn run_selected_window(mode: SelectedWindow) -> Result<(), &'static str> {
     let access = bound_acp_project_handoff::BoundAcpProjectHandoff::load_stdin()?;
     let handoff = project_app::BoundComposerHandoff::new(
         access.project,
@@ -4369,8 +4401,13 @@ fn run_selected_two_window() -> Result<(), &'static str> {
         &access.command,
         access.client,
     )
-    .and_then(|handoff| {
-        handoff.with_selected_natural_followup(access.second_command, access.allow_second_stop)
+    .and_then(|handoff| match mode {
+        SelectedWindow::NaturalOnly => {
+            handoff.with_selected_natural_followup(access.second_command, access.allow_second_stop)
+        }
+        SelectedWindow::SecondStop => {
+            handoff.with_selected_second_stop(access.second_command, access.allow_second_stop)
+        }
     })
     .ok_or("The selected ACP window handoff was invalid.")?;
     handoff.verify_selected_preview_catalog()?;
@@ -4390,9 +4427,9 @@ fn run_selected_two_window() -> Result<(), &'static str> {
 fn main() {
     let args = std::env::args_os().collect::<Vec<_>>();
     let private_args = args.get(1..).unwrap_or_default();
-    match selected_two_window(private_args) {
-        Ok(true) => {
-            if let Err(error) = run_selected_two_window() {
+    match selected_window(private_args) {
+        Ok(Some(mode)) => {
+            if let Err(error) = run_selected_window(mode) {
                 eprintln!("{error}");
                 std::process::exit(1);
             }
@@ -4402,7 +4439,7 @@ fn main() {
             eprintln!("Use the private selected ACP window flag by itself.");
             std::process::exit(2);
         }
-        Ok(false) => {}
+        Ok(None) => {}
     }
     const ARCHIVE_CHECK: &str = "--private-preview-archive-check-stdin";
     const ARCHIVE_VIEW: &str = "--private-preview-archive-stdin";
@@ -4449,13 +4486,13 @@ fn main() {
     }
     match bound_acp_stop2_check::same_store_selected(args.get(1..).unwrap_or_default()) {
         Ok(Some(mode)) => {
-            let selected_two = matches!(mode, bound_acp_stop2_check::SameStoreCheck::SelectedTwo);
+            use bound_acp_stop2_check::SameStoreCheck::{SelectedSecondStop, SelectedTwo};
             match bound_acp_stop2_check::run_same_store(mode) {
                 Ok(None) => {
-                    let receipt = if selected_two {
-                        bound_acp_stop2_check::SELECTED_TWO_SUCCESS
-                    } else {
-                        bound_acp_stop2_check::SAME_STORE_SUCCESS
+                    let receipt = match mode {
+                        SelectedTwo => bound_acp_stop2_check::SELECTED_TWO_SUCCESS,
+                        SelectedSecondStop => bound_acp_stop2_check::SELECTED_SECOND_STOP_SUCCESS,
+                        _ => bound_acp_stop2_check::SAME_STORE_SUCCESS,
                     };
                     println!("{receipt}");
                     return;
@@ -4467,7 +4504,7 @@ fn main() {
                 }
                 Err(()) => {}
             }
-            let error = if selected_two {
+            let error = if matches!(mode, SelectedTwo | SelectedSecondStop) {
                 bound_acp_stop2_check::SELECTED_TWO_FAILED
             } else {
                 bound_acp_stop2_check::SAME_STORE_FAILED

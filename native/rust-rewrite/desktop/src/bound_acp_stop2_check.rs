@@ -23,6 +23,10 @@ const SAME_STORE_COMPLETE: &str = "--private-bound-acp-original-thread-history-c
 const SAME_STORE_TWO: &str = "--private-bound-acp-original-thread-two-check-stdin";
 const SAME_STORE_TWO_ARCHIVE: &str = "--private-bound-acp-original-thread-two-archive-stdin";
 const SELECTED_TWO: &str = "--private-selected-two-check-stdin";
+const SELECTED_SECOND_STOP: &str = "--private-selected-second-stop-check-stdin";
+pub(crate) const SELECTED_SECOND_STOP_SUCCESS: &str =
+    "Native client verified Stop on the selected second turn.";
+const SELECTED_SECOND_STOP_PREFIX: &str = "The selected thread replied with a preview before Stop.";
 pub(crate) const SELECTED_TWO_SUCCESS: &str =
     "Native client verified the selected Rust thread twice.";
 pub(crate) const SELECTED_TWO_FAILED: &str = "The private selected-thread check failed.";
@@ -42,6 +46,7 @@ pub(crate) enum SameStoreCheck {
     Two,
     TwoArchive,
     SelectedTwo,
+    SelectedSecondStop,
     TwoStop,
     CreatedTitle,
 }
@@ -53,6 +58,11 @@ pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreC
             || arg == SAME_STORE_TWO
             || arg == SAME_STORE_TWO_ARCHIVE
             || arg == SELECTED_TWO
+            || arg == SELECTED_SECOND_STOP
+            || arg
+                .as_encoded_bytes()
+                .strip_prefix(SELECTED_SECOND_STOP.as_bytes())
+                .is_some_and(|suffix| suffix.starts_with(b"="))
             || arg == SAME_STORE_TWO_STOP
             || arg == SAME_STORE_TITLE_CHECK
     }) {
@@ -64,6 +74,7 @@ pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreC
         [only] if only == SAME_STORE_TWO => Ok(Some(SameStoreCheck::Two)),
         [only] if only == SAME_STORE_TWO_ARCHIVE => Ok(Some(SameStoreCheck::TwoArchive)),
         [only] if only == SELECTED_TWO => Ok(Some(SameStoreCheck::SelectedTwo)),
+        [only] if only == SELECTED_SECOND_STOP => Ok(Some(SameStoreCheck::SelectedSecondStop)),
         [only] if only == SAME_STORE_TWO_STOP => Ok(Some(SameStoreCheck::TwoStop)),
         [only] if only == SAME_STORE_TITLE_CHECK => Ok(Some(SameStoreCheck::CreatedTitle)),
         _ => Err(()),
@@ -72,7 +83,8 @@ pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreC
 
 pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<Option<RetainedPreviewTranscriptV2>> {
     let handoff = BoundAcpProjectHandoff::load_stdin().map_err(|_| ())?;
-    let stopping_second = matches!(mode, SameStoreCheck::TwoStop);
+    let selected_stop = matches!(mode, SameStoreCheck::SelectedSecondStop);
+    let stopping_second = selected_stop || matches!(mode, SameStoreCheck::TwoStop);
     let completes_second = matches!(
         mode,
         SameStoreCheck::Two | SameStoreCheck::TwoArchive | SameStoreCheck::SelectedTwo
@@ -88,7 +100,7 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<Option<RetainedPrev
     let catalog = step(by, || client.catalog(&handoff.project, &handoff.thread))?;
     let expected_title = match mode {
         SameStoreCheck::CreatedTitle => "A new native preview thread",
-        SameStoreCheck::SelectedTwo => "Selected demo thread",
+        SameStoreCheck::SelectedTwo | SameStoreCheck::SelectedSecondStop => "Selected demo thread",
         _ => SAME_STORE_TITLE,
     };
     if catalog.projects.len() != 1
@@ -114,6 +126,7 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<Option<RetainedPrev
         | SameStoreCheck::Two
         | SameStoreCheck::TwoArchive
         | SameStoreCheck::SelectedTwo
+        | SameStoreCheck::SelectedSecondStop
         | SameStoreCheck::TwoStop
         | SameStoreCheck::CreatedTitle => {
             let completed = match sent {
@@ -147,7 +160,17 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<Option<RetainedPrev
             {
                 return Err(());
             }
-            wait(by, client, second, text, Goal::SecondRunning)?;
+            wait(
+                by,
+                client,
+                second,
+                text,
+                if selected_stop {
+                    Goal::SelectedSecondPrefix
+                } else {
+                    Goal::SecondRunning
+                },
+            )?;
             match step(by, || client.stop_slot(second, Some(text), 2))? {
                 BoundRun::Stopping => wait(by, client, second, text, Goal::SecondStopped)?,
                 BoundRun::Stopped => BoundRun::Stopped,
@@ -319,6 +342,7 @@ enum Goal {
     FirstPrefix,
     FirstStopped,
     SecondRunning,
+    SelectedSecondPrefix,
     SecondCompleted,
     SecondStopped,
 }
@@ -327,7 +351,10 @@ impl Goal {
     fn ordinal(self) -> u64 {
         match self {
             Self::FirstCompleted | Self::FirstPrefix | Self::FirstStopped => 1,
-            Self::SecondRunning | Self::SecondStopped | Self::SecondCompleted => 2,
+            Self::SecondRunning
+            | Self::SelectedSecondPrefix
+            | Self::SecondStopped
+            | Self::SecondCompleted => 2,
         }
     }
 
@@ -342,9 +369,21 @@ impl Goal {
             (Self::FirstPrefix | Self::FirstCompleted, BoundRun::Unconfirmed)
             | (Self::FirstStopped, BoundRun::Stopping) => Ok(false),
             (Self::SecondRunning, BoundRun::Running { prefix }) if prefix.is_empty() => Ok(true),
+            (Self::SelectedSecondPrefix, BoundRun::Running { prefix }) => {
+                if prefix == SELECTED_SECOND_STOP_PREFIX {
+                    Ok(true)
+                } else if SELECTED_SECOND_STOP_PREFIX.starts_with(prefix.as_str()) {
+                    Ok(false)
+                } else {
+                    Err(())
+                }
+            }
             (Self::SecondStopped, BoundRun::Stopped) => Ok(true),
             (Self::FirstCompleted | Self::SecondCompleted, BoundRun::Running { .. }) => Ok(false),
-            (Self::SecondRunning | Self::SecondCompleted, BoundRun::Unconfirmed)
+            (
+                Self::SecondRunning | Self::SelectedSecondPrefix | Self::SecondCompleted,
+                BoundRun::Unconfirmed,
+            )
             | (Self::SecondStopped, BoundRun::Stopping) => Ok(false),
             _ => Err(()),
         }
@@ -416,6 +455,12 @@ mod tests {
             parse(&[SELECTED_TWO]),
             Ok(Some(SameStoreCheck::SelectedTwo))
         ));
+        assert!(matches!(
+            parse(&[SELECTED_SECOND_STOP]),
+            Ok(Some(SameStoreCheck::SelectedSecondStop))
+        ));
+        assert!(parse(&[SELECTED_SECOND_STOP, SELECTED_TWO]).is_err());
+        assert!(parse(&["--private-selected-second-stop-check-stdin=1"]).is_err());
         assert!(parse(&[SELECTED_TWO, SAME_STORE_TWO]).is_err());
         assert!(parse(&[SELECTED_TWO, "--app"]).is_err());
         assert!(parse(&[SELECTED_TWO, SELECTED_TWO]).is_err());

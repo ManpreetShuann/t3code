@@ -643,7 +643,7 @@ async fn send(State(state): State<Arc<HttpState>>, request: Request) -> Response
     };
     let status = state.owner.send(trusted).await;
     if second {
-        projected_second_status(&state, command, status).await
+        projected_second_status(&state, command, status, false).await
     } else {
         projected_status(&state, status).await
     }
@@ -677,7 +677,7 @@ async fn stop_second(
     let Ok(trusted) = state.config.intake.stop(stop_command, &slot.run) else {
         return rejected(StatusCode::CONFLICT);
     };
-    projected_second_status(state, &slot.command, state.owner.stop(trusted).await).await
+    projected_second_status(state, &slot.command, state.owner.stop(trusted).await, false).await
 }
 
 async fn stop(
@@ -729,6 +729,7 @@ async fn status(
                 &state,
                 &slot.command,
                 state.owner.status(&slot.command).await,
+                state.owner.selected_second_stoppable(),
             )
             .await;
         }
@@ -790,12 +791,19 @@ async fn projected_second_status(
     state: &HttpState,
     command: &CommandId,
     result: Stored<BoundAcpRouteStatus>,
+    expose_running_prefix: bool,
 ) -> Response {
     use BoundAcpProjectPhase as P;
     let phase = match result {
         Ok(BoundAcpRouteStatus::Unknown) => P::Unknown,
         Ok(BoundAcpRouteStatus::Unconfirmed) => P::Unconfirmed,
-        // Slot two never exposes provisional text.
+        // Only the authorized selected-stoppable status GET can see a running prefix.
+        Ok(status @ BoundAcpRouteStatus::Running { .. }) if expose_running_prefix => {
+            return match project_bound_acp_run(command, &status, None) {
+                Ok(run) => private(Json(run).into_response()),
+                Err(_) => rejected(StatusCode::CONFLICT),
+            };
+        }
         Ok(BoundAcpRouteStatus::Running { .. }) => P::Running,
         Ok(BoundAcpRouteStatus::Completed {
             reply,

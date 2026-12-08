@@ -1115,9 +1115,9 @@ enum SecondOutcome {
 }
 
 #[derive(Clone, Copy)]
-enum SecondObservation {
+enum SecondObservation<'a> {
     Unconfirmed,
-    Running,
+    Running(Option<&'a str>),
     Stopping,
 }
 
@@ -1302,7 +1302,7 @@ async fn drive_second(
                 }
                 Some(request) => {
                     let observed = if running.is_running() {
-                        SecondObservation::Running
+                        SecondObservation::Running(running.selected_preview_prefix())
                     } else {
                         SecondObservation::Unconfirmed
                     };
@@ -1399,7 +1399,7 @@ fn answer_second_in_progress(
     binding: &BoundAcpStart,
     first: &BoundAcpOwnerSend,
     command: &CommandId,
-    observation: SecondObservation,
+    observation: SecondObservation<'_>,
     request: Request,
 ) {
     match request {
@@ -1407,7 +1407,9 @@ fn answer_second_in_progress(
             let result = if &id == command {
                 Ok(match observation {
                     SecondObservation::Unconfirmed => BoundAcpRouteStatus::Unconfirmed,
-                    SecondObservation::Running => BoundAcpRouteStatus::Running { prefix: None },
+                    SecondObservation::Running(prefix) => BoundAcpRouteStatus::Running {
+                        prefix: prefix.map(str::to_owned),
+                    },
                     SecondObservation::Stopping => BoundAcpRouteStatus::Stopping,
                 })
             } else if &id == first.command.command_id() {

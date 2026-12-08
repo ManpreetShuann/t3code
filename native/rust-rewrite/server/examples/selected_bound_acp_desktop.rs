@@ -30,6 +30,12 @@ async fn main() -> std::process::ExitCode {
             (path, demo::Mode::HeadlessTwo)
         }
         (Some(flag), Some(path), None) if flag == "--window-two" => (path, demo::Mode::WindowTwo),
+        (Some(flag), Some(path), None) if flag == "--headless-second-stop" => {
+            (path, demo::Mode::HeadlessSecondStop)
+        }
+        (Some(flag), Some(path), None) if flag == "--window-second-stop" => {
+            (path, demo::Mode::WindowSecondStop)
+        }
         _ => {
             print_usage();
             return ExitCode::FAILURE;
@@ -55,7 +61,7 @@ async fn main() -> std::process::ExitCode {
 ))]
 fn print_usage() {
     eprintln!(
-        "Usage: selected_bound_acp_desktop [--reopen | --headless-two | --window-two] <absolute canonical trusted t3-native-desktop executable>"
+        "Usage: selected_bound_acp_desktop [--reopen | --headless-two | --window-two | --headless-second-stop | --window-second-stop] <absolute canonical trusted t3-native-desktop executable>"
     );
     eprintln!(
         "Opens one disposable thread with a synthetic reply and optional Stop. No real provider or workspace."
@@ -69,6 +75,10 @@ fn print_usage() {
     eprintln!(
         "With --window-two, open a disposable thread for up to two synthetic replies without Stop."
     );
+    eprintln!(
+        "With --window-second-stop, let the first reply finish, then Stop the second synthetic reply."
+    );
+    eprintln!("With --headless-second-stop, verify the same two-turn Stop flow without a window.");
 }
 
 #[cfg(all(
@@ -94,8 +104,8 @@ mod demo {
         services::orch_engine::{
             bound_acp_app_handoff::{
                 BoundAcpAppHost, activate_selected_natural_two_slot_bound_acp_app,
-                prepare_selected_bound_acp_app, provision_selected_bound_acp_app,
-                provision_selected_retained_bound_acp_app,
+                activate_selected_second_stoppable_bound_acp_app, prepare_selected_bound_acp_app,
+                provision_selected_bound_acp_app, provision_selected_retained_bound_acp_app,
             },
             bound_acp_owned_store::SelectedRetiredArtifact,
             bound_acp_retained_http::provision_selected_retained_readonly,
@@ -125,12 +135,17 @@ mod demo {
     const CLEANUP: Duration = Duration::from_secs(3);
     const TWO_RECEIPT: &str = "Native client verified the selected Rust thread twice.\n";
 
+    const STOP_RECEIPT: &str = "Native client verified Stop on the selected second turn.\n";
+    const STOP_PREFIX: &str = "The selected thread replied with a preview before Stop.";
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub(super) enum Mode {
         Window,
         Reopen,
         HeadlessTwo,
         WindowTwo,
+        HeadlessSecondStop,
+        WindowSecondStop,
     }
 
     pub(super) fn trusted_binary(path: &Path) -> Result<PathBuf> {
@@ -189,7 +204,8 @@ mod demo {
         let cwd = tempfile::tempdir().map_err(|_| "disposable desktop directory")?;
         let (transport, fake) = duplex(4096);
         let headless_two = mode == Mode::HeadlessTwo;
-        let two_slots = matches!(mode, Mode::HeadlessTwo | Mode::WindowTwo);
+        let second_stop = matches!(mode, Mode::HeadlessSecondStop | Mode::WindowSecondStop);
+        let two_slots = second_stop || matches!(mode, Mode::HeadlessTwo | Mode::WindowTwo);
         let peer = tokio::spawn(fake_peer(fake, mode));
         let mut access = None;
         let host = BoundAcpAppHost {
@@ -205,10 +221,17 @@ mod demo {
             async {
                 let mut prepared = prepare_selected_bound_acp_app(host, catalog, selected)?;
                 let witness = prepared.activation_witness()?;
-                activate_selected_natural_two_slot_bound_acp_app(
-                    prepared, witness, transport, deliver,
-                )
-                .await
+                if second_stop {
+                    activate_selected_second_stoppable_bound_acp_app(
+                        prepared, witness, transport, deliver,
+                    )
+                    .await
+                } else {
+                    activate_selected_natural_two_slot_bound_acp_app(
+                        prepared, witness, transport, deliver,
+                    )
+                    .await
+                }
             }
             .await
             .map(|(router, owner)| {
@@ -294,6 +317,8 @@ mod demo {
                 command_id: &'a str,
                 #[serde(skip_serializing_if = "Option::is_none")]
                 second_command_id: Option<&'a str>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                allow_second_stop: Option<bool>,
             }
             let mut bytes = serde_json::to_vec(&Handoff {
                 address: &address.to_string(),
@@ -302,6 +327,7 @@ mod demo {
                 thread_id: &thread_id,
                 command_id: access.command.as_str(),
                 second_command_id: second,
+                allow_second_stop: second_stop.then_some(true),
             })
             .map_err(|_| "desktop handoff encoding")?;
             let expected = access.command.clone();
@@ -309,6 +335,8 @@ mod demo {
             let window = match mode {
                 Mode::HeadlessTwo => ComposerWindow::HeadlessTwo,
                 Mode::WindowTwo => ComposerWindow::WindowTwo,
+                Mode::HeadlessSecondStop => ComposerWindow::HeadlessSecondStop,
+                Mode::WindowSecondStop => ComposerWindow::WindowSecondStop,
                 _ => ComposerWindow::Live,
             };
             let result = run_desktop(&binary, cwd.path(), window, &bytes).await;
@@ -351,6 +379,8 @@ mod demo {
             // Only the exact headless fixture can issue a completion receipt.
             if headless_two {
                 print!("{TWO_RECEIPT}");
+            } else if mode == Mode::HeadlessSecondStop {
+                print!("{STOP_RECEIPT}");
             }
         }
         Ok(())
@@ -361,6 +391,8 @@ mod demo {
         Saved,
         HeadlessTwo,
         WindowTwo,
+        HeadlessSecondStop,
+        WindowSecondStop,
     }
 
     async fn run_reopened(
@@ -453,21 +485,27 @@ mod demo {
             ComposerWindow::Saved => &["--retained-bound-acp-stdin"],
             ComposerWindow::HeadlessTwo => &["--private-selected-two-check-stdin"],
             ComposerWindow::WindowTwo => &["--private-selected-two-window-stdin"],
+            ComposerWindow::HeadlessSecondStop => &["--private-selected-second-stop-check-stdin"],
+            ComposerWindow::WindowSecondStop => &["--private-selected-second-stop-window-stdin"],
         };
-        let headless_two = matches!(window, ComposerWindow::HeadlessTwo);
+        let expected_receipt = match window {
+            ComposerWindow::HeadlessTwo => Some(TWO_RECEIPT),
+            ComposerWindow::HeadlessSecondStop => Some(STOP_RECEIPT),
+            _ => None,
+        };
         command
             .args(arguments)
             .current_dir(cwd)
             .env_clear()
             .stdin(Stdio::piped())
-            .stdout(if headless_two {
+            .stdout(if expected_receipt.is_some() {
                 Stdio::piped()
             } else {
                 Stdio::null()
             })
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        if !headless_two {
+        if expected_receipt.is_none() {
             for key in [
                 "DISPLAY",
                 "WAYLAND_DISPLAY",
@@ -480,7 +518,7 @@ mod demo {
             }
         }
         let mut child = command.spawn().map_err(|_| "native desktop launch")?;
-        let limit = if headless_two {
+        let limit = if expected_receipt.is_some() {
             HEADLESS_LIMIT
         } else {
             CHILD_LIMIT
@@ -493,17 +531,17 @@ mod demo {
                 .map_err(|_| "desktop handoff write")?;
             drop(input);
             let completed = async {
-                if headless_two {
-                    let mut receipt = Vec::with_capacity(TWO_RECEIPT.len() + 1);
+                if let Some(expected) = expected_receipt {
+                    let mut receipt = Vec::with_capacity(expected.len() + 1);
                     child
                         .stdout
                         .take()
                         .ok_or("desktop receipt pipe")?
-                        .take((TWO_RECEIPT.len() + 1) as u64)
+                        .take((expected.len() + 1) as u64)
                         .read_to_end(&mut receipt)
                         .await
                         .map_err(|_| "desktop receipt read")?;
-                    if receipt != TWO_RECEIPT.as_bytes() {
+                    if receipt != expected.as_bytes() {
                         return Err("desktop receipt mismatch");
                     }
                 }
@@ -516,7 +554,7 @@ mod demo {
             };
             if status.success() {
                 Ok(())
-            } else if headless_two {
+            } else if expected_receipt.is_some() {
                 Err("selected two-turn desktop check failed")
             } else {
                 Err("desktop exit; a working Linux display is required")
@@ -578,6 +616,14 @@ mod demo {
         match mode {
             Mode::HeadlessTwo => return complete_two(&mut input, &mut output).await,
             Mode::WindowTwo => return complete_window_turns(&mut input, &mut output).await,
+            Mode::HeadlessSecondStop | Mode::WindowSecondStop => {
+                return complete_second_stop(
+                    &mut input,
+                    &mut output,
+                    mode == Mode::HeadlessSecondStop,
+                )
+                .await;
+            }
             _ => {}
         }
 
@@ -707,6 +753,127 @@ mod demo {
         match input.read_frame().await.map_err(|_| "synthetic shutdown")? {
             None => Ok(()),
             _ => Err("unexpected third selected turn or Stop"),
+        }
+    }
+
+    async fn complete_second_stop(
+        input: &mut PeerIn,
+        output: &mut PeerOut,
+        headless: bool,
+    ) -> Result<()> {
+        let mut first_id = None;
+        for (text, message, reply) in [
+            (
+                "Check the original thread.",
+                "selected-demo-stop-first-reply",
+                "The original thread replied.",
+            ),
+            (
+                "Continue the original thread.",
+                "selected-demo-stop-second-reply",
+                STOP_PREFIX,
+            ),
+        ] {
+            let Some(frame) = input.read_frame().await.map_err(|_| "synthetic prompt")? else {
+                return if headless {
+                    Err("selected Stop proof ended before both prompts")
+                } else {
+                    Ok(())
+                };
+            };
+            let Frame::Request {
+                id,
+                method,
+                params: Some(prompt),
+            } = frame
+            else {
+                return Err("unexpected selected Stop turn");
+            };
+            let expected = if headless {
+                prompt == json!({"sessionId":PEER_SESSION,"prompt":[{"type":"text","text":text}]})
+            } else {
+                window_prompt(&prompt)
+            };
+            if method != "session/prompt" || !expected || first_id.as_ref() == Some(&id) {
+                return Err("unexpected selected Stop turn scope");
+            }
+            let first = first_id.is_none();
+            if first {
+                first_id = Some(id.clone());
+            }
+            output
+                .write_frame(&Frame::Success {
+                    id,
+                    result: json!({}),
+                })
+                .await
+                .map_err(|_| "synthetic acknowledgement")?;
+            sleep(Duration::from_millis(25)).await;
+            update(
+                output,
+                json!({"sessionUpdate":"agent_message_chunk","messageId":message,
+                    "content":{"type":"text","text":reply}}),
+            )
+            .await?;
+            if first {
+                update(
+                    output,
+                    json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+                )
+                .await?;
+            }
+        }
+
+        // Headless success always requires the exact peer-observed cancel.
+        // The window instead offers a bounded grace period to exercise Stop,
+        // preserving the in-progress frame read across natural completion.
+        {
+            let mut next = std::pin::pin!(input.read_frame());
+            let observed = if headless {
+                Some((&mut next).await)
+            } else {
+                tokio::select! {
+                    biased;
+                    frame = &mut next => Some(frame),
+                    () = sleep(Duration::from_secs(8)) => None,
+                }
+            };
+            match observed {
+                Some(Ok(Some(frame))) if is_cancel(&frame) => {
+                    update(
+                    output,
+                    json!({"sessionUpdate":"state_update","state":"idle","stopReason":"cancelled"}),
+                )
+                .await?;
+                }
+                Some(Ok(None)) if !headless => return Ok(()),
+                Some(_) => return Err("expected exactly one same-session selected second Stop"),
+                None => {
+                    update(
+                    output,
+                    json!({"sessionUpdate":"agent_message_chunk",
+                        "messageId":"selected-demo-stop-second-reply",
+                        "content":{"type":"text","text":" The synthetic reply finished naturally."}}),
+                )
+                .await?;
+                    update(
+                    output,
+                    json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+                )
+                .await?;
+                    // One exact cancel can already be crossing the natural
+                    // terminal. Never report it as a verified cancellation.
+                    match (&mut next).await.map_err(|_| "synthetic shutdown")? {
+                        None => return Ok(()),
+                        Some(frame) if is_cancel(&frame) => {}
+                        _ => return Err("unexpected frame after selected second reply"),
+                    }
+                }
+            }
+        }
+        match input.read_frame().await.map_err(|_| "synthetic shutdown")? {
+            None => Ok(()),
+            _ => Err("unexpected third selected turn or repeated Stop"),
         }
     }
 

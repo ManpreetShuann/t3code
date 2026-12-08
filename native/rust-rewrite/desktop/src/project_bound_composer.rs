@@ -15,13 +15,22 @@ pub(crate) struct BoundComposerHandoff {
     client: Arc<BoundAcpProjectClient>,
     attempt: BoundProjectAttempt,
     second: Option<BoundProjectAttempt>,
-    selected_natural_only: bool,
+    selected_preview: SelectedPreview,
     turns: [Option<BoundTurn>; 2],
     in_flight: Option<(BoundSlot, BoundAttemptKey)>,
     last_observed: Option<(BoundSlot, BoundAttemptKey)>,
     eligibility: Eligibility,
     visit: u64,
     active_visit: bool,
+}
+
+const SELECTED_THREAD_TITLE: &str = "Selected demo thread";
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SelectedPreview {
+    None,
+    NaturalOnly,
+    SecondStop,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -70,7 +79,7 @@ impl BoundComposerHandoff {
             client: Arc::new(client),
             attempt: BoundProjectAttempt::new(command)?,
             second: None,
-            selected_natural_only: false,
+            selected_preview: SelectedPreview::None,
             turns: [None, None],
             in_flight: None,
             last_observed: None,
@@ -118,13 +127,29 @@ impl BoundComposerHandoff {
             return None;
         }
         let mut handoff = self.with_second_command(command, false)?;
-        handoff.selected_natural_only = true;
+        handoff.selected_preview = SelectedPreview::NaturalOnly;
+        Some(handoff)
+    }
+
+    /// The selected Stop preview requires an explicit, scoped second Stop grant.
+    pub(crate) fn with_selected_second_stop(
+        self,
+        command: Option<String>,
+        allow_second_stop: bool,
+    ) -> Option<Self> {
+        if !allow_second_stop || command.is_none() {
+            return None;
+        }
+        let mut handoff = self.with_second_command(command, true)?;
+        handoff.selected_preview = SelectedPreview::SecondStop;
         Some(handoff)
     }
 
     pub(crate) fn verify_selected_preview_catalog(&self) -> Result<(), &'static str> {
         let snapshot = self.client.catalog(&self.project, &self.thread)?;
-        if !self.selected_natural_only || self.catalog_thread(&snapshot).is_none() {
+        if self.selected_preview == SelectedPreview::None
+            || self.catalog_thread(&snapshot).is_none()
+        {
             return Err("The selected ACP preview did not confirm the exact demo thread.");
         }
         Ok(())
@@ -173,7 +198,8 @@ impl BoundComposerHandoff {
             && thread.project_id == self.project
             && thread.id == self.thread
             && thread.archived_sequence.is_none()
-            && (!self.selected_natural_only || thread.title == "Selected demo thread"))
+            && (self.selected_preview == SelectedPreview::None
+                || thread.title == SELECTED_THREAD_TITLE))
             .then(|| thread.id.clone())
     }
 
@@ -202,7 +228,11 @@ impl BoundComposerHandoff {
     }
 
     fn allows_stop(&self) -> bool {
-        !self.selected_natural_only
+        match self.selected_preview {
+            SelectedPreview::None => true,
+            SelectedPreview::NaturalOnly => false,
+            SelectedPreview::SecondStop => self.active_slot() == BoundSlot::Second,
+        }
     }
 
     pub(super) fn can_check_eligibility(&self) -> bool {
@@ -217,8 +247,10 @@ impl BoundComposerHandoff {
     }
 
     pub(super) fn notice(&self) -> &'static str {
-        if self.selected_natural_only {
+        if self.selected_preview == SelectedPreview::NaturalOnly {
             "Selected thread preview · two simulated turns · Stop unavailable"
+        } else if self.selected_preview == SelectedPreview::SecondStop {
+            "Selected thread preview · two simulated turns · Stop on second turn only"
         } else if self.second.is_some() {
             "Bound ACP composer · up to two approved messages"
         } else {
@@ -514,35 +546,65 @@ mod tests {
     }
 
     #[test]
-    fn selected_window_requires_exact_two_command_catalog_and_has_no_stop() {
+    fn selected_windows_require_exact_two_command_catalog_and_only_allow_granted_stop() {
         const PROJECT: &str = "417195bb-38c8-4659-8380-60f06db746a9";
         const THREAD: &str = "2deee2d5-9f43-435d-8ff1-f6766cda6fd4";
         const FIRST: &str = "f469df95-7a13-4b75-8e53-6835f5405398";
         const SECOND: &str = "3fd656d4-36c8-4627-908e-c039e9746a2b";
-        let new = || {
+        let new = |grant| {
             let client =
                 BoundAcpProjectClient::new("127.0.0.1:20000".parse().unwrap(), &"a".repeat(64))
                     .unwrap();
+            let client = if grant {
+                client.with_second_stop_command(SECOND).unwrap()
+            } else {
+                client
+            };
             BoundComposerHandoff::new(PROJECT.into(), THREAD.into(), FIRST, client).unwrap()
         };
 
-        assert!(new().with_selected_natural_followup(None, false).is_none());
+        assert!(
+            new(false)
+                .with_selected_natural_followup(None, false)
+                .is_none()
+        );
         for id in [PROJECT, THREAD, FIRST, "malformed"] {
             assert!(
-                new()
+                new(false)
                     .with_selected_natural_followup(Some(id.into()), false)
                     .is_none()
             );
         }
         assert!(
-            new()
+            new(false)
                 .with_selected_natural_followup(Some(SECOND.into()), true)
                 .is_none()
         );
-        let mut selected = new()
+        let mut selected = new(false)
             .with_selected_natural_followup(Some(SECOND.into()), false)
             .unwrap();
-        let mut legacy = new()
+        assert!(new(true).with_selected_second_stop(None, true).is_none());
+        assert!(
+            new(true)
+                .with_selected_second_stop(Some(SECOND.into()), false)
+                .is_none()
+        );
+        assert!(
+            new(false)
+                .with_selected_second_stop(Some(SECOND.into()), true)
+                .is_none()
+        );
+        for id in [PROJECT, THREAD, FIRST, "malformed"] {
+            assert!(
+                new(true)
+                    .with_selected_second_stop(Some(id.into()), true)
+                    .is_none()
+            );
+        }
+        let mut stoppable = new(true)
+            .with_selected_second_stop(Some(SECOND.into()), true)
+            .unwrap();
+        let mut legacy = new(false)
             .with_second_command(Some(SECOND.into()), false)
             .unwrap();
 
@@ -560,11 +622,14 @@ mod tests {
             }],
         };
         assert!(selected.catalog_thread(&snapshot).is_none());
+        assert!(stoppable.catalog_thread(&snapshot).is_none());
         assert_eq!(legacy.catalog_thread(&snapshot).as_deref(), Some(THREAD));
         snapshot.threads[0].title = "Selected demo thread".into();
         assert_eq!(selected.catalog_thread(&snapshot).as_deref(), Some(THREAD));
 
-        for handoff in [&mut selected, &mut legacy] {
+        assert_eq!(stoppable.catalog_thread(&snapshot).as_deref(), Some(THREAD));
+
+        for handoff in [&mut selected, &mut stoppable, &mut legacy] {
             handoff.active_visit = true;
             handoff.attempt.select(true);
             let send = handoff.attempt.begin_send("First prompt").unwrap();
@@ -579,18 +644,28 @@ mod tests {
         assert!(!selected.can_stop());
         assert!(legacy.can_stop());
 
-        selected.eligibility = Eligibility::Eligible;
-        let second = selected.second.as_mut().unwrap();
-        second.select(true);
-        let send = second.begin_send("Second prompt").unwrap();
-        second.apply(
-            send,
-            Ok(BoundRun::Running {
-                prefix: String::new(),
-            }),
-        );
-        assert!(matches!(selected.active_slot(), BoundSlot::Second));
+        assert!(stoppable.attempt.can_stop());
+        assert!(!stoppable.allows_stop());
+        assert!(!stoppable.can_stop());
+
+        for handoff in [&mut selected, &mut stoppable] {
+            handoff.eligibility = Eligibility::Eligible;
+            assert!(!handoff.can_stop());
+            let second = handoff.second.as_mut().unwrap();
+            second.select(true);
+            let send = second.begin_send("Second prompt").unwrap();
+            second.apply(
+                send,
+                Ok(BoundRun::Running {
+                    prefix: String::new(),
+                }),
+            );
+            assert!(matches!(handoff.active_slot(), BoundSlot::Second));
+        }
         assert!(!selected.can_stop());
+        assert!(stoppable.can_stop());
+        stoppable.active_visit = false;
+        assert!(!stoppable.can_stop());
     }
 
     #[test]

@@ -141,6 +141,17 @@ on the same session. Neither mode uses an existing workspace or signs in
 to a provider. This preview does not offer Stop; the separate Stop previews
 are unchanged.
 
+To try stopping the second simulated turn instead, use the separate mode:
+
+```sh
+bash tools/run_preview.sh --selected-two-stop
+bash tools/run_preview.sh --headless --selected-two-stop
+```
+
+The first reply finishes normally. On the follow-up, **Stop** interrupts
+the simulated reply without removing the first reply. Stop is not offered
+for the first turn. Neither command uses a real provider.
+
 ### Save a synthetic preview and open it later
 
 From the Rust rewrite directory on Linux:

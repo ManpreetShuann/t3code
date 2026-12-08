@@ -135,6 +135,24 @@ class PreviewLauncherTest(unittest.TestCase):
         )
         self.assertFalse((self.root / "server.pid").exists())
 
+    def test_selected_second_stop_uses_only_its_dedicated_modes(self):
+        desktop = str(self.root / "desktop/debug/t3-native-desktop")
+        for command, expected in (
+            (self.command, "--headless-second-stop"),
+            ([arg for arg in self.command if arg != "--headless"], "--window-second-stop"),
+        ):
+            result = subprocess.run(
+                command + ["--selected-two-stop"], env={**self.env, "DISPLAY": ":999"},
+                capture_output=True, text=True, check=True, timeout=3,
+            )
+            self.assertEqual(result.stdout.splitlines()[1:], [expected, desktop])
+        mixed = subprocess.run(
+            self.command + ["--selected-two", "--selected-two-stop"],
+            env=self.env, capture_output=True, timeout=3,
+        )
+        self.assertEqual(mixed.returncode, 2)
+        self.assertFalse((self.root / "server.pid").exists())
+
     def test_archive_modes_pass_one_literal_absolute_path(self):
         expected_desktop = self.root / "desktop/debug/t3-native-desktop"
         archive = self.root / "preview = one"

@@ -5,12 +5,13 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_preview.sh [--headless] [--app [--app-screen=ID] | --original-chat | --original-reopen | --selected-two | --archive-save=/absolute/path | --archive-save-two=/absolute/path | --archive-open=/absolute/path] [--read-only] [--appearance=dark|light|system] [--offline] [--no-build]
+Usage: bash tools/run_preview.sh [--headless] [--app [--app-screen=ID] | --original-chat | --original-reopen | --selected-two | --selected-two-stop | --archive-save=/absolute/path | --archive-save-two=/absolute/path | --archive-open=/absolute/path] [--read-only] [--appearance=dark|light|system] [--offline] [--no-build]
   --headless  Check the desktop client (or --app read probes) without a window.
   --app       Open the native app shell on a read-only disposable fixture.
   --original-chat Choose a title and start the original-event Rust chat (Linux, simulated ACP).
   --original-reopen Send once and reopen its saved reply in a separate window (Linux, simulated ACP).
   --selected-two Open a selected disposable thread for two simulated turns, or run its headless check (Linux).
+  --selected-two-stop Open the selected preview with Stop on its second simulated turn (Linux).
   --archive-save=/absolute/path Save one completed original-event preview to a new private directory (Linux).
   --archive-save-two=/absolute/path Save two generated, completed preview turns (Linux, --headless required).
   --archive-open=/absolute/path Open a saved preview offline without starting a server (Linux).
@@ -39,7 +40,7 @@ for arg in "$@"; do
         --headless) headless=1 ;;
         --read-only) read_only=1 ;;
         --app) app=1 ;;
-        --original-chat|--original-reopen|--selected-two)
+        --original-chat|--original-reopen|--selected-two|--selected-two-stop)
             if [[ -n "$original_mode" && "$original_mode" != "$arg" ]]; then
                 printf '%s\n' 'Choose one original chat preview mode.' >&2
                 exit 2
@@ -110,7 +111,7 @@ if [[ -n "$original_mode" ]]; then
         x86_64|aarch64) ;;
         *) printf '%s\n' 'The original chat preview requires Linux x86_64 or aarch64.' >&2; exit 2 ;;
     esac
-    if [[ "$original_mode" == --selected-two ]]; then
+    if [[ "$original_mode" == --selected-two || "$original_mode" == --selected-two-stop ]]; then
         example=selected_bound_acp_desktop
     else
         example=two_slot_stoppable_bound_acp_desktop
@@ -135,6 +136,9 @@ if [[ -n "$original_mode" ]]; then
         --selected-two)
             mode=--window-two
             if (( headless )); then mode=--headless-two; fi ;;
+        --selected-two-stop)
+            mode=--window-second-stop
+            if (( headless )); then mode=--headless-second-stop; fi ;;
         --archive-save)
             mode=--save-original-transcript
             if (( headless )); then mode=--headless-save-original-transcript; fi ;;
@@ -153,7 +157,7 @@ if [[ -n "$original_mode" ]]; then
         fi
         exec "$supervisor" "$mode" "$archive_dir" "$desktop"
     fi
-    if [[ "$original_mode" == --selected-two ]]; then
+    if [[ "$original_mode" == --selected-two || "$original_mode" == --selected-two-stop ]]; then
         printf '%s\n' 'T3 selected thread preview: simulated ACP only. No login or existing workspaces.'
     else
         printf '%s\n' 'T3 original chat preview: simulated ACP only. No login or existing workspaces.'
