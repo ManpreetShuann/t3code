@@ -384,6 +384,50 @@ impl PhasedClientCreateSupervisor {
     )> {
         use crate::services::orch_engine::bound_acp_app_handoff::activate_generated_client_thread_dispatch;
 
+        self.activate_with(move |bind, handoff| {
+            activate_generated_client_thread_dispatch(bind, handoff, peer, peer_eof, stoppable)
+        })
+        .await
+    }
+
+    /// Developer-only discarded-reply Stop; returns the existing exact stopped reopen proof.
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub async fn activate_stopped_reopen(
+        self,
+        peer: tokio::io::DuplexStream,
+        peer_eof: tokio::sync::oneshot::Receiver<()>,
+    ) -> io::Result<(
+        crate::services::orch_engine::bound_acp_app_handoff::OriginalDispatchScope,
+        crate::services::orch_engine::bound_acp_app_handoff::EventShellStoppedReopenTask,
+    )> {
+        use crate::services::orch_engine::bound_acp_app_handoff::activate_generated_client_thread_stopped_reopen_dispatch;
+
+        self.activate_with(move |bind, handoff| {
+            activate_generated_client_thread_stopped_reopen_dispatch(bind, handoff, peer, peer_eof)
+        })
+        .await
+    }
+
+    async fn activate_with<T, F, Fut>(
+        self,
+        activate: F,
+    ) -> io::Result<(
+        crate::services::orch_engine::bound_acp_app_handoff::OriginalDispatchScope,
+        T,
+    )>
+    where
+        F: FnOnce(
+            SocketAddr,
+            crate::services::orch_engine::client_thread_create_intake::ClientThreadHandoff,
+        ) -> Fut,
+        Fut: std::future::Future<
+                Output = crate::services::orchestration::db::Stored<(
+                    crate::services::orch_engine::bound_acp_actor::BoundAcpOwner,
+                    crate::services::orch_engine::bound_acp_app_handoff::OriginalDispatchScope,
+                    T,
+                )>,
+            >,
+    {
         use crate::services::orch_engine::client_thread_create_intake::ClientHandoffError;
 
         let expected = self.inner.scope().clone();
@@ -449,11 +493,9 @@ impl PhasedClientCreateSupervisor {
             }
         }
         let handoff = claimed.ok_or_else(BrowserAuth::event_shell_refused)?;
-        let (owner, scope, task) = activate_generated_client_thread_dispatch(
-            self.bind, handoff, peer, peer_eof, stoppable,
-        )
-        .await
-        .map_err(|_| BrowserAuth::event_shell_refused())?;
+        let (owner, scope, task) = activate(self.bind, handoff)
+            .await
+            .map_err(|_| BrowserAuth::event_shell_refused())?;
         if scope.bind() != self.bind
             || scope.project() != &expected.project
             || scope.thread() != &expected.thread

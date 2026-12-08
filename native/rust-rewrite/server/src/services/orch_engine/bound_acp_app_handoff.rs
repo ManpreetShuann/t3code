@@ -786,6 +786,79 @@ pub async fn activate_generated_client_thread_dispatch(
     peer_eof: tokio::sync::oneshot::Receiver<()>,
     stoppable: bool,
 ) -> Stored<(BoundAcpOwner, OriginalDispatchScope, EventShellReopenTask)> {
+    let PreparedOriginalDispatch {
+        owned,
+        binding,
+        adapter,
+        live,
+        scope,
+        model,
+        source,
+    } = prepare_authored_original_dispatch(bind, handoff, peer, stoppable, true).await?;
+    let source = source.ok_or_else(refused)?;
+    let (owner, task) = new_original_dispatch_literal_event_shell_owner(
+        owned,
+        binding,
+        adapter,
+        live,
+        peer_eof,
+        (
+            scope.command.clone(),
+            model,
+            scope.stop_command.clone(),
+            source,
+        ),
+    )?;
+    Ok((owner, scope, Box::pin(task)))
+}
+
+/// Activate the exact client-authored ledger for one discarded-prefix Stop.
+/// Unlike the literal-streaming path, this injected peer never exposes a live
+/// replay prefix. Retirement only yields a stopped proof for the original
+/// Send and Stop, after witnessed peer EOF and read-only reopening.
+#[cfg(unix)]
+pub async fn activate_generated_client_thread_stopped_reopen_dispatch(
+    bind: SocketAddr,
+    handoff: super::client_thread_create_intake::ClientThreadHandoff,
+    peer: tokio::io::DuplexStream,
+    peer_eof: tokio::sync::oneshot::Receiver<()>,
+) -> Stored<(
+    BoundAcpOwner,
+    OriginalDispatchScope,
+    EventShellStoppedReopenTask,
+)> {
+    let PreparedOriginalDispatch {
+        owned,
+        binding,
+        adapter,
+        live,
+        scope,
+        model,
+        source,
+    } = prepare_authored_original_dispatch(bind, handoff, peer, true, false).await?;
+    if source.is_some() {
+        return Err(refused());
+    }
+    let stop = scope.stop_command.clone().ok_or_else(refused)?;
+    let (owner, task) = new_original_dispatch_stopped_event_shell_owner(
+        owned,
+        binding,
+        adapter,
+        live,
+        peer_eof,
+        (scope.command.clone(), stop, model),
+    )?;
+    Ok((owner, scope, Box::pin(task)))
+}
+
+#[cfg(unix)]
+async fn prepare_authored_original_dispatch(
+    bind: SocketAddr,
+    handoff: super::client_thread_create_intake::ClientThreadHandoff,
+    peer: tokio::io::DuplexStream,
+    stoppable: bool,
+    literal: bool,
+) -> Stored<PreparedOriginalDispatch> {
     let super::client_thread_create_intake::ClientThreadHandoff {
         owned,
         create_sequence,
@@ -805,8 +878,7 @@ pub async fn activate_generated_client_thread_dispatch(
     let model = bound_model(&host);
     let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
     let (adapter, live, idle, source) =
-        open_bound_peer_inner(&host, &owned, &session, &model, peer, true).await?;
-    let source = source.ok_or_else(refused)?;
+        open_bound_peer_inner(&host, &owned, &session, &model, peer, literal).await?;
     let scope = OriginalDispatchScope {
         bind,
         project: owned.project().clone(),
@@ -815,7 +887,10 @@ pub async fn activate_generated_client_thread_dispatch(
         stop_command: stoppable.then(|| CommandId::new(uuid::Uuid::new_v4().to_string())),
         startup_shell,
     };
-    if scope.command == create_command || scope.stop_command.as_ref() == Some(&create_command) {
+    if scope.command == create_command
+        || scope.stop_command.as_ref() == Some(&create_command)
+        || scope.stop_command.as_ref() == Some(&scope.command)
+    {
         return Err(refused());
     }
     let binding = BoundAcpStart::capture(
@@ -827,20 +902,15 @@ pub async fn activate_generated_client_thread_dispatch(
         live.provider_session(),
         &idle,
     )?;
-    let (owner, task) = new_original_dispatch_literal_event_shell_owner(
+    Ok(PreparedOriginalDispatch {
+        source,
         owned,
         binding,
         adapter,
         live,
-        peer_eof,
-        (
-            scope.command.clone(),
-            model,
-            scope.stop_command.clone(),
-            source,
-        ),
-    )?;
-    Ok((owner, scope, Box::pin(task)))
+        scope,
+        model,
+    })
 }
 
 #[cfg(unix)]

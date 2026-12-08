@@ -24,6 +24,9 @@ use crate::{
     auth::{self, BrowserAuth},
     phase_demo_peer,
     renderer_static::RendererDist,
+    services::orch_engine::bound_acp_app_handoff::{
+        EventShellReopenTask, EventShellStoppedReopenTask,
+    },
 };
 
 const CREATE_LIMIT: Duration = Duration::from_secs(90);
@@ -32,23 +35,50 @@ const SEND_LIMIT: Duration = Duration::from_secs(80);
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(3);
 const REOPEN_LIMIT: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy)]
+enum Mode {
+    Natural,
+    DiscardedStop,
+}
+
+enum Reopen {
+    Natural(EventShellReopenTask),
+    DiscardedStop(EventShellStoppedReopenTask),
+}
+
 /// Serve one admitted local prebuilt bundle and one generated project/thread.
 /// SIGUSR1 requests activation after the signed Create receipt. SIGINT or
 /// SIGTERM retires the listener after the client closes its last WebSocket.
 pub async fn run(bootstrap: &str, renderer_dist: &Path) -> io::Result<()> {
+    run_mode(bootstrap, renderer_dist, Mode::Natural).await
+}
+
+/// Run one generated Stop test, discarding all provisional assistant text.
+pub async fn run_discarded_stop(bootstrap: &str, renderer_dist: &Path) -> io::Result<()> {
+    run_mode(bootstrap, renderer_dist, Mode::DiscardedStop).await
+}
+
+enum Reopened {
+    Natural(
+        crate::services::orch_engine::bound_acp_event_shell_reopen::EventShellReopenedTranscript,
+    ),
+    DiscardedStop(crate::services::orch_engine::bound_acp_stopped_reopen_proof::StoppedReopenProof),
+}
+
+async fn run_mode(bootstrap: &str, renderer_dist: &Path, mode: Mode) -> io::Result<()> {
     if bootstrap.len() != 64 || !bootstrap.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let renderer = RendererDist::open(renderer_dist).map_err(|_| refused())?;
     timeout(
         CREATE_LIMIT + ACTIVATE_LIMIT + SEND_LIMIT + SHUTDOWN_LIMIT + REOPEN_LIMIT,
-        LocalSet::new().run_until(serve_once(bootstrap, renderer)),
+        LocalSet::new().run_until(serve_once(bootstrap, renderer, mode)),
     )
     .await
     .map_err(|_| io::ErrorKind::TimedOut)?
 }
 
-async fn serve_once(bootstrap: &str, renderer: RendererDist) -> io::Result<()> {
+async fn serve_once(bootstrap: &str, renderer: RendererDist, mode: Mode) -> io::Result<()> {
     // Register local-only controls before publishing the offered scope.
     let mut activate = signal(SignalKind::user_defined1())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -104,7 +134,24 @@ async fn serve_once(bootstrap: &str, renderer: RendererDist) -> io::Result<()> {
 
     let (stream, synthetic) = duplex(4096);
     let (eof, closed) = oneshot::channel();
-    let mut peer = spawn_local(phase_demo_peer::run(synthetic, eof));
+    let mut peer = spawn_local(async move {
+        match mode {
+            Mode::Natural => phase_demo_peer::run(synthetic, eof).await,
+            Mode::DiscardedStop => phase_demo_peer::run_stopped(synthetic, eof).await,
+        }
+    });
+    let activation = async {
+        match mode {
+            Mode::Natural => supervisor
+                .activate(stream, closed, false)
+                .await
+                .map(|(bound, reopen)| (bound, Reopen::Natural(reopen))),
+            Mode::DiscardedStop => supervisor
+                .activate_stopped_reopen(stream, closed)
+                .await
+                .map(|(bound, reopen)| (bound, Reopen::DiscardedStop(reopen))),
+        }
+    };
     let (bound, reopen) = tokio::select! {
         result = &mut server => {
             result?;
@@ -112,7 +159,7 @@ async fn serve_once(bootstrap: &str, renderer: RendererDist) -> io::Result<()> {
         }
         _ = &mut retire => return Err(refused()),
         _ = &mut peer => return Err(refused()),
-        result = timeout(ACTIVATE_LIMIT, supervisor.activate(stream, closed, false)) => {
+        result = timeout(ACTIVATE_LIMIT, activation) => {
             result.map_err(|_| io::ErrorKind::TimedOut)?.map_err(|_| refused())?
         }
     };
@@ -122,11 +169,23 @@ async fn serve_once(bootstrap: &str, renderer: RendererDist) -> io::Result<()> {
     {
         return Err(refused());
     }
-    let mut reopen = spawn_local(reopen);
-    announce(&json!({
-        "event": "bound",
-        "sendCommandId": bound.command().as_str(),
-    }))?;
+    let stop = match (mode, bound.stop_command()) {
+        (Mode::Natural, None) => None,
+        (Mode::DiscardedStop, Some(stop)) if stop != bound.command() => Some(stop),
+        _ => return Err(refused()),
+    };
+    let mut announcement = json!({"event": "bound", "sendCommandId": bound.command().as_str()});
+    if let Some(stop) = stop {
+        announcement["stopCommandId"] = json!(stop.as_str());
+    }
+    announce(&announcement)?;
+
+    let mut reopen = spawn_local(async move {
+        match reopen {
+            Reopen::Natural(task) => task.await.map(Reopened::Natural),
+            Reopen::DiscardedStop(task) => task.await.map(Reopened::DiscardedStop),
+        }
+    });
 
     tokio::select! {
         result = &mut server => {
@@ -155,20 +214,38 @@ async fn serve_once(bootstrap: &str, renderer: RendererDist) -> io::Result<()> {
     .await
     .map_err(|_| io::ErrorKind::TimedOut)??;
 
-    // This proof comes from the same, now read-only reopened SQLite ledger.
-    let turn = verified.turn();
-    if turn.ordinal != 1
-        || &turn.command_id != bound.command()
-        || turn.text != phase_demo_peer::PROMPT
-        || turn.reply != phase_demo_peer::REPLY
-    {
-        return Err(refused());
-    }
-    announce(&json!({
+    // Both results come from the same, now read-only reopened SQLite ledger.
+    let mut completed = json!({
         "event": "completed",
         "threadId": bound.thread().as_str(),
         "reopened": true,
-    }))
+    });
+    match (verified, stop) {
+        (Reopened::Natural(verified), None) => {
+            let turn = verified.turn();
+            if turn.ordinal != 1
+                || &turn.command_id != bound.command()
+                || turn.text != phase_demo_peer::PROMPT
+                || turn.reply != phase_demo_peer::REPLY
+            {
+                return Err(refused());
+            }
+        }
+        (Reopened::DiscardedStop(proof), Some(stop)) => {
+            let (stop_sequence, terminal_sequence) = proof.sequences();
+            if proof.project() != bound.project()
+                || proof.thread() != bound.thread()
+                || proof.commands() != (bound.command(), stop)
+                || stop_sequence == 0
+                || terminal_sequence <= stop_sequence
+            {
+                return Err(refused());
+            }
+            completed["stopped"] = json!(true);
+        }
+        _ => return Err(refused()),
+    }
+    announce(&completed)
 }
 
 fn announce(value: &Value) -> io::Result<()> {

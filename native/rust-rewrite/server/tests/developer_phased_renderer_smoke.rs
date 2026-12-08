@@ -28,12 +28,20 @@ type Socket = BufReader<TcpStream>;
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires an already-built phased_renderer_session example"]
 async fn actual_phased_renderer_serves_build_and_reopens_signed_saved_turn() {
-    timeout(Duration::from_secs(24), exercise())
+    timeout(Duration::from_secs(24), exercise(false))
         .await
         .expect("packaged phased renderer smoke completed within its deadline");
 }
 
-async fn exercise() {
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires an already-built phased_renderer_session example"]
+async fn actual_phased_renderer_discards_stopped_reply_and_reopens() {
+    timeout(Duration::from_secs(24), exercise(true))
+        .await
+        .expect("packaged stopped renderer smoke completed within its deadline");
+}
+
+async fn exercise(discarded_stop: bool) {
     let binary = PathBuf::from(
         std::env::var_os("T3_PRIVATE_PHASED_RENDERER_EXAMPLE")
             .expect("point the test at the built phased_renderer_session example"),
@@ -55,9 +63,12 @@ async fn exercise() {
     )
     .unwrap();
     let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let mut child = Command::new(binary)
-        .arg("--renderer-dist")
-        .arg(dist.path())
+    let mut command = Command::new(binary);
+    command.arg("--renderer-dist").arg(dist.path());
+    if discarded_stop {
+        command.arg("--discarded-stop");
+    }
+    let mut child = command
         .env_clear()
         .env("T3_NATIVE_DESKTOP_BOOTSTRAP", &nonce)
         .stdin(Stdio::null())
@@ -133,7 +144,10 @@ async fn exercise() {
     drop(create_socket);
     signal_child(&child, Signal::USR1);
     let bound = json_line(&mut stdout).await;
-    assert_eq!(bound.as_object().unwrap().len(), 2);
+    assert_eq!(
+        bound.as_object().unwrap().len(),
+        if discarded_stop { 3 } else { 2 }
+    );
     assert_eq!(bound["event"], "bound");
     let send_id = bound["sendCommandId"].as_str().unwrap();
     assert_ne!(send_id, ready["createCommandId"].as_str().unwrap());
@@ -154,28 +168,56 @@ async fn exercise() {
         }),
     )
     .await;
-    assert!(assert_ack(&sent, "send") > created_seq);
+    let sent_seq = assert_ack(&sent, "send");
+    assert!(sent_seq > created_seq);
 
     let foreign = rpc(&mut socket, read_request("foreign", "unowned-thread")).await;
     assert_eq!(foreign["requestId"], "foreign");
     assert_eq!(foreign["exit"]["_tag"], "Failure");
-    let projection = timeout(Duration::from_secs(5), async {
-        loop {
-            let frame = rpc(&mut socket, read_request("saved", thread)).await;
-            assert_eq!(frame["requestId"], "saved");
-            if frame["exit"]["_tag"] == "Success" {
-                return frame["exit"]["value"].clone();
+    if discarded_stop {
+        let stop_id = bound["stopCommandId"].as_str().unwrap();
+        assert_ne!(stop_id, send_id);
+        assert_ne!(stop_id, ready["createCommandId"].as_str().unwrap());
+        let stop = |id| {
+            json!({
+                "_tag":"Request", "id":id, "tag":"orchestration.dispatchCommand", "headers":[],
+                "payload":{"type":"thread.stop", "commandId":stop_id, "threadId":thread}
+            })
+        };
+        let stopped = rpc(&mut socket, stop("stop")).await;
+        let stop_seq = assert_ack(&stopped, "stop");
+        assert!(stop_seq > sent_seq);
+        assert_eq!(
+            assert_ack(&rpc(&mut socket, stop("stop-replay")).await, "stop-replay"),
+            stop_seq
+        );
+        let interrupted = rpc(&mut socket, read_request("interrupted", thread)).await;
+        assert_eq!(interrupted["requestId"], "interrupted");
+        assert_eq!(interrupted["exit"]["_tag"], "Failure");
+        assert!(
+            !interrupted
+                .to_string()
+                .contains("This provisional reply must be discarded after Stop.")
+        );
+    } else {
+        let projection = timeout(Duration::from_secs(5), async {
+            loop {
+                let frame = rpc(&mut socket, read_request("saved", thread)).await;
+                assert_eq!(frame["requestId"], "saved");
+                if frame["exit"]["_tag"] == "Success" {
+                    return frame["exit"]["value"].clone();
+                }
+                assert_eq!(frame["exit"]["_tag"], "Failure");
+                tokio::time::sleep(Duration::from_millis(15)).await;
             }
-            assert_eq!(frame["exit"]["_tag"], "Failure");
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
-    })
-    .await
-    .expect("actual saved reply through the scoped RPC");
-    assert_eq!(projection["thread"]["id"], thread);
-    assert_eq!(projection["messages"][0]["id"], message);
-    assert_eq!(projection["messages"][0]["text"], PROMPT);
-    assert_eq!(projection["messages"][1]["text"], REPLY);
+        })
+        .await
+        .expect("actual saved reply through the scoped RPC");
+        assert_eq!(projection["thread"]["id"], thread);
+        assert_eq!(projection["messages"][0]["id"], message);
+        assert_eq!(projection["messages"][0]["text"], PROMPT);
+        assert_eq!(projection["messages"][1]["text"], REPLY);
+    }
 
     write_frame(&mut socket, 8, &1000_u16.to_be_bytes()).await;
     drop(socket);
@@ -183,7 +225,13 @@ async fn exercise() {
     let completed = json_line(&mut stdout).await;
     assert_eq!(
         completed,
-        json!({"event":"completed","threadId":thread,"reopened":true})
+        if discarded_stop {
+            // This distinct result requires the runner's typed stopped SQLite
+            // reopen proof, which checks that only the user message persisted.
+            json!({"event":"completed","threadId":thread,"reopened":true,"stopped":true})
+        } else {
+            json!({"event":"completed","threadId":thread,"reopened":true})
+        }
     );
     assert!(child.wait().await.unwrap().success());
     let mut tail = [0_u8; 1];

@@ -16,6 +16,7 @@ use crate::acp_transport::{AcpTransport, Frame, RequestId};
 pub(crate) const MODEL: &str = "inert-dormant-model";
 pub(crate) const PROMPT: &str = "Send on the signed original socket.";
 pub(crate) const REPLY: &str = "This reply belongs to the signed original command.";
+pub(crate) const STOPPED_PREFIX: &str = "This provisional reply must be discarded after Stop.";
 
 const SESSION: &str = "signed-original-dispatch-peer";
 const HANDSHAKE: Duration = Duration::from_secs(5);
@@ -24,8 +25,16 @@ const WAIT_FOR_CLIENT: Duration = Duration::from_secs(90);
 type Wire = AcpTransport<BufReader<ReadHalf<DuplexStream>>, WriteHalf<DuplexStream>>;
 
 pub(crate) async fn run(stream: DuplexStream, eof: oneshot::Sender<()>) -> io::Result<()> {
-    let (read, write) = split(stream);
-    let mut wire = AcpTransport::new(BufReader::new(read), write);
+    run_one(stream, eof, false).await
+}
+
+pub(crate) async fn run_stopped(stream: DuplexStream, eof: oneshot::Sender<()>) -> io::Result<()> {
+    run_one(stream, eof, true).await
+}
+
+async fn run_one(stream: DuplexStream, eof: oneshot::Sender<()>, stopped: bool) -> io::Result<()> {
+    let (reader, writer) = split(stream);
+    let mut wire = AcpTransport::new(BufReader::new(reader), writer);
 
     let (init_id, init) = read_request(&mut wire, "initialize", HANDSHAKE).await?;
     let info = init
@@ -99,26 +108,36 @@ pub(crate) async fn run(stream: DuplexStream, eof: oneshot::Sender<()>) -> io::R
         },
     )
     .await?;
-    for update in [
-        json!({"sessionUpdate":"agent_message_chunk","messageId":"authored-fixture-reply",
-            "content":{"type":"text","text":REPLY}}),
-        json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
-    ] {
-        send(
-            &mut wire,
-            Frame::Notification {
-                method: "session/update".into(),
-                params: Some(json!({"sessionId":SESSION,"update":update})),
-            },
-        )
-        .await?;
-    }
-    if timeout(WAIT_FOR_CLIENT, wire.read_frame())
-        .await
-        .map_err(|_| refused())?
-        .map_err(|_| refused())?
-        .is_some()
-    {
+    let (message_id, text) = if stopped {
+        ("interrupted-fixture-prefix", STOPPED_PREFIX)
+    } else {
+        ("authored-fixture-reply", REPLY)
+    };
+    update(
+        &mut wire,
+        json!({"sessionUpdate":"agent_message_chunk","messageId":message_id,
+            "content":{"type":"text","text":text}}),
+    )
+    .await?;
+
+    let stop_reason = if stopped {
+        // The provisional chunk is not a committed reply. Only the exact ACP
+        // cancellation notification from the same session can end this turn.
+        match read(&mut wire, WAIT_FOR_CLIENT).await? {
+            Some(Frame::Notification { method, params })
+                if method == "session/cancel" && params == Some(json!({"sessionId":SESSION})) => {}
+            _ => return Err(refused()),
+        }
+        "cancelled"
+    } else {
+        "end_turn"
+    };
+    update(
+        &mut wire,
+        json!({"sessionUpdate":"state_update","state":"idle","stopReason":stop_reason}),
+    )
+    .await?;
+    if read(&mut wire, WAIT_FOR_CLIENT).await?.is_some() {
         return Err(refused());
     }
     // Only a clean EOF after the one exact turn can attest peer retirement.
@@ -131,11 +150,7 @@ async fn read_request(
     expected: &str,
     limit: Duration,
 ) -> io::Result<(RequestId, Value)> {
-    match timeout(limit, wire.read_frame())
-        .await
-        .map_err(|_| refused())?
-        .map_err(|_| refused())?
-    {
+    match read(wire, limit).await? {
         Some(Frame::Request {
             id,
             method,
@@ -143,6 +158,24 @@ async fn read_request(
         }) if method == expected => Ok((id, params)),
         _ => Err(refused()),
     }
+}
+
+async fn read(wire: &mut Wire, limit: Duration) -> io::Result<Option<Frame>> {
+    timeout(limit, wire.read_frame())
+        .await
+        .map_err(|_| refused())?
+        .map_err(|_| refused())
+}
+
+async fn update(wire: &mut Wire, update: Value) -> io::Result<()> {
+    send(
+        wire,
+        Frame::Notification {
+            method: "session/update".into(),
+            params: Some(json!({"sessionId":SESSION,"update":update})),
+        },
+    )
+    .await
 }
 
 async fn send(wire: &mut Wire, frame: Frame) -> io::Result<()> {

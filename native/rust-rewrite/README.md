@@ -617,3 +617,8 @@ thread, activates the server with a local process signal, reconnects with a fres
 WebSocket ticket, sends the fixed synthetic prompt, and verifies the saved reply
 again after reopening the same database. Unmodified stock renderer startup and
 real provider integration are not implied.
+
+The same example supports an explicit `--discarded-stop` mode. The second
+ignored smoke drives the original Stop command with its offered ID and checks
+that the interrupted reply is absent after reopening. This one-turn developer
+mode does not expose a live partial reply and is not enabled by default.
