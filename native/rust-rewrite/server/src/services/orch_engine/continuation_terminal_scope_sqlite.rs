@@ -105,7 +105,7 @@ enum BoundTerminalStatus {
 }
 
 impl BoundTerminalStatus {
-    const fn as_str(self) -> &'static str {
+    const fn as_str(&self) -> &'static str {
         match self {
             Self::Completed => "completed",
             Self::Interrupted => "interrupted",
