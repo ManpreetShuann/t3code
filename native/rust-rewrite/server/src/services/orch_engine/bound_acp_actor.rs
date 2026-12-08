@@ -1,6 +1,7 @@
 //! One local application owner for a single bound ACP first turn. The owner
 //! has no authority to start a process, reach a network, or attach another peer.
 
+use crate::acp_provider_adapter::BoundLiteralSource;
 use std::{cell::Cell, future::Future, sync::Arc, time::Duration};
 
 use rusqlite::params;
@@ -35,8 +36,9 @@ use super::{
     bound_acp_selected_retained_snapshot::SelectedRetiredProof,
     bound_acp_start::BoundAcpStart,
     bound_acp_stop_begin::{
-        bare_original_thread_stop, begin_bound_acp_stop, begin_original_thread_stop,
-        read_original_thread_stop_sequence, require_original_thread_stop_surface,
+        bare_original_thread_stop, begin_bound_acp_stop, begin_original_live_thread_stop,
+        begin_original_thread_stop, read_original_thread_stop_sequence,
+        require_original_live_thread_stop_surface, require_original_thread_stop_surface,
     },
     bound_acp_two_turn_history::{
         BoundAcpTwoTurnHistory, read_bound_acp_two_turn_history,
@@ -113,6 +115,8 @@ impl BoundAcpOwnerSend {
     }
 }
 
+pub(crate) type OriginalReplayPage = (Vec<super::event::StoredEvent>, bool);
+
 type Reply = oneshot::Sender<Stored<BoundAcpRouteStatus>>;
 
 pub enum BoundAcpTwoTurnRead {
@@ -131,6 +135,7 @@ enum Request {
     Stop(ServerCommand, Reply),
     OriginalStop(ServerCommand, oneshot::Sender<Stored<u64>>),
     OriginalActivePreview(ThreadId, CommandId, oneshot::Sender<Stored<Option<String>>>),
+    OriginalReplay(ThreadId, u64, oneshot::Sender<Stored<OriginalReplayPage>>),
     Status(CommandId, Reply),
     History(CommandId, oneshot::Sender<Stored<BoundAcpNativeHistory>>),
     OriginalHistory(oneshot::Sender<Stored<BoundAcpOriginalHistoryRead>>),
@@ -151,6 +156,7 @@ pub struct BoundAcpOwner {
     selected_second_stoppable: bool,
     original_dispatch: Option<OriginalDispatchScope>,
     original_stop: Option<CommandId>,
+    original_literal: bool,
 }
 
 impl BoundAcpOwner {
@@ -215,6 +221,30 @@ impl BoundAcpOwner {
     /// Read one ephemeral prefix from the explicitly scoped signed owner.
     /// The caller must authenticate the socket and authorize this exact thread.
     /// This is a point-in-time display hint, never a replayable transcript item.
+    pub(crate) fn original_literal_enabled(&self) -> bool {
+        self.original_literal
+    }
+
+    pub(crate) async fn original_replay(
+        &self,
+        thread: &ThreadId,
+        after_sequence: u64,
+    ) -> Stored<OriginalReplayPage> {
+        if !self.original_literal || thread != &self.thread {
+            return Err(refused());
+        }
+        let (reply, response) = oneshot::channel();
+        self.tx
+            .send(Request::OriginalReplay(
+                thread.clone(),
+                after_sequence,
+                reply,
+            ))
+            .await
+            .map_err(|_| unresolved())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
     pub async fn original_active_preview(&self, thread: &ThreadId) -> Stored<Option<String>> {
         let scope = self.original_dispatch.as_ref().ok_or_else(refused)?;
         if thread != &self.thread {
@@ -685,7 +715,7 @@ pub(super) fn new_event_shell_reopen_owner(
     BoundAcpOwner,
     impl Future<Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>>,
 )> {
-    new_event_shell_reopen_owner_inner(owned, binding, adapter, live, peer_eof, (None, None))
+    new_event_shell_reopen_owner_inner(owned, binding, adapter, live, peer_eof, (None, None, None))
 }
 
 /// Opt in to the original dispatch intake on a verified generated dormant
@@ -709,7 +739,14 @@ pub fn new_original_dispatch_event_shell_owner(
         binding.instance(),
         approved.1,
     )?;
-    new_event_shell_reopen_owner_inner(owned, binding, adapter, live, peer_eof, (Some(scope), None))
+    new_event_shell_reopen_owner_inner(
+        owned,
+        binding,
+        adapter,
+        live,
+        peer_eof,
+        (Some(scope), None, None),
+    )
 }
 
 /// Opt in to exactly one bare original thread.stop in addition to the one
@@ -734,7 +771,7 @@ pub fn new_original_dispatch_stoppable_event_shell_owner(
         adapter,
         live,
         peer_eof,
-        (Some(scope), Some(stop)),
+        (Some(scope), Some(stop), None),
     )
 }
 
@@ -821,13 +858,59 @@ pub fn new_original_dispatch_stopped_event_shell_owner(
     }))
 }
 
+#[cfg(unix)]
+pub(super) fn new_original_dispatch_literal_event_shell_owner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+    peer_eof: oneshot::Receiver<()>,
+    approved: (
+        CommandId,
+        ModelSelection,
+        Option<CommandId>,
+        BoundLiteralSource,
+    ),
+) -> Stored<(
+    BoundAcpOwner,
+    impl Future<Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>>,
+)> {
+    let (command, model, stop, source) = approved;
+    let (scope, stop) = if let Some(stop) = stop {
+        let (scope, stop) = original_stoppable_scope(&binding, (command, stop, model))?;
+        (scope, Some(stop))
+    } else {
+        (
+            OriginalDispatchScope::new(
+                command,
+                binding.thread().clone(),
+                binding.instance(),
+                model,
+            )?,
+            None,
+        )
+    };
+    new_event_shell_reopen_owner_inner(
+        owned,
+        binding,
+        adapter,
+        live,
+        peer_eof,
+        (Some(scope), stop, Some(source)),
+    )
+}
+
 fn new_event_shell_reopen_owner_inner(
     owned: BoundAcpOwnedStore,
     binding: BoundAcpStart,
     adapter: AcpProviderAdapter,
     live: Arc<dyn ProviderSession>,
     peer_eof: oneshot::Receiver<()>,
-    original: (Option<OriginalDispatchScope>, Option<CommandId>),
+    original: (
+        Option<OriginalDispatchScope>,
+        Option<CommandId>,
+        Option<BoundLiteralSource>,
+    ),
 ) -> Stored<(
     BoundAcpOwner,
     impl Future<Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>>,
@@ -841,10 +924,21 @@ fn new_event_shell_reopen_owner_inner(
     }
     let genesis = owned.capture_event_shell_genesis(&binding)?;
     let (mut owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
-    (owner.original_dispatch, owner.original_stop) = original;
+    let (dispatch, stop, source) = original;
+    owner.original_dispatch = dispatch;
+    owner.original_stop = stop;
+    owner.original_literal = source.is_some();
     Ok((owner, async move {
-        let (owned, saved, naturally_completed, _) =
-            run(owned, &binding, &adapter, live.as_ref(), rx, None, true).await;
+        let (owned, saved, naturally_completed, _) = run_inner(
+            owned,
+            &binding,
+            &adapter,
+            live.as_ref(),
+            rx,
+            None,
+            (true, source.as_ref()),
+        )
+        .await;
         let witness: Stored<_> = (|| {
             let send = saved.ok_or_else(unresolved)?;
             if !naturally_completed
@@ -916,6 +1010,7 @@ fn owner_channel(
             selected_second_stoppable: false,
             original_dispatch: None,
             original_stop: None,
+            original_literal: false,
         },
         rx,
     ))
@@ -932,9 +1027,35 @@ async fn run(
     binding: &BoundAcpStart,
     adapter: &AcpProviderAdapter,
     live: &dyn ProviderSession,
-    mut rx: mpsc::Receiver<Request>,
+    rx: mpsc::Receiver<Request>,
     slots: Option<TwoSlots>,
     keep_terminal_for_retirement: bool,
+) -> (
+    BoundAcpOwnedStore,
+    Option<Box<BoundAcpOwnerSend>>,
+    bool,
+    Option<ServerCommand>,
+) {
+    run_inner(
+        owned,
+        binding,
+        adapter,
+        live,
+        rx,
+        slots,
+        (keep_terminal_for_retirement, None),
+    )
+    .await
+}
+
+async fn run_inner(
+    owned: BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    adapter: &AcpProviderAdapter,
+    live: &dyn ProviderSession,
+    mut rx: mpsc::Receiver<Request>,
+    slots: Option<TwoSlots>,
+    (keep_terminal_for_retirement, source): (bool, Option<&BoundLiteralSource>),
 ) -> (
     BoundAcpOwnedStore,
     Option<Box<BoundAcpOwnerSend>>,
@@ -999,8 +1120,10 @@ async fn run(
                     &mut ids,
                 )
                 .await
-                .and_then(BoundAcpFinalizer::new)
-                {
+                .and_then(|running| match source {
+                    Some(source) => BoundAcpFinalizer::new_with_live_assistant(running, source),
+                    None => BoundAcpFinalizer::new(running),
+                }) {
                     active = Some(Active {
                         pump,
                         stopping: false,
@@ -1109,6 +1232,19 @@ async fn run(
                     }
                 }
             }
+            Some(Request::OriginalReplay(thread, after, respond)) => {
+                let result = if source.is_some()
+                    && slots.is_none()
+                    && &thread == binding.thread()
+                    && keep_terminal_for_retirement
+                {
+                    super::bound_acp_live_replay::read_owned_thread_replay(&owned, after)
+                        .map(|page| (page.rows, page.caught_up))
+                } else {
+                    Err(refused())
+                };
+                let _ = respond.send(result);
+            }
             Some(Request::OriginalActivePreview(thread, command, respond)) => {
                 if slots.is_some()
                     || !keep_terminal_for_retirement
@@ -1180,14 +1316,22 @@ async fn run(
                     let _ = respond.send(Err(refused()));
                     continue;
                 };
-                if current.stopping
-                    || require_original_thread_stop_surface(
+                let preflight = match current.pump.live_witness() {
+                    Some(witness) => require_original_live_thread_stop_surface(
                         owned.store(),
                         binding,
                         current.pump.running().stop_route(),
-                    )
-                    .is_err()
-                    || current.pump.mark_stopping().is_err()
+                        witness,
+                    ),
+                    None => require_original_thread_stop_surface(
+                        owned.store(),
+                        binding,
+                        current.pump.running().stop_route(),
+                    ),
+                };
+                if current.stopping
+                    || preflight.is_err()
+                    || current.pump.mark_original_stopping().is_err()
                 {
                     let _ = respond.send(Err(refused()));
                     continue;
@@ -1196,21 +1340,39 @@ async fn run(
                 saved_stop = Some(command);
                 let stop = saved_stop.as_ref().expect("exact original Stop intent");
                 let result = timeout(STOP_LIMIT, async {
-                    begin_original_thread_stop(
-                        owned.store(),
-                        owned.outbox(),
-                        binding,
-                        current.pump.running().stop_route(),
-                        adapter,
-                        live,
-                        stop,
-                        STOP_WORKER,
-                        &mut ids,
-                    )
-                    .await?
-                    .dispatch()
-                    .await
-                    .map_err(|_| unresolved())
+                    let route = current.pump.running().stop_route();
+                    let prepared = match current.pump.live_witness() {
+                        Some(witness) => {
+                            begin_original_live_thread_stop(
+                                owned.store(),
+                                owned.outbox(),
+                                binding,
+                                route,
+                                adapter,
+                                live,
+                                stop,
+                                STOP_WORKER,
+                                &mut ids,
+                                witness,
+                            )
+                            .await?
+                        }
+                        None => {
+                            begin_original_thread_stop(
+                                owned.store(),
+                                owned.outbox(),
+                                binding,
+                                route,
+                                adapter,
+                                live,
+                                stop,
+                                STOP_WORKER,
+                                &mut ids,
+                            )
+                            .await?
+                        }
+                    };
+                    prepared.dispatch().await.map_err(|_| unresolved())
                 })
                 .await;
                 let confirmed = match result {
@@ -1834,6 +1996,9 @@ fn answer_second_in_progress(
             let _ = respond.send(Err(refused()));
         }
         Request::OriginalStop(_, respond) => {
+            let _ = respond.send(Err(refused()));
+        }
+        Request::OriginalReplay(_, _, respond) => {
             let _ = respond.send(Err(refused()));
         }
         Request::OriginalActivePreview(_, _, respond) => {

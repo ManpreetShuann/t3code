@@ -48,6 +48,8 @@ pub mod bound_acp_event_shell_reopen;
 pub mod bound_acp_finalize;
 pub mod bound_acp_http;
 pub mod bound_acp_http_intake;
+mod bound_acp_live_assistant_sqlite;
+mod bound_acp_live_replay;
 pub mod bound_acp_model_policy;
 pub mod bound_acp_native_history;
 pub mod bound_acp_original_bounded;

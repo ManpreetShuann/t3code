@@ -11,7 +11,10 @@ use super::{
         acknowledge_claimed_bound_second_interrupt_in, acknowledge_claimed_first_interrupt_in,
     },
     bound_acp_continuation_proof::BoundAcpContinuationInput,
-    bound_acp_run_outcome::{require_bound_running, require_bound_snapshot},
+    bound_acp_live_assistant_sqlite::{LiveAssistantWitness, close_interrupted_live_assistant_in},
+    bound_acp_run_outcome::{
+        require_bound_running, require_bound_running_with_existing_pair, require_bound_snapshot,
+    },
     bound_acp_second_owner::SecondGenesis,
     bound_acp_start::BoundAcpStart,
     bound_acp_stop_begin::{ConfirmedBoundAcpStop, ConfirmedBoundSecondStop},
@@ -56,6 +59,56 @@ pub fn settle_bound_acp_interruption(
     acknowledged_at: &Timestamp,
     ids: &mut IdAllocator,
 ) -> Stored<Vec<StoredEvent>> {
+    settle_first_interruption(
+        store,
+        start,
+        scope,
+        confirmed,
+        frames,
+        acknowledged_at,
+        ids,
+        None,
+    )
+}
+
+/// Only a witnessed original Stop may close a previously committed prefix.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn settle_bound_acp_live_interruption(
+    store: &Store,
+    start: &BoundAcpStart,
+    scope: &RootCompletionScope<'_>,
+    confirmed: ConfirmedBoundAcpStop<'_>,
+    frames: BoundAcpStopFrames<'_>,
+    acknowledged_at: &Timestamp,
+    ids: &mut IdAllocator,
+    witness: &LiveAssistantWitness,
+) -> Stored<Vec<StoredEvent>> {
+    settle_first_interruption(
+        store,
+        start,
+        scope,
+        confirmed,
+        frames,
+        acknowledged_at,
+        ids,
+        Some(witness),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settle_first_interruption(
+    store: &Store,
+    start: &BoundAcpStart,
+    scope: &RootCompletionScope<'_>,
+    confirmed: ConfirmedBoundAcpStop<'_>,
+    frames: BoundAcpStopFrames<'_>,
+    acknowledged_at: &Timestamp,
+    ids: &mut IdAllocator,
+    witness: Option<&LiveAssistantWitness>,
+) -> Stored<Vec<StoredEvent>> {
+    if confirmed.original_live_sequences() != witness.map(LiveAssistantWitness::sequences) {
+        return Err(conflict());
+    }
     let route = confirmed.route();
     let claim = confirmed.claim();
     if scope.driver != "acp"
@@ -157,7 +210,11 @@ pub fn settle_bound_acp_interruption(
     }
 
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
-    require_bound_running(&tx, start, scope, &running.payload)?;
+    if witness.is_some() {
+        require_bound_running_with_existing_pair(&tx, start, scope, &running.payload)?;
+    } else {
+        require_bound_running(&tx, start, scope, &running.payload)?;
+    }
     let claim_updated: String = tx
         .query_row(
             "SELECT updated_at FROM orchestration_v2_effect_outbox
@@ -184,10 +241,47 @@ pub fn settle_bound_acp_interruption(
         acknowledged_at,
         confirmed.receipt(),
     )?;
+    let closed_pair = if let Some(witness) = witness {
+        Some(close_interrupted_live_assistant_in(
+            &tx,
+            &binding(),
+            witness,
+            &completed_at,
+            ids,
+        )?)
+    } else {
+        None
+    };
     let provider = persist_interrupted_provider_turn_in(&tx, &binding(), scope.attempt, &provider)?;
     let snapshot = load_ordinary_interrupted_snapshot(&tx, scope)?;
     require_bound_snapshot(&snapshot, start, &running.payload)?;
-    if !matches!(snapshot.messages.as_slice(), [prompt] if prompt["role"] == "user") {
+    let mut events = Vec::new();
+    if let Some((messages, item)) = closed_pair {
+        let [message] = messages.as_slice() else {
+            return Err(conflict());
+        };
+        if snapshot.messages.len() != 2
+            || snapshot
+                .messages
+                .iter()
+                .filter(|row| row["role"] == "user")
+                .count()
+                != 1
+            || !snapshot.messages.contains(&message.event.payload)
+            || snapshot.turn_items.len() != 3
+            || snapshot
+                .turn_items
+                .iter()
+                .filter(|row| row["type"] == "user_message")
+                .count()
+                != 1
+            || !snapshot.turn_items.contains(&item.event.payload)
+        {
+            return Err(conflict());
+        }
+        events.extend(messages);
+        events.push(item);
+    } else if !matches!(snapshot.messages.as_slice(), [prompt] if prompt["role"] == "user") {
         return Err(conflict());
     }
     let plan = plan_interrupted_root_run(
@@ -199,7 +293,7 @@ pub fn settle_bound_acp_interruption(
         ids,
     )
     .map_err(|_| conflict())?;
-    let mut events = vec![provider];
+    events.push(provider);
     events.extend(write_root_interruption_in(
         &tx,
         scope,

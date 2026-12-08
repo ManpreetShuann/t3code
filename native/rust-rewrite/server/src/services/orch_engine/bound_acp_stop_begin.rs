@@ -7,6 +7,7 @@ use super::{
         BOUND_SECOND_STOP_WORKER, BoundSecondInterruptScope, FirstInterruptReceipt,
         InterruptDeliveryClaim, require_claimed_bound_second_interrupt,
     },
+    bound_acp_live_assistant_sqlite::{LiveAssistantWitness, require_existing_pair},
     bound_acp_start::BoundAcpStart,
     bound_acp_stop::{BoundAcpStopRoute, CheckedAcpStop, prepare_bound_acp_first_stop},
     command::{Origin, ServerCommand},
@@ -93,6 +94,7 @@ pub struct ConfirmedBoundAcpStop<'a> {
     lease: EffectRow,
     worker_id: String,
     original_command: Option<super::ids::CommandId>,
+    original_live_sequences: Option<(u64, u64)>,
     live: &'a dyn ProviderSession,
 }
 
@@ -115,6 +117,9 @@ impl ConfirmedBoundAcpStop<'_> {
     }
     pub fn live(&self) -> &dyn ProviderSession {
         self.live
+    }
+    pub(super) fn original_live_sequences(&self) -> Option<(u64, u64)> {
+        self.original_live_sequences
     }
     pub(super) fn receipt(&self) -> FirstInterruptReceipt<'_> {
         self.original_command.as_ref().map_or(
@@ -140,7 +145,7 @@ pub async fn begin_bound_acp_stop<'a>(
     event_ids: &mut IdAllocator,
 ) -> Stored<PreparedBoundAcpStop<'a>> {
     begin_active_bound_stop(
-        store, outbox, binding, route, adapter, live, command, worker_id, event_ids, false,
+        store, outbox, binding, route, adapter, live, command, worker_id, event_ids, false, None,
     )
     .await
 }
@@ -160,7 +165,37 @@ pub(super) async fn begin_original_thread_stop<'a>(
     event_ids: &mut IdAllocator,
 ) -> Stored<PreparedBoundAcpStop<'a>> {
     begin_active_bound_stop(
-        store, outbox, binding, route, adapter, live, command, worker_id, event_ids, true,
+        store, outbox, binding, route, adapter, live, command, worker_id, event_ids, true, None,
+    )
+    .await
+}
+
+/// Admit original Stop only against this exact actor-held live pair.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn begin_original_live_thread_stop<'a>(
+    store: &Store,
+    outbox: &SqliteOutbox,
+    binding: &BoundAcpStart,
+    route: BoundAcpStopRoute<'_>,
+    adapter: &AcpProviderAdapter,
+    live: &'a dyn ProviderSession,
+    command: &ServerCommand,
+    worker_id: &str,
+    event_ids: &mut IdAllocator,
+    witness: &LiveAssistantWitness,
+) -> Stored<PreparedBoundAcpStop<'a>> {
+    begin_active_bound_stop(
+        store,
+        outbox,
+        binding,
+        route,
+        adapter,
+        live,
+        command,
+        worker_id,
+        event_ids,
+        true,
+        Some(witness),
     )
     .await
 }
@@ -177,6 +212,7 @@ async fn begin_active_bound_stop<'a>(
     worker_id: &str,
     event_ids: &mut IdAllocator,
     original: bool,
+    witness: Option<&LiveAssistantWitness>,
 ) -> Stored<PreparedBoundAcpStop<'a>> {
     if route.thread != binding.thread()
         || route.instance != binding.instance()
@@ -260,7 +296,7 @@ async fn begin_active_bound_stop<'a>(
     // unnecessary may we reuse the active interrupt signal/effect planner.
     // Its temporary input is not the persisted command or receipt.
     let internal = if original {
-        original_empty_surface(&state)?;
+        require_original_stop_surface(&state, witness)?;
         Some(
             ServerCommand::decode_client(&json!({
                 "type":"run.interrupt","commandId":command.command_id(),
@@ -307,7 +343,7 @@ async fn begin_active_bound_stop<'a>(
                 return Err(refused());
             }
             if original {
-                require_original_stop_indexed_empty(tx, binding, &route)?;
+                require_original_stop_indexed_surface(tx, binding, &route, witness)?;
             }
             project_active_interrupt_request(
                 tx,
@@ -370,6 +406,7 @@ async fn begin_active_bound_stop<'a>(
         lease,
         worker_id: worker_id.to_owned(),
         original_command: original.then(|| command.command_id().clone()),
+        original_live_sequences: witness.map(LiveAssistantWitness::sequences),
         live,
     };
     let checked = prepare_bound_acp_first_stop(
@@ -775,7 +812,35 @@ pub(super) fn require_original_thread_stop_surface(
     Ok(())
 }
 
+pub(super) fn require_original_live_thread_stop_surface(
+    store: &Store,
+    binding: &BoundAcpStart,
+    route: BoundAcpStopRoute<'_>,
+    witness: &LiveAssistantWitness,
+) -> Stored<()> {
+    let (state, _, _) = load_active(store, binding)?;
+    require_original_stop_surface(&state, Some(witness))?;
+    let tx = store.connection().unchecked_transaction()?;
+    require_original_stop_indexed_surface(&tx, binding, &route, Some(witness))?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn original_empty_surface(state: &ThreadState) -> Stored<()> {
+    require_original_stop_surface(state, None)
+}
+
+fn require_original_stop_surface(
+    state: &ThreadState,
+    witness: Option<&LiveAssistantWitness>,
+) -> Stored<()> {
+    let exact_surface = if let Some(witness) = witness {
+        witness.matches_running_surface(state)
+    } else {
+        matches!(state.messages.as_slice(), [message] if message["role"]=="user"
+            && !message.get("delegatedCompletion").is_some_and(|v| !v.is_null()))
+            && matches!(state.turn_items.as_slice(), [item] if item["type"]=="user_message")
+    };
     let app = state.thread.as_ref().ok_or_else(refused)?;
     let one_run = state.runs.as_slice();
     if !matches!(one_run, [run] if run["status"]=="running" && run["ordinal"]==1
@@ -787,9 +852,7 @@ fn original_empty_surface(state: &ThreadState) -> Stored<()> {
         || state.provider_turns.len() != 1
         || !state.subagents.is_empty()
         || !state.runtime_requests.is_empty()
-        || !matches!(state.messages.as_slice(), [message] if message["role"]=="user"
-            && !message.get("delegatedCompletion").is_some_and(|v| !v.is_null()))
-        || !matches!(state.turn_items.as_slice(), [item] if item["type"]=="user_message")
+        || !exact_surface
         || [
             "limitRecovery",
             "forkedFrom",
@@ -816,8 +879,32 @@ fn require_original_stop_indexed_empty(
     binding: &BoundAcpStart,
     route: &BoundAcpStopRoute<'_>,
 ) -> Stored<()> {
+    require_original_stop_indexed_surface(tx, binding, route, None)
+}
+
+fn require_original_stop_indexed_surface(
+    tx: &Transaction<'_>,
+    binding: &BoundAcpStart,
+    route: &BoundAcpStopRoute<'_>,
+    witness: Option<&LiveAssistantWitness>,
+) -> Stored<()> {
     if binding.thread() != route.thread || !has_project(tx, binding)? {
         return Err(refused());
+    }
+    if let Some(witness) = witness {
+        require_existing_pair(
+            tx,
+            &TextBinding {
+                thread: route.thread,
+                run: route.run,
+                node: route.root,
+                driver: "acp",
+                instance: route.instance,
+                provider_thread: Some(route.provider_thread),
+                provider_turn: Some(route.provider_turn),
+            },
+            witness,
+        )?;
     }
     let safe: bool = tx.query_row(
         "SELECT
@@ -825,8 +912,17 @@ fn require_original_stop_indexed_empty(
             AND EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND run_id=?2 AND status='running')
             AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_subagents WHERE thread_id=?1)
             AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE thread_id=?1)
-            AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND type<>'user_message')
-            AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_messages WHERE thread_id=?1 AND role<>'user')
+            AND CASE WHEN ?5 THEN
+                (SELECT COUNT(*) FROM orchestration_v2_projection_turn_items WHERE thread_id=?1)=2
+                AND (SELECT COUNT(*) FROM orchestration_v2_projection_turn_items
+                     WHERE thread_id=?1 AND type='user_message')=1
+                AND (SELECT COUNT(*) FROM orchestration_v2_projection_messages WHERE thread_id=?1)=2
+                AND (SELECT COUNT(*) FROM orchestration_v2_projection_messages
+                     WHERE thread_id=?1 AND role='user')=1
+              ELSE
+                NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND type<>'user_message')
+                AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_messages WHERE thread_id=?1 AND role<>'user')
+              END
             AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_provider_threads p WHERE p.thread_id=?1
                 AND CASE WHEN json_valid(p.payload_json) AND octet_length(p.payload_json)<=?4 THEN
                   json_type(p.payload_json,'$.pendingBackgroundTasks') IS NOT NULL
@@ -844,7 +940,7 @@ fn require_original_stop_indexed_empty(
                       (json_type(t.payload_json,'$.pullRequests')='array'
                        AND json_array_length(t.payload_json,'$.pullRequests')=0))
                  ELSE 0 END)",
-        params![route.thread.as_str(), route.run.as_str(), binding.project().as_str(), MAX_RECORD],
+        params![route.thread.as_str(), route.run.as_str(), binding.project().as_str(), MAX_RECORD, witness.is_some()],
         |row| row.get(0),
     )?;
     if !safe {

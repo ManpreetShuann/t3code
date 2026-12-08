@@ -4,14 +4,23 @@
 
 use tokio::sync::broadcast::error::TryRecvError;
 
-use crate::services::orchestration::db::{Store, StoreError, Stored};
+use crate::{
+    acp_provider_adapter::BoundLiteralSource,
+    services::orchestration::db::{Store, StoreError, Stored},
+};
 
 use super::{
     bound_acp_dispatch::BoundAcpRunning,
+    bound_acp_live_assistant_sqlite::{LiveAssistantWitness, persist_live_assistant_revision},
     bound_acp_progress_view::{BoundAcpProgressScope, BoundAcpProgressView},
-    bound_acp_run_outcome::{BoundAcpCompletionFrames, settle_bound_acp_completion},
+    bound_acp_run_outcome::{
+        BoundAcpCompletionFrames, settle_bound_acp_completion,
+        settle_bound_acp_completion_with_live_assistant,
+    },
     bound_acp_stop_begin::ConfirmedBoundAcpStop,
-    bound_acp_stop_outcome::{BoundAcpStopFrames, settle_bound_acp_interruption},
+    bound_acp_stop_outcome::{
+        BoundAcpStopFrames, settle_bound_acp_interruption, settle_bound_acp_live_interruption,
+    },
     event::StoredEvent,
     ids::{IdAllocator, ProviderTurnId, Timestamp},
     provider::{AdapterEvent, AdapterEventKind},
@@ -37,6 +46,12 @@ pub struct BoundAcpFinalizer<'a> {
     progress_seen: bool,
     frames: Vec<AdapterEvent>,
     proof: Option<(ConfirmedBoundAcpStop<'a>, Timestamp)>,
+    live_assistant: Option<LiveAssistant<'a>>,
+}
+
+struct LiveAssistant<'a> {
+    source: &'a BoundLiteralSource,
+    latest: Option<LiveAssistantWitness>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,7 +78,23 @@ impl<'a> BoundAcpFinalizer<'a> {
             progress_seen: false,
             frames: Vec::with_capacity(3),
             proof: None,
+            live_assistant: None,
         })
+    }
+
+    /// Opt in only for an original-format owner using the literal revision
+    /// source handed off by its own generated ACP adapter. Only original Stop
+    /// carrying the exact committed live witness can interrupt this lane.
+    pub(crate) fn new_with_live_assistant(
+        running: BoundAcpRunning<'a>,
+        source: &'a BoundLiteralSource,
+    ) -> Stored<Self> {
+        let mut finalizer = Self::new(running)?;
+        finalizer.live_assistant = Some(LiveAssistant {
+            source,
+            latest: None,
+        });
+        Ok(finalizer)
     }
 
     pub fn running(&self) -> &BoundAcpRunning<'a> {
@@ -74,10 +105,24 @@ impl<'a> BoundAcpFinalizer<'a> {
     /// Stop intent. Once intent starts, a competing success is ambiguous and
     /// cannot be committed by this narrow owner.
     pub fn mark_stopping(&mut self) -> Stored<()> {
+        if self.live_assistant.is_some() {
+            return Err(conflict());
+        }
+        self.mark_original_stopping()
+    }
+
+    pub(super) fn live_witness(&self) -> Option<&LiveAssistantWitness> {
+        self.live_assistant
+            .as_ref()
+            .and_then(|live| live.latest.as_ref())
+    }
+
+    pub(super) fn mark_original_stopping(&mut self) -> Stored<()> {
         if self.phase != Phase::Running || !self.frames.is_empty() {
             return Err(conflict());
         }
         self.progress.retire();
+        // Phase transition freezes the last committed live witness.
         self.phase = Phase::Stopping;
         Ok(())
     }
@@ -127,12 +172,16 @@ impl<'a> BoundAcpFinalizer<'a> {
         self.progress.retire();
         self.frames.clear();
         self.proof = None;
+        // Any already published progress is durable. Dropping the witness
+        // never claims completion or retracts it.
+        self.live_assistant = None;
     }
 
     /// Drain at most one prefix, one exact terminal suffix and the final
     /// emptiness check. Incomplete suffixes stay in memory only. A confirmed
     /// Stop can arrive before or after that suffix, through the separate
-    /// confirm_stop method. This does not wait for frames or a Stop proof.
+    /// confirm_stop method. If opted in, commit at most one literal revision
+    /// after checking for terminal frames. This never waits for the provider.
     pub fn poll(&mut self, store: &Store, ids: &mut IdAllocator) -> Stored<BoundAcpFinalizePoll> {
         let result = self.poll_inner(store, ids);
         if result.is_err() && self.phase != Phase::Finished {
@@ -148,7 +197,22 @@ impl<'a> BoundAcpFinalizer<'a> {
         for _ in 0..MAX_FRAMES_PER_POLL {
             match self.running.receiver().try_recv() {
                 Ok(frame) => self.accept(frame)?,
-                Err(TryRecvError::Empty) => return self.finish_if_ready(store, ids),
+                Err(TryRecvError::Empty) => {
+                    if self.phase == Phase::Running
+                        && self.frames.is_empty()
+                        && let Some(live) = &mut self.live_assistant
+                        && let Some(revision) = persist_live_assistant_revision(
+                            store,
+                            &self.running,
+                            live.source,
+                            live.latest.as_ref(),
+                            ids,
+                        )?
+                    {
+                        live.latest = Some(revision);
+                    }
+                    return self.finish_if_ready(store, ids);
+                }
                 Err(TryRecvError::Closed | TryRecvError::Lagged(_)) => return Err(conflict()),
             }
         }
@@ -245,42 +309,72 @@ impl<'a> BoundAcpFinalizer<'a> {
         let scope = self.running.scope();
         let result = match (self.phase, self.frames.as_slice()) {
             (Phase::Running, [reply, provider, terminal]) => {
-                BoundAcpFinalizePoll::Completed(settle_bound_acp_completion(
-                    store,
-                    self.running.binding(),
-                    self.running.live(),
-                    &scope,
-                    BoundAcpCompletionFrames {
-                        running: self.running.running(),
-                        reply,
-                        provider,
-                        terminal,
-                    },
-                    ids,
-                )?)
+                let frames = BoundAcpCompletionFrames {
+                    running: self.running.running(),
+                    reply,
+                    provider,
+                    terminal,
+                };
+                let events = match self
+                    .live_assistant
+                    .as_ref()
+                    .and_then(|live| live.latest.as_ref())
+                {
+                    Some(witness) => settle_bound_acp_completion_with_live_assistant(
+                        store,
+                        &self.running,
+                        frames,
+                        ids,
+                        witness,
+                    )?,
+                    None => settle_bound_acp_completion(
+                        store,
+                        self.running.binding(),
+                        self.running.live(),
+                        &scope,
+                        frames,
+                        ids,
+                    )?,
+                };
+                BoundAcpFinalizePoll::Completed(events)
             }
             (Phase::Stopping, [provider, terminal]) => {
                 let Some((proof, acknowledged_at)) = self.proof.take() else {
                     return Ok(BoundAcpFinalizePoll::Pending);
                 };
-                BoundAcpFinalizePoll::Interrupted(settle_bound_acp_interruption(
-                    store,
-                    self.running.binding(),
-                    &scope,
-                    proof,
-                    BoundAcpStopFrames {
-                        running: self.running.running(),
-                        provider,
-                        terminal,
-                    },
-                    &acknowledged_at,
-                    ids,
-                )?)
+                let frames = BoundAcpStopFrames {
+                    running: self.running.running(),
+                    provider,
+                    terminal,
+                };
+                let events = match self.live_witness() {
+                    Some(witness) => settle_bound_acp_live_interruption(
+                        store,
+                        self.running.binding(),
+                        &scope,
+                        proof,
+                        frames,
+                        &acknowledged_at,
+                        ids,
+                        witness,
+                    )?,
+                    None => settle_bound_acp_interruption(
+                        store,
+                        self.running.binding(),
+                        &scope,
+                        proof,
+                        frames,
+                        &acknowledged_at,
+                        ids,
+                    )?,
+                };
+                BoundAcpFinalizePoll::Interrupted(events)
             }
             _ => return Ok(BoundAcpFinalizePoll::Pending),
         };
         self.phase = Phase::Finished;
         self.frames.clear();
+        self.live_assistant = None;
         Ok(result)
     }
 }

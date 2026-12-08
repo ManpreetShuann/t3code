@@ -27,6 +27,9 @@ use crate::{
 use super::events::{MAX_OUTPUT_BYTES, TurnFrames};
 
 mod fixture_plan;
+mod literal_revisions;
+use literal_revisions::LiteralRevisions;
+pub(crate) use literal_revisions::{LiteralRevision, LiteralRevisionReader};
 pub(super) mod progress;
 use crate::acp_text_session::TextObservation;
 use progress::Progress;
@@ -208,11 +211,58 @@ pub(super) async fn launch_configured<R, W>(
     client: &ClientInfo,
     cwd: &str,
     expected: ProtocolGeneration,
+    options: LaunchOptions,
+) -> Adapted<WorkerHandle>
+where
+    R: AsyncBufRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    launch_inner(reader, writer, client, cwd, expected, options, None).await
+}
+
+/// Explicit generated-stream opt-in. Default worker launches never create
+/// or expose these observations.
+pub(super) async fn launch_with_literal_revisions<R, W>(
+    reader: R,
+    writer: W,
+    client: &ClientInfo,
+    cwd: &str,
+    expected: ProtocolGeneration,
+) -> Adapted<(WorkerHandle, LiteralRevisionReader)>
+where
+    R: AsyncBufRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (source, revisions) = LiteralRevisions::open();
+    let worker = launch_inner(
+        reader,
+        writer,
+        client,
+        cwd,
+        expected,
+        LaunchOptions {
+            progress: None,
+            allow_fixture_close: false,
+            budget: RuntimeBudget::BOUND_TRANSPORT,
+        },
+        Some(source),
+    )
+    .await?;
+    Ok((worker, revisions))
+}
+
+async fn launch_inner<R, W>(
+    reader: R,
+    writer: W,
+    client: &ClientInfo,
+    cwd: &str,
+    expected: ProtocolGeneration,
     LaunchOptions {
         progress,
         allow_fixture_close,
         budget,
     }: LaunchOptions,
+    literal: Option<LiteralRevisions>,
 ) -> Adapted<WorkerHandle>
 where
     R: AsyncBufRead + Unpin + Send + 'static,
@@ -243,6 +293,7 @@ where
         receiver,
         events.clone(),
         progress,
+        literal,
         allow_fixture_close,
         budget,
     ));
@@ -264,6 +315,7 @@ async fn own<R, W>(
     mut commands: mpsc::Receiver<Command>,
     events: broadcast::Sender<AdapterEvent>,
     progress: Option<Progress>,
+    literal: Option<LiteralRevisions>,
     allow_fixture_close: bool,
     budget: RuntimeBudget,
 ) where
@@ -368,6 +420,7 @@ async fn own<R, W>(
             DriveOptions {
                 ordinal: input.provider_turn_ordinal,
                 progress: progress.as_ref(),
+                literal: literal.as_ref(),
                 budget,
             },
         )
@@ -381,6 +434,7 @@ async fn own<R, W>(
 struct DriveOptions<'a> {
     ordinal: i64,
     progress: Option<&'a Progress>,
+    literal: Option<&'a LiteralRevisions>,
     budget: RuntimeBudget,
 }
 
@@ -488,6 +542,7 @@ async fn drive<R, W>(
     DriveOptions {
         ordinal,
         progress,
+        literal,
         budget,
     }: DriveOptions<'_>,
 ) -> bool
@@ -502,6 +557,7 @@ where
     let mut oversized = false;
     let stopping = AtomicBool::new(false);
     let mut prefix = budget.broadcast_prefix.then(BoundPrefix::default);
+    let mut revisions = literal.map(|source| source.start(frames.id(), ordinal));
     let outcome = {
         let stop_signal = async {
             if cancellation.await.is_err() {
@@ -512,6 +568,11 @@ where
             TextObservation::Chunk(chunk, id) => {
                 if !oversized && chunk.len() <= MAX_OUTPUT_BYTES.saturating_sub(text.len()) {
                     text.push_str(chunk);
+                    if !stopping.load(Ordering::Relaxed)
+                        && let Some(revisions) = revisions.as_mut()
+                    {
+                        revisions.observe(chunk, id);
+                    }
                     if let Some(progress) = progress {
                         progress.append_observed(frames.id(), chunk, id);
                     }
@@ -534,6 +595,9 @@ where
                 } else {
                     oversized = true;
                     text.clear();
+                    if let Some(revisions) = revisions.as_mut() {
+                        revisions.retire();
+                    }
                     if let Some(progress) = progress {
                         progress.retire(frames.id());
                     }
@@ -543,6 +607,9 @@ where
                 }
             }
             TextObservation::Invalidated => {
+                if let Some(revisions) = revisions.as_mut() {
+                    revisions.retire();
+                }
                 if let Some(progress) = progress {
                     progress.retire(frames.id());
                 }
@@ -591,6 +658,7 @@ where
                                 let _ = reply.send(Err(inactive()));
                             } else {
                                 stopping.store(true, Ordering::Relaxed);
+                                if let Some(source) = literal { source.clear(); }
                                 if let Some(progress) = progress { progress.retire(frames.id()); }
                                 stop = Some(reply);
                             }
@@ -607,6 +675,7 @@ where
             }
         }
     };
+    drop(revisions);
     let outcome = match outcome {
         Ok(Ok(TextTurnOutcome::Finished(PromptStopReason::EndTurn))) if oversized => {
             Err(crate::acp_text_session::TextSessionError::AssistantMessageCorrelation)

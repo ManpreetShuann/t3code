@@ -11,6 +11,9 @@ pub(super) mod original_bound_dispatch;
 #[cfg(unix)]
 #[path = "rpc/original_bound_startup.rs"]
 pub(super) mod original_bound_startup;
+#[cfg(unix)]
+#[path = "rpc/original_bound_thread_replay.rs"]
+mod original_bound_thread_replay;
 #[path = "rpc/search_lane_fixture.rs"]
 mod search_lane_fixture;
 #[path = "rpc/search_lane_socket.rs"]

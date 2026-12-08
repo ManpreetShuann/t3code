@@ -22,6 +22,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use super::{
     bound_acp_actor::{
         BoundAcpOwner, new_original_dispatch_event_shell_owner,
+        new_original_dispatch_literal_event_shell_owner,
         new_original_dispatch_stoppable_event_shell_owner,
         new_original_dispatch_stopped_event_shell_owner,
     },
@@ -61,7 +62,7 @@ use crate::{
         ArtifactDigests, DisposableLaunchRequirements, GeneratedWorkspace, InertLaunchPlan,
         RequirementsError, ResourceCeilings,
     },
-    acp_provider_adapter::AcpProviderAdapter,
+    acp_provider_adapter::{AcpProviderAdapter, BoundLiteralSource},
     acp_transport::ProtocolGeneration,
     native_project_store::{SelectedActiveCatalogThread, SupervisorDisposableCatalog},
     services::orchestration::db::{StoreError, Stored},
@@ -820,7 +821,8 @@ pub async fn provision_generated_original_stopped_reopen_dispatch(
         live,
         scope,
         model,
-    } = prepare_original_dispatch(bind, peer, true).await?;
+        source: _,
+    } = prepare_original_dispatch(bind, peer, true, false).await?;
     let stop = scope.stop_command.clone().ok_or_else(refused)?;
     let (owner, task) = new_original_dispatch_stopped_event_shell_owner(
         owned,
@@ -829,6 +831,41 @@ pub async fn provision_generated_original_stopped_reopen_dispatch(
         live,
         peer_eof,
         (scope.command.clone(), stop, model),
+    )?;
+    Ok((owner, scope, Box::pin(task)))
+}
+
+/// Exact generated literal-streaming lane. The external caller cannot supply
+/// a reader, provider process or ledger path.
+#[cfg(unix)]
+pub async fn provision_generated_original_literal_dispatch(
+    bind: SocketAddr,
+    peer: tokio::io::DuplexStream,
+    peer_eof: tokio::sync::oneshot::Receiver<()>,
+    stoppable: bool,
+) -> Stored<(BoundAcpOwner, OriginalDispatchScope, EventShellReopenTask)> {
+    let PreparedOriginalDispatch {
+        owned,
+        binding,
+        adapter,
+        live,
+        scope,
+        model,
+        source,
+    } = prepare_original_dispatch(bind, peer, stoppable, true).await?;
+    let source = source.ok_or_else(refused)?;
+    let (owner, task) = new_original_dispatch_literal_event_shell_owner(
+        owned,
+        binding,
+        adapter,
+        live,
+        peer_eof,
+        (
+            scope.command.clone(),
+            model,
+            scope.stop_command.clone(),
+            source,
+        ),
     )?;
     Ok((owner, scope, Box::pin(task)))
 }
@@ -847,7 +884,8 @@ async fn provision_generated_original_dispatch_inner(
         live,
         scope,
         model,
-    } = prepare_original_dispatch(bind, peer, stoppable).await?;
+        source: _,
+    } = prepare_original_dispatch(bind, peer, stoppable, false).await?;
     let (owner, task): (BoundAcpOwner, EventShellReopenTask) =
         if let Some(stop) = scope.stop_command.clone() {
             let (owner, task) = new_original_dispatch_stoppable_event_shell_owner(
@@ -875,6 +913,7 @@ async fn provision_generated_original_dispatch_inner(
 
 #[cfg(unix)]
 struct PreparedOriginalDispatch {
+    source: Option<BoundLiteralSource>,
     owned: BoundAcpOwnedStore,
     binding: BoundAcpStart,
     adapter: AcpProviderAdapter,
@@ -888,6 +927,7 @@ async fn prepare_original_dispatch(
     bind: SocketAddr,
     peer: tokio::io::DuplexStream,
     stoppable: bool,
+    literal: bool,
 ) -> Stored<PreparedOriginalDispatch> {
     // Capture the verified dormant shell before the handoff; no additional
     // readable database handle outlives that exclusive owner.
@@ -898,7 +938,8 @@ async fn prepare_original_dispatch(
     )?;
     let model = bound_model(&host);
     let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
-    let (adapter, live, idle) = open_bound_peer(&host, &owned, &session, &model, peer).await?;
+    let (adapter, live, idle, source) =
+        open_bound_peer_inner(&host, &owned, &session, &model, peer, literal).await?;
     let scope = OriginalDispatchScope {
         bind: host.bind,
         project: owned.project().clone(),
@@ -917,6 +958,7 @@ async fn prepare_original_dispatch(
         &idle,
     )?;
     Ok(PreparedOriginalDispatch {
+        source,
         owned,
         binding,
         adapter,
@@ -1318,6 +1360,27 @@ async fn open_bound_peer<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let (adapter, live, idle, _) =
+        open_bound_peer_inner(host, owned, session, model, peer, false).await?;
+    Ok((adapter, live, idle))
+}
+
+async fn open_bound_peer_inner<T>(
+    host: &BoundAcpAppHost,
+    owned: &BoundAcpOwnedStore,
+    session: &ProviderSessionId,
+    model: &ModelSelection,
+    peer: T,
+    literal: bool,
+) -> Stored<(
+    AcpProviderAdapter,
+    Arc<dyn ProviderSession>,
+    serde_json::Value,
+    Option<BoundLiteralSource>,
+)>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let preference = BoundAcpModelPreference::Exact(&host.model);
     authorize_first_model(preference, Some(&host.model), true).map_err(|_| refused())?;
     let wire = Mutex::new(Some(peer));
@@ -1337,6 +1400,14 @@ where
     )
     .map_err(|_| refused())?;
 
+    let (adapter, source) = if literal {
+        let (adapter, source) = adapter
+            .with_generated_literal_revisions()
+            .map_err(|_| refused())?;
+        (adapter, Some(source))
+    } else {
+        (adapter, None)
+    };
     let (live, idle) = tokio::time::timeout(STARTUP_LIMIT, async {
         let live = adapter
             .open_session(OpenSessionInput {
@@ -1363,7 +1434,7 @@ where
     })
     .await
     .map_err(|_| refused())??;
-    Ok((adapter, live, idle))
+    Ok((adapter, live, idle, source))
 }
 
 fn refused() -> StoreError {

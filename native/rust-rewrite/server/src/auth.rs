@@ -6,6 +6,8 @@ mod original_bound_dispatch_tests;
 mod original_bound_stop_tests;
 #[cfg(all(test, unix))]
 mod original_bound_stream_tests;
+#[cfg(all(test, unix))]
+mod original_bound_live_tests;
 mod original_projects;
 #[cfg(all(test, target_os = "linux"))]
 mod persisted_project_navigation_fixture;

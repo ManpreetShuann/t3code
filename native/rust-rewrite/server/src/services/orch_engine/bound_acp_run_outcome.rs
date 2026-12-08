@@ -47,6 +47,44 @@ pub fn settle_bound_acp_completion(
     frames: BoundAcpCompletionFrames<'_>,
     ids: &mut IdAllocator,
 ) -> Stored<Vec<StoredEvent>> {
+    settle_completion_in_lane(store, start, live, scope, frames, ids, None)
+}
+
+/// Explicit new proof path; the ordinary completion/Stop surface remains final-only.
+#[allow(
+    dead_code,
+    reason = "awaits trusted streaming producer and Stop integration"
+)]
+pub(super) fn settle_bound_acp_completion_with_live_assistant(
+    store: &Store,
+    held: &super::bound_acp_dispatch::BoundAcpRunning<'_>,
+    frames: BoundAcpCompletionFrames<'_>,
+    ids: &mut IdAllocator,
+    witness: &super::bound_acp_live_assistant_sqlite::LiveAssistantWitness,
+) -> Stored<Vec<StoredEvent>> {
+    if !std::ptr::eq(held.running(), frames.running) || !witness.matches(held) {
+        return Err(conflict());
+    }
+    settle_completion_in_lane(
+        store,
+        held.binding(),
+        held.live(),
+        &held.scope(),
+        frames,
+        ids,
+        Some(witness),
+    )
+}
+
+fn settle_completion_in_lane(
+    store: &Store,
+    start: &BoundAcpStart,
+    live: &dyn ProviderSession,
+    scope: &RootCompletionScope<'_>,
+    frames: BoundAcpCompletionFrames<'_>,
+    ids: &mut IdAllocator,
+    witness: Option<&super::bound_acp_live_assistant_sqlite::LiveAssistantWitness>,
+) -> Stored<Vec<StoredEvent>> {
     if scope.thread != start.thread()
         || scope.instance != start.instance()
         || scope.provider_thread != start.provider_thread()
@@ -154,15 +192,27 @@ pub fn settle_bound_acp_completion(
     fields.insert("creationSource".into(), Value::from("provider"));
 
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
-    require_bound_running(&tx, start, scope, &running.payload)?;
-    let mut events = persist_bound_acp_assistant_text_in(&tx, &binding(), scope.attempt, &reply)?;
-    let item = persist_bound_acp_assistant_item_in(
-        &tx,
-        &binding(),
-        scope.attempt,
-        &reply,
-        ids.next_event_id(),
-    )?;
+    let (mut events, item) = if let Some(witness) = witness {
+        require_bound_running_with_existing_pair(&tx, start, scope, &running.payload)?;
+        super::bound_acp_live_assistant_sqlite::promote_live_assistant_in(
+            &tx,
+            &binding(),
+            witness,
+            &reply,
+            ids.next_event_id(),
+        )?
+    } else {
+        require_bound_running(&tx, start, scope, &running.payload)?;
+        let events = persist_bound_acp_assistant_text_in(&tx, &binding(), scope.attempt, &reply)?;
+        let item = persist_bound_acp_assistant_item_in(
+            &tx,
+            &binding(),
+            scope.attempt,
+            &reply,
+            ids.next_event_id(),
+        )?;
+        (events, item)
+    };
     events.push(item.clone());
     events.push(persist_completed_provider_turn_in(
         &tx,
@@ -210,6 +260,27 @@ pub(super) fn require_bound_running(
     scope: &RootCompletionScope<'_>,
     running: &Value,
 ) -> Stored<()> {
+    require_running_projection(tx, start, scope, running, false)
+}
+
+pub(super) fn require_bound_running_with_existing_pair(
+    tx: &Transaction<'_>,
+    start: &BoundAcpStart,
+    scope: &RootCompletionScope<'_>,
+    running: &Value,
+) -> Stored<()> {
+    // Only the dedicated pair projector may call this and it must prove
+    // the sole permitted existing assistant message/item itself.
+    require_running_projection(tx, start, scope, running, true)
+}
+
+fn require_running_projection(
+    tx: &Transaction<'_>,
+    start: &BoundAcpStart,
+    scope: &RootCompletionScope<'_>,
+    running: &Value,
+    pair_will_be_proved: bool,
+) -> Stored<()> {
     require_current_running_attempt(tx, scope.thread, scope.run, scope.attempt)?;
     let started = running["startedAt"].as_str().ok_or_else(conflict)?;
     let prior: String = tx.query_row(
@@ -229,10 +300,10 @@ pub(super) fn require_bound_running(
            AND CASE WHEN json_valid(t.payload_json) THEN NOT EXISTS (
                  SELECT 1 FROM json_each(t.payload_json) GROUP BY key HAVING COUNT(*)>1
                ) ELSE 0 END
-           AND NOT EXISTS (
+           AND (?10 OR NOT EXISTS (
                SELECT 1 FROM orchestration_v2_projection_messages AS reply
                WHERE reply.role='assistant' AND (reply.thread_id=t.thread_id OR reply.run_id=?9)
-           )
+           ))
            AND NOT EXISTS (
                SELECT 1 FROM orchestration_v2_projection_provider_session_bindings AS other
                WHERE (other.thread_id=b.thread_id AND other.provider_session_id<>b.provider_session_id)
@@ -242,7 +313,7 @@ pub(super) fn require_bound_running(
             scope.provider_turn.as_str(), scope.thread.as_str(), scope.provider_thread.as_str(),
             scope.root_node.as_str(), scope.attempt.as_str(), started, start.session().as_str(),
             start.project().as_str(),
-            scope.run.as_str(),
+            scope.run.as_str(), pair_will_be_proved,
         ],
         |row| row.get(0),
     ).map_err(|_| conflict())?;

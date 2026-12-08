@@ -233,7 +233,7 @@ fn next_ordinal(tx: &Transaction<'_>, thread: &str) -> Stored<u64> {
         .ok_or_else(conflict)
 }
 
-fn message_item_id(message: &str) -> String {
+pub(super) fn message_item_id(message: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut id = String::from("turn-item:message:");
     for byte in message.bytes() {

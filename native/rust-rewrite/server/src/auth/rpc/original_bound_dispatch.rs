@@ -14,6 +14,7 @@ use tokio::time::{MissedTickBehavior, interval, timeout, timeout_at};
 use super::{
     chunk, failure,
     original_bound_startup::{ConfigFixture, decode_config_request},
+    original_bound_thread_replay::{ReplayError, ThreadReplay, decode_replay_request},
     success,
 };
 use crate::services::orch_engine::{
@@ -111,16 +112,22 @@ impl Lane {
     ) -> Option<&'static str> {
         let mut watch: Option<Watch> = None;
         let mut config: Option<ConfigSubscription> = None;
+        let mut replay: Option<ActiveReplay> = None;
         let mut tick = interval(POLL_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         while active() {
             let next = tokio::select! {
                 message = socket.recv() => message,
-                _ = tick.tick(), if watch.is_some() => {
+                _ = tick.tick(), if watch.is_some() || replay.is_some() => {
                     if !active() {
                         return None;
                     }
-                    if let Some(reply) = self.poll_watch(&mut watch).await {
+                    let outbound = if replay.is_some() {
+                        self.poll_replay(&mut replay).await
+                    } else {
+                        self.poll_watch(&mut watch).await
+                    };
+                    if let Some(reply) = outbound {
                         if !active() {
                             return None;
                         }
@@ -136,10 +143,45 @@ impl Lane {
                 return None;
             }
             let frame = match message {
-                Message::Text(raw) => match decode(raw.as_str()) {
-                    Ok(frame) => frame,
-                    Err(()) => return Some(MALFORMED),
-                },
+                Message::Text(raw) => {
+                    if self.owner.original_literal_enabled()
+                        && let Ok(input) = decode_replay_request(raw.as_str())
+                    {
+                        if watch.as_ref().is_some_and(|w| w.id == input.request_id)
+                            || replay.as_ref().is_some_and(|r| r.id == input.request_id)
+                            || config.as_ref().is_some_and(|c| c.id == input.request_id)
+                        {
+                            return Some("RPC request ID is already active");
+                        }
+                        if input.thread != self.thread || watch.is_some() || replay.is_some() {
+                            let reply = projection_reply(&input.request_id, &input.thread, None);
+                            socket
+                                .send(Message::Text(reply.to_string().into()))
+                                .await
+                                .ok()?;
+                            continue;
+                        }
+                        let progress = ThreadReplay::new(
+                            input.request_id.clone(),
+                            input.thread,
+                            input.after_sequence,
+                        )
+                        .ok()?;
+                        replay = Some(ActiveReplay {
+                            id: input.request_id,
+                            progress,
+                            wants_marker: input.completion_marker,
+                            staged_marker: false,
+                            waiting: false,
+                            ack_deadline: None,
+                        });
+                        continue;
+                    }
+                    match decode(raw.as_str()) {
+                        Ok(frame) => frame,
+                        Err(()) => return Some(MALFORMED),
+                    }
+                }
                 Message::Ping(_) | Message::Pong(_) => continue,
                 Message::Close(_) => return None,
                 Message::Binary(_) => return Some(MALFORMED),
@@ -147,6 +189,7 @@ impl Lane {
             if frame.request_id().is_some_and(|id| {
                 watch.as_ref().is_some_and(|pending| &pending.id == id)
                     || config.as_ref().is_some_and(|pending| &pending.id == id)
+                    || replay.as_ref().is_some_and(|pending| &pending.id == id)
             }) {
                 return Some("RPC request ID is already active");
             }
@@ -170,7 +213,7 @@ impl Lane {
                     reply
                 }
                 Frame::Subscribe(id, thread, marker) => {
-                    if thread != self.thread || watch.is_some() {
+                    if thread != self.thread || watch.is_some() || replay.is_some() {
                         projection_reply(&id, &thread, None)
                     } else {
                         watch = Some(Watch::new(id, marker));
@@ -182,6 +225,15 @@ impl Lane {
                         stream.ack();
                         continue;
                     }
+                    if let Some(current) = replay.as_mut().filter(|current| current.id == id) {
+                        if current.progress.ack(&id) {
+                            current.waiting = false;
+                            current.ack_deadline = None;
+                            current.wants_marker &= !current.staged_marker;
+                            current.staged_marker = false;
+                        }
+                        continue;
+                    }
                     let Some(reply) = finish_watch(&mut watch, &id, false) else {
                         continue;
                     };
@@ -189,6 +241,10 @@ impl Lane {
                 }
                 Frame::Interrupt(id) if config.as_ref().is_some_and(|stream| stream.id == id) => {
                     config = None;
+                    subscription_interrupted(&id)
+                }
+                Frame::Interrupt(id) if replay.as_ref().is_some_and(|current| current.id == id) => {
+                    replay = None;
                     subscription_interrupted(&id)
                 }
                 Frame::Interrupt(id) => {
@@ -251,6 +307,49 @@ impl Lane {
         None
     }
 
+    async fn poll_replay(&self, replay: &mut Option<ActiveReplay>) -> Option<Value> {
+        let current = replay.as_mut()?;
+        if current.waiting {
+            if current
+                .ack_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                let failed = replay.take()?;
+                return Some(projection_reply(&failed.id, &self.thread, None));
+            }
+            return None;
+        }
+        let read = timeout(
+            POLL_LIMIT,
+            self.owner
+                .original_replay(&self.thread, current.progress.acked_sequence()),
+        )
+        .await;
+        let (rows, caught_up) = match read {
+            Ok(Ok(page)) => page,
+            Err(_) => return None,
+            Ok(Err(_)) => {
+                let failed = replay.take()?;
+                return Some(projection_reply(&failed.id, &self.thread, None));
+            }
+        };
+        let marker = caught_up && current.wants_marker;
+        match current.progress.stage(&rows, marker) {
+            Ok(Some(frame)) => {
+                current.staged_marker = marker;
+                current.waiting = true;
+                current.ack_deadline = Some(Instant::now() + WATCH_LIMIT);
+                Some(frame)
+            }
+            Ok(None) => None,
+            Err(ReplayError::PendingAck) => None,
+            Err(_) => {
+                let failed = replay.take()?;
+                Some(projection_reply(&failed.id, &self.thread, None))
+            }
+        }
+    }
+
     async fn poll_watch(&self, watch: &mut Option<Watch>) -> Option<Value> {
         let current = watch.as_mut()?;
         if Instant::now() >= current.deadline {
@@ -285,6 +384,15 @@ impl Lane {
             | Err(_) => None,
         }
     }
+}
+
+struct ActiveReplay {
+    id: Value,
+    progress: ThreadReplay,
+    wants_marker: bool,
+    staged_marker: bool,
+    waiting: bool,
+    ack_deadline: Option<Instant>,
 }
 
 struct Watch {

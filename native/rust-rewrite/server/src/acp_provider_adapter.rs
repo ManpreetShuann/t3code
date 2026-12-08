@@ -13,6 +13,8 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+pub(crate) use worker::LiteralRevision;
+use worker::LiteralRevisionReader;
 pub(crate) use worker::progress::FixtureProgressReader;
 use worker::progress::{Progress, fixture_channel, fixture_plan_channel};
 
@@ -48,6 +50,7 @@ pub struct AcpProviderAdapter {
     simulated_peer_cwd: Option<&'static str>,
     transport: Arc<TransportFactory>,
     fixture_progress: Option<Mutex<Option<Progress>>>,
+    literal_revisions: Option<Arc<Mutex<LiteralRevisionHandoff>>>,
 }
 
 impl AcpProviderAdapter {
@@ -75,6 +78,7 @@ impl AcpProviderAdapter {
             #[cfg(all(test, unix))]
             simulated_peer_cwd: None,
             fixture_progress: None,
+            literal_revisions: None,
             transport: Arc::new(move || {
                 factory()
                     .map(|stream| Box::new(stream) as Box<dyn AcpIo>)
@@ -155,6 +159,24 @@ impl AcpProviderAdapter {
         let (progress, reader) = fixture_plan_channel();
         self.fixture_progress = Some(Mutex::new(Some(progress)));
         (self, reader)
+    }
+
+    /// Explicit, single-use observation source for a generated bound owner.
+    /// It cannot open a provider or select a run; only the handshaken
+    /// worker publishes revisions and only an exact turn can read them.
+    pub(crate) fn with_generated_literal_revisions(
+        mut self,
+    ) -> Adapted<(Self, BoundLiteralSource)> {
+        if self.bound_cwd.is_none()
+            || self.fixture_progress.is_some()
+            || self.literal_revisions.is_some()
+            || self.generation != ProtocolGeneration::V2
+        {
+            return Err(invalid());
+        }
+        let source = Arc::new(Mutex::new(LiteralRevisionHandoff::Unopened));
+        self.literal_revisions = Some(source.clone());
+        Ok((self, BoundLiteralSource(source)))
     }
 
     fn matches_model(&self, model: &ModelSelection) -> bool {
@@ -265,6 +287,16 @@ impl AcpProviderAdapter {
         let peer_session_cwd = local_record_cwd;
         #[cfg(all(test, unix))]
         let peer_session_cwd = self.simulated_peer_cwd.unwrap_or(local_record_cwd);
+        if let Some(literal) = &self.literal_revisions {
+            if allow_fixture_close || self.fixture_progress.is_some() || self.bound_cwd.is_none() {
+                return Err(invalid());
+            }
+            let mut handoff = literal.lock().map_err(|_| invalid())?;
+            if !matches!(*handoff, LiteralRevisionHandoff::Unopened) {
+                return Err(invalid());
+            }
+            *handoff = LiteralRevisionHandoff::Opening;
+        }
         let (read, write) = split((self.transport)()?);
         let progress = match &self.fixture_progress {
             Some(progress) => Some(
@@ -281,19 +313,32 @@ impl AcpProviderAdapter {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             title: None,
         };
-        let worker = worker::launch_configured(
-            BufReader::new(read),
-            write,
-            &client,
-            peer_session_cwd,
-            self.generation,
-            worker::LaunchOptions {
-                progress,
-                allow_fixture_close,
-                budget,
-            },
-        )
-        .await?;
+        let (worker, revisions) = if self.literal_revisions.is_some() {
+            let (worker, observer) = worker::launch_with_literal_revisions(
+                BufReader::new(read),
+                write,
+                &client,
+                peer_session_cwd,
+                self.generation,
+            )
+            .await?;
+            (worker, Some(observer))
+        } else {
+            let worker = worker::launch_configured(
+                BufReader::new(read),
+                write,
+                &client,
+                peer_session_cwd,
+                self.generation,
+                worker::LaunchOptions {
+                    progress,
+                    allow_fixture_close,
+                    budget,
+                },
+            )
+            .await?;
+            (worker, None)
+        };
         let session = session::WireSession::new(
             self.instance.clone(),
             input,
@@ -302,7 +347,31 @@ impl AcpProviderAdapter {
             local_record_cwd,
             self.bound_cwd.is_some(),
         )?;
+        if let (Some(handoff), Some(revisions)) = (&self.literal_revisions, revisions) {
+            *handoff.lock().map_err(|_| invalid())? = LiteralRevisionHandoff::Open(revisions);
+        }
         Ok(Arc::new(session))
+    }
+}
+
+enum LiteralRevisionHandoff {
+    Unopened,
+    Opening,
+    Open(LiteralRevisionReader),
+}
+
+pub(crate) struct BoundLiteralSource(Arc<Mutex<LiteralRevisionHandoff>>);
+
+impl BoundLiteralSource {
+    pub(crate) fn snapshot(
+        &self,
+        turn: &crate::services::orch_engine::ids::ProviderTurnId,
+        ordinal: i64,
+    ) -> Option<LiteralRevision> {
+        match &*self.0.lock().ok()? {
+            LiteralRevisionHandoff::Open(source) => source.snapshot(turn, ordinal),
+            _ => None,
+        }
     }
 }
 
