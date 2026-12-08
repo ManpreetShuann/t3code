@@ -21,6 +21,7 @@ import { layerRemoteHttpClient } from "../../../packages/client-runtime/src/rpc/
 import { make as makeSessionFactory } from "../../../packages/client-runtime/src/rpc/session.ts";
 import { fetchEnvironmentBoundedThreadSnapshot } from "../../../packages/client-runtime/src/state/boundedThreadSnapshotHttp.ts";
 import { fetchEnvironmentThreadHistoryPage } from "../../../packages/client-runtime/src/state/threadHistoryHttp.ts";
+import { fetchEnvironmentThreadTranscript } from "../../../packages/client-runtime/src/state/threadTranscriptHttp.ts";
 import {
   applyThreadHistoryPage, applyThreadStreamItem, initialThreadStreamState,
 } from "../../../packages/client-runtime/src/state/threadStream.ts";
@@ -241,6 +242,17 @@ try {
       else assert.equal(bounded.historyCursor, null);
       assert.equal(bounded.snapshotSequence, expectedItems.length);
 
+      if (afterSequence === undefined) {
+        stage = "original typed conversation context transcript HTTP";
+        const transcript = yield* fetchEnvironmentThreadTranscript({
+          prepared, threadId, signer: Option.none(),
+        });
+        assert.equal(transcript.threadId, threadId);
+        assert.equal(transcript.title, bounded.projection.thread.title);
+        assert.deepEqual(transcript.items.map(({ position, visibility, sourceThreadId, sourceItemId, item }) =>
+          [position, visibility, sourceThreadId, sourceItemId, ...itemIdentity(item)]),
+          expectedItems.map((item, position) => [position, "local", threadId, item[0], ...item]));
+      }
       stage = afterSequence === undefined ? "original thread snapshot RPC" : "original thread reconnect replay RPC";
       const threadStream = session.client[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
         threadId, ...(afterSequence === undefined ? {} : { afterSequence }),
@@ -308,8 +320,13 @@ try {
       const request = new Request(url, { ...options, redirect: "error" });
       const threadPath = `/api/orchestration/threads/${threadId}`;
       if (target.pathname === `${threadPath}/bounded` ||
+          target.pathname === `${threadPath}/transcript` ||
           (olderHistory && target.pathname === `${threadPath}/history`)) {
         assert.equal(request.method, "GET");
+        if (target.pathname.endsWith("/transcript")) {
+          assert.equal(request.headers.get("X-T3-Orchestration-Protocol"), "2");
+          assert.equal(target.search, "");
+        }
         if (target.pathname.endsWith("/history")) {
           assert.equal(target.searchParams.get("compactIds"), "1");
           assert.equal(target.searchParams.get("deferWork"), "1");

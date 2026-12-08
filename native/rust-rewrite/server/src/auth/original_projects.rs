@@ -1,4 +1,4 @@
-//! Exact original ProjectSnapshot endpoint for the dedicated web startup
+//! Exact original ProjectSnapshot and thread transcript for the dedicated web startup
 //! fixture. No caller source, repository enrichment, mutation, or default
 //! route. The seeded workspace string is display metadata, never accessed.
 
@@ -24,6 +24,14 @@ use super::{BrowserAuth, authenticated_session, denied, no_store, thread_fixture
 use crate::services::orchestration::projects::read_persisted_project_snapshot;
 
 const PATH: &str = "/api/projects";
+const TRANSCRIPT_ROUTE: &str = "/api/orchestration/threads/{thread_id}/transcript";
+const TRANSCRIPT_PREFIX: &str = "/api/orchestration/threads/";
+const TRANSCRIPT_SUFFIX: &str = "/transcript";
+const PROTOCOL: HeaderName = HeaderName::from_static("x-t3-orchestration-protocol");
+// The startup source is already synthetic and bounded; never export a large
+// response if the generated fixture policy expands in the future.
+const MAX_TRANSCRIPT_WIRE: usize = 256 * 1024;
+
 const REQUIRED: &str = "orchestration:read";
 const FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 
@@ -115,10 +123,16 @@ impl StartupProjects {
 }
 
 pub(super) fn routes() -> Router<BrowserAuth> {
-    Router::new().route(PATH, get(snapshot))
+    Router::new()
+        .route(PATH, get(snapshot))
+        .route(TRANSCRIPT_ROUTE, get(transcript))
 }
 
-fn authorize(auth: &BrowserAuth, headers: &HeaderMap) -> Result<(Uuid, Instant), Response> {
+fn authorize(
+    auth: &BrowserAuth,
+    headers: &HeaderMap,
+    unavailable: fn() -> Response,
+) -> Result<(Uuid, Instant), Response> {
     let origin = unique_header(headers, header::ORIGIN);
     if !auth.local_request(headers)
         || match origin {
@@ -129,7 +143,7 @@ fn authorize(auth: &BrowserAuth, headers: &HeaderMap) -> Result<(Uuid, Instant),
     {
         return Err(no_store(StatusCode::FORBIDDEN));
     }
-    let state = auth.shared.state.lock().map_err(|_| failed())?;
+    let state = auth.shared.state.lock().map_err(|_| unavailable())?;
     let session = authenticated_session(&state, headers, &auth.shared.cookie_name, Instant::now())
         .ok_or_else(denied)?;
     if !session.response().scopes.contains(&REQUIRED) {
@@ -156,7 +170,7 @@ async fn snapshot(
     if method != Method::GET {
         return no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]));
     }
-    let begin = match authorize(&auth, &headers) {
+    let begin = match authorize(&auth, &headers, failed) {
         Ok(begin) => begin,
         Err(response) => return response,
     };
@@ -175,7 +189,7 @@ async fn snapshot(
         read_persisted_project_snapshot(&reader, jiff::Timestamp::now()).ok()
     })
     .await;
-    match authorize(&auth, &headers) {
+    match authorize(&auth, &headers, failed) {
         Ok(current) if current == begin => {}
         Ok(_) => return denied(),
         Err(response) => return response,
@@ -184,6 +198,100 @@ async fn snapshot(
         Ok(Some(value)) => no_store(Json(value)),
         _ => failed(),
     }
+}
+
+async fn transcript(
+    State(auth): State<BrowserAuth>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    // Only the same explicit opt-in as the original project snapshot.
+    let (Some(projects), Some(store)) = (auth.original_projects.clone(), auth.test_thread.clone())
+    else {
+        return no_store(StatusCode::NOT_FOUND);
+    };
+    if method != Method::GET {
+        return no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]));
+    }
+    let begin = match authorize(&auth, &headers, transcript_failed) {
+        Ok(begin) => begin,
+        Err(response) => return response,
+    };
+    if unique_header(&headers, PROTOCOL) != Some(Some("2")) {
+        return no_store((
+            StatusCode::UPGRADE_REQUIRED,
+            Json(json!({
+                "code":"orchestration_protocol_incompatible",
+                "message":"Update this client to one that supports orchestration protocol 2.",
+                "orchestrationProtocolVersion":2,
+            })),
+        ));
+    }
+    if uri.query().is_some() {
+        return no_store(StatusCode::BAD_REQUEST);
+    }
+    // Use raw path spelling. Percent-encoded or whitespace aliases cannot
+    // acquire authority over the fixture's one original thread.
+    if uri
+        .path()
+        .strip_prefix(TRANSCRIPT_PREFIX)
+        .and_then(|path| path.strip_suffix(TRANSCRIPT_SUFFIX))
+        != Some(thread_fixture::THREAD)
+    {
+        return missing_thread();
+    }
+    let Ok(permit) = projects.permit.clone().try_acquire_owned() else {
+        return transcript_failed();
+    };
+    let response = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if begin.1 <= Instant::now() {
+            return Err(thread_fixture::HistoryError::Storage);
+        }
+        let answer = store.startup_transcript()?;
+        serde_json::to_vec(&answer).map_err(|_| thread_fixture::HistoryError::Storage)
+    })
+    .await;
+    match authorize(&auth, &headers, transcript_failed) {
+        Ok(current) if current == begin => {}
+        Ok(_) => return denied(),
+        Err(response) => return response,
+    }
+    match response {
+        Ok(Ok(wire)) if wire.len() <= MAX_TRANSCRIPT_WIRE => {
+            no_store(([(header::CONTENT_TYPE, "application/json")], wire))
+        }
+        Ok(Ok(_)) => no_store((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "_tag":"EnvironmentRequestInvalidError","code":"invalid_request",
+                "reason":"thread_transcript_too_large","traceId":Uuid::new_v4().to_string(),
+            })),
+        )),
+        Ok(Err(thread_fixture::HistoryError::MissingThread)) => missing_thread(),
+        _ => transcript_failed(),
+    }
+}
+
+fn missing_thread() -> Response {
+    no_store((
+        StatusCode::NOT_FOUND,
+        Json(json!({
+            "_tag":"EnvironmentResourceNotFoundError","code":"not_found",
+            "reason":"thread_not_found","traceId":Uuid::new_v4().to_string(),
+        })),
+    ))
+}
+
+fn transcript_failed() -> Response {
+    no_store((
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({
+            "_tag":"EnvironmentInternalError","code":"internal_error",
+            "reason":"orchestration_thread_snapshot_failed","traceId":Uuid::new_v4().to_string(),
+        })),
+    ))
 }
 
 fn failed() -> Response {
@@ -248,6 +356,111 @@ mod tests {
             .unwrap();
         *request.headers_mut() = headers.clone();
         router.clone().oneshot(request).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn transcript_is_exact_scoped_original_wire_only_in_the_startup_router() {
+        let fixture = tempfile::tempdir().unwrap();
+        let (auth, nonce, mut headers) = base();
+        const URI: &str = "/api/orchestration/threads/launch-check-thread/transcript";
+        let baseline = super::super::routes(auth.clone());
+        assert_eq!(
+            request(&baseline, Method::GET, URI, &headers)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        drop(baseline);
+        let auth = opt_in(auth, fixture.path());
+        let router = super::super::routes(auth.clone());
+        headers.insert(PROTOCOL, HeaderValue::from_static("2"));
+        assert_eq!(
+            request(&router, Method::GET, URI, &headers).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let response = super::super::create_session(
+            State(auth.clone()),
+            headers.clone(),
+            Json(BrowserSessionRequest { credential: nonce }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+        let response = request(&router, Method::GET, URI, &headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        let data: Value = serde_json::from_slice(
+            &to_bytes(response.into_body(), MAX_TRANSCRIPT_WIRE)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(data["threadId"], thread_fixture::THREAD);
+        assert_eq!(data["title"], "Release launch check");
+        let items = data["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        for (position, row) in items.iter().enumerate() {
+            assert_eq!(row["position"], position);
+            assert_eq!(row["visibility"], "local");
+            assert_eq!(row["sourceThreadId"], thread_fixture::THREAD);
+            assert_eq!(row["sourceItemId"], row["item"]["id"]);
+        }
+        assert_eq!(items[0]["item"]["type"], "user_message");
+        assert_eq!(items[1]["item"]["type"], "assistant_message");
+
+        for foreign in [
+            "/api/orchestration/threads/unapproved/transcript",
+            "/api/orchestration/threads/%6caunch-check-thread/transcript",
+            "/api/orchestration/threads/launch-check-thread%20/transcript",
+        ] {
+            let response = request(&router, Method::GET, foreign, &headers).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(body["reason"], "thread_not_found");
+        }
+        assert_eq!(
+            request(&router, Method::HEAD, URI, &headers).await.status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+
+        let mut refused = headers.clone();
+        refused.append(PROTOCOL, HeaderValue::from_static("2"));
+        let response = request(&router, Method::GET, URI, &refused).await;
+        assert_eq!(response.status(), StatusCode::UPGRADE_REQUIRED);
+        refused = headers.clone();
+        refused.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://different.invalid"),
+        );
+        assert_eq!(
+            request(&router, Method::GET, URI, &refused).await.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // An unexpected persisted field, even on a fixture text item, must
+        // never ride along with the original-client DTO.
+        let writer = Connection::open(fixture.path().join("native-fixture.sqlite")).unwrap();
+        writer.execute("UPDATE fixture_turn_item SET body=json_set(body,'$.context','unknown-context') WHERE seq=1", []).unwrap();
+        drop(writer);
+        let response = request(&router, Method::GET, URI, &headers).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["reason"], "orchestration_thread_snapshot_failed");
+        assert!(body.get("items").is_none());
     }
 
     #[tokio::test]

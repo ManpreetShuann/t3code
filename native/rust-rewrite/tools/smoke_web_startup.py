@@ -25,6 +25,7 @@ SESSION = "/api/auth/session"
 DESCRIPTOR = "/.well-known/t3/environment"
 SHELL = "/api/orchestration/shell"
 PROJECTS = "/api/projects"
+TRANSCRIPT = "/api/orchestration/threads/launch-check-thread/transcript"
 SERVER_SETTINGS = Path(__file__).resolve().parents[1] / "server/fixtures/read-only-server-settings.json"
 PROTOCOL = {"X-T3-Orchestration-Protocol": "2"}
 WS_QUERY = "?orchestrationProtocol=2"
@@ -209,6 +210,8 @@ def smoke(server_binary, verify_schema):
             assert "orchestrationProtocolVersion" not in default_descriptor
             cookie, *_ = login(address, origin, nonce)
             request(address, "GET", PROJECTS, headers={**cookie, "Origin": origin}, expected=404)
+            request(address, "GET", TRANSCRIPT, headers={**cookie, **PROTOCOL, "Origin": origin},
+                    expected=404)
             deny(f"ws://{address}/ws{WS_QUERY}", {401}, origin=origin,
                  additional_headers=cookie)
             check_ticket_rpc_scope(address, origin, cookie)
@@ -257,6 +260,27 @@ def smoke(server_binary, verify_schema):
             request(address, "GET", PROJECTS, headers={"Origin": origin}, expected=401)
             request(address, "GET", PROJECTS,
                     headers={**cookie, "Origin": "https://foreign.invalid"}, expected=403)
+            transcript_headers, transcript = request(
+                address, "GET", TRANSCRIPT,
+                headers={**cookie, **PROTOCOL, "Sec-Fetch-Site": "same-origin"},
+            )
+            assert "no-store" in transcript_headers["Cache-Control"]
+            assert transcript["threadId"] == thread["id"]
+            assert transcript["title"] == "Release launch check"
+            assert [row["item"]["type"] for row in transcript["items"]] == [
+                "user_message", "assistant_message",
+            ]
+            for position, row in enumerate(transcript["items"]):
+                assert row["position"] == position and row["visibility"] == "local"
+                assert row["sourceThreadId"] == thread["id"]
+                assert row["sourceItemId"] == row["item"]["id"]
+            request(address, "GET", TRANSCRIPT, headers={**PROTOCOL, "Origin": origin}, expected=401)
+            request(address, "GET", TRANSCRIPT, headers={**cookie, "Origin": origin}, expected=426)
+            _, missing = request(
+                address, "GET", TRANSCRIPT.replace("launch-check-thread", "not-approved"),
+                headers={**cookie, **PROTOCOL, "Origin": origin}, expected=404,
+            )
+            assert missing["reason"] == "thread_not_found"
             options = {"requestCompletionMarker": True}
             resume_options = {**options, "afterSequence": shell_http["snapshotSequence"],
                               "knownProjectIdentities": shell_http["projectIdentities"]}
@@ -329,4 +353,4 @@ if __name__ == "__main__":
     parser.add_argument("--verify-original-schema", action="store_true")
     args = parser.parse_args()
     smoke(args.server, args.verify_original_schema)
-    print("Read-only web fixture discovery, cookie startup, lifecycle, settings, project snapshot, shell replay and denials passed.")
+    print("Read-only web fixture discovery, cookie startup, lifecycle, settings, project snapshot, thread transcript, shell replay and denials passed.")

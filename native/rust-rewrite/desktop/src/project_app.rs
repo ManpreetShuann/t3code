@@ -38,6 +38,10 @@ use project_bound_composer::BoundOp;
 
 #[path = "project_catalog_groups.rs"]
 mod project_catalog_groups;
+#[path = "project_sidebar_scope.rs"]
+mod project_sidebar_scope;
+use project_sidebar_scope::ProjectScope;
+
 #[path = "project_thread_pins_ui.rs"]
 mod project_thread_pins_ui;
 #[path = "sidebar_width_pref.rs"]
@@ -995,6 +999,15 @@ enum CatalogRow<'a> {
 // Same initial active-thread count as FOLDER_PREVIEW_COUNT in the original sidebar.
 const CATALOG_PROJECT_PREVIEW: usize = 6;
 
+fn filter_scope_headers(rows: &mut Vec<CatalogRow<'_>>, scope: &ProjectScope) {
+    // Nonmatching groups have already omitted their children. The builder
+    // always emits project headers, even for collapsed groups.
+    rows.retain(|row| match row {
+        CatalogRow::Project(project) => scope.contains(&project.id),
+        _ => true,
+    });
+}
+
 fn catalog_rows<'a>(
     snapshot: &'a Snapshot,
     expanded: impl Fn(&str) -> bool,
@@ -1233,6 +1246,11 @@ struct ProjectView {
     thread_menu_focus: FocusHandle,
     project_disclosure_focus: BTreeMap<String, FocusHandle>,
     project_preview_focus: BTreeMap<String, FocusHandle>,
+    project_scope: ProjectScope,
+    project_scope_open: bool,
+    project_scope_trigger: FocusHandle,
+    project_scope_all: FocusHandle,
+    project_scope_rows: BTreeMap<String, FocusHandle>,
     collapsed_projects: BTreeSet<String>,
     full_project_previews: BTreeSet<String>,
     sidebar_visible: bool,
@@ -1331,6 +1349,20 @@ impl ProjectView {
             return Err("The catalog response was older than the last confirmed change.");
         }
         self.min_sequence = snapshot.sequence;
+        self.project_scope_open = false;
+        self.project_scope
+            .retain(|id| snapshot.projects.iter().any(|project| project.id == id));
+        let mut old_scope_rows = std::mem::take(&mut self.project_scope_rows);
+        self.project_scope_rows = snapshot
+            .projects
+            .iter()
+            .map(|project| {
+                let focus = old_scope_rows
+                    .remove(&project.id)
+                    .unwrap_or_else(|| cx.focus_handle());
+                (project.id.clone(), focus)
+            })
+            .collect();
         self.thread_menu = None;
         let ids = snapshot
             .projects
@@ -4415,6 +4447,7 @@ impl ProjectView {
             return false;
         }
         self.thread_menu = None;
+        self.project_scope_open = false;
         self.picker = CatalogPicker {
             open: true,
             return_focus: window.focused(cx),
@@ -4857,8 +4890,20 @@ impl ProjectView {
         {
             if self.selection.as_ref() != Some(&selection) {
                 self.copied_project_id = None;
+                if let Some(entry) = self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| history_entry(snapshot, &selection))
+                {
+                    let owner = match entry {
+                        HistoryEntry::Project(id) => id,
+                        HistoryEntry::Thread { project, .. } => project,
+                    };
+                    self.project_scope.reveal_route(&owner);
+                }
             }
             self.thread_menu = None;
+            self.project_scope_open = false;
             self.selection = Some(selection);
             self.sync_chat(cx);
             cx.notify();
@@ -5023,15 +5068,178 @@ impl ProjectView {
 
     fn catalog_rows(&self, visible_only: bool) -> Vec<CatalogRow<'_>> {
         self.snapshot.as_ref().map_or_else(Vec::new, |snapshot| {
-            catalog_rows(
+            let mut rows = catalog_rows(
                 snapshot,
-                |project| !visible_only || !self.collapsed_projects.contains(project),
+                |project| {
+                    self.project_scope.contains(project)
+                        && (!visible_only || !self.collapsed_projects.contains(project))
+                },
                 |project| self.project_pin_rank(project),
                 |project| self.thread_pins.groups(snapshot, project),
                 |project| visible_only.then(|| self.full_project_previews.contains(project)),
                 self.selected_thread().map(|thread| thread.id.as_str()),
-            )
+            );
+            filter_scope_headers(&mut rows, &self.project_scope);
+            rows
         })
+    }
+
+    fn can_filter_projects(&self, cx: &App) -> bool {
+        self.history_enabled()
+            && self.sidebar_visible
+            && !self.project_scope_rows.is_empty()
+            && self.can_open_picker(cx)
+            && self.can_toggle_sidebar(cx)
+            && !self.chat.saved_draft.open
+    }
+
+    fn close_project_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_scope_open = false;
+        self.project_scope_trigger.focus(window);
+        cx.notify();
+    }
+
+    fn apply_project_scope(
+        &mut self,
+        project_id: Option<&str>,
+        toggle: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.project_scope_open || !self.can_filter_projects(cx) {
+            return;
+        }
+        match project_id {
+            None => self.project_scope.all(),
+            Some(id) if self.project_scope_rows.contains_key(id) => {
+                self.project_scope.choose(id, toggle)
+            }
+            Some(_) => return,
+        }
+        // A scope change does not change selection, history, or chat.
+        self.sidebar_scroll = ScrollHandle::new();
+        self.scroll_to_selected_thread_if_visible();
+        if toggle {
+            cx.notify();
+        } else {
+            self.close_project_scope(window, cx);
+        }
+    }
+
+    fn render_project_scope(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let palette = appearance::current(cx);
+        let label = match self.project_scope.len() {
+            0 => "All projects".into(),
+            1 => self
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| {
+                    snapshot
+                        .projects
+                        .iter()
+                        .find(|project| self.project_scope.chosen(&project.id))
+                })
+                .map_or_else(
+                    || "Filtered project".into(),
+                    |project| project.title.clone(),
+                ),
+            count => format!("{count} projects"),
+        };
+        let toggle = control(
+            palette,
+            "native-project-scope",
+            format!("Project filter: {label}").into(),
+            &self.project_scope_trigger,
+            window,
+            cx,
+            |view, window, cx| {
+                if view.project_scope_open {
+                    view.close_project_scope(window, cx);
+                } else if view.can_filter_projects(cx) {
+                    view.thread_menu = None;
+                    view.project_scope_open = true;
+                    view.project_scope_all.focus(window);
+                    cx.notify();
+                }
+            },
+        )
+        .truncate();
+        let mut panel = div().px_2().pb_2().flex().flex_col().gap_1().child(toggle);
+        if !self.project_scope_open {
+            return panel;
+        }
+        let all_label = if self.project_scope.len() == 0 {
+            "✓ All projects"
+        } else {
+            "All projects"
+        };
+        let mut options = div()
+            .id("native-project-scope-options")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .max_h(px(220.))
+            .overflow_y_scroll()
+            .gap_1()
+            .child(control(
+                palette,
+                "native-project-scope-all",
+                all_label.into(),
+                &self.project_scope_all,
+                window,
+                cx,
+                |view, window, cx| {
+                    view.apply_project_scope(None, false, window, cx);
+                },
+            ));
+        if let Some(snapshot) = &self.snapshot {
+            for project in &snapshot.projects {
+                let id = project.id.clone();
+                let key_id = id.clone();
+                let focus = &self.project_scope_rows[&id];
+                let key_focus = focus.clone();
+                let label = if self.project_scope.chosen(&id) {
+                    format!("✓ {}", project.title)
+                } else {
+                    project.title.clone()
+                };
+                options = options.child(
+                    control(
+                        palette,
+                        SharedString::from(format!("native-project-scope-{id}")),
+                        label.into(),
+                        focus,
+                        window,
+                        cx,
+                        move |view, window, cx| {
+                            view.apply_project_scope(Some(&id), false, window, cx)
+                        },
+                    )
+                    .truncate()
+                    .on_key_down(cx.listener(
+                        move |view, event: &KeyDownEvent, window, cx| {
+                            let mods = event.keystroke.modifiers;
+                            if key_focus.is_focused(window)
+                                && !event.is_held
+                                && event.keystroke.key == "enter"
+                                && mods.shift
+                                && mods.number_of_modifiers() == 1
+                            {
+                                view.apply_project_scope(Some(&key_id), true, window, cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    )),
+                );
+            }
+        }
+        panel = panel.child(
+            div()
+                .text_xs()
+                .text_color(rgb(palette.muted))
+                .child("Shift+Enter toggles a project"),
+        );
+        panel.child(options)
     }
 
     fn toggle_project_preview(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -5493,6 +5701,7 @@ impl ProjectView {
             return false;
         }
         self.thread_menu = None;
+        self.project_scope_open = false;
         let focus = sidebar_focus_transition(
             self.sidebar_visible,
             self.sidebar_focus.contains_focused(window, cx)
@@ -6293,6 +6502,10 @@ impl ProjectView {
                 .border_r_1()
                 .border_color(rgba(palette.border_rgba))
                 .child(div().p_2().text_sm().child("Projects and threads"))
+                .children(
+                    self.can_filter_projects(cx)
+                        .then(|| self.render_project_scope(window, cx)),
+                )
                 .children(can_edit.then(|| {
                     div().px_2().pb_2().child(control(
                         palette,
@@ -6616,6 +6829,15 @@ impl Render for ProjectView {
                     return;
                 }
                 if view.files_open || view.providers_open {
+                    return;
+                }
+                if view.project_scope_open
+                    && !event.is_held
+                    && event.keystroke.key == "escape"
+                    && event.keystroke.modifiers.number_of_modifiers() == 0
+                {
+                    view.close_project_scope(window, cx);
+                    cx.stop_propagation();
                     return;
                 }
                 if !event.is_held
@@ -7099,6 +7321,11 @@ pub fn run_with_copy(
                         thread_menu_focus: cx.focus_handle(),
                         project_disclosure_focus: BTreeMap::new(),
                         project_preview_focus: BTreeMap::new(),
+                        project_scope: ProjectScope::default(),
+                        project_scope_open: false,
+                        project_scope_trigger: cx.focus_handle(),
+                        project_scope_all: cx.focus_handle(),
+                        project_scope_rows: BTreeMap::new(),
                         collapsed_projects: BTreeSet::new(),
                         full_project_previews: BTreeSet::new(),
                         sidebar_visible: true,
@@ -7522,6 +7749,48 @@ mod tests {
                 .map(|(_, thread)| thread.id.as_str()),
             Some("thread-7")
         );
+    }
+
+    #[test]
+    fn scoped_sidebar_input_uses_exact_projects_instead_of_equal_titles() {
+        let project = |id: &str| project_data::Project {
+            id: id.into(),
+            title: "Same title".into(),
+        };
+        let thread = |id: &str, project: &str| project_data::Thread {
+            id: id.into(),
+            title: "Thread".into(),
+            project_id: project.into(),
+            archived_sequence: None,
+        };
+        let snapshot = Snapshot {
+            sequence: 4,
+            projects: vec![project("alpha"), project("beta")],
+            threads: vec![thread("first", "alpha"), thread("second", "beta")],
+        };
+        let make_rows = |scope: &ProjectScope| {
+            let mut rows = catalog_rows(
+                &snapshot,
+                |id| scope.contains(id),
+                |_| None,
+                |_| Default::default(),
+                |_| None,
+                None,
+            );
+            filter_scope_headers(&mut rows, scope);
+            rows
+        };
+        let mut scope = ProjectScope::default();
+        scope.choose("beta", false);
+        let rows = make_rows(&scope);
+        assert!(
+            matches!(rows.as_slice(), [CatalogRow::Project(project), CatalogRow::Thread(thread, _)]
+            if project.id == "beta" && thread.id == "second")
+        );
+        assert_eq!(active_catalog_threads(&rows).count(), 1);
+        assert_eq!(scope.len(), 1);
+        scope.reveal_route("alpha");
+        assert_eq!(active_catalog_threads(&make_rows(&scope)).count(), 2);
     }
 
     #[test]

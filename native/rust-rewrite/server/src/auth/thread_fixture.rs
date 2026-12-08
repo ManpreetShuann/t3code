@@ -18,7 +18,7 @@ use sha2::Digest;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::watch;
 
-const THREAD: &str = "launch-check-thread";
+pub(super) const THREAD: &str = "launch-check-thread";
 const DATA: &str = include_str!("../../fixtures/launch-thread.json");
 const DB_NAME: &str = "native-fixture.sqlite";
 const APP_ID: i64 = 0x5433_4658; // T3FX
@@ -716,6 +716,29 @@ impl FixtureStore {
         Ok((sequence, vec![item]))
     }
 
+    /// Exact original HTTP transcript of the trusted, generated startup
+    /// row. Unlike bounded projection, keep the whole already bounded fixture.
+    pub(super) fn startup_transcript(&self) -> Result<Value, HistoryError> {
+        if self.writable {
+            return Err(HistoryError::Storage);
+        }
+        let launch = self.read().map_err(|_| HistoryError::Storage)?;
+        if launch.thread["id"] != THREAD || launch.thread["deletedAt"] != Value::Null {
+            return Err(HistoryError::MissingThread);
+        }
+        if !launch.turn_items.iter().all(startup_text_item)
+            || !launch.thread["updatedAt"].as_str().is_some_and(timestamp)
+        {
+            return Err(HistoryError::Storage);
+        }
+        Ok(json!({
+            "threadId":THREAD,
+            "title":launch.thread["title"],
+            "updatedAt":launch.thread["updatedAt"],
+            "items":projected_items(&launch.turn_items),
+        }))
+    }
+
     pub(super) fn bounded_snapshot(
         &self,
         thread: &str,
@@ -1004,6 +1027,69 @@ fn snapshot(launch: &LaunchThread, sequence: u64) -> Value {
         "kind": "snapshot", "snapshotSequence": sequence,
         "projection": projection(launch, &launch.turn_items),
     })
+}
+
+fn startup_text_item(value: &Value) -> bool {
+    let Some(row) = value.as_object() else {
+        return false;
+    };
+    let inert = [
+        "runId",
+        "nodeId",
+        "providerThreadId",
+        "providerTurnId",
+        "nativeItemRef",
+        "parentItemId",
+        "title",
+    ];
+    let common = [
+        "id",
+        "threadId",
+        "ordinal",
+        "status",
+        "startedAt",
+        "completedAt",
+        "updatedAt",
+        "type",
+        "messageId",
+        "text",
+    ];
+    if !inert.iter().all(|key| row.get(*key) == Some(&Value::Null))
+        || value["status"] != "completed"
+        || !value["ordinal"]
+            .as_u64()
+            .is_some_and(|ordinal| ordinal <= 9_007_199_254_740_991)
+        || !["id", "messageId"].iter().all(|key| {
+            value[*key]
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && s.trim() == s && !s.chars().any(char::is_control))
+        })
+        || !["startedAt", "completedAt", "updatedAt"]
+            .iter()
+            .all(|key| value[*key].as_str().is_some_and(timestamp))
+    {
+        return false;
+    }
+    let allowed = match value["type"].as_str() {
+        Some("user_message")
+            if value["createdBy"] == "user"
+                && matches!(value["creationSource"].as_str(), Some("web" | "server"))
+                && value["inputIntent"] == "turn_start"
+                && value["attachments"] == json!([]) =>
+        {
+            &["createdBy", "creationSource", "inputIntent", "attachments"][..]
+        }
+        Some("assistant_message") if value["streaming"] == false => &["streaming"][..],
+        _ => return false,
+    };
+    row.keys().all(|key| {
+        let key = key.as_str();
+        common.contains(&key) || inert.contains(&key) || allowed.contains(&key)
+    })
+}
+
+fn timestamp(value: &str) -> bool {
+    value.parse::<jiff::Timestamp>().is_ok()
 }
 
 fn projected_items(items: &[Value]) -> Vec<Value> {
