@@ -19,11 +19,11 @@ use axum::extract::ws::{Message, WebSocket};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use t3_native_protocol::{AuthDescriptor, EnvironmentDescriptor};
-use tokio::time::timeout_at;
+use tokio::time::{MissedTickBehavior, interval, timeout_at};
 use uuid::{Uuid, Variant, Version};
 
 use super::{
-    chunk, dormant_shell, failure,
+    chunk, client_create_shell_stream as shell_stream, dormant_shell, failure,
     original_bound_startup::{
         ConfigFixture, decode_config_request, decode_lifecycle_request, decode_probe_request,
         probe_exit,
@@ -180,8 +180,40 @@ impl Lane {
         let mut pending: Option<Value> = None;
         let mut config: Option<Value> = None;
         let mut lifecycle = Vec::new();
+        let mut shell: Option<shell_stream::Subscription> = None;
+        let mut poll = interval(Duration::from_millis(100));
+        poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
         while active(expiry, is_live) {
-            let Some(Ok(message)) = socket.recv().await else {
+            let cursor = shell
+                .as_ref()
+                .and_then(shell_stream::Subscription::poll_cursor);
+            let message = tokio::select! {
+                message = socket.recv() => message,
+                _ = poll.tick(), if cursor.is_some() => {
+                    if !active(expiry, is_live) {
+                        return None;
+                    }
+                    let cursor = cursor?;
+                    let batch = self.intake.shell_stream_deltas(expiry, cursor).await;
+                    if !active(expiry, is_live) {
+                        return None;
+                    }
+                    let subscription = shell.as_mut()?;
+                    let reply = match batch.ok().and_then(|batch| subscription.apply_live(batch).ok()) {
+                        Some(reply) => reply,
+                        None => {
+                            let reply = shell_stream::unavailable(subscription.id());
+                            shell = None;
+                            Some(reply)
+                        }
+                    };
+                    if let Some(reply) = reply {
+                        socket.send(Message::Text(reply.to_string().into())).await.ok()?;
+                    }
+                    continue;
+                }
+            };
+            let Some(Ok(message)) = message else {
                 return None;
             };
             if !active(expiry, is_live) {
@@ -195,6 +227,12 @@ impl Lane {
                         Frame::Lifecycle(id)
                     } else if let Some(id) = decode_probe_request(raw.as_str()) {
                         Frame::Probe(id)
+                    } else if let Some((id, input)) = self
+                        .startup
+                        .as_ref()
+                        .and_then(|_| shell_stream::decode(raw.as_str()))
+                    {
+                        Frame::StreamingShell(id, input)
                     } else if let Some(frame) = decode(raw.as_str()) {
                         frame
                     } else {
@@ -210,6 +248,7 @@ impl Lane {
                 | Frame::Launch(id, _)
                 | Frame::Labels(id, _, _)
                 | Frame::Snapshot(id, _)
+                | Frame::StreamingShell(id, _)
                 | Frame::Config(id)
                 | Frame::Probe(id)
                 | Frame::Lifecycle(id)
@@ -220,6 +259,7 @@ impl Lane {
                 pending.as_ref() == Some(id)
                     || config.as_ref() == Some(id)
                     || lifecycle.contains(id)
+                    || shell.as_ref().is_some_and(|active| active.id() == id)
             }) {
                 return Some("RPC request ID is already active");
             }
@@ -295,6 +335,37 @@ impl Lane {
                     let result = self.intake.original_labels(kind, ids, expiry).await;
                     super::thread_labels::reply(&id, result)
                 }
+                Frame::StreamingShell(id, input) => {
+                    if shell.is_some() {
+                        shell_stream::unavailable(&id)
+                    } else {
+                        let batch = self
+                            .intake
+                            .initial_shell_stream(
+                                expiry,
+                                input.after_sequence,
+                                input.http_snapshot_fallback,
+                                input.request_completion_marker,
+                            )
+                            .await;
+                        if !active(expiry, is_live) {
+                            return None;
+                        }
+                        match batch.ok().and_then(|batch| {
+                            shell_stream::Subscription::start(id.clone(), &input, batch).ok()
+                        }) {
+                            Some((subscription, first)) => {
+                                shell = Some(subscription);
+                                let Some(first) = first else {
+                                    continue;
+                                };
+                                first
+                            }
+                            None => shell_stream::unavailable(&id),
+                        }
+                    }
+                }
+                Frame::Snapshot(id, _) if self.startup.is_some() => shell_stream::unavailable(&id),
                 Frame::Snapshot(id, marker) => {
                     let snapshot = if pending.is_none() {
                         self.read_snapshot(expiry, is_live).await
@@ -333,7 +404,18 @@ impl Lane {
                     json!({"_tag":"Exit","requestId":id,
                         "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}})
                 }
-                Frame::Ack(_) | Frame::Interrupt(_) => continue,
+                Frame::Ack(id) => {
+                    let Some(reply) = shell_stream::ack(&mut shell, &id) else {
+                        continue;
+                    };
+                    reply
+                }
+                Frame::Interrupt(id) => {
+                    let Some(reply) = shell_stream::interrupt(&mut shell, &id) else {
+                        continue;
+                    };
+                    reply
+                }
             };
             if !active(expiry, is_live) {
                 return None;
@@ -497,6 +579,7 @@ enum Frame {
     Launch(Value, Box<LaunchPayload>),
     ProjectTitle(Value, ProjectTitlePayload),
     Snapshot(Value, bool),
+    StreamingShell(Value, shell_stream::Input),
     Labels(
         Value,
         crate::services::orch_engine::original_thread_labels::ThreadLabels,

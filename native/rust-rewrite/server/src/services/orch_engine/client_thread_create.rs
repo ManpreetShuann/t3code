@@ -19,7 +19,10 @@ use super::{
         dormant_project_delete::{EmptyProjectDelete, EmptyProjectDeleteError},
         dormant_project_title::EmptyProjectTitleUpdate,
     },
-    dormant_shell_snapshot::{read_dormant_event_thread_projection, read_dormant_shell},
+    dormant_shell_snapshot::{
+        DormantShellStream, read_dormant_event_thread_projection, read_dormant_shell,
+        read_dormant_shell_deltas, read_dormant_shell_stream,
+    },
     ids::{CommandId, ProjectId, ProviderInstanceId, ThreadId},
 };
 use crate::services::orchestration::db::{StoreError, Stored};
@@ -103,6 +106,24 @@ impl PendingClientThreadCreate {
     /// caller must authenticate before disclosing generated workspace paths.
     pub(super) fn snapshot(&self) -> Stored<Value> {
         read_dormant_shell(&self.owner)
+    }
+
+    pub(super) fn initial_shell_stream(
+        &self,
+        after_sequence: Option<u64>,
+        http_snapshot_fallback: bool,
+        request_completion_marker: bool,
+    ) -> Stored<DormantShellStream> {
+        read_dormant_shell_stream(
+            &self.owner,
+            after_sequence,
+            http_snapshot_fallback,
+            request_completion_marker,
+        )
+    }
+
+    pub(super) fn shell_stream_deltas(&self, after_sequence: u64) -> Stored<DormantShellStream> {
+        read_dormant_shell_deltas(&self.owner, after_sequence)
     }
 
     pub(super) fn original_projects(&self) -> Stored<BoundAcpOriginalProjectSnapshot> {

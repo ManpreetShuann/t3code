@@ -460,6 +460,22 @@ async fn exercise_phased(rename: bool) {
         .await;
     assert_eq!(create_config["environment"]["environmentId"], environment.to_string());
     assert!(create_config["cwd"].as_str().unwrap().ends_with("/workspace"));
+    let shell_cursor = if rename {
+        None
+    } else {
+        subscribe_create_shell(&mut old_socket, "shell-live", json!({
+            "requestCompletionMarker": true,
+            "knownProjectIdentities": "test-original-http-preload"
+        })).await;
+        let initial = frame_json(&mut old_socket).await;
+        assert_eq!(initial["requestId"], "shell-live");
+        assert_eq!(initial["values"][0]["kind"], "snapshot");
+        assert_eq!(initial["values"][0]["snapshot"]["projects"][0]["id"], project["id"]);
+        assert_eq!(initial["values"][1], json!({"kind":"synchronized"}));
+        // Wrong ACK deliberately leaves the snapshot outstanding across the mutation.
+        send_json(&mut old_socket, json!({"_tag":"Ack","requestId":"unrelated-shell"})).await;
+        Some(initial["values"][0]["snapshot"]["snapshotSequence"].as_u64().expect("snapshot cursor"))
+    };
     send_json(&mut old_socket, json!({
         "_tag":"Request","tag":"orchestration.dispatchCommand","id":"create","headers":[],
         "payload":{"type":"thread.create","projectId":create_scope.project,"threadId":create_scope.thread,
@@ -471,6 +487,45 @@ async fn exercise_phased(rename: bool) {
         .await.expect("Create reply");
     let create_sequence = created["exit"]["value"]["sequence"].as_u64().unwrap();
     assert_eq!(created, ack("create", create_sequence));
+    if let Some(cursor) = shell_cursor {
+        assert!(timeout(Duration::from_millis(150), frame_json(&mut old_socket)).await.is_err());
+        send_json(&mut old_socket, json!({"_tag":"Ack","requestId":"shell-live"})).await;
+        let live = frame_json(&mut old_socket).await;
+        assert_eq!(live["requestId"], "shell-live");
+        let delta = &live["values"][0];
+        assert_eq!(delta["kind"], "thread.updated");
+        assert_eq!(delta["sequence"], create_sequence);
+        assert_eq!(delta["thread"]["id"], create_scope.thread.as_str());
+        send_json(&mut old_socket, json!({
+            "_tag":"Interrupt","requestId":"shell-live","interruptors":[]
+        })).await;
+        let interrupted = frame_json(&mut old_socket).await;
+        assert_eq!(interrupted["requestId"], "shell-live");
+        assert_eq!(interrupted["exit"]["cause"][0]["_tag"], "Interrupt");
+
+        subscribe_create_shell(&mut old_socket, "shell-replay", json!({
+            "afterSequence": cursor, "requestCompletionMarker": true, "httpSnapshotFallback": true
+        })).await;
+        let replay = frame_json(&mut old_socket).await;
+        assert_eq!(replay["requestId"], "shell-replay");
+        assert_eq!(replay["values"], json!([delta, {"kind":"synchronized"}]));
+        send_json(&mut old_socket, json!({
+            "_tag":"Interrupt","requestId":"shell-replay","interruptors":[]
+        })).await;
+        assert_eq!(frame_json(&mut old_socket).await["requestId"], "shell-replay");
+
+        subscribe_create_shell(&mut old_socket, "shell-fallback", json!({
+            "afterSequence": create_sequence + 1, "requestCompletionMarker": true, "httpSnapshotFallback": true
+        })).await;
+        let fallback = frame_json(&mut old_socket).await;
+        assert_eq!(fallback["requestId"], "shell-fallback");
+        assert_eq!(fallback["values"], json!([{"kind":"snapshot-required"}]));
+        send_json(&mut old_socket, json!({"_tag":"Ack","requestId":"shell-fallback"})).await;
+        let exited = frame_json(&mut old_socket).await;
+        assert_eq!(exited["requestId"], "shell-fallback");
+        assert_eq!(exited["exit"]["_tag"], "Success");
+    }
+
     assert_original_labels(&mut old_socket, create_scope.thread.as_str(), create_scope.project.as_str()).await;
     phase_reads::before_activation(address, &cookie, create_scope.thread.as_str()).await;
 
@@ -1416,6 +1471,13 @@ async fn upgrade(
         }));
     }
     (status, socket)
+}
+
+async fn subscribe_create_shell(socket: &mut BufReader<TcpStream>, id: &str, payload: Value) {
+    send_json(socket, json!({
+        "_tag":"Request", "tag":"orchestration.subscribeShell",
+        "id": id, "headers": [], "payload": payload
+    })).await;
 }
 
 async fn send_json(socket: &mut BufReader<TcpStream>, value: Value) {

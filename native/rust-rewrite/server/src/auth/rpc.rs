@@ -1,6 +1,9 @@
 #[cfg(unix)]
 #[path = "rpc/client_create_lane.rs"]
 pub(super) mod client_create_lane;
+#[cfg(unix)]
+#[path = "rpc/client_create_shell_stream.rs"]
+mod client_create_shell_stream;
 #[path = "dormant_projection.rs"]
 pub(super) mod dormant_projection;
 #[path = "rpc/dormant_shell.rs"]

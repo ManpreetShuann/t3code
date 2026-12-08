@@ -17,6 +17,7 @@ use super::{
         dormant_project_delete::{EmptyProjectDelete, EmptyProjectDeleteError},
         dormant_project_title::EmptyProjectTitleUpdate,
     },
+    dormant_shell_snapshot::DormantShellStream,
     ids::{CommandId, ProjectId, ProviderInstanceId, ThreadId},
     original_thread_labels::ThreadLabels,
 };
@@ -89,6 +90,14 @@ type Reply<T, E = StoreError> = oneshot::Sender<Result<T, E>>;
 
 enum Request {
     Snapshot(Instant, Reply<Value>),
+    InitialShellStream {
+        expiry: Instant,
+        after_sequence: Option<u64>,
+        http_snapshot_fallback: bool,
+        request_completion_marker: bool,
+        reply: Reply<DormantShellStream>,
+    },
+    ShellStreamDeltas(Instant, u64, Reply<DormantShellStream>),
     OriginalProjects(Instant, Reply<BoundAcpOriginalProjectSnapshot>),
     OriginalLabels(Instant, ThreadLabels, Vec<String>, Reply<Value>),
     Admit(Instant, Box<ServerCommand>, Reply<u64>),
@@ -144,6 +153,37 @@ impl ClientThreadCreateIntake {
     pub(crate) async fn snapshot(&self, expiry: Instant) -> Stored<Value> {
         self.call(expiry, |reply| Request::Snapshot(expiry, reply))
             .await
+    }
+
+    /// Requires an authenticated live read capability at the caller. This
+    /// asks the existing pending owner for one verified transaction, never
+    /// opening another database or extending the current phase's authority.
+    pub(crate) async fn initial_shell_stream(
+        &self,
+        expiry: Instant,
+        after_sequence: Option<u64>,
+        http_snapshot_fallback: bool,
+        request_completion_marker: bool,
+    ) -> Stored<DormantShellStream> {
+        self.call(expiry, |reply| Request::InitialShellStream {
+            expiry,
+            after_sequence,
+            http_snapshot_fallback,
+            request_completion_marker,
+            reply,
+        })
+        .await
+    }
+
+    pub(crate) async fn shell_stream_deltas(
+        &self,
+        expiry: Instant,
+        after_sequence: u64,
+    ) -> Stored<DormantShellStream> {
+        self.call(expiry, |reply| {
+            Request::ShellStreamDeltas(expiry, after_sequence, reply)
+        })
+        .await
     }
 
     pub(crate) async fn original_projects(
@@ -260,6 +300,32 @@ impl ClientThreadCreateTask {
                 Request::Snapshot(expiry, reply) => {
                     answer(expiry, reply, || {
                         self.pending.as_ref().ok_or_else(refused)?.snapshot()
+                    });
+                }
+                Request::InitialShellStream {
+                    expiry,
+                    after_sequence,
+                    http_snapshot_fallback,
+                    request_completion_marker,
+                    reply,
+                } => {
+                    answer(expiry, reply, || {
+                        self.pending
+                            .as_ref()
+                            .ok_or_else(refused)?
+                            .initial_shell_stream(
+                                after_sequence,
+                                http_snapshot_fallback,
+                                request_completion_marker,
+                            )
+                    });
+                }
+                Request::ShellStreamDeltas(expiry, after_sequence, reply) => {
+                    answer(expiry, reply, || {
+                        self.pending
+                            .as_ref()
+                            .ok_or_else(refused)?
+                            .shell_stream_deltas(after_sequence)
                     });
                 }
                 Request::OriginalProjects(expiry, reply) => {
@@ -448,6 +514,72 @@ mod tests {
             assert!(intake.snapshot(expiry).await.is_err());
         });
     }
+    #[tokio::test]
+    async fn shell_replay_uses_the_pending_owner_and_refuses_after_handoff() {
+        let (intake, actor) = ClientThreadCreateIntake::new().unwrap();
+        tokio::join!(actor.run(), async move {
+            let expiry = Instant::now() + Duration::from_secs(2);
+            let prior = intake
+                .initial_shell_stream(expiry, None, false, true)
+                .await
+                .unwrap();
+            assert_eq!(prior.items[0]["kind"], "snapshot");
+            assert_eq!(
+                prior.items[0]["snapshot"]["projects"][0]["id"],
+                intake.scope().project.as_str()
+            );
+            assert_eq!(prior.items[1], json!({"kind":"synchronized"}));
+            assert!(!prior.finish_after_ack);
+            let body = command(intake.scope());
+            let sequence = intake
+                .admit(ServerCommand::decode_client(&body).unwrap(), expiry)
+                .await
+                .unwrap();
+            let delta = intake
+                .shell_stream_deltas(expiry, prior.head)
+                .await
+                .unwrap();
+            assert_eq!(delta.head, sequence);
+            assert_eq!(delta.items.len(), 1);
+            assert_eq!(delta.items[0]["kind"], "thread.updated");
+            assert_eq!(delta.items[0]["sequence"], sequence);
+            assert_eq!(
+                delta.items[0]["thread"]["id"],
+                intake.scope().thread.as_str()
+            );
+            let replay = intake
+                .initial_shell_stream(expiry, Some(prior.head), true, true)
+                .await
+                .unwrap();
+            assert_eq!(replay.head, sequence);
+            assert_eq!(
+                replay.items,
+                vec![delta.items[0].clone(), json!({"kind":"synchronized"})]
+            );
+            let missing = intake
+                .initial_shell_stream(expiry, Some(sequence + 1), true, true)
+                .await
+                .unwrap();
+            assert!(missing.finish_after_ack);
+            assert_eq!(missing.items, vec![json!({"kind":"snapshot-required"})]);
+            assert!(
+                intake
+                    .shell_stream_deltas(Instant::now(), sequence)
+                    .await
+                    .is_err()
+            );
+            let handoff = intake.handoff_claim(expiry).await.unwrap();
+            assert_eq!(handoff.create_sequence, sequence);
+            assert!(
+                intake
+                    .initial_shell_stream(expiry, Some(sequence), true, true)
+                    .await
+                    .is_err()
+            );
+            assert!(intake.shell_stream_deltas(expiry, sequence).await.is_err());
+        });
+    }
+
     #[tokio::test]
     async fn deleted_project_preserves_exact_retry_after_denied_handoff() {
         let (intake, actor) = ClientThreadCreateIntake::new().unwrap();
