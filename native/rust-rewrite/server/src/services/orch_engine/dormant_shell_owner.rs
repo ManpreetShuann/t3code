@@ -14,7 +14,7 @@ use super::{
     command::ServerCommand,
     dormant_shell_snapshot::{MAX_DORMANT_RENAMES, VerifiedShell, read_verified_dormant_shell},
     event::{DomainEvent, EventBase, EventKind},
-    ids::{CommandId, IdAllocator, ProjectId, ProviderInstanceId, Timestamp},
+    ids::{CommandId, IdAllocator, ProjectId, ProviderInstanceId, ThreadId, Timestamp},
     store_sqlite::agent_event,
 };
 use crate::services::orchestration::{
@@ -40,13 +40,53 @@ pub(crate) struct DormantShellOwner {
     _directory: tempfile::TempDir,
 }
 
+/// Sealed transfer from the unpublished disposable event owner. It cannot
+/// be produced from a DB path, an ordinary Store, or a borrowed owner.
+pub(super) struct DormantBoundSeed(DormantBoundParts);
+
+pub(super) struct DormantBoundParts {
+    pub(super) store: Store,
+    pub(super) project: ProjectId,
+    pub(super) thread: ThreadId,
+    pub(super) instance: ProviderInstanceId,
+    pub(super) created_at: Timestamp,
+    pub(super) project_command: CommandId,
+    pub(super) cwd: PathBuf,
+    pub(super) directory: tempfile::TempDir,
+}
+
+impl DormantBoundSeed {
+    pub(super) fn into_parts(self) -> DormantBoundParts {
+        self.0
+    }
+
+    pub(super) fn model(&self) -> &'static str {
+        MODEL
+    }
+}
+
 impl DormantShellOwner {
     pub(crate) fn new() -> Stored<Self> {
-        let directory = tempfile::Builder::new()
+        let mut temp = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            temp.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let directory = temp
             .prefix("t3-dormant-shell-")
             .tempdir()
             .map_err(|_| refused())?;
         let workspace = directory.path().join("workspace");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&workspace)
+                .map_err(|_| refused())?;
+        }
+        #[cfg(not(unix))]
         std::fs::create_dir(&workspace).map_err(|_| refused())?;
         let workspace = workspace.canonicalize().map_err(|_| refused())?;
         let store = Store::open(&directory.path().join("state"))?;
@@ -85,6 +125,56 @@ impl DormantShellOwner {
 
     pub(crate) fn model(&self) -> &'static str {
         MODEL
+    }
+
+    /// Permanently leave the dormant lane with exactly one verified original
+    /// creation. No connection, path, or source can be supplied by a client.
+    pub(super) fn into_bound_seed(self, thread: &ThreadId) -> Stored<DormantBoundSeed> {
+        if !canonical_uuid(thread.as_str()) || thread.as_str() == self.project.as_str() {
+            return Err(refused());
+        }
+        let created_at = self.with_store(|store| {
+            let tx = store.connection().unchecked_transaction()?;
+            let proved = read_verified_dormant_shell(&tx, &self)?;
+            let app = proved
+                .current_app_thread(thread.as_str())
+                .ok_or_else(refused)?;
+            let count: i64 = tx.query_row(
+                "SELECT count(*) FROM (SELECT 1 FROM orchestration_v2_projection_threads LIMIT 2)",
+                [],
+                |row| row.get(0),
+            )?;
+            let nonordinary: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='bound_acp_retention')",
+                [],
+                |row| row.get(0),
+            )?;
+            if count != 1
+                || nonordinary
+                || proved.rename_count() != 0
+                || proved.thread_stream_version(thread.as_str()) != Some(0)
+                || app["modelSelection"] != json!({"instanceId": self.instance, "model": MODEL})
+            {
+                return Err(refused());
+            }
+            let stamp = app["createdAt"]
+                .as_str()
+                .filter(|stamp| canonical_stamp(stamp))
+                .map(Timestamp::new)
+                .ok_or_else(refused)?;
+            tx.commit()?;
+            Ok(stamp)
+        })?;
+        Ok(DormantBoundSeed(DormantBoundParts {
+            store: self.store.into_inner().map_err(|_| refused())?,
+            project: self.project,
+            thread: thread.clone(),
+            instance: self.instance,
+            created_at,
+            project_command: self.project_command,
+            cwd: self.workspace,
+            directory: self._directory,
+        }))
     }
 
     /// Only the scoped shell reader may borrow this connection. Its snapshot
@@ -644,6 +734,94 @@ mod tests {
         owner
             .with_store(|store| EventStore::new(store).latest_application_sequence())
             .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bound_seed_moves_the_original_connection_and_authored_events() {
+        use super::super::bound_acp_owned_store::BoundAcpOwnedStore;
+        let owner = DormantShellOwner::new().unwrap();
+        let project = owner.project_id().clone();
+        let workspace = owner.workspace().to_owned();
+        let input = authored(&owner, "web", "default");
+        let command = ServerCommand::decode_client(&input).unwrap();
+        let sequence = owner.dispatch_thread_create(&command).unwrap();
+        owner
+            .with_store(|store| {
+                // TEMP survives only when the existing Store connection moves.
+                store.connection().execute_batch(
+                    "CREATE TEMP TABLE same_connection (value TEXT);
+                INSERT INTO same_connection VALUES('retained');",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let seed = owner.into_bound_seed(command.thread_id()).unwrap();
+        let owned = BoundAcpOwnedStore::from_event_shell_seed(seed).unwrap();
+        assert_eq!(owned.project(), &project);
+        assert_eq!(owned.thread(), command.thread_id());
+        assert_eq!(owned.cwd(), workspace);
+        let conn = owned.store().connection();
+        let probe: String = conn
+            .query_row("SELECT value FROM same_connection", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(probe, "retained");
+        let events: (i64, String, String) = conn
+            .query_row(
+                "SELECT sequence,command_id,json_extract(payload_json,'$.creationSource')
+             FROM orchestration_events WHERE event_type='thread.created'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            events,
+            (
+                i64::try_from(sequence).unwrap(),
+                command.command_id().as_str().to_owned(),
+                "web".to_owned()
+            )
+        );
+        assert_eq!(
+            EventStore::new(owned.store())
+                .latest_application_sequence()
+                .unwrap(),
+            events.0
+        );
+        assert_eq!(owned.catalog().unwrap().snapshot().threads.len(), 1);
+        drop(owned);
+        assert!(!workspace.exists());
+    }
+
+    #[test]
+    fn bound_seed_rejects_other_membership_or_renamed_history() {
+        let owner = DormantShellOwner::new().unwrap();
+        let input = authored(&owner, "mobile", "plan");
+        dispatch(&owner, &input).unwrap();
+        assert!(
+            owner
+                .into_bound_seed(&ThreadId::new(Uuid::new_v4().to_string()))
+                .is_err()
+        );
+
+        let owner = DormantShellOwner::new().unwrap();
+        let input = authored(&owner, "mobile", "plan");
+        let thread = ThreadId::new(input["threadId"].as_str().unwrap());
+        dispatch(&owner, &input).unwrap();
+        dispatch(&owner, &authored(&owner, "web", "default")).unwrap();
+        assert!(owner.into_bound_seed(&thread).is_err());
+
+        let owner = DormantShellOwner::new().unwrap();
+        let input = authored(&owner, "web", "default");
+        let thread = ThreadId::new(input["threadId"].as_str().unwrap());
+        dispatch(&owner, &input).unwrap();
+        let renamed = ServerCommand::decode_client(&json!({
+            "type":"thread.metadata.update", "commandId":Uuid::new_v4().to_string(),
+            "threadId":thread, "title":"Renamed after create"
+        }))
+        .unwrap();
+        owner.dispatch_thread_title_update(&renamed).unwrap();
+        assert!(owner.into_bound_seed(&thread).is_err());
     }
 
     #[test]

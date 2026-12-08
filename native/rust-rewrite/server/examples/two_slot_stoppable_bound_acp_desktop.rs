@@ -26,6 +26,12 @@ async fn main() -> std::process::ExitCode {
         }
         (Some(path), None, None) => (path, demo::Mode::Manual),
         (Some(flag), Some(path), None) if flag == "--headless" => (path, demo::Mode::Headless),
+        (Some(flag), Some(path), None) if flag == "--headless-original-thread-stop" => {
+            (path, demo::Mode::OriginalStop)
+        }
+        (Some(flag), Some(path), None) if flag == "--headless-original-thread-history" => {
+            (path, demo::Mode::OriginalHistory)
+        }
         _ => {
             usage();
             return ExitCode::FAILURE;
@@ -38,8 +44,8 @@ async fn main() -> std::process::ExitCode {
         eprintln!("Synthetic two-turn desktop demo stopped: {error}.");
         return ExitCode::FAILURE;
     }
-    if matches!(mode, demo::Mode::Headless) {
-        print!("{}", demo::HEADLESS_RECEIPT);
+    if let Some(receipt) = mode.receipt() {
+        print!("{receipt}");
     }
     ExitCode::SUCCESS
 }
@@ -50,7 +56,7 @@ async fn main() -> std::process::ExitCode {
 ))]
 fn usage() {
     eprintln!(
-        "Usage: two_slot_stoppable_bound_acp_desktop [--headless] <absolute canonical freshly built t3-native-desktop executable>"
+        "Usage: two_slot_stoppable_bound_acp_desktop [--headless | --headless-original-thread-stop | --headless-original-thread-history] <absolute canonical freshly built t3-native-desktop executable>"
     );
     eprintln!(
         "Send one message and wait for the canned reply. Send a second, click Stop, then close the window."
@@ -79,7 +85,10 @@ mod demo {
     use t3_native_server::{
         acp_transport::{AcpTransport, Frame, RequestId},
         services::orch_engine::{
-            bound_acp_app_handoff::{BoundAcpAppHost, provision_two_slot_stoppable_bound_acp_app},
+            bound_acp_app_handoff::{
+                BoundAcpAppHost, provision_generated_event_shell_bound_acp_app,
+                provision_two_slot_stoppable_bound_acp_app,
+            },
             ids::ProviderInstanceId,
         },
     };
@@ -104,6 +113,24 @@ mod demo {
     pub(super) enum Mode {
         Manual,
         Headless,
+        OriginalStop,
+        OriginalHistory,
+    }
+
+    impl Mode {
+        fn original(self) -> bool {
+            matches!(self, Self::OriginalStop | Self::OriginalHistory)
+        }
+
+        pub(super) fn receipt(self) -> Option<&'static str> {
+            match self {
+                Self::Manual => None,
+                Self::Headless => Some(HEADLESS_RECEIPT),
+                Self::OriginalStop | Self::OriginalHistory => {
+                    Some("Native client verified the original Rust thread.\n")
+                }
+            }
+        }
     }
 
     const FIRST: &str = "First synthetic desktop check.";
@@ -125,21 +152,32 @@ mod demo {
         let (transport, peer_side) = duplex(4096);
         let mut peer = tokio::spawn(fake_peer(peer_side, mode));
         let mut access = None;
-        let provision = provision_two_slot_stoppable_bound_acp_app(
-            BoundAcpAppHost {
-                bind: address,
-                instance: ProviderInstanceId::new("synthetic-two-slot-desktop"),
-                model: MODEL.into(),
-            },
-            transport,
-            |granted| {
-                access = Some(granted);
-                Ok(())
-            },
-        );
+        let provision = async {
+            if mode.original() {
+                provision_generated_event_shell_bound_acp_app(address, transport, |granted| {
+                    access = Some(granted);
+                    Ok(())
+                })
+                .await
+            } else {
+                provision_two_slot_stoppable_bound_acp_app(
+                    BoundAcpAppHost {
+                        bind: address,
+                        instance: ProviderInstanceId::new("synthetic-two-slot-desktop"),
+                        model: MODEL.into(),
+                    },
+                    transport,
+                    |granted| {
+                        access = Some(granted);
+                        Ok(())
+                    },
+                )
+                .await
+            }
+        };
         let provisioned = match mode {
             Mode::Manual => provision.await.ok(),
-            Mode::Headless => timeout(HEADLESS_STARTUP_LIMIT, provision)
+            _ => timeout(HEADLESS_STARTUP_LIMIT, provision)
                 .await
                 .ok()
                 .and_then(std::result::Result::ok),
@@ -174,16 +212,16 @@ mod demo {
                             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
                 })
                 .ok_or("desktop capability invalid")?;
-            let second = access
-                .second_command
-                .as_ref()
-                .ok_or("second command missing")?;
-            let ids = [
+            let second = access.second_command.as_ref().map(|id| id.as_str());
+            if second.is_some() == mode.original() {
+                return Err("desktop slot scope");
+            }
+            let mut ids = vec![
                 access.project.as_str(),
                 access.thread.as_str(),
                 access.command.as_str(),
-                second.as_str(),
             ];
+            ids.extend(second);
             if access.origin != format!("http://{address}")
                 || !ids.iter().enumerate().all(|(index, id)| {
                     uuid::Uuid::parse_str(id).is_ok_and(|parsed| {
@@ -201,8 +239,10 @@ mod demo {
                 project_id: &'a str,
                 thread_id: &'a str,
                 command_id: &'a str,
-                second_command_id: &'a str,
-                allow_second_stop: bool,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                second_command_id: Option<&'a str>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                allow_second_stop: Option<bool>,
             }
             let mut bytes = serde_json::to_vec(&Handoff {
                 address: &address.to_string(),
@@ -210,8 +250,8 @@ mod demo {
                 project_id: ids[0],
                 thread_id: ids[1],
                 command_id: ids[2],
-                second_command_id: ids[3],
-                allow_second_stop: true,
+                second_command_id: second,
+                allow_second_stop: second.map(|_| true),
             })
             .map_err(|_| "desktop handoff encoding")?;
             drop(access);
@@ -296,9 +336,18 @@ mod demo {
                 }
                 CHILD_LIMIT
             }
-            Mode::Headless => {
+            _ => {
                 command
-                    .arg("--private-bound-acp-stop2-check-stdin")
+                    .arg(match mode {
+                        Mode::Headless => "--private-bound-acp-stop2-check-stdin",
+                        Mode::OriginalStop => {
+                            "--private-bound-acp-original-thread-stop-check-stdin"
+                        }
+                        Mode::OriginalHistory => {
+                            "--private-bound-acp-original-thread-history-check-stdin"
+                        }
+                        Mode::Manual => unreachable!("manual handled above"),
+                    })
                     .stdout(Stdio::piped());
                 HEADLESS_LIMIT
             }
@@ -313,15 +362,15 @@ mod demo {
             drop(input);
             let stdout = child.stdout.take();
             let completed = async {
-                if matches!(mode, Mode::Headless) {
+                if let Some(expected) = mode.receipt() {
                     let stdout = stdout.ok_or("headless desktop stdout pipe")?;
-                    let mut receipt = Vec::with_capacity(HEADLESS_RECEIPT.len() + 1);
+                    let mut receipt = Vec::with_capacity(expected.len() + 1);
                     stdout
-                        .take((HEADLESS_RECEIPT.len() + 1) as u64)
+                        .take((expected.len() + 1) as u64)
                         .read_to_end(&mut receipt)
                         .await
                         .map_err(|_| "headless desktop receipt read")?;
-                    if receipt.as_slice() != HEADLESS_RECEIPT.as_bytes() {
+                    if receipt.as_slice() != expected.as_bytes() {
                         return Err("headless desktop receipt mismatch");
                     }
                 }
@@ -329,7 +378,7 @@ mod demo {
                 if !status.success() {
                     return Err(match mode {
                         Mode::Manual => "desktop exit; a working Linux display is required",
-                        Mode::Headless => "headless desktop check failed",
+                        _ => "headless desktop check failed",
                     });
                 }
                 Ok(())
@@ -364,6 +413,11 @@ mod demo {
     }
 
     async fn fake_peer(stream: DuplexStream, mode: Mode) -> Result<()> {
+        let model = if mode.original() {
+            "inert-dormant-model"
+        } else {
+            MODEL
+        };
         let (read, write) = split(stream);
         let mut input = AcpTransport::new(BufReader::new(read), sink());
         let mut output = AcpTransport::new(BufReader::new(empty()), write);
@@ -391,7 +445,7 @@ mod demo {
                 id,
                 result: json!({"sessionId":SESSION,"configOptions":[{
                     "configId":"model","name":"Synthetic demo","category":"model","type":"select",
-                    "currentValue":MODEL,"options":[{"value":MODEL,"name":"Synthetic demo"}]
+                    "currentValue":model,"options":[{"value":model,"name":"Synthetic demo"}]
                 }]}),
             })
             .await
@@ -400,25 +454,60 @@ mod demo {
         let Some((first_id, first)) = request(&mut input, "session/prompt").await? else {
             return match mode {
                 Mode::Manual => Ok(()),
-                Mode::Headless => Err("headless first prompt missing"),
+                _ => Err("headless first prompt missing"),
             };
         };
-        check_prompt(&first, matches!(mode, Mode::Headless).then_some(FIRST))?;
+        let prompt = match mode {
+            Mode::Manual => None,
+            Mode::Headless => Some(FIRST),
+            _ => Some("Check the original thread."),
+        };
+        check_prompt(&first, prompt)?;
         acknowledge_prompt(&mut output, first_id.clone()).await?;
         update(&mut output, json!({
             "sessionUpdate":"agent_message_chunk","messageId":"synthetic-first-reply",
-            "content":{"type":"text","text":"Synthetic reply saved. Send one more message, then click Stop."}
+            "content":{"type":"text","text":match mode { Mode::OriginalStop => "The original thread replied with a preview before Stop.", Mode::OriginalHistory => "The original thread replied.", _ => "Synthetic reply saved. Send one more message, then click Stop." }}
         })).await?;
-        update(
-            &mut output,
-            json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
-        )
-        .await?;
+        if matches!(mode, Mode::OriginalStop) {
+            match input
+                .read_frame()
+                .await
+                .map_err(|_| "synthetic first Stop")?
+            {
+                Some(Frame::Notification { method, params })
+                    if method == "session/cancel"
+                        && params == Some(json!({"sessionId":SESSION})) => {}
+                _ => return Err("expected one correlated synthetic first Stop"),
+            }
+            update(
+                &mut output,
+                json!({"sessionUpdate":"state_update","state":"idle","stopReason":"cancelled"}),
+            )
+            .await?;
+        } else {
+            update(
+                &mut output,
+                json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+            )
+            .await?;
+        }
+        if mode.original() {
+            return if input
+                .read_frame()
+                .await
+                .map_err(|_| "original-thread peer shutdown")?
+                .is_none()
+            {
+                Ok(())
+            } else {
+                Err("unexpected extra original-thread peer request")
+            };
+        }
 
         let Some((second_id, second)) = request(&mut input, "session/prompt").await? else {
             return match mode {
                 Mode::Manual => Ok(()),
-                Mode::Headless => Err("headless second prompt missing"),
+                _ => Err("headless second prompt missing"),
             };
         };
         check_prompt(&second, matches!(mode, Mode::Headless).then_some(SECOND))?;
@@ -431,7 +520,7 @@ mod demo {
             None => {
                 return match mode {
                     Mode::Manual => Ok(()),
-                    Mode::Headless => Err("correlated headless Stop missing"),
+                    _ => Err("correlated headless Stop missing"),
                 };
             }
             Some(Frame::Notification { method, params })

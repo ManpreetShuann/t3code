@@ -951,20 +951,25 @@ fn catalog_rows<'a>(
     rows
 }
 
-fn adjacent_catalog_thread<'a>(
-    rows: &[CatalogRow<'a>],
-    current: Option<&str>,
-    previous: bool,
-) -> Option<(usize, &'a project_data::Thread)> {
-    let mut ordered = rows
-        .iter()
+fn active_catalog_threads<'a, 'rows>(
+    rows: &'rows [CatalogRow<'a>],
+) -> impl DoubleEndedIterator<Item = (usize, &'a project_data::Thread)> + 'rows {
+    rows.iter()
         .enumerate()
         .filter_map(|(index, row)| match row {
             CatalogRow::Thread(thread, _) if thread.archived_sequence.is_none() => {
                 Some((index, *thread))
             }
             _ => None,
-        });
+        })
+}
+
+fn adjacent_catalog_thread<'a>(
+    rows: &[CatalogRow<'a>],
+    current: Option<&str>,
+    previous: bool,
+) -> Option<(usize, &'a project_data::Thread)> {
+    let mut ordered = active_catalog_threads(rows);
     if previous {
         if let Some(key) = current {
             ordered.rfind(|(_, thread)| thread.id == key)?;
@@ -990,6 +995,17 @@ fn thread_step_chord(event: &KeyDownEvent) -> Option<bool> {
     match event.keystroke.key.as_str() {
         "[" | "{" => Some(true),
         "]" | "}" => Some(false),
+        _ => None,
+    }
+}
+
+fn thread_jump_chord(event: &KeyDownEvent) -> Option<usize> {
+    let modifiers = &event.keystroke.modifiers;
+    if event.is_held || !modifiers.secondary() || modifiers.number_of_modifiers() != 1 {
+        return None;
+    }
+    match event.keystroke.key.as_bytes() {
+        [key @ b'1'..=b'9'] => Some(usize::from(*key - b'1')),
         _ => None,
     }
 }
@@ -4786,28 +4802,35 @@ impl ProjectView {
         }
     }
 
-    fn step_thread(
+    fn navigate_thread_shortcut(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(previous) = thread_step_chord(event) else {
+        let (previous, jump) = (thread_step_chord(event), thread_jump_chord(event));
+        if previous.is_none() && jump.is_none() {
             return false;
-        };
+        }
         if !self.can_open_picker(cx) || !self.can_toggle_sidebar(cx) || self.chat.saved_draft.open {
             return false;
         }
         let candidate = {
             let rows = self.catalog_rows(false);
             let current = self.selected_thread().map(|thread| thread.id.as_str());
-            adjacent_catalog_thread(&rows, current, previous)
-                .map(|(_, thread)| Selection::Thread(thread.id.clone()))
+            let candidate = if let Some(previous) = previous {
+                adjacent_catalog_thread(&rows, current, previous)
+            } else {
+                jump.and_then(|index| active_catalog_threads(&rows).nth(index))
+            };
+            candidate.map(|(_, thread)| Selection::Thread(thread.id.clone()))
         };
         let Some(selection) = candidate else {
             return false;
         };
-        self.select(selection.clone(), cx);
+        if self.selection.as_ref() != Some(&selection) {
+            self.select(selection.clone(), cx);
+        }
         if self.selection.as_ref() != Some(&selection) {
             return false;
         }
@@ -5958,7 +5981,7 @@ impl Render for ProjectView {
                         event.is_held,
                     )
                     .is_some_and(|direction| view.navigate_history(direction, window, cx))
-                    || view.step_thread(event, window, cx)
+                    || view.navigate_thread_shortcut(event, window, cx)
                 {
                     cx.stop_propagation();
                 } else {
@@ -6751,6 +6774,13 @@ mod tests {
             adjacent_catalog_thread(&rows, id, previous)
                 .map(|(index, thread)| (index, thread.id.as_str()))
         };
+        assert_eq!(
+            active_catalog_threads(&rows)
+                .map(|(_, thread)| thread.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a-pinned", "a-regular", "b-active"]
+        );
+        assert!(active_catalog_threads(&rows).nth(3).is_none());
         assert_eq!(step(None, false), Some((2, "a-pinned")));
         assert_eq!(step(None, true), Some((7, "b-active")));
         assert_eq!(step(Some("a-pinned"), false), Some((3, "a-regular")));
@@ -6804,6 +6834,20 @@ mod tests {
                 .map(|(index, thread)| (index, thread.id.as_str())),
             Some((2, "b-active"))
         );
+    }
+
+    #[test]
+    fn thread_jump_chord_is_exact_and_never_auto_repeats() {
+        let event = |key, is_held| KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held,
+        };
+        assert_eq!(thread_jump_chord(&event("secondary-1", false)), Some(0));
+        assert_eq!(thread_jump_chord(&event("secondary-9", false)), Some(8));
+        assert_eq!(thread_jump_chord(&event("secondary-0", false)), None);
+        assert_eq!(thread_jump_chord(&event("secondary-1", true)), None);
+        assert_eq!(thread_jump_chord(&event("secondary-shift-1", false)), None);
+        assert_eq!(thread_jump_chord(&event("1", false)), None);
     }
 
     #[test]

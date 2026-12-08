@@ -25,6 +25,7 @@ use super::{
     bound_acp_retained_open::RetainedScratchIdentity,
     bound_acp_retained_provenance::RETAINED_SEND_SCHEMA,
     bound_acp_selected_retained_snapshot::SelectedRetiredProof,
+    dormant_shell_owner::DormantBoundSeed,
     ids::{ProjectId, ProviderInstanceId, ThreadId, Timestamp},
     outbox_sqlite::SqliteOutbox,
 };
@@ -254,6 +255,10 @@ fn selected_error() -> StoreError {
     StoreError("ACP selected scratch scope unavailable".into())
 }
 
+fn event_seed_error() -> StoreError {
+    StoreError("ACP dormant event store transfer unavailable".into())
+}
+
 fn seal_error() -> StoreError {
     StoreError("ACP scratch model seal unavailable".into())
 }
@@ -369,6 +374,112 @@ impl BoundAcpOwnedStore {
     /// provider session, effects or runs are created by this operation.
     pub fn new(instance: ProviderInstanceId, created_at: Timestamp) -> Stored<Self> {
         Self::new_inner(instance, created_at, None)
+    }
+
+    /// Transfer the exact generated event store and attach only the outbox's
+    /// second connection to that same database. Never seed or copy rows.
+    pub(super) fn from_event_shell_seed(seed: DormantBoundSeed) -> Stored<Self> {
+        #[cfg(unix)]
+        {
+            use crate::services::orchestration::db::DATABASE_FILE;
+            use rusqlite::{Connection, OpenFlags};
+            use std::os::unix::fs::MetadataExt;
+
+            let model = seed.model();
+            let parts = seed.into_parts();
+            let root = parts
+                .directory
+                .path()
+                .canonicalize()
+                .map_err(|_| event_seed_error())?;
+            if parts.cwd != root.join("workspace") {
+                return Err(event_seed_error());
+            }
+            let state = root.join("state");
+            let path = state.join(DATABASE_FILE);
+            if path.canonicalize().ok().as_deref() != Some(path.as_path())
+                || !std::fs::symlink_metadata(&root).is_ok_and(|meta| {
+                    meta.is_dir()
+                        && meta.mode() & 0o077 == 0
+                        && meta.uid() == rustix::process::geteuid().as_raw()
+                })
+                || parts
+                    .store
+                    .connection()
+                    .path()
+                    .and_then(|path| Path::new(path).canonicalize().ok())
+                    .as_deref()
+                    != Some(path.as_path())
+            {
+                return Err(event_seed_error());
+            }
+            let file_identity = || {
+                let meta = std::fs::symlink_metadata(&path).map_err(|_| event_seed_error())?;
+                if !meta.is_file()
+                    || meta.nlink() != 1
+                    || meta.uid() != rustix::process::geteuid().as_raw()
+                {
+                    return Err(event_seed_error());
+                }
+                Ok((meta.dev(), meta.ino()))
+            };
+            let identity = file_identity()?;
+            let outbox = Connection::open_with_flags(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )
+            .map_err(|_| event_seed_error())?;
+            // Independently prove this connection sees the unique original
+            // project receipt, target row/model and genuine member event.
+            let sees_seed: bool = outbox
+                .query_row(
+                    "SELECT EXISTS(
+                    SELECT 1 FROM orchestration_command_receipts r
+                    JOIN orchestration_events project ON project.sequence=r.result_sequence
+                    JOIN orchestration_v2_projection_threads t ON t.project_id=r.aggregate_id
+                    JOIN orchestration_events thread ON thread.stream_id=t.thread_id
+                    WHERE r.command_id=?1 AND r.aggregate_kind='project' AND r.aggregate_id=?2
+                      AND r.command_type='project.create' AND r.status='accepted'
+                      AND project.aggregate_kind='project' AND project.event_type='project.created'
+                      AND project.stream_id=?2 AND project.command_id=?1
+                      AND t.thread_id=?3 AND t.provider_instance_id=?4 AND t.created_at=?5
+                      AND json_extract(t.payload_json,'$.modelSelection.model')=?6
+                      AND thread.aggregate_kind='thread' AND thread.event_type='thread.created'
+                      AND thread.stream_version=0 AND thread.application_event_version=2
+                      AND thread.payload_json=t.payload_json)",
+                    params![
+                        parts.project_command.as_str(),
+                        parts.project.as_str(),
+                        parts.thread.as_str(),
+                        parts.instance.as_str(),
+                        parts.created_at.as_str(),
+                        model
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(|_| event_seed_error())?;
+            if !sees_seed || file_identity()? != identity {
+                return Err(event_seed_error());
+            }
+            Ok(Self {
+                store: parts.store,
+                outbox: SqliteOutbox::new(outbox),
+                project: parts.project,
+                thread: parts.thread,
+                instance: parts.instance,
+                created_at: parts.created_at,
+                cwd: parts.cwd,
+                retention: None,
+                selected_enrollment: None,
+                selected_custody: None,
+                _root: parts.directory,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = seed;
+            Err(event_seed_error())
+        }
     }
 
     /// Exact selected disposable catalog only. No provider acquisition,

@@ -69,6 +69,7 @@ enum ProvisionMode {
     TwoSlot,
     TwoSlotStoppable,
     Selected(Box<BoundAcpOwnedStore>),
+    GeneratedEventShell(Box<BoundAcpOwnedStore>),
     SelectedRetained(Box<BoundAcpOwnedStore>),
 }
 
@@ -399,6 +400,67 @@ pub async fn provision_two_slot_stoppable_bound_acp_app(
     Ok((router, owner))
 }
 
+/// Only a newly generated Event Shell owner and in-memory ACP V2 peer are
+/// accepted. This consumes the event owner before provisioning the native
+/// bound router; no ordinary event-shell reader or workspace can be enrolled.
+pub async fn provision_generated_event_shell_bound_acp_app(
+    bind: SocketAddr,
+    peer: tokio::io::DuplexStream,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, OwnerTask)> {
+    use super::{command::ServerCommand, dormant_shell_owner::DormantShellOwner};
+
+    if !bind.ip().is_loopback() || bind.port() == 0 {
+        return Err(refused());
+    }
+    let owner = DormantShellOwner::new()?;
+    let project = owner.project_id().clone();
+    let host = BoundAcpAppHost {
+        bind,
+        instance: owner.provider_instance().clone(),
+        model: owner.model().to_owned(),
+    };
+    let thread = ThreadId::new(uuid::Uuid::new_v4().to_string());
+    let command = ServerCommand::decode_client(&json!({
+        "type": "thread.create",
+        "commandId": uuid::Uuid::new_v4().to_string(),
+        "threadId": thread.as_str(),
+        "projectId": project.as_str(),
+        "title": "Original Rust thread",
+        "createdBy": "user",
+        "creationSource": "web",
+        "modelSelection": {"instanceId": host.instance.as_str(), "model": &host.model},
+        "runtimeMode": "approval-required",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null
+    }))
+    .map_err(|_| refused())?;
+    owner.dispatch_thread_create(&command)?;
+    let seed = owner.into_bound_seed(&thread)?;
+    if seed.model() != host.model {
+        return Err(refused());
+    }
+    let owned = BoundAcpOwnedStore::from_event_shell_seed(seed)?;
+    if owned.project() != &project
+        || owned.thread() != &thread
+        || owned.instance() != &host.instance
+    {
+        return Err(refused());
+    }
+    let (router, task) = provision(
+        host,
+        peer,
+        deliver,
+        ProvisionMode::GeneratedEventShell(Box::new(owned)),
+    )
+    .await?;
+    let ProvisionedOwner::Temporary(task) = task else {
+        return Err(refused());
+    };
+    Ok((router, task))
+}
+
 async fn provision<T>(
     host: BoundAcpAppHost,
     peer: T,
@@ -444,7 +506,9 @@ where
     let origin = format!("http://{}", host.bind);
 
     let mut owned = match mode {
-        ProvisionMode::Selected(owned) | ProvisionMode::SelectedRetained(owned) => *owned,
+        ProvisionMode::Selected(owned)
+        | ProvisionMode::SelectedRetained(owned)
+        | ProvisionMode::GeneratedEventShell(owned) => *owned,
         _ => BoundAcpOwnedStore::new(host.instance.clone(), Timestamp::now())?,
     };
     if retain {

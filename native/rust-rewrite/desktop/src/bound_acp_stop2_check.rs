@@ -15,6 +15,86 @@ use crate::{
 const FLAG: &str = "--private-bound-acp-stop2-check-stdin";
 pub(crate) const SUCCESS: &str = "Bound ACP desktop client verified synthetic second Stop.";
 pub(crate) const FAILED: &str = "The private synthetic second Stop check failed.";
+const SAME_STORE_STOP: &str = "--private-bound-acp-original-thread-stop-check-stdin";
+const SAME_STORE_COMPLETE: &str = "--private-bound-acp-original-thread-history-check-stdin";
+pub(crate) const SAME_STORE_SUCCESS: &str = "Native client verified the original Rust thread.";
+pub(crate) const SAME_STORE_FAILED: &str = "The private original-thread check failed.";
+const SAME_STORE_TEXT: &str = "Check the original thread.";
+const SAME_STORE_REPLY: &str = "The original thread replied.";
+const SAME_STORE_PREVIEW: &str = "The original thread replied with a preview before Stop.";
+const SAME_STORE_TITLE: &str = "Original Rust thread";
+
+#[derive(Clone, Copy)]
+pub(crate) enum SameStoreCheck {
+    Stop,
+    History,
+}
+
+pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreCheck>> {
+    if !args
+        .iter()
+        .any(|arg| arg == SAME_STORE_STOP || arg == SAME_STORE_COMPLETE)
+    {
+        return Ok(None);
+    }
+    match args {
+        [only] if only == SAME_STORE_STOP => Ok(Some(SameStoreCheck::Stop)),
+        [only] if only == SAME_STORE_COMPLETE => Ok(Some(SameStoreCheck::History)),
+        _ => Err(()),
+    }
+}
+
+pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
+    let handoff = BoundAcpProjectHandoff::load_stdin().map_err(|_| ())?;
+    if handoff.second_command.is_some() || handoff.allow_second_stop {
+        return Err(());
+    }
+    let client = &handoff.client;
+    let first = handoff.command.as_str();
+    let by = Instant::now() + BUDGET;
+    let catalog = step(by, || client.catalog(&handoff.project, &handoff.thread))?;
+    if catalog.projects.len() != 1
+        || catalog.threads.len() != 1
+        || catalog.threads[0].title != SAME_STORE_TITLE
+    {
+        return Err(());
+    }
+    let sent = step(by, || client.send_slot(first, SAME_STORE_TEXT, 1))?;
+    let expected = match mode {
+        SameStoreCheck::Stop => {
+            if !matches!(sent, BoundRun::Running { .. } | BoundRun::Unconfirmed) {
+                return Err(());
+            }
+            wait(by, client, first, SAME_STORE_TEXT, Goal::FirstPrefix)?;
+            match step(by, || client.stop_slot(first, Some(SAME_STORE_TEXT), 1))? {
+                BoundRun::Stopping => wait(by, client, first, SAME_STORE_TEXT, Goal::FirstStopped)?,
+                BoundRun::Stopped => BoundRun::Stopped,
+                _ => return Err(()),
+            }
+        }
+        SameStoreCheck::History => {
+            let completed = match sent {
+                BoundRun::Completed(_) => sent,
+                BoundRun::Running { .. } | BoundRun::Unconfirmed => {
+                    wait(by, client, first, SAME_STORE_TEXT, Goal::FirstCompleted)?
+                }
+                _ => return Err(()),
+            };
+            if !matches!(&completed, BoundRun::Completed(turn) if
+                turn.reply == SAME_STORE_REPLY && turn.text == SAME_STORE_TEXT
+                && turn.command_id == first && turn.ordinal == 1)
+            {
+                return Err(());
+            }
+            completed
+        }
+    };
+    if step(by, || client.history_slot(first, Some(SAME_STORE_TEXT), 1))? != expected {
+        return Err(());
+    }
+    Ok(())
+}
+
 const FIRST: &str = "First synthetic desktop check.";
 const SECOND: &str = "Second synthetic desktop check.";
 // One in-flight client's independent four-second timeout is the maximum
@@ -103,6 +183,8 @@ fn step<T>(by: Instant, read: impl FnOnce() -> std::result::Result<T, &'static s
 #[derive(Clone, Copy)]
 enum Goal {
     FirstCompleted,
+    FirstPrefix,
+    FirstStopped,
     SecondRunning,
     SecondStopped,
 }
@@ -110,7 +192,7 @@ enum Goal {
 impl Goal {
     fn ordinal(self) -> u64 {
         match self {
-            Self::FirstCompleted => 1,
+            Self::FirstCompleted | Self::FirstPrefix | Self::FirstStopped => 1,
             Self::SecondRunning | Self::SecondStopped => 2,
         }
     }
@@ -118,6 +200,13 @@ impl Goal {
     fn reached(self, status: &BoundRun) -> Result<bool> {
         match (self, status) {
             (Self::FirstCompleted, BoundRun::Completed(_)) => Ok(true),
+            (Self::FirstPrefix, BoundRun::Running { prefix }) if prefix == SAME_STORE_PREVIEW => {
+                Ok(true)
+            }
+            (Self::FirstPrefix, BoundRun::Running { prefix }) if prefix.is_empty() => Ok(false),
+            (Self::FirstStopped, BoundRun::Stopped) => Ok(true),
+            (Self::FirstPrefix | Self::FirstCompleted, BoundRun::Unconfirmed)
+            | (Self::FirstStopped, BoundRun::Stopping) => Ok(false),
             (Self::SecondRunning, BoundRun::Running { prefix }) if prefix.is_empty() => Ok(true),
             (Self::SecondStopped, BoundRun::Stopped) => Ok(true),
             (Self::FirstCompleted, BoundRun::Running { .. }) => Ok(false),
@@ -165,6 +254,43 @@ mod tests {
         assert_eq!(parse(&[FLAG, FLAG]), Err(()));
         assert_eq!(parse(&[FLAG, "--native-projects"]), Err(()));
         assert_eq!(parse(&["--app", FLAG]), Err(()));
+    }
+
+    #[test]
+    fn original_thread_checks_never_accept_another_startup_or_unrelated_prefix() {
+        let parse = |args: &[&str]| {
+            same_store_selected(&args.iter().copied().map(OsString::from).collect::<Vec<_>>())
+        };
+        assert!(matches!(parse(&[]), Ok(None)));
+        assert!(matches!(
+            parse(&[SAME_STORE_STOP]),
+            Ok(Some(SameStoreCheck::Stop))
+        ));
+        assert!(matches!(
+            parse(&[SAME_STORE_COMPLETE]),
+            Ok(Some(SameStoreCheck::History))
+        ));
+        assert!(parse(&[SAME_STORE_STOP, SAME_STORE_COMPLETE]).is_err());
+        assert!(parse(&[SAME_STORE_STOP, FLAG]).is_err());
+        assert_eq!(
+            Goal::FirstPrefix.reached(&BoundRun::Running {
+                prefix: String::new()
+            }),
+            Ok(false)
+        );
+        assert_eq!(
+            Goal::FirstPrefix.reached(&BoundRun::Running {
+                prefix: SAME_STORE_PREVIEW.into()
+            }),
+            Ok(true)
+        );
+        assert_eq!(
+            Goal::FirstPrefix.reached(&BoundRun::Running {
+                prefix: "unrelated".into()
+            }),
+            Err(())
+        );
+        assert_eq!(Goal::FirstStopped.reached(&BoundRun::Stopping), Ok(false));
     }
 
     #[test]

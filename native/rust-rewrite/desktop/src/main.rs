@@ -4276,6 +4276,21 @@ fn main() {
         }
         Ok(None) => {}
     }
+    match bound_acp_stop2_check::same_store_selected(args.get(1..).unwrap_or_default()) {
+        Ok(Some(mode)) => {
+            if bound_acp_stop2_check::run_same_store(mode).is_ok() {
+                println!("{}", bound_acp_stop2_check::SAME_STORE_SUCCESS);
+                return;
+            }
+            eprintln!("{}", bound_acp_stop2_check::SAME_STORE_FAILED);
+            std::process::exit(1);
+        }
+        Err(()) => {
+            eprintln!("{}", bound_acp_stop2_check::SAME_STORE_FAILED);
+            std::process::exit(2);
+        }
+        Ok(None) => {}
+    }
     match bound_acp_stop2_check::startup_selected(args.get(1..).unwrap_or_default()) {
         Ok(true) => {
             if bound_acp_stop2_check::run().is_ok() {
