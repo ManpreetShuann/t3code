@@ -13,6 +13,7 @@ mod files_dock_width;
 mod files_panel;
 mod fixture_acp_ui;
 mod fixture_keybindings_data;
+mod original_new_thread_dialog;
 mod project_app;
 mod project_chat_data;
 mod project_data;
@@ -4305,6 +4306,17 @@ fn main() {
             std::process::exit(2);
         }
         Ok(false) => {}
+    }
+    match original_new_thread_dialog::startup_selected(args.get(1..).unwrap_or_default()) {
+        Ok(true) => {
+            original_new_thread_dialog::run();
+            return;
+        }
+        Ok(false) => {}
+        Err(()) => {
+            eprintln!("Use the original new thread dialog flag by itself.");
+            std::process::exit(2);
+        }
     }
     match retained_acp_client::original_check_selected(args.get(1..).unwrap_or_default()) {
         Ok(true) => {

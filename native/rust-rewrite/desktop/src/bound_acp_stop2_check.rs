@@ -19,6 +19,7 @@ const SAME_STORE_STOP: &str = "--private-bound-acp-original-thread-stop-check-st
 const SAME_STORE_COMPLETE: &str = "--private-bound-acp-original-thread-history-check-stdin";
 const SAME_STORE_TWO: &str = "--private-bound-acp-original-thread-two-check-stdin";
 const SAME_STORE_TWO_STOP: &str = "--private-bound-acp-original-thread-two-stop-check-stdin";
+const SAME_STORE_TITLE_CHECK: &str = "--private-original-created-title-check-stdin";
 pub(crate) const SAME_STORE_SUCCESS: &str = "Native client verified the original Rust thread.";
 pub(crate) const SAME_STORE_FAILED: &str = "The private original-thread check failed.";
 const SAME_STORE_TEXT: &str = "Check the original thread.";
@@ -32,6 +33,7 @@ pub(crate) enum SameStoreCheck {
     History,
     Two,
     TwoStop,
+    CreatedTitle,
 }
 
 pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreCheck>> {
@@ -40,6 +42,7 @@ pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreC
             || arg == SAME_STORE_COMPLETE
             || arg == SAME_STORE_TWO
             || arg == SAME_STORE_TWO_STOP
+            || arg == SAME_STORE_TITLE_CHECK
     }) {
         return Ok(None);
     }
@@ -48,6 +51,7 @@ pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreC
         [only] if only == SAME_STORE_COMPLETE => Ok(Some(SameStoreCheck::History)),
         [only] if only == SAME_STORE_TWO => Ok(Some(SameStoreCheck::Two)),
         [only] if only == SAME_STORE_TWO_STOP => Ok(Some(SameStoreCheck::TwoStop)),
+        [only] if only == SAME_STORE_TITLE_CHECK => Ok(Some(SameStoreCheck::CreatedTitle)),
         _ => Err(()),
     }
 }
@@ -64,9 +68,14 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
     let first = handoff.command.as_str();
     let by = Instant::now() + BUDGET;
     let catalog = step(by, || client.catalog(&handoff.project, &handoff.thread))?;
+    let expected_title = if matches!(mode, SameStoreCheck::CreatedTitle) {
+        "A new native preview thread"
+    } else {
+        SAME_STORE_TITLE
+    };
     if catalog.projects.len() != 1
         || catalog.threads.len() != 1
-        || catalog.threads[0].title != SAME_STORE_TITLE
+        || catalog.threads[0].title != expected_title
     {
         return Err(());
     }
@@ -83,7 +92,10 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
                 _ => return Err(()),
             }
         }
-        SameStoreCheck::History | SameStoreCheck::Two | SameStoreCheck::TwoStop => {
+        SameStoreCheck::History
+        | SameStoreCheck::Two
+        | SameStoreCheck::TwoStop
+        | SameStoreCheck::CreatedTitle => {
             let completed = match sent {
                 BoundRun::Completed(_) => sent,
                 BoundRun::Running { .. } | BoundRun::Unconfirmed => {

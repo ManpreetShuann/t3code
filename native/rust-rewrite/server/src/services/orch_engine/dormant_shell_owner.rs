@@ -670,7 +670,7 @@ fn canonical_uuid(value: &str) -> bool {
         })
 }
 
-fn plain_title(value: &str) -> bool {
+pub(super) fn plain_title(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_TITLE_BYTES
         && value.trim() == value

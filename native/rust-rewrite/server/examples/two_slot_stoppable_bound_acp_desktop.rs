@@ -19,30 +19,55 @@ async fn main() -> std::process::ExitCode {
     use std::{path::Path, process::ExitCode};
 
     let mut args = std::env::args_os().skip(1);
-    let (argument, mode) = match (args.next(), args.next(), args.next()) {
-        (Some(flag), None, None) if flag == "--help" => {
+    let (argument, mode, title) = match (args.next(), args.next(), args.next(), args.next()) {
+        (Some(flag), None, None, None) if flag == "--help" => {
             usage();
             return ExitCode::SUCCESS;
         }
-        (Some(path), None, None) => (path, demo::Mode::Manual),
-        (Some(flag), Some(path), None) if flag == "--headless" => (path, demo::Mode::Headless),
-        (Some(flag), Some(path), None) if flag == "--headless-original-thread-stop" => {
-            (path, demo::Mode::OriginalStop)
+        (Some(path), None, None, None) => (path, demo::Mode::Manual, None),
+        (Some(flag), Some(path), None, None) if flag == "--headless" => {
+            (path, demo::Mode::Headless, None)
         }
-        (Some(flag), Some(path), None) if flag == "--headless-original-thread-history" => {
-            (path, demo::Mode::OriginalHistory)
+        (Some(flag), Some(path), None, None) if flag == "--headless-original-thread-stop" => {
+            (path, demo::Mode::OriginalStop, None)
         }
-        (Some(flag), Some(path), None) if flag == "--headless-original-thread-two" => {
-            (path, demo::Mode::OriginalTwo)
+        (Some(flag), Some(path), None, None) if flag == "--headless-original-thread-history" => {
+            (path, demo::Mode::OriginalHistory, None)
         }
-        (Some(flag), Some(path), None) if flag == "--original-thread" => {
-            (path, demo::Mode::OriginalWindow)
+        (Some(flag), Some(path), None, None) if flag == "--headless-original-thread-two" => {
+            (path, demo::Mode::OriginalTwo, None)
         }
-        (Some(flag), Some(path), None) if flag == "--headless-original-thread-stop-two" => {
-            (path, demo::Mode::OriginalTwoStop)
+        (Some(flag), Some(path), None, None) if flag == "--original-thread" => {
+            (path, demo::Mode::OriginalWindow, None)
         }
-        (Some(flag), Some(path), None) if flag == "--original-thread-reopen" => {
-            (path, demo::Mode::OriginalWindowReopen)
+        (Some(flag), Some(path), None, None) if flag == "--headless-original-thread-stop-two" => {
+            (path, demo::Mode::OriginalTwoStop, None)
+        }
+        (Some(flag), Some(path), None, None) if flag == "--original-thread-reopen" => {
+            (path, demo::Mode::OriginalWindowReopen, None)
+        }
+        (Some(flag), Some(title), Some(path), None) if flag == "--new-thread" => {
+            let Some(title) = title.to_str().and_then(demo::checked_title) else {
+                eprintln!("Use a plain, nonempty thread title of at most 160 UTF-8 bytes.");
+                return ExitCode::FAILURE;
+            };
+            (path, demo::Mode::OriginalWindow, Some(title))
+        }
+        (Some(flag), Some(path), None, None) if flag == "--headless-new-thread" => {
+            let Some(title) = demo::checked_title("A new native preview thread") else {
+                return ExitCode::FAILURE;
+            };
+            (path, demo::Mode::CreatedTitle, Some(title))
+        }
+        (Some(flag), Some(path), None, None) if flag == "--pick-new-thread" => {
+            match demo::pick_title(Path::new(&path)).await {
+                Ok(Some(title)) => (path, demo::Mode::OriginalWindow, Some(title)),
+                Ok(None) => return ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("Could not choose a thread title: {error}.");
+                    return ExitCode::FAILURE;
+                }
+            }
         }
         _ => {
             usage();
@@ -50,7 +75,7 @@ async fn main() -> std::process::ExitCode {
         }
     };
     let result = tokio::task::LocalSet::new()
-        .run_until(demo::run(Path::new(&argument), mode))
+        .run_until(demo::run(Path::new(&argument), mode, title))
         .await;
     if let Err(error) = result {
         eprintln!("Synthetic two-turn desktop demo stopped: {error}.");
@@ -76,6 +101,11 @@ fn usage() {
     eprintln!(
         "Use --headless to verify the native client against the same disposable synthetic peer without a window."
     );
+    eprintln!("--new-thread <title> <desktop path> creates a titled original preview thread.");
+    eprintln!("--pick-new-thread <desktop path> opens a title dialog before creating the preview.");
+    eprintln!(
+        "--headless-new-thread <desktop path> verifies a titled creation with the native client."
+    );
     eprintln!("Uses a disposable scratch thread and a synthetic peer, not a real provider.");
 }
 
@@ -100,10 +130,13 @@ mod demo {
         acp_transport::{AcpTransport, Frame, RequestId},
         services::orch_engine::{
             bound_acp_app_handoff::{
-                BoundAcpAppHost, provision_generated_event_shell_bound_acp_app,
+                BoundAcpAppHost, EventShellPreviewTitle,
+                provision_generated_event_shell_bound_acp_app,
                 provision_generated_event_shell_reopen_app,
                 provision_generated_event_shell_two_slot_app,
                 provision_generated_event_shell_two_slot_stoppable_app,
+                provision_titled_event_shell_bound_acp_app,
+                provision_titled_event_shell_two_slot_stoppable_app,
                 provision_two_slot_stoppable_bound_acp_app,
             },
             bound_acp_event_shell_reopen::EventShellReopenedTranscript,
@@ -139,6 +172,7 @@ mod demo {
         OriginalTwoStop,
         OriginalWindow,
         OriginalWindowReopen,
+        CreatedTitle,
     }
 
     impl Mode {
@@ -151,6 +185,7 @@ mod demo {
                     | Self::OriginalTwoStop
                     | Self::OriginalWindow
                     | Self::OriginalWindowReopen
+                    | Self::CreatedTitle
             )
         }
 
@@ -161,9 +196,8 @@ mod demo {
                 Self::OriginalStop
                 | Self::OriginalHistory
                 | Self::OriginalTwo
-                | Self::OriginalTwoStop => {
-                    Some("Native client verified the original Rust thread.\n")
-                }
+                | Self::OriginalTwoStop
+                | Self::CreatedTitle => Some("Native client verified the original Rust thread.\n"),
             }
         }
     }
@@ -177,7 +211,92 @@ mod demo {
     const HEADLESS_STARTUP_LIMIT: Duration = Duration::from_secs(4);
     const CLEANUP: Duration = Duration::from_secs(3);
 
-    pub(super) async fn run(path: &Path, mode: Mode) -> Result<()> {
+    pub(super) fn checked_title(title: &str) -> Option<EventShellPreviewTitle> {
+        EventShellPreviewTitle::new(title).ok()
+    }
+
+    const TITLE_BYTES: usize = 160;
+    fn parse_title_record(bytes: &[u8]) -> Result<Option<EventShellPreviewTitle>> {
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        let body = bytes.strip_suffix(b"\n").ok_or("incomplete title record")?;
+        if body.len() > TITLE_BYTES || body.contains(&b'\n') || body.contains(&b'\r') {
+            return Err("invalid title record");
+        }
+        std::str::from_utf8(body)
+            .ok()
+            .and_then(checked_title)
+            .map(Some)
+            .ok_or("invalid title record")
+    }
+
+    pub(super) async fn pick_title(binary: &Path) -> Result<Option<EventShellPreviewTitle>> {
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "title signal guard")?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(|_| "title signal guard")?;
+        let cwd = tempfile::tempdir().map_err(|_| "disposable title directory")?;
+        let mut command = Command::new(trusted_binary(binary)?);
+        command
+            .arg("--private-original-new-thread-title-window")
+            .current_dir(cwd.path())
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        for key in [
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "XAUTHORITY",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        let mut child = command.spawn().map_err(|_| "native title dialog launch")?;
+        let result = timeout(CHILD_LIMIT, async {
+            let completed = async {
+                let stdout = child.stdout.take().ok_or("title stdout pipe")?;
+                let mut record = Vec::with_capacity(TITLE_BYTES + 2);
+                stdout
+                    .take((TITLE_BYTES + 2) as u64)
+                    .read_to_end(&mut record)
+                    .await
+                    .map_err(|_| "title dialog output read")?;
+                let title = parse_title_record(&record)?;
+                if child
+                    .wait()
+                    .await
+                    .map_err(|_| "title dialog exit")?
+                    .success()
+                {
+                    Ok(title)
+                } else {
+                    Err("native title dialog failed")
+                }
+            };
+            tokio::select! {
+                outcome = completed => outcome,
+                _ = interrupt.recv() => Err("title dialog interrupted"),
+                _ = terminate.recv() => Err("title dialog interrupted"),
+            }
+        })
+        .await;
+        if !child.try_wait().is_ok_and(|status| status.is_some()) {
+            timeout(CLEANUP, child.kill())
+                .await
+                .map_err(|_| "title dialog reap deadline")?
+                .map_err(|_| "title dialog reap")?;
+        }
+        result.unwrap_or(Err("title dialog deadline"))
+    }
+
+    pub(super) async fn run(
+        path: &Path,
+        mode: Mode,
+        title: Option<EventShellPreviewTitle>,
+    ) -> Result<()> {
         let desktop = trusted_binary(path)?;
         let cwd = tempfile::tempdir().map_err(|_| "disposable desktop directory")?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -213,8 +332,27 @@ mod demo {
                         (router, owner)
                     })
             } else {
-                let (router, task) = if matches!(mode, Mode::OriginalTwoStop | Mode::OriginalWindow)
-                {
+                let (router, task) = if let Some(title) = title {
+                    match mode {
+                        Mode::OriginalWindow => {
+                            provision_titled_event_shell_two_slot_stoppable_app(
+                                address, transport, title, deliver,
+                            )
+                            .await?
+                        }
+                        Mode::CreatedTitle => {
+                            provision_titled_event_shell_bound_acp_app(
+                                address, transport, title, deliver,
+                            )
+                            .await?
+                        }
+                        _ => {
+                            return Err(t3_native_server::services::orchestration::db::StoreError(
+                                "invalid titled preview mode".into(),
+                            ));
+                        }
+                    }
+                } else if matches!(mode, Mode::OriginalTwoStop | Mode::OriginalWindow) {
                     provision_generated_event_shell_two_slot_stoppable_app(
                         address, transport, deliver,
                     )
@@ -287,7 +425,10 @@ mod demo {
             if second.is_some()
                 == matches!(
                     mode,
-                    Mode::OriginalStop | Mode::OriginalHistory | Mode::OriginalWindowReopen
+                    Mode::OriginalStop
+                        | Mode::OriginalHistory
+                        | Mode::OriginalWindowReopen
+                        | Mode::CreatedTitle
                 )
             {
                 return Err("desktop slot scope");
@@ -600,6 +741,7 @@ mod demo {
                         Mode::OriginalHistory => {
                             "--private-bound-acp-original-thread-history-check-stdin"
                         }
+                        Mode::CreatedTitle => "--private-original-created-title-check-stdin",
                         Mode::OriginalTwoStop => {
                             "--private-bound-acp-original-thread-two-stop-check-stdin"
                         }
@@ -785,7 +927,7 @@ mod demo {
         } else {
             update(&mut output, json!({
             "sessionUpdate":"agent_message_chunk","messageId":"synthetic-first-reply",
-            "content":{"type":"text","text":match mode { Mode::OriginalStop => "The original thread replied with a preview before Stop.", Mode::OriginalHistory | Mode::OriginalTwo | Mode::OriginalTwoStop => "The original thread replied.", _ => "Synthetic reply saved. Send one more message, then click Stop." }}
+            "content":{"type":"text","text":match mode { Mode::OriginalStop => "The original thread replied with a preview before Stop.", Mode::OriginalHistory | Mode::OriginalTwo | Mode::OriginalTwoStop | Mode::CreatedTitle => "The original thread replied.", _ => "Synthetic reply saved. Send one more message, then click Stop." }}
         })).await?;
             if matches!(mode, Mode::OriginalStop) {
                 match input
@@ -811,7 +953,10 @@ mod demo {
                 .await?;
             }
         }
-        if matches!(mode, Mode::OriginalStop | Mode::OriginalHistory) {
+        if matches!(
+            mode,
+            Mode::OriginalStop | Mode::OriginalHistory | Mode::CreatedTitle
+        ) {
             return if input
                 .read_frame()
                 .await
@@ -982,6 +1127,27 @@ mod demo {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn user_title_is_checked_before_starting_any_peer() {
+            assert!(checked_title("A new native preview thread").is_some());
+            assert!(checked_title("").is_none());
+            assert!(checked_title("thread\nother").is_none());
+            assert!(checked_title("é".repeat(81).as_str()).is_none());
+        }
+
+        #[test]
+        fn title_dialog_transfers_one_bounded_line_or_cancels() {
+            assert!(matches!(parse_title_record(b""), Ok(None)));
+            assert!(matches!(
+                parse_title_record(b"A new native thread\n"),
+                Ok(Some(_))
+            ));
+            assert!(parse_title_record(b"partial").is_err());
+            assert!(parse_title_record(b"two\nselections\n").is_err());
+            assert!(parse_title_record(b" title\n").is_err());
+            assert!(parse_title_record(&[b'x'; TITLE_BYTES + 2]).is_err());
+        }
 
         #[tokio::test]
         async fn manual_original_peer_preserves_pending_reads_and_can_stop_either_turn() {

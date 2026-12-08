@@ -88,6 +88,18 @@ visible. The explicit headless check for that case is
 `--headless-original-thread-stop-two`. Closing the window tears down the
 session and deletes the disposable data.
 
+To choose a title before opening a fresh generated thread, pass
+`--new-thread "A new native preview thread"` before the executable path rather
+than `--original-thread`. The launcher accepts a plain title only; it creates
+the temporary project and thread itself. The corresponding
+`--headless-new-thread` check verifies the authored title in the native
+catalog and sends one test message on that exact thread.
+
+On Linux, `--pick-new-thread` before the executable path opens a native
+title chooser instead of taking a title on the command line. Cancelling does
+not start the preview. Confirming creates the disposable original thread and
+opens its composer.
+
 To use a second native window for the saved reply on Linux, run the same
 example with `--original-thread-reopen`. Send one test message, wait for its
 reply, then close the live window. The supervisor verifies a read-only reopen

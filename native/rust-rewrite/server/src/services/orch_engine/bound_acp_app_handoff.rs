@@ -417,6 +417,19 @@ pub async fn provision_two_slot_stoppable_bound_acp_app(
     Ok((router, owner))
 }
 
+/// The sole user input for a generated original-thread launcher. A checked
+/// title cannot carry project, workspace, provider, command, or thread IDs.
+pub struct EventShellPreviewTitle(String);
+
+impl EventShellPreviewTitle {
+    pub fn new(title: &str) -> Stored<Self> {
+        if !super::dormant_shell_owner::plain_title(title) {
+            return Err(refused());
+        }
+        Ok(Self(title.to_owned()))
+    }
+}
+
 /// Only a newly generated Event Shell owner and in-memory ACP V2 peer are
 /// accepted. This consumes the event owner before provisioning the native
 /// bound router; no ordinary event-shell reader or workspace can be enrolled.
@@ -425,7 +438,22 @@ pub async fn provision_generated_event_shell_bound_acp_app(
     peer: tokio::io::DuplexStream,
     deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
 ) -> Stored<(Router, OwnerTask)> {
-    let (host, owned) = generate_event_shell_thread(bind)?;
+    provision_titled_event_shell_bound_acp_app(
+        bind,
+        peer,
+        EventShellPreviewTitle::new("Original Rust thread")?,
+        deliver,
+    )
+    .await
+}
+
+pub async fn provision_titled_event_shell_bound_acp_app(
+    bind: SocketAddr,
+    peer: tokio::io::DuplexStream,
+    title: EventShellPreviewTitle,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, OwnerTask)> {
+    let (host, owned) = generate_event_shell_thread_with_title(bind, title)?;
     let (router, task) = provision(
         host,
         peer,
@@ -470,7 +498,25 @@ pub async fn provision_generated_event_shell_two_slot_stoppable_app(
     peer: tokio::io::DuplexStream,
     deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
 ) -> Stored<(Router, OwnerTask)> {
-    let (host, owned) = generate_event_shell_thread(bind)?;
+    provision_titled_event_shell_two_slot_stoppable_app(
+        bind,
+        peer,
+        EventShellPreviewTitle::new("Original Rust thread")?,
+        deliver,
+    )
+    .await
+}
+
+/// Only this dedicated preview accepts a checked title before generating
+/// the store and applying the original thread.create receipt.
+#[cfg(unix)]
+pub async fn provision_titled_event_shell_two_slot_stoppable_app(
+    bind: SocketAddr,
+    peer: tokio::io::DuplexStream,
+    title: EventShellPreviewTitle,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, OwnerTask)> {
+    let (host, owned) = generate_event_shell_thread_with_title(bind, title)?;
     let (router, owner) = provision(
         host,
         peer,
@@ -509,6 +555,16 @@ pub async fn provision_generated_event_shell_reopen_app(
 }
 
 fn generate_event_shell_thread(bind: SocketAddr) -> Stored<(BoundAcpAppHost, BoundAcpOwnedStore)> {
+    generate_event_shell_thread_with_title(
+        bind,
+        EventShellPreviewTitle::new("Original Rust thread")?,
+    )
+}
+
+fn generate_event_shell_thread_with_title(
+    bind: SocketAddr,
+    title: EventShellPreviewTitle,
+) -> Stored<(BoundAcpAppHost, BoundAcpOwnedStore)> {
     use super::{command::ServerCommand, dormant_shell_owner::DormantShellOwner};
 
     if !bind.ip().is_loopback() || bind.port() == 0 {
@@ -527,7 +583,7 @@ fn generate_event_shell_thread(bind: SocketAddr) -> Stored<(BoundAcpAppHost, Bou
         "commandId": uuid::Uuid::new_v4().to_string(),
         "threadId": thread.as_str(),
         "projectId": project.as_str(),
-        "title": "Original Rust thread",
+        "title": title.0,
         "createdBy": "user",
         "creationSource": "web",
         "modelSelection": {"instanceId": host.instance.as_str(), "model": &host.model},
