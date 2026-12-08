@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::{
     bound_acp_app_handoff::OriginalDispatchStartupShell,
+    bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
     bound_acp_owned_store::BoundAcpOwnedStore,
     command::{Origin, ServerCommand},
     dormant_shell_owner::DormantShellOwner,
@@ -94,6 +95,10 @@ impl PendingClientThreadCreate {
     /// caller must authenticate before disclosing generated workspace paths.
     pub(super) fn snapshot(&self) -> Stored<Value> {
         read_dormant_shell(&self.owner)
+    }
+
+    pub(super) fn original_projects(&self) -> Stored<BoundAcpOriginalProjectSnapshot> {
+        self.owner.original_project_snapshot()
     }
 
     /// Caller already proved its original operate authority; matching offered

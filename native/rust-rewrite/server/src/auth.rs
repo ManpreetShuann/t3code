@@ -11,6 +11,8 @@ mod original_bound_stream_tests;
 mod original_projects;
 #[cfg(unix)]
 mod phased_bound_reads;
+#[cfg(unix)]
+mod phased_project_reads;
 #[cfg(all(test, target_os = "linux"))]
 mod persisted_project_navigation_fixture;
 mod project_acp_drafts;
@@ -321,6 +323,7 @@ pub struct PhasedClientCreateSupervisor {
     inner: crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateSupervisor,
     shared: Arc<Shared>,
     bind: SocketAddr,
+    startup_environment: Option<EnvironmentDescriptor>,
 }
 
 #[cfg(unix)]
@@ -397,6 +400,16 @@ impl PhasedClientCreateSupervisor {
             scope.command().clone(),
         )
         .with_startup_shell(scope.startup_shell().clone());
+        let dispatch = if let Some(environment) = self.startup_environment {
+            let config = rpc::original_bound_startup::ConfigFixture::new(
+                environment, self.bind, scope.startup_shell(),
+            )
+            .filter(|fixture| fixture.matches_cookie(&self.shared.cookie_name))
+            .ok_or_else(BrowserAuth::event_shell_refused)?;
+            dispatch.with_startup_config(config)
+        } else {
+            dispatch
+        };
         let dispatch = match scope.stop_command() {
             Some(stop) => dispatch.with_stop_command(stop.clone()),
             None => dispatch,
@@ -844,7 +857,19 @@ impl BrowserAuth {
     #[cfg(unix)]
     #[doc(hidden)]
     pub fn with_private_phased_client_thread_create(
+        self,
+    ) -> io::Result<(
+        Self,
+        PhasedClientCreateSupervisor,
+        crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateTask,
+    )> {
+        self.with_private_phased_client_thread_create_inner(None)
+    }
+
+    #[cfg(unix)]
+    fn with_private_phased_client_thread_create_inner(
         mut self,
+        startup_environment: Option<EnvironmentDescriptor>,
     ) -> io::Result<(
         Self,
         PhasedClientCreateSupervisor,
@@ -866,9 +891,12 @@ impl BrowserAuth {
             ClientThreadCreateIntake::new().map_err(|_| Self::event_shell_refused())?;
         let project = intake.scope().project.clone();
         let inner = ClientThreadCreateSupervisor::new(intake.clone());
-        let create = Arc::new(EventShellLane::ClientCreate(
-            rpc::client_create_lane::Lane::new(intake),
-        ));
+        let create = rpc::client_create_lane::Lane::new(intake);
+        let create = match startup_environment.clone() {
+            Some(environment) => create.with_startup(environment, bind),
+            None => create,
+        };
+        let create = Arc::new(EventShellLane::ClientCreate(create));
         self.shared
             .state
             .lock()
@@ -879,13 +907,15 @@ impl BrowserAuth {
             inner,
             shared: self.shared.clone(),
             bind,
+            startup_environment,
         };
         Ok((self, supervisor, task))
     }
 
     /// Advertise the explicitly enabled local phased listener with a public
     /// original descriptor and cookie-backed original RPC ticket routes.
-    /// This does not implement the original stock browser broker or config stream.
+    /// Config subscriptions use the same generated workspace in both phases.
+    /// The stock browser broker still needs explicit ticket support.
     #[cfg(unix)]
     #[doc(hidden)]
     pub fn with_private_discoverable_phased_client_thread_create(
@@ -909,15 +939,17 @@ impl BrowserAuth {
         {
             return Err(Self::event_shell_refused());
         }
-        let (mut auth, supervisor, task) = self.with_private_phased_client_thread_create()?;
-        auth.phased_discovery = Some(EnvironmentDescriptor {
+        let descriptor = EnvironmentDescriptor {
             environment_id: environment.hyphenated().to_string(),
             label: "Local Rust T3 Code".into(),
             platform: t3_native_protocol::Platform::current(),
             server_version: env!("CARGO_PKG_VERSION").into(),
             capabilities: t3_native_protocol::Capabilities::default(),
             orchestration_protocol_version: Some(2),
-        });
+        };
+        let (mut auth, supervisor, task) =
+            self.with_private_phased_client_thread_create_inner(Some(descriptor.clone()))?;
+        auth.phased_discovery = Some(descriptor);
         Ok((auth, supervisor, task))
     }
 
@@ -1446,7 +1478,9 @@ pub fn routes(state: BrowserAuth) -> Router {
                     get(bound_dispatch_startup_shell),
                 );
                 let router = if matches!(lane.as_ref(), EventShellLane::Phased(_)) {
-                    router.merge(phased_bound_reads::routes())
+                    router
+                        .merge(phased_bound_reads::routes())
+                        .merge(phased_project_reads::routes())
                 } else {
                     router
                 };

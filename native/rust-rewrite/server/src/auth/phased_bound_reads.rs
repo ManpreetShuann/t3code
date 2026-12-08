@@ -245,7 +245,7 @@ pub(super) mod wire_test {
         time::{Duration, sleep, timeout},
     };
 
-    async fn get(
+    pub(in crate::auth) async fn get(
         addr: SocketAddr,
         path: &str,
         cookie: Option<&str>,

@@ -1,6 +1,8 @@
 //! Read-only subset of the pinned original ProjectSnapshot contract for one
 //! explicitly owned scratch project. No scanning, enrichment or mutation.
 
+#[cfg(unix)]
+use rusqlite::Connection;
 use rusqlite::params;
 use serde::Serialize;
 
@@ -64,6 +66,54 @@ pub fn read_bound_acp_original_projects(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .map_err(|_| unavailable())?;
+    project_snapshot(
+        owner.project().as_str(),
+        title,
+        workspace_root,
+        created_at,
+        updated_at,
+    )
+}
+
+/// The caller provides the dormant owner’s already verified project and cwd
+/// and borrows its transaction. That owner legitimately has no thread yet.
+#[cfg(unix)]
+pub(super) fn read_dormant_original_project(
+    db: &Connection,
+    project: &str,
+    cwd: &str,
+) -> Stored<BoundAcpOriginalProjectSnapshot> {
+    let (title, workspace_root, created_at, updated_at) = db
+        .query_row(
+            "SELECT title, workspace_root, created_at, updated_at
+         FROM projection_projects WHERE project_id=?1 AND workspace_root=?2
+           AND archived_at IS NULL AND deleted_at IS NULL AND pinned_at IS NULL
+           AND default_model_selection_json IS NULL AND default_thread_env_mode IS NULL
+           AND project_icon_json IS NULL AND favicon_path IS NULL
+           AND scripts_json='[]' AND tracked_folders_json='[]' AND auto_pull=0
+           AND octet_length(title) BETWEEN 1 AND 256
+           AND octet_length(created_at)=24 AND octet_length(updated_at)=24",
+            params![project, cwd],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .map_err(|_| unavailable())?;
+    project_snapshot(project, title, workspace_root, created_at, updated_at)
+}
+
+#[cfg(unix)]
+impl BoundAcpOriginalProjectSnapshot {
+    pub(crate) fn project_id(&self) -> &str {
+        &self.projects[0].id
+    }
+}
+
+fn project_snapshot(
+    project: &str,
+    title: String,
+    workspace_root: String,
+    created_at: String,
+    updated_at: String,
+) -> Stored<BoundAcpOriginalProjectSnapshot> {
     let created = canonical_time(&created_at).ok_or_else(unavailable)?;
     let updated = canonical_time(&updated_at).ok_or_else(unavailable)?;
     if updated < created || title.trim() != title || title.chars().any(char::is_control) {
@@ -71,7 +121,7 @@ pub fn read_bound_acp_original_projects(
     }
     Ok(BoundAcpOriginalProjectSnapshot {
         projects: [OriginalProject {
-            id: owner.project().as_str().to_owned(),
+            id: project.to_owned(),
             title,
             workspace_root,
             default_model_selection: None,

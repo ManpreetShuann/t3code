@@ -120,23 +120,29 @@ async fn phased_signed_dispatch_creates_then_sends_on_one_listener_after_reconne
 
 async fn exercise_phased() {
     use super::phased_bound_reads::wire_test as phase_reads;
+    use super::phased_project_reads::wire_test as project_reads;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let origin = format!("http://{address}");
     let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let (auth, supervisor, create_task) = BrowserAuth::new(address, Uuid::new_v4(), Some(&nonce))
+    let environment = Uuid::new_v4();
+    let (auth, supervisor, create_task) = BrowserAuth::new(address, environment, Some(&nonce))
         .unwrap()
-        .with_private_phased_client_thread_create()
+        .with_private_discoverable_phased_client_thread_create(environment)
         .unwrap();
     let create_scope = supervisor.scope().clone();
     let create_actor = spawn_local(create_task.run());
     let router = routes(auth);
     let (shutdown, server) = serve(listener, router.clone());
     let cookie = sign_in(&router, address, &origin, &nonce).await;
+    let project = project_reads::assert_snapshot(&router, address, &cookie, create_scope.project.as_str()).await;
     let ticket = mint(&router, address, &origin, &cookie).await;
     let spare = mint(&router, address, &origin, &cookie).await;
     let (status, mut old_socket) = upgrade(address, &origin, Some(&ticket), None).await;
     assert_eq!(status, 101);
+    let create_config = confirm_config_subscription(&mut old_socket, "before-create").await;
+    assert_eq!(create_config["environment"]["environmentId"], environment.to_string());
+    assert!(create_config["cwd"].as_str().unwrap().ends_with("/workspace"));
     send_json(&mut old_socket, json!({
         "_tag":"Request","tag":"orchestration.dispatchCommand","id":"create","headers":[],
         "payload":{"type":"thread.create","projectId":create_scope.project,"threadId":create_scope.thread,
@@ -162,6 +168,7 @@ async fn exercise_phased() {
     assert_eq!(bound.thread(), &create_scope.thread);
     let thread = bound.thread().as_str();
     phase_reads::before_reply(address, &cookie, thread).await;
+    assert_eq!(project_reads::assert_snapshot(&router, address, &cookie, create_scope.project.as_str()).await, project);
     let command = bound.command().as_str();
     let message = Uuid::new_v4().to_string();
     let exact = |id| dispatch(id, thread, command, &message, PROMPT);
@@ -180,6 +187,8 @@ async fn exercise_phased() {
     let fresh = mint(&router, address, &origin, &cookie).await;
     let (status, mut socket) = upgrade(address, &origin, Some(&fresh), None).await;
     assert_eq!(status, 101);
+    let bound_config = confirm_config_subscription(&mut socket, "after-reconnect").await;
+    assert_eq!(create_config, bound_config);
     let (reused, _) = upgrade(address, &origin, Some(&fresh), None).await;
     assert!(matches!(reused, 401 | 403));
     send_json(&mut socket, exact("fresh-send")).await;
@@ -212,6 +221,7 @@ async fn exercise_phased() {
     assert_eq!(projection["thread"]["id"], thread);
     assert_eq!(projection["messages"][1]["text"], REPLY);
     phase_reads::after_reply(address, &cookie, thread, REPLY).await;
+    assert_eq!(project_reads::assert_snapshot(&router, address, &cookie, create_scope.project.as_str()).await, project);
 
     // The router and upgraded socket hold the active phase's owner. Close
     // both only after the reply is durable so the actor can retire its peer.
@@ -235,6 +245,34 @@ async fn exercise_phased() {
     );
 
     timeout(Duration::from_secs(2), create_actor).await.expect("Create task shutdown").unwrap();
+}
+
+
+// Exercise the original stream lifecycle over a real signed socket. Ping
+// must receive the next control reply after ACK (not a premature Exit).
+async fn confirm_config_subscription(socket: &mut BufReader<TcpStream>, id: &str) -> Value {
+    send_json(socket, json!({"_tag":"Request","id":id,"tag":"subscribeServerConfig",
+        "headers":[],"payload":{"omitKeybindings":true}})).await;
+    let frame = timeout(Duration::from_secs(2), frame_json(socket))
+        .await.expect("config snapshot");
+    assert_eq!(frame["_tag"], "Chunk");
+    assert_eq!(frame["requestId"], id);
+    let [snapshot] = frame["values"].as_array().unwrap().as_slice() else {
+        panic!("one config snapshot");
+    };
+    assert_eq!(snapshot["type"], "snapshot");
+    assert_eq!(snapshot["version"], 1);
+    send_json(socket, json!({"_tag":"Ack","requestId":id})).await;
+    send_json(socket, json!({"_tag":"Ping"})).await;
+    let pong = timeout(Duration::from_secs(2), frame_json(socket))
+        .await.expect("scope stays live after config ACK");
+    assert_eq!(pong, json!({"_tag":"Pong"}));
+    send_json(socket, json!({"_tag":"Interrupt","requestId":id})).await;
+    let interrupted = timeout(Duration::from_secs(2), frame_json(socket))
+        .await.expect("config interruption");
+    assert_eq!(interrupted, json!({"_tag":"Exit","requestId":id,
+        "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}}));
+    snapshot["config"].clone()
 }
 
 async fn exercise() {

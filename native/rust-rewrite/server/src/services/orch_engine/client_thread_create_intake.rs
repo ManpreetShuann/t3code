@@ -10,6 +10,7 @@ use tokio::{
 };
 
 use super::{
+    bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
     client_thread_create::PendingClientThreadCreate,
     command::ServerCommand,
     ids::{CommandId, ProjectId, ProviderInstanceId, ThreadId},
@@ -66,6 +67,7 @@ type Reply<T> = oneshot::Sender<Stored<T>>;
 
 enum Request {
     Snapshot(Instant, Reply<Value>),
+    OriginalProjects(Instant, Reply<BoundAcpOriginalProjectSnapshot>),
     Admit(Instant, Box<ServerCommand>, Reply<u64>),
     Launch(Instant, Box<ServerCommand>, Reply<Value>),
     Handoff(Instant, Reply<ClientThreadHandoff>),
@@ -104,6 +106,14 @@ impl ClientThreadCreateIntake {
     /// handoff, this mailbox will not expose a stale pre-send snapshot.
     pub(crate) async fn snapshot(&self, expiry: Instant) -> Stored<Value> {
         self.call(expiry, |reply| Request::Snapshot(expiry, reply))
+            .await
+    }
+
+    pub(crate) async fn original_projects(
+        &self,
+        expiry: Instant,
+    ) -> Stored<BoundAcpOriginalProjectSnapshot> {
+        self.call(expiry, |reply| Request::OriginalProjects(expiry, reply))
             .await
     }
 
@@ -157,6 +167,14 @@ impl ClientThreadCreateTask {
                 Request::Snapshot(expiry, reply) => {
                     answer(expiry, reply, || {
                         self.pending.as_ref().ok_or_else(refused)?.snapshot()
+                    });
+                }
+                Request::OriginalProjects(expiry, reply) => {
+                    answer(expiry, reply, || {
+                        self.pending
+                            .as_ref()
+                            .ok_or_else(refused)?
+                            .original_projects()
                     });
                 }
                 Request::Admit(expiry, command, reply) => {

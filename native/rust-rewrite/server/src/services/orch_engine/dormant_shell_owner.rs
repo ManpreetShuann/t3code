@@ -10,6 +10,10 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 use uuid::{Uuid, Variant, Version};
 
+#[cfg(unix)]
+use super::bound_acp_original_projects::{
+    BoundAcpOriginalProjectSnapshot, read_dormant_original_project,
+};
 use super::{
     command::ServerCommand,
     dormant_shell_snapshot::{MAX_DORMANT_RENAMES, VerifiedShell, read_verified_dormant_shell},
@@ -372,6 +376,22 @@ impl DormantShellOwner {
         }
         tx.commit()?;
         Ok(sequence)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn original_project_snapshot(&self) -> Stored<BoundAcpOriginalProjectSnapshot> {
+        let store = self.store.lock().map_err(|_| refused())?;
+        let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Deferred)?;
+        if !self.project_is_active(&tx)? {
+            return Err(refused());
+        }
+        let snapshot = read_dormant_original_project(
+            &tx,
+            self.project.as_str(),
+            self.workspace.to_str().ok_or_else(refused)?,
+        )?;
+        tx.commit()?;
+        Ok(snapshot)
     }
 
     fn project_is_active(&self, tx: &Transaction<'_>) -> Stored<bool> {

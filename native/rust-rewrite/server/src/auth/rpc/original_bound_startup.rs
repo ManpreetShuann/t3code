@@ -170,7 +170,7 @@ impl ConfigFixture {
         Self::from_generated_workspace(environment, bind, project["workspaceRoot"].as_str()?)
     }
 
-    fn from_generated_workspace(
+    pub(in crate::auth) fn from_generated_workspace(
         environment: EnvironmentDescriptor,
         bind: SocketAddr,
         workspace: &str,

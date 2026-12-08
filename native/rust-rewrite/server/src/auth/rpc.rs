@@ -605,6 +605,19 @@ async fn upgrade(
             .max_message_size(message_limit)
             .on_upgrade(move |mut socket| async move {
                 let close = if let Some(lane) = event_shell {
+                    #[cfg(unix)]
+                    let config_auth = || {
+                        let state = shared.state.lock().ok()?;
+                        let session = state.session.as_ref()?;
+                        let now = Instant::now();
+                        (event_outer.as_ref().is_some_and(|outer| {
+                            super::event_phase_is_current(&state, outer, &lane)
+                        }) && session.id == session_parent
+                            && session.deadline == expiry
+                            && session.deadline > now
+                            && lane.allowed_session(session))
+                        .then(|| descriptor(&state, &shared.cookie_name, now))
+                    };
                     match lane.as_ref() {
                         super::EventShellLane::Dormant(lane) => {
                             tokio::time::timeout_at(
@@ -629,7 +642,7 @@ async fn upgrade(
                             };
                             tokio::time::timeout_at(
                                 expiry.into(),
-                                create.serve(&mut socket, expiry, is_live),
+                                create.serve(&mut socket, expiry, is_live, config_auth),
                             )
                             .await
                         }
@@ -649,18 +662,6 @@ async fn upgrade(
                                             && lane.allowed_session(session)
                                     })
                                 })
-                            };
-                            let config_auth = || {
-                                let state = shared.state.lock().ok()?;
-                                let session = state.session.as_ref()?;
-                                let now = Instant::now();
-                                (event_outer.as_ref().is_some_and(|outer| {
-                                    super::event_phase_is_current(&state, outer, &lane)
-                                }) && session.id == session_parent
-                                    && session.deadline == expiry
-                                    && session.deadline > now
-                                    && lane.allowed_session(session))
-                                .then(|| descriptor(&state, &shared.cookie_name, now))
                             };
                             tokio::time::timeout_at(
                                 expiry.into(),

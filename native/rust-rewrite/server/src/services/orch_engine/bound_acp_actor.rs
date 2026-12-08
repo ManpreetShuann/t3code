@@ -11,6 +11,10 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval, sleep, timeout, timeout_at},
 };
 
+#[cfg(unix)]
+use super::bound_acp_original_projects::{
+    BoundAcpOriginalProjectSnapshot, read_bound_acp_original_projects,
+};
 use super::{
     bound_acp_begin::BoundAcpBeginRequest,
     bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
@@ -140,6 +144,8 @@ enum Request {
     History(CommandId, oneshot::Sender<Stored<BoundAcpNativeHistory>>),
     OriginalHistory(oneshot::Sender<Stored<BoundAcpOriginalHistoryRead>>),
     OriginalBounded(oneshot::Sender<Stored<BoundAcpOriginalBounded>>),
+    #[cfg(unix)]
+    OriginalProjects(oneshot::Sender<Stored<BoundAcpOriginalProjectSnapshot>>),
     TwoTurnHistory(oneshot::Sender<Stored<BoundAcpTwoTurnRead>>),
     SecondEligible(oneshot::Sender<Stored<bool>>),
 }
@@ -326,6 +332,15 @@ impl BoundAcpOwner {
         let (respond, response) = oneshot::channel();
         self.tx
             .try_send(Request::OriginalBounded(respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn original_projects(&self) -> Stored<BoundAcpOriginalProjectSnapshot> {
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalProjects(respond))
             .map_err(|_| refused())?;
         response.await.map_err(|_| unresolved())?
     }
@@ -1609,6 +1624,15 @@ async fn run_inner(
                 };
                 let _ = respond.send(answer);
             }
+            #[cfg(unix)]
+            Some(Request::OriginalProjects(respond)) => {
+                let answer = if owned.selected_enrollment().is_none() {
+                    read_bound_acp_original_projects(&owned)
+                } else {
+                    Err(refused())
+                };
+                let _ = respond.send(answer);
+            }
             Some(Request::TwoTurnHistory(respond)) => {
                 let answer = match (
                     saved.as_deref(),
@@ -2005,6 +2029,10 @@ fn answer_second_in_progress(
             let _ = respond.send(Err(refused()));
         }
         Request::OriginalHistory(respond) => {
+            let _ = respond.send(Err(refused()));
+        }
+        #[cfg(unix)]
+        Request::OriginalProjects(respond) => {
             let _ = respond.send(Err(refused()));
         }
         Request::OriginalBounded(respond) => {

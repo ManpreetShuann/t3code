@@ -1,14 +1,19 @@
 //! Opt-in original thread.create and root-only empty launch on an authorized signed socket.
 //! No ticket issuance, cookie parsing, network setup, Send, or provider boot.
 
-use std::time::Instant;
+use std::{net::SocketAddr, time::Instant};
 
 use axum::extract::ws::{Message, WebSocket};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use t3_native_protocol::{AuthDescriptor, EnvironmentDescriptor};
 use tokio::time::timeout_at;
 
-use super::{chunk, dormant_shell, failure, success};
+use super::{
+    chunk, dormant_shell, failure,
+    original_bound_startup::{ConfigFixture, decode_config_request},
+    success,
+};
 use crate::services::orch_engine::{
     client_thread_create_intake::{ClientThreadCreateIntake, ClientThreadCreateScope},
     command::ServerCommand,
@@ -20,15 +25,37 @@ const MAX_SEQUENCE: u64 = 9_007_199_254_740_991;
 
 pub(in crate::auth) struct Lane {
     intake: ClientThreadCreateIntake,
+    startup: Option<Box<(EnvironmentDescriptor, SocketAddr)>>,
 }
 
 impl Lane {
     pub(in crate::auth) fn new(intake: ClientThreadCreateIntake) -> Self {
-        Self { intake }
+        Self {
+            intake,
+            startup: None,
+        }
+    }
+
+    pub(in crate::auth) fn with_startup(
+        mut self,
+        environment: EnvironmentDescriptor,
+        bind: SocketAddr,
+    ) -> Self {
+        self.startup = Some(Box::new((environment, bind)));
+        self
     }
 
     pub(in crate::auth) fn scope(&self) -> &ClientThreadCreateScope {
         self.intake.scope()
+    }
+
+    pub(in crate::auth) async fn original_projects(
+        &self,
+        expiry: Instant,
+    ) -> crate::services::orchestration::db::Stored<
+        crate::services::orch_engine::bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
+    > {
+        self.intake.original_projects(expiry).await
     }
 
     /// Called only after validating the original HTTP protocol and session.
@@ -74,11 +101,15 @@ impl Lane {
         socket: &mut WebSocket,
         expiry: Instant,
         is_live: impl Fn() -> bool,
+        config_auth: impl Fn() -> Option<AuthDescriptor>,
     ) -> Option<&'static str> {
-        timeout_at(expiry.into(), self.run(socket, expiry, &is_live))
-            .await
-            .ok()
-            .flatten()
+        timeout_at(
+            expiry.into(),
+            self.run(socket, expiry, &is_live, config_auth),
+        )
+        .await
+        .ok()
+        .flatten()
     }
 
     async fn run(
@@ -86,8 +117,10 @@ impl Lane {
         socket: &mut WebSocket,
         expiry: Instant,
         is_live: &impl Fn() -> bool,
+        config_auth: impl Fn() -> Option<AuthDescriptor>,
     ) -> Option<&'static str> {
         let mut pending: Option<Value> = None;
+        let mut config: Option<Value> = None;
         while active(expiry, is_live) {
             let Some(Ok(message)) = socket.recv().await else {
                 return None;
@@ -96,32 +129,62 @@ impl Lane {
                 return None;
             }
             let frame = match message {
-                Message::Text(raw) => match decode(raw.as_str()) {
-                    Some(frame) => frame,
-                    None => return Some("Unsupported or malformed client thread-create frame"),
-                },
+                Message::Text(raw) => {
+                    if let Some(id) = decode_config_request(raw.as_str()) {
+                        Frame::Config(id)
+                    } else if let Some(frame) = decode(raw.as_str()) {
+                        frame
+                    } else {
+                        return Some("Unsupported or malformed client thread-create frame");
+                    }
+                }
                 Message::Ping(_) | Message::Pong(_) => continue,
                 Message::Close(_) => return None,
                 Message::Binary(_) => return Some("Expected a JSON RPC text frame"),
             };
+            let initial_id = match &frame {
+                Frame::Create(id, _)
+                | Frame::Launch(id, _)
+                | Frame::Snapshot(id, _)
+                | Frame::Config(id) => Some(id),
+                _ => None,
+            };
+            if initial_id
+                .is_some_and(|id| pending.as_ref() == Some(id) || config.as_ref() == Some(id))
+            {
+                return Some("RPC request ID is already active");
+            }
             let reply = match frame {
                 Frame::Ping => json!({"_tag":"Pong"}),
-                Frame::Create(id, command) => {
-                    if pending.as_ref() == Some(&id) {
-                        return Some("RPC request ID is already active");
+                Frame::Config(id) => {
+                    let Some((environment, bind)) = self.startup.as_deref() else {
+                        return Some("Unsupported or malformed client thread-create frame");
+                    };
+                    if config.is_some() {
+                        return Some("A config subscription is already active");
                     }
-                    self.admit(&id, command, expiry, is_live).await?
+                    let snapshot = self.read_snapshot(expiry, is_live).await?;
+                    let [project] = snapshot["projects"].as_array()?.as_slice() else {
+                        return Some("Generated server config is unavailable");
+                    };
+                    let Some(fixture) = project["workspaceRoot"].as_str().and_then(|workspace| {
+                        ConfigFixture::from_generated_workspace(
+                            environment.clone(),
+                            *bind,
+                            workspace,
+                        )
+                    }) else {
+                        return Some("Generated server config is unavailable");
+                    };
+                    let Some(reply) = fixture.snapshot_chunk(&id, config_auth()?) else {
+                        return Some("Generated server config is unavailable");
+                    };
+                    config = Some(id);
+                    reply
                 }
-                Frame::Launch(id, input) => {
-                    if pending.as_ref() == Some(&id) {
-                        return Some("RPC request ID is already active");
-                    }
-                    self.launch(&id, &input, expiry, is_live).await?
-                }
+                Frame::Create(id, command) => self.admit(&id, command, expiry, is_live).await?,
+                Frame::Launch(id, input) => self.launch(&id, &input, expiry, is_live).await?,
                 Frame::Snapshot(id, marker) => {
-                    if pending.as_ref() == Some(&id) {
-                        return Some("RPC request ID is already active");
-                    }
                     let snapshot = if pending.is_none() {
                         self.read_snapshot(expiry, is_live).await
                     } else {
@@ -134,6 +197,13 @@ impl Lane {
                         }
                         None => snapshot_error(&id),
                     }
+                }
+                // Acknowledging the snapshot does not complete this stream.
+                Frame::Ack(id) if config.as_ref() == Some(&id) => continue,
+                Frame::Interrupt(id) if config.as_ref() == Some(&id) => {
+                    config = None;
+                    json!({"_tag":"Exit","requestId":id,
+                        "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}})
                 }
                 Frame::Ack(id) if pending.as_ref() == Some(&id) => {
                     pending = None;
@@ -260,6 +330,7 @@ fn snapshot_error(id: &Value) -> Value {
 
 enum Frame {
     Ping,
+    Config(Value),
     Create(Value, ServerCommand),
     Launch(Value, Box<LaunchPayload>),
     Snapshot(Value, bool),
