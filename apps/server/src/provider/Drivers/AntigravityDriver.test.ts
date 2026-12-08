@@ -474,6 +474,8 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       expect((yield* h.readRequests).map((request) => request.method)).toEqual([
         "initialize",
         "session/new",
+        "session/set_config_option",
+        "session/set_config_option",
       ]);
       const launch = h.launches.find((item) => item.environment.AGY_LLM_GATEWAY_URL !== undefined);
       expect(launch?.environment.AGY_LLM_GATEWAY_URL).toBe("http://127.0.0.1:4141");
@@ -509,6 +511,8 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect((yield* h.readRequests).map((request) => request.method)).toEqual([
           "initialize",
           "session/new",
+          "session/set_config_option",
+          "session/set_config_option",
         ]);
         expect(h.launches.some((launch) => launch.args.includes("--login"))).toBe(false);
         yield* h.assertClosed;
