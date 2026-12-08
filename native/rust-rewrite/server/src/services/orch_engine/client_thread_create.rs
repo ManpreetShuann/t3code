@@ -6,6 +6,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
+    bound_acp_app_handoff::OriginalDispatchStartupShell,
     bound_acp_owned_store::BoundAcpOwnedStore,
     command::{Origin, ServerCommand},
     dormant_shell_owner::DormantShellOwner,
@@ -24,6 +25,9 @@ pub(super) struct PendingClientThreadCreate {
 }
 
 pub struct ClientThreadHandoff {
+    pub(super) startup_shell: OriginalDispatchStartupShell,
+    pub(super) create_command: CommandId,
+    pub(super) model: &'static str,
     pub(super) owned: BoundAcpOwnedStore,
     /// Actual original thread.created event sequence, NOT a Send receipt.
     pub(super) create_sequence: u64,
@@ -110,9 +114,14 @@ impl PendingClientThreadCreate {
     /// the client, transport start, or second database connection is made.
     pub(super) fn handoff(self) -> Stored<ClientThreadHandoff> {
         let create_sequence = self.accepted.ok_or_else(refused)?;
+        let startup_shell = OriginalDispatchStartupShell::capture(&self.owner, &self.thread)?;
+        let model = self.owner.model();
         let seed = self.owner.into_bound_seed(&self.thread)?;
         let owned = BoundAcpOwnedStore::from_event_shell_seed(seed)?;
         Ok(ClientThreadHandoff {
+            startup_shell,
+            create_command: self.create_command,
+            model,
             owned,
             create_sequence,
         })

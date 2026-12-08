@@ -507,7 +507,7 @@ async fn upgrade(
     let suffix = ticket.map_or_else(String::new, |ticket| format!("&wsTicket={ticket}"));
     let cookie = cookie.map_or_else(String::new, |cookie| format!("Cookie: {cookie}\r\n"));
     let request = format!(
-        "GET /ws?orchestrationProtocol=2&frameParts=1&clientCapabilities=settings-secret-references%2Chttp-usage-limit-sources{suffix} HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{cookie}\r\n"
+        "GET /ws?orchestrationProtocol=2&frameParts=1&clientCapabilities=settingsSecretReferences%2ChttpUsageLimitSources{suffix} HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{cookie}\r\n"
     );
     tcp.write_all(request.as_bytes()).await.unwrap();
     let mut socket = BufReader::new(tcp);

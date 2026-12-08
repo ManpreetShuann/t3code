@@ -138,7 +138,7 @@ pub(in crate::auth) fn allowed_configured_upgrade_query(uri: &Uri) -> bool {
         && query
             .client_capabilities
             .as_deref()
-            .is_none_or(|hint| hint == "settings-secret-references,http-usage-limit-sources")
+            .is_none_or(|hint| hint == "settingsSecretReferences,httpUsageLimitSources")
         && query.ws_ticket.len() == 64
         && query
             .ws_ticket
@@ -280,6 +280,8 @@ mod tests {
         }
         for malformed in [
             "/ws?orchestrationProtocol=2&frameParts=1".to_owned(),
+            format!("{exact}&clientCapabilities=settings-secret-references%2Chttp-usage-limit-sources"),
+            format!("{exact}&clientCapabilities=settingsSecretReferences%2Cunknown"),
             format!("{exact}&frameParts=0"),
             format!("{exact}&frameParts=1&frameParts=1"),
             format!("{exact}&frameParts=1&bogus=1"),

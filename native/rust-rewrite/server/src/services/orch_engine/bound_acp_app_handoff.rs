@@ -689,7 +689,7 @@ struct OriginalStartupShellState {
 
 #[cfg(unix)]
 impl OriginalDispatchStartupShell {
-    fn capture(
+    pub(super) fn capture(
         owner: &super::dormant_shell_owner::DormantShellOwner,
         thread: &ThreadId,
     ) -> Stored<Self> {
@@ -771,6 +771,129 @@ impl OriginalDispatchScope {
     pub fn startup_shell(&self) -> &OriginalDispatchStartupShell {
         &self.startup_shell
     }
+}
+
+/// Activate the client-created ledger transferred by the trusted local
+/// supervisor. No second project/thread is seeded, no listener is opened,
+/// and only one injected in-process peer may be opened. A new Send ID is
+/// independent of the real Create receipt. The returned retirement task is
+/// natural-completion only, even when the optional signed Stop is enabled.
+#[cfg(unix)]
+pub async fn activate_generated_client_thread_dispatch(
+    bind: SocketAddr,
+    handoff: super::client_thread_create_intake::ClientThreadHandoff,
+    peer: tokio::io::DuplexStream,
+    peer_eof: tokio::sync::oneshot::Receiver<()>,
+    stoppable: bool,
+) -> Stored<(BoundAcpOwner, OriginalDispatchScope, EventShellReopenTask)> {
+    let super::client_thread_create_intake::ClientThreadHandoff {
+        owned,
+        create_sequence,
+        create_command,
+        model,
+        startup_shell,
+    } = handoff;
+    if !bind.ip().is_loopback() || bind.port() == 0 {
+        return Err(refused());
+    }
+    verify_client_create_activation(&owned, &startup_shell, &create_command, create_sequence)?;
+    let host = BoundAcpAppHost {
+        bind,
+        instance: owned.instance().clone(),
+        model: model.to_owned(),
+    };
+    let model = bound_model(&host);
+    let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
+    let (adapter, live, idle, source) =
+        open_bound_peer_inner(&host, &owned, &session, &model, peer, true).await?;
+    let source = source.ok_or_else(refused)?;
+    let scope = OriginalDispatchScope {
+        bind,
+        project: owned.project().clone(),
+        thread: owned.thread().clone(),
+        command: CommandId::new(uuid::Uuid::new_v4().to_string()),
+        stop_command: stoppable.then(|| CommandId::new(uuid::Uuid::new_v4().to_string())),
+        startup_shell,
+    };
+    if scope.command == create_command || scope.stop_command.as_ref() == Some(&create_command) {
+        return Err(refused());
+    }
+    let binding = BoundAcpStart::capture(
+        &scope.project,
+        &scope.thread,
+        &session,
+        &host.instance,
+        owned.cwd(),
+        live.provider_session(),
+        &idle,
+    )?;
+    let (owner, task) = new_original_dispatch_literal_event_shell_owner(
+        owned,
+        binding,
+        adapter,
+        live,
+        peer_eof,
+        (
+            scope.command.clone(),
+            model,
+            scope.stop_command.clone(),
+            source,
+        ),
+    )?;
+    Ok((owner, scope, Box::pin(task)))
+}
+
+#[cfg(unix)]
+fn verify_client_create_activation(
+    owned: &BoundAcpOwnedStore,
+    shell: &OriginalDispatchStartupShell,
+    command: &CommandId,
+    sequence: u64,
+) -> Stored<()> {
+    use crate::services::orchestration::events::EventStore;
+
+    if !(1..=9_007_199_254_740_991).contains(&sequence) {
+        return Err(refused());
+    }
+    let sequence_i64 = i64::try_from(sequence).map_err(|_| refused())?;
+    let view: serde_json::Value =
+        serde_json::from_slice(shell.json_if_open().ok_or_else(refused)?).map_err(|_| refused())?;
+    let project = owned.project().as_str();
+    let thread = owned.thread().as_str();
+    if view["snapshotSequence"].as_u64() != Some(sequence)
+        || view["projects"][0]["workspaceRoot"].as_str() != owned.cwd().to_str()
+        || view["projects"][0]["id"].as_str() != Some(project)
+        || view["threads"][0]["id"].as_str() != Some(thread)
+        || view["threads"][0]["projectId"].as_str() != Some(project)
+        || EventStore::new(owned.store()).latest_application_sequence()? != sequence_i64
+    {
+        return Err(refused());
+    }
+
+    let exact: bool = owned.store().connection().query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM orchestration_command_receipts r
+            JOIN orchestration_events e ON e.sequence=r.result_sequence
+            JOIN orchestration_v2_projection_threads t ON t.thread_id=e.stream_id
+            WHERE r.command_id=?1 AND r.result_sequence=?2
+              AND r.aggregate_kind='thread' AND r.aggregate_id=?3
+              AND r.command_type='thread.create' AND r.status='accepted' AND r.error IS NULL
+              AND e.aggregate_kind='thread' AND e.stream_id=?3 AND e.stream_version=0
+              AND e.event_type='thread.created' AND e.application_event_version=2
+              AND e.command_id=?1 AND e.correlation_id=?1 AND e.causation_event_id IS NULL
+              AND r.accepted_at=e.occurred_at
+              AND t.project_id=?4 AND t.provider_instance_id=?5
+              AND t.created_at=e.occurred_at AND t.updated_at=e.occurred_at
+              AND t.active_provider_thread_id IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL
+              AND t.payload_json=e.payload_json
+         )",
+        rusqlite::params![command.as_str(), sequence_i64, thread, project, owned.instance().as_str()],
+        |row| row.get(0),
+    )?;
+    if !exact {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 /// Provision the single original Dispatch owner before any HTTP or socket
@@ -1452,6 +1575,126 @@ mod original_provision_tests {
         sync::oneshot,
         time::timeout,
     };
+
+    fn client_created_ledger() -> (
+        super::super::client_thread_create_intake::ClientThreadHandoff,
+        u64,
+    ) {
+        use super::super::{
+            client_thread_create::PendingClientThreadCreate, command::ServerCommand,
+        };
+        let mut pending = PendingClientThreadCreate::new().unwrap();
+        let command = ServerCommand::decode_client(&json!({
+            "type":"thread.create","projectId":pending.project(),"threadId":pending.thread(),
+            "commandId":pending.create_command(),"title":"Client created","createdBy":"user",
+            "creationSource":"web","runtimeMode":"approval-required","interactionMode":"default",
+            "branch":null,"worktreePath":null,
+            "modelSelection":{"instanceId":pending.instance(),"model":pending.model()},
+        }))
+        .unwrap();
+        let sequence = pending.admit(&command).unwrap();
+        (pending.handoff().unwrap(), sequence)
+    }
+
+    #[tokio::test]
+    async fn client_created_activation_rejects_changed_receipt_before_peer_start() {
+        let (handoff, _) = client_created_ledger();
+        handoff
+            .owned
+            .store()
+            .connection()
+            .execute(
+                "UPDATE orchestration_command_receipts SET status='rejected' WHERE command_id=?1",
+                [handoff.create_command.as_str()],
+            )
+            .unwrap();
+        let (wire, other) = duplex(4096);
+        let (_eof, closed) = oneshot::channel();
+        let bind = "127.0.0.1:12345".parse().unwrap();
+        assert!(
+            activate_generated_client_thread_dispatch(bind, handoff, wire, closed, false)
+                .await
+                .is_err()
+        );
+        let (read, write) = split(other);
+        let mut peer = AcpTransport::new(BufReader::new(read), write);
+        assert!(peer.read_frame().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn client_created_activation_opens_peer_on_exact_existing_ledger() {
+        timeout(Duration::from_secs(5), async {
+            let (handoff, sequence) = client_created_ledger();
+            let project = handoff.owned.project().clone();
+            let thread = handoff.owned.thread().clone();
+            let create = handoff.create_command.clone();
+            let workspace = handoff.owned.cwd().to_str().unwrap().to_owned();
+            let (wire, other) = duplex(4096);
+            let (eof, closed) = oneshot::channel();
+            let expected_workspace = workspace.clone();
+            let fixture = tokio::spawn(async move {
+                let (read, write) = split(other);
+                let mut peer = AcpTransport::new(BufReader::new(read), write);
+                for (expected, response) in [
+                    (
+                        "initialize",
+                        json!({"protocolVersion":2,"info":{"name":"fixture","version":"1"}}),
+                    ),
+                    (
+                        "session/new",
+                        json!({"sessionId":"same-ledger-fixture","configOptions":[{
+                            "configId":"model","name":"Fixture","category":"model","type":"select",
+                            "currentValue":"inert-dormant-model",
+                            "options":[{"value":"inert-dormant-model","name":"Fixture"}]
+                        }]}),
+                    ),
+                ] {
+                    let Some(Frame::Request {
+                        id,
+                        method,
+                        params: Some(params),
+                    }) = peer.read_frame().await.unwrap()
+                    else {
+                        panic!("missing ACP startup frame")
+                    };
+                    assert_eq!(method, expected);
+                    if method == "session/new" {
+                        assert_eq!(params["cwd"], expected_workspace);
+                        assert_eq!(params["mcpServers"], json!([]));
+                    }
+                    peer.write_frame(&Frame::Success {
+                        id,
+                        result: response,
+                    })
+                    .await
+                    .unwrap();
+                }
+                assert!(peer.read_frame().await.unwrap().is_none());
+                let _ = eof.send(());
+            });
+            let bind = "127.0.0.1:12345".parse().unwrap();
+            let (owner, scope, task) =
+                activate_generated_client_thread_dispatch(bind, handoff, wire, closed, true)
+                    .await
+                    .unwrap();
+            assert_eq!(scope.project(), &project);
+            assert_eq!(scope.thread(), &thread);
+            assert_eq!(owner.thread(), &thread);
+            assert_ne!(scope.command(), &create);
+            assert_ne!(scope.stop_command(), Some(&create));
+            let view: serde_json::Value =
+                serde_json::from_slice(scope.startup_shell().json_if_open().unwrap()).unwrap();
+            assert_eq!(view["snapshotSequence"], sequence);
+            assert_eq!(view["projects"][0]["workspaceRoot"], workspace);
+            assert_eq!(view["threads"][0]["title"], "Client created");
+            drop(owner);
+            // Nothing dispatched Send, so no completed retirement is minted.
+            assert!(task.await.is_err());
+            fixture.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn original_provision_admits_only_a_private_loopback_and_one_injected_peer() {
