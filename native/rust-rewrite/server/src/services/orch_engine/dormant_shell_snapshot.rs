@@ -326,7 +326,10 @@ fn read_json(raw: &str) -> Stored<Value> {
         return Err(refused());
     }
     let value: Value = serde_json::from_str(raw).map_err(|_| refused())?;
-    if value.to_string() != raw {
+    // Canonical bytes also reject an object whose duplicate keys were
+    // collapsed by parsing. Value's PartialEq<&str> only compares strings.
+    let canonical = serde_json::to_string(&value).map_err(|_| refused())?;
+    if canonical != raw {
         return Err(refused());
     }
     Ok(value)
