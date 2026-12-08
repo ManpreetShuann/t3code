@@ -13,7 +13,8 @@ pub(in crate::auth::rpc) async fn serve(
     socket: &mut axum::extract::ws::WebSocket,
     session_active: impl Fn() -> bool,
 ) -> Option<&'static str> {
-    use axum::extract::ws::Message;
+    use axum::extract::ws::{Message, close_code};
+    let mut prepared_written = false;
     while session_active() && fixture.is_live() {
         let message = socket.recv().await?.ok()?;
         if !session_active() || !fixture.is_live() {
@@ -25,10 +26,20 @@ pub(in crate::auth::rpc) async fn serve(
                 if !session_active() || !fixture.is_live() {
                     return None;
                 }
-                socket.send(Message::Text(reply.to_string().into())).await.ok()?;
+                let prepared = reply["exit"]["_tag"] == "Success";
+                socket
+                    .send(Message::Text(reply.to_string().into()))
+                    .await
+                    .ok()?;
+                prepared_written |= prepared;
             }
             Message::Ping(_) | Message::Pong(_) => continue,
-            Message::Close(_) => return None,
+            Message::Close(frame) => {
+                if prepared_written && frame.is_some_and(|frame| frame.code == close_code::NORMAL) {
+                    fixture.finish_authenticated_socket();
+                }
+                return None;
+            }
             Message::Text(_) | Message::Binary(_) => return Some("Unsupported first launch frame"),
         }
     }

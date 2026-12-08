@@ -285,6 +285,192 @@ impl ClaimedRootLaunchStart {
     }
 }
 
+#[cfg(all(unix, feature = "private-first-message-fixture"))]
+mod developer_fixture {
+    use super::*;
+    use crate::{
+        acp_transport::{AcpTransport, Frame},
+        services::orch_engine::client_thread_create_intake::first_message_fixture_intake::FirstMessageFixtureHandoff,
+    };
+    use std::{io, time::Duration};
+    use tokio::{
+        io::{BufReader, DuplexStream, duplex, split},
+        time::timeout,
+    };
+
+    const SESSION: &str = "fixture-launch-prompt";
+    const REPLY: &str = "One actual fixture reply";
+
+    impl FirstMessageFixtureHandoff {
+        pub(crate) async fn complete_developer_launch(self) -> io::Result<Value> {
+            let seed = self.into_seed();
+            let parts = &seed.0;
+            let thread = parts.thread.as_str().to_owned();
+            let message = parts.message.as_str().to_owned();
+            let sequence = parts.sequence;
+            let [user] = parts.preparing["messages"]
+                .as_array()
+                .ok_or_else(failed)?
+                .as_slice()
+            else {
+                return Err(failed());
+            };
+            if user["id"].as_str() != Some(message.as_str())
+                || user["threadId"].as_str() != Some(thread.as_str())
+            {
+                return Err(failed());
+            }
+            let text = user["text"].as_str().ok_or_else(failed)?.to_owned();
+            let model = parts.preparing["thread"]["modelSelection"]["model"]
+                .as_str()
+                .ok_or_else(failed)?
+                .to_owned();
+            let (events, effects): (u32, u32) = parts
+                .store
+                .connection()
+                .query_row(
+                    "SELECT (SELECT count(*) FROM orchestration_events),
+                        (SELECT count(*) FROM orchestration_v2_effect_outbox)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|_| failed())?;
+            if (events, effects) != (9, 0) {
+                return Err(failed());
+            }
+            let (local, remote) = duplex(4096);
+            let run = async {
+                let mut claim = seed
+                    .release_private_root()
+                    .map_err(|_| failed())?
+                    .claim_private_root_start()
+                    .await
+                    .map_err(|_| failed())?;
+                let peer = claim
+                    .open_private_root_fixture_peer(local)
+                    .await
+                    .map_err(|_| failed())?;
+                claim
+                    .persist_private_launch_running(peer.binding(), &model, &Timestamp::now())
+                    .map_err(|_| failed())?;
+                claim
+                    .send_private_root_fixture_prompt(peer)
+                    .await
+                    .map_err(|_| failed())?
+                    .observe_and_ack_private_root_fixture_start()
+                    .await
+                    .map_err(|_| failed())?
+                    .settle_private_root_fixture_completion()
+                    .map_err(|_| failed())?
+                    .reopen_private_completed_root()
+                    .map_err(|_| failed())
+            };
+            // Both futures are owned here so timeout or error drops both ends.
+            let (transcript, ()) = timeout(Duration::from_secs(8), async {
+                tokio::try_join!(run, fixture_peer(remote, &model, &text))
+            })
+            .await
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "private fixture completion expired",
+                )
+            })??;
+            if transcript[0].as_array().map(Vec::len) != Some(2)
+                || transcript[1].as_array().map(Vec::len) != Some(3)
+                || transcript[0][0]["threadId"].as_str() != Some(thread.as_str())
+                || transcript[0][0]["id"].as_str() != Some(message.as_str())
+                || transcript[0][0]["text"].as_str() != Some(text.as_str())
+                || transcript[0][1]["text"].as_str() != Some(REPLY)
+                || transcript[2]["threadId"].as_str() != Some(thread.as_str())
+                || transcript[2]["status"] != "completed"
+            {
+                return Err(failed());
+            }
+            Ok(serde_json::json!({
+                "threadId": thread,
+                "launchSequence": sequence,
+                "promptCount": 1,
+                "reopened": true
+            }))
+        }
+    }
+
+    async fn fixture_peer(stream: DuplexStream, model: &str, text: &str) -> io::Result<()> {
+        let (reader, writer) = split(stream);
+        let mut wire = AcpTransport::new(BufReader::new(reader), writer);
+        for (expected, result) in [
+            (
+                "initialize",
+                serde_json::json!({"protocolVersion":2,"info":{"name":"fixture","version":"1"}}),
+            ),
+            (
+                "session/new",
+                serde_json::json!({
+                    "sessionId":SESSION,
+                    "configOptions":[{"configId":"model","name":"Fixture","category":"model",
+                        "type":"select","currentValue":model,
+                        "options":[{"value":model,"name":"Fixture"}]}]
+                }),
+            ),
+        ] {
+            let Some(Frame::Request { id, method, .. }) =
+                wire.read_frame().await.map_err(|_| failed())?
+            else {
+                return Err(failed());
+            };
+            if method != expected {
+                return Err(failed());
+            }
+            wire.write_frame(&Frame::Success { id, result })
+                .await
+                .map_err(|_| failed())?;
+        }
+        let Some(Frame::Request {
+            id,
+            method,
+            params: Some(params),
+        }) = wire.read_frame().await.map_err(|_| failed())?
+        else {
+            return Err(failed());
+        };
+        if method != "session/prompt"
+            || params
+                != serde_json::json!({
+                    "sessionId":SESSION,"prompt":[{"type":"text","text":text}]
+                })
+        {
+            return Err(failed());
+        }
+        for update in [
+            serde_json::json!({"sessionUpdate":"agent_message_chunk","messageId":"only-reply",
+                "content":{"type":"text","text":REPLY}}),
+            serde_json::json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+        ] {
+            wire.write_frame(&Frame::Notification {
+                method: "session/update".into(),
+                params: Some(serde_json::json!({"sessionId":SESSION,"update":update})),
+            })
+            .await
+            .map_err(|_| failed())?;
+        }
+        wire.write_frame(&Frame::Success {
+            id,
+            result: serde_json::json!({}),
+        })
+        .await
+        .map_err(|_| failed())?;
+        if wire.read_frame().await.map_err(|_| failed())?.is_some() {
+            return Err(failed());
+        }
+        Ok(())
+    }
+
+    fn failed() -> io::Error {
+        io::Error::other("private fixture completion failed")
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

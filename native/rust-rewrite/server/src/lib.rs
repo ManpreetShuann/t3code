@@ -22,6 +22,9 @@ pub mod acp_text_session;
 pub mod acp_transport;
 pub mod auth;
 pub mod bitbucket_server_merge_checks;
+#[cfg(all(unix, feature = "private-first-message-fixture"))]
+#[doc(hidden)]
+pub mod developer_first_message_fixture;
 pub mod fixture_acp_peer;
 mod fixture_acp_permission;
 pub mod git_diff_summary;

@@ -348,6 +348,7 @@ async fn exercise_phased() {
     .expect("completed projection before owner retirement");
     assert_eq!(projection["thread"]["id"], thread);
     assert_eq!(projection["messages"][1]["text"], REPLY);
+    assert_completed_thread_find(&mut socket, thread, &projection["messages"][1]["id"]).await;
     assert_original_labels(&mut socket, thread, create_scope.project.as_str()).await;
     phase_reads::after_reply(address, &cookie, thread, REPLY).await;
     let (status, shell) = phase_reads::get(address, shell_path, Some(&cookie), false).await;
@@ -364,6 +365,27 @@ async fn exercise_phased() {
     assert_eq!(shell_thread["latestRunId"], projection["runs"][0]["id"]);
     assert_eq!(shell_thread["latestRunCompletedAt"], projection["runs"][0]["completedAt"]);
     assert_eq!(shell_thread["visibleItemCount"], 2);
+    let request_family = |id, thread| json!({
+        "_tag":"Request","id":id,"tag":"orchestration.getThreadFamily","headers":[],
+        "payload":{"threadId":thread}
+    });
+    send_json(&mut socket, request_family("actual-family", thread)).await;
+    let reply = frame_json(&mut socket).await;
+    assert_eq!(reply["requestId"], "actual-family");
+    assert_eq!(reply["exit"]["_tag"], "Success");
+    assert_eq!(
+        reply["exit"]["value"],
+        json!({"snapshotSequence":shell["snapshotSequence"],"threads":shell["threads"]})
+    );
+    send_json(&mut socket, request_family("foreign-family", "some-other-thread")).await;
+    let denied = frame_json(&mut socket).await;
+    assert_eq!(denied["requestId"], "foreign-family");
+    assert_eq!(denied["exit"]["_tag"], "Failure");
+    assert_eq!(
+        denied["exit"]["cause"][0]["error"],
+        json!({"_tag":"OrchestrationV2GetShellSnapshotError",
+               "message":"Thread family unavailable"})
+    );
     assert_eq!(phase_reads::get(address, shell_path, None, false).await.0, 401);
     assert_eq!(phase_reads::get(address, shell_path, Some(&cookie), true).await.0, 401);
     assert_eq!(project_reads::assert_snapshot(&router, address, &cookie, create_scope.project.as_str()).await, project);
@@ -418,6 +440,39 @@ async fn confirm_config_subscription(socket: &mut BufReader<TcpStream>, id: &str
     assert_eq!(interrupted, json!({"_tag":"Exit","requestId":id,
         "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}}));
     snapshot["config"].clone()
+}
+
+async fn assert_completed_thread_find(
+    socket: &mut BufReader<TcpStream>,
+    thread: &str,
+    assistant_id: &Value,
+) {
+    let search = |id, thread_id, query| json!({
+        "_tag":"Request", "tag":"orchestration.searchThread", "id":id,
+        "headers":[], "payload":{"threadId":thread_id, "query":query, "theme":"dark"}
+    });
+    send_json(socket, search("find-reply", thread, "belongs to the signed")).await;
+    let found = frame_json(socket).await;
+    assert_eq!(found["requestId"], "find-reply");
+    let found = &found["exit"]["value"];
+    assert_eq!(found["totalMatches"], 1);
+    assert_eq!(found["match"]["entryId"], *assistant_id);
+    assert!(found["snapshotSequence"].as_u64().unwrap() > 0);
+
+    send_json(socket, search("find-absent", thread, "unmatched example")).await;
+    let absent = frame_json(socket).await;
+    assert_eq!(absent["requestId"], "find-absent");
+    assert_eq!(absent["exit"]["value"]["totalMatches"], 0);
+    assert_eq!(absent["exit"]["value"]["match"], Value::Null);
+
+    send_json(socket, search("find-foreign", "foreign-thread", "belongs")).await;
+    let foreign = frame_json(socket).await;
+    assert_eq!(foreign["requestId"], "find-foreign");
+    assert_eq!(foreign["exit"]["_tag"], "Failure");
+    assert_eq!(
+        foreign["exit"]["cause"][0]["error"]["_tag"],
+        "OrchestrationV2SearchThreadError"
+    );
 }
 
 async fn assert_original_labels(socket: &mut BufReader<TcpStream>, thread: &str, project: &str) {

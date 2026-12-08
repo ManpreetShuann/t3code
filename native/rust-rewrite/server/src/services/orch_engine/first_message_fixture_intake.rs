@@ -1,7 +1,11 @@
 //! Explicit synthetic first-message launch owner. This test boundary is not
 //! selected by any ordinary Create lane or router configuration.
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::{Arc, Mutex, OnceLock},
+    time::Instant,
+};
+use uuid::Uuid;
 
 use tokio::{
     sync::{mpsc, oneshot},
@@ -24,6 +28,12 @@ pub(crate) struct FirstMessageFixture {
     scope: ClientThreadCreateScope,
     expiry: Instant,
     is_live: LiveFixtureSession,
+    developer: Option<DeveloperClose>,
+}
+
+struct DeveloperClose {
+    pin: Arc<OnceLock<(Uuid, Instant)>>,
+    signal: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 /// Neither the wire parser nor the client mailbox has the transfer sender.
@@ -40,6 +50,7 @@ impl FirstMessageFixtureHandoff {
         self.0
     }
 
+    #[cfg(test)]
     pub(crate) fn assert_preparing_owner(
         self,
         scope: &ClientThreadCreateScope,
@@ -103,6 +114,7 @@ impl FirstMessageFixture {
                 scope,
                 expiry,
                 is_live: is_live.clone(),
+                developer: None,
             },
             FirstMessageFixtureSupervisor {
                 transfer: give,
@@ -117,6 +129,51 @@ impl FirstMessageFixture {
                 is_live,
             },
         ))
+    }
+
+    #[cfg(feature = "private-first-message-fixture")]
+    pub(crate) fn with_authenticated_close(
+        mut self,
+        pin: Arc<OnceLock<(Uuid, Instant)>>,
+        signal: oneshot::Sender<()>,
+    ) -> Self {
+        self.developer = Some(DeveloperClose {
+            pin,
+            signal: Mutex::new(Some(signal)),
+        });
+        self
+    }
+
+    pub(crate) fn requires_authenticated_close(&self) -> bool {
+        self.developer.is_some()
+    }
+
+    /// Called under BrowserAuth's existing session issuance lock; do not
+    /// re-enter the auth mutex through the mailbox's liveness closure.
+    pub(crate) fn pin_session(&self, id: Uuid, expiry: Instant) -> bool {
+        self.developer
+            .as_ref()
+            .is_none_or(|gate| gate.pin.set((id, expiry)).is_ok())
+    }
+
+    pub(crate) fn allows_socket(&self, id: Uuid, expiry: Instant) -> bool {
+        self.developer.as_ref().is_none_or(|gate| {
+            gate.pin.get() == Some(&(id, expiry))
+                && Instant::now() < self.expiry
+                && gate.signal.lock().is_ok_and(|signal| signal.is_some())
+        })
+    }
+
+    /// The authenticated socket invokes this only on an explicit normal Close
+    /// after it wrote the successful Preparing response. The sender is taken
+    /// once; subsequent minting and any older socket fail closed.
+    pub(crate) fn finish_authenticated_socket(&self) {
+        if let Some(gate) = self.developer.as_ref() {
+            let signal = gate.signal.lock().ok().and_then(|mut signal| signal.take());
+            if let Some(signal) = signal {
+                let _ = signal.send(());
+            }
+        }
     }
 
     pub(crate) fn scope(&self) -> &ClientThreadCreateScope {

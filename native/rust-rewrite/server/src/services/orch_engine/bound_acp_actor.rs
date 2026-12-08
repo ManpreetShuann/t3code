@@ -149,7 +149,14 @@ enum Request {
     #[cfg(unix)]
     OriginalLabels(super::original_thread_labels::ThreadLabels, Vec<String>, oneshot::Sender<Stored<Value>>),
     #[cfg(unix)]
+    OriginalThreadFamily(ThreadId, oneshot::Sender<Stored<Option<Value>>>),
+    #[cfg(unix)]
     OriginalCompletedShell(oneshot::Sender<Stored<Option<Value>>>),
+    #[cfg(unix)]
+    OriginalCompletedFind(
+        crate::services::orchestration::thread_find::Request,
+        oneshot::Sender<Stored<Option<Value>>>,
+    ),
     TwoTurnHistory(oneshot::Sender<Stored<BoundAcpTwoTurnRead>>),
     SecondEligible(oneshot::Sender<Stored<bool>>),
 }
@@ -358,6 +365,15 @@ impl BoundAcpOwner {
         response.await.map_err(|_| unresolved())?
     }
 
+    #[cfg(unix)]
+    pub(crate) async fn original_thread_family(&self, thread: ThreadId) -> Stored<Option<Value>> {
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalThreadFamily(thread, respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
     /// Read the actual current shell for this completed local one-turn owner.
     /// An authenticated phased caller must still fence the session around this.
     #[cfg(unix)]
@@ -365,6 +381,18 @@ impl BoundAcpOwner {
         let (respond, response) = oneshot::channel();
         self.tx
             .try_send(Request::OriginalCompletedShell(respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn original_completed_find(
+        &self,
+        request: crate::services::orchestration::thread_find::Request,
+    ) -> Stored<Option<Value>> {
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalCompletedFind(request, respond))
             .map_err(|_| refused())?;
         response.await.map_err(|_| unresolved())?
     }
@@ -1667,6 +1695,21 @@ async fn run_inner(
                 let _ = respond.send(answer);
             }
             #[cfg(unix)]
+            Some(Request::OriginalThreadFamily(thread, respond)) => {
+                let result = match saved.as_deref() {
+                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
+                        super::bound_acp_original_shell::read_completed_thread_family(
+                            &owned,
+                            binding,
+                            &send.command,
+                            send.status_request(binding, &canonical_now()),
+                            &thread,
+                        ),
+                    _ => Ok(None),
+                };
+                let _ = respond.send(result);
+            }
+            #[cfg(unix)]
             Some(Request::OriginalCompletedShell(respond)) => {
                 let result = match saved.as_deref() {
                     Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
@@ -1675,6 +1718,21 @@ async fn run_inner(
                             binding,
                             &send.command,
                             send.status_request(binding, &canonical_now()),
+                        ),
+                    _ => Ok(None),
+                };
+                let _ = respond.send(result);
+            }
+            #[cfg(unix)]
+            Some(Request::OriginalCompletedFind(request, respond)) => {
+                let result = match saved.as_deref() {
+                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
+                        super::bound_acp_original_shell::find_completed_thread(
+                            &owned,
+                            binding,
+                            &send.command,
+                            send.status_request(binding, &canonical_now()),
+                            &request,
                         ),
                     _ => Ok(None),
                 };
@@ -2087,8 +2145,16 @@ fn answer_second_in_progress(
             let _ = respond.send(Err(refused()));
         }
         #[cfg(unix)]
+        Request::OriginalThreadFamily(_, respond) => {
+            let _ = respond.send(Ok(None));
+        }
+        #[cfg(unix)]
         Request::OriginalCompletedShell(respond) => {
             // A second turn is in progress; no completed-only snapshot.
+            let _ = respond.send(Ok(None));
+        }
+        #[cfg(unix)]
+        Request::OriginalCompletedFind(_, respond) => {
             let _ = respond.send(Ok(None));
         }
         Request::OriginalBounded(respond) => {

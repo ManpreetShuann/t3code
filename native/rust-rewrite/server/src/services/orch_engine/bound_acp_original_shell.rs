@@ -10,6 +10,7 @@ use super::{
     command::ServerCommand,
     dormant_shell_snapshot::project_identity_digest,
     first_send_sqlite::FirstSendRequest,
+    ids::ThreadId,
 };
 use crate::services::orchestration::{
     db::{StoreError, Stored},
@@ -17,6 +18,70 @@ use crate::services::orchestration::{
 };
 
 const MAX_SAFE_SEQUENCE: i64 = 9_007_199_254_740_991;
+
+/// Resolve actual family rows only for this proved completed, no-fork owner.
+pub(super) fn read_completed_thread_family(
+    owner: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+    thread_id: &ThreadId,
+) -> Stored<Option<Value>> {
+    if thread_id != binding.thread() {
+        return Ok(None);
+    }
+    let store = owner.store();
+    let tx = store.connection().unchecked_transaction()?;
+    let scope = BoundAcpNativeHistoryScope {
+        project: binding.project(),
+        thread: binding.thread(),
+        command: command.command_id(),
+    };
+    let BoundAcpOriginalBounded::Completed(bounded) =
+        read_bound_acp_original_bounded_in(store, &tx, scope, binding, command, request)?
+    else {
+        return Ok(None);
+    };
+    let sequence = bounded["snapshotSequence"]
+        .as_i64()
+        .filter(|n| (1..=MAX_SAFE_SEQUENCE).contains(n))
+        .ok_or_else(refused)?;
+    let thread = &bounded["projection"]["thread"];
+    let id = thread_id.as_str();
+    if thread["lineage"]["rootThreadId"].as_str() != Some(id)
+        || !thread["lineage"]["parentThreadId"].is_null()
+    {
+        return Err(refused());
+    }
+    // Refuse a wider family before reading arbitrary related projections.
+    let family_size: i64 = tx.query_row(
+        "SELECT count(*) FROM (
+            SELECT 1 FROM orchestration_v2_projection_threads
+            WHERE CASE WHEN json_valid(payload_json)
+                  THEN json_extract(payload_json, '$.lineage.rootThreadId') END = ?1
+            LIMIT 2
+        )",
+        [id],
+        |row| row.get(0),
+    )?;
+    if family_size != 1 {
+        return Err(refused());
+    }
+    let family = crate::services::orchestration::reads::thread_family(&tx, id, sequence)?;
+    let [row] = family["threads"].as_array().ok_or_else(refused)?.as_slice() else {
+        return Err(refused());
+    };
+    if family["snapshotSequence"].as_i64() != Some(sequence)
+        || row["id"].as_str() != Some(id)
+        || row["projectId"].as_str() != Some(binding.project().as_str())
+        || row["title"] != thread["title"]
+        || row["creationSource"] != thread["creationSource"]
+    {
+        return Err(refused());
+    }
+    tx.commit()?;
+    Ok(Some(family))
+}
 
 pub(super) fn read_completed_shell(
     owner: &BoundAcpOwnedStore,
@@ -111,6 +176,49 @@ pub(super) fn read_completed_shell(
     });
     tx.commit()?;
     Ok(Some(value))
+}
+
+/// In-thread find, on the same read transaction as the completed no-fork
+/// proof. The general search scanner must never receive an arbitrary owner.
+pub(super) fn find_completed_thread(
+    owner: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+    find: &crate::services::orchestration::thread_find::Request,
+) -> Stored<Option<Value>> {
+    use crate::services::orchestration::thread_find::{Found, search_thread};
+
+    if find.thread_id != binding.thread().as_str() {
+        return Ok(None);
+    }
+    let store = owner.store();
+    let tx = store.connection().unchecked_transaction()?;
+    let scope = BoundAcpNativeHistoryScope {
+        project: binding.project(),
+        thread: binding.thread(),
+        command: command.command_id(),
+    };
+    let BoundAcpOriginalBounded::Completed(bounded) =
+        read_bound_acp_original_bounded_in(store, &tx, scope, binding, command, request)?
+    else {
+        return Ok(None);
+    };
+    let found = match search_thread(&tx, find)? {
+        Found::Result(result) => {
+            // In-thread search reports the audited thread revision, not the
+            // global sequence; both are from this exact same read transaction.
+            let sequence = result["snapshotSequence"].as_i64().ok_or_else(refused)?;
+            let current = bounded["snapshotSequence"].as_i64().ok_or_else(refused)?;
+            if !(1..=MAX_SAFE_SEQUENCE).contains(&sequence) || sequence > current {
+                return Err(refused());
+            }
+            Some(result)
+        }
+        Found::NotFound => None,
+    };
+    tx.commit()?;
+    Ok(found)
 }
 
 fn refused() -> StoreError {

@@ -2,7 +2,7 @@
 //! its one preissued thread, then move exactly that ledger to the ACP owner.
 //! This is not an auth check, RPC mount, runtime launcher, or Send admission.
 
-#[cfg(test)]
+#[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
 #[path = "first_message_fixture_intake.rs"]
 pub(crate) mod first_message_fixture_intake;
 

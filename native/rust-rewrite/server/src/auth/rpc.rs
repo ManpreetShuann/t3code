@@ -91,6 +91,14 @@ pub(super) fn discoverable_phased_ticket_routes() -> Router<BrowserAuth> {
         .route("/ws", get(upgrade))
 }
 
+/// Only the existing exact RPC ticket URL and upgrade are mounted here.
+#[cfg(unix)]
+pub(super) fn private_first_message_ticket_routes() -> Router<BrowserAuth> {
+    Router::new()
+        .route("/api/auth/websocket-ticket/rpc", post(original_rpc_ticket))
+        .route("/ws", get(upgrade))
+}
+
 /// Original HTTP entry points for the generated signed local browser.
 /// Issue only a local RPC ticket. Media and remote credentials do not
 /// pass through to the ordinary cookie-backed mint.
@@ -111,7 +119,7 @@ async fn original_rpc_ticket(
     uri: Uri,
 ) -> Response {
     if uri.query().is_some()
-        || (auth.phased_discovery.is_some()
+        || ((auth.phased_discovery.is_some() || auth.uses_developer_first_message_fixture())
             && (uri.scheme().is_some() || uri.authority().is_some()))
         || headers.contains_key(header::AUTHORIZATION)
         || headers.contains_key("dpop")
@@ -434,6 +442,12 @@ async fn upgrade(
     if !auth.local_request(&headers) || !metadata_compat_origin(&auth, &headers) {
         return no_store(StatusCode::FORBIDDEN);
     }
+    #[cfg(unix)]
+    if auth.uses_developer_first_message_fixture()
+        && (uri.scheme().is_some() || uri.authority().is_some())
+    {
+        return no_store(StatusCode::BAD_REQUEST);
+    }
     let Ok(Query(query)) = query else {
         return no_store(StatusCode::BAD_REQUEST);
     };
@@ -509,7 +523,8 @@ async fn upgrade(
                     return denied();
                 }
                 #[cfg(unix)]
-                if matches!(outer.as_ref(), super::EventShellLane::Phased(_))
+                if (matches!(outer.as_ref(), super::EventShellLane::Phased(_))
+                    || auth.uses_developer_first_message_fixture())
                     && (headers.contains_key(header::AUTHORIZATION) || headers.contains_key("dpop"))
                 {
                     return denied();
@@ -648,7 +663,7 @@ async fn upgrade(
                             )
                             .await
                         }
-                        #[cfg(all(test, unix))]
+                        #[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
                         super::EventShellLane::FirstMessageFixture(first) => {
                             let active = || {
                                 shared.state.lock().is_ok_and(|state| {

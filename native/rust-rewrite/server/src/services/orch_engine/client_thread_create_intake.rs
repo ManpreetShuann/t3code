@@ -20,7 +20,7 @@ use crate::services::orchestration::db::{StoreError, Stored};
 
 const MAILBOX_LIMIT: usize = 4;
 
-#[cfg(test)]
+#[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
 pub(crate) use super::client_thread_create::first_message_fixture_intake;
 
 pub use super::client_thread_create::ClientThreadHandoff;

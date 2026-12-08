@@ -111,6 +111,22 @@ impl NativeKeybindingsScratchAdmission {
     }
 }
 
+#[cfg(all(unix, feature = "private-first-message-fixture"))]
+use crate::services::orch_engine::client_thread_create_intake::{
+    ClientThreadCreateScope,
+    first_message_fixture_intake::{
+        FirstMessageFixture, FirstMessageFixtureSupervisor, FirstMessageFixtureTask,
+    },
+};
+#[cfg(all(unix, feature = "private-first-message-fixture"))]
+pub(crate) type DeveloperFirstMessageFixture = (
+    BrowserAuth,
+    ClientThreadCreateScope,
+    FirstMessageFixtureSupervisor,
+    FirstMessageFixtureTask,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 #[derive(Clone)]
 pub struct BrowserAuth {
     shared: Arc<Shared>,
@@ -237,7 +253,7 @@ enum EventShellLane {
     Dormant(rpc::dormant_shell::Lane),
     #[cfg(unix)]
     ClientCreate(rpc::client_create_lane::Lane),
-    #[cfg(all(test, unix))]
+    #[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
     FirstMessageFixture(Box<crate::services::orch_engine::client_thread_create_intake::first_message_fixture_intake::FirstMessageFixture>),
     #[cfg(unix)]
     Phased(crate::services::orch_engine::ids::ProjectId),
@@ -252,7 +268,7 @@ impl EventShellLane {
     fn can_operate(&self) -> bool {
         match self {
             Self::Dormant(lane) => lane.can_operate(),
-            #[cfg(all(test, unix))]
+            #[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
             Self::FirstMessageFixture(_) => true,
             #[cfg(unix)]
             Self::BoundDispatch { .. } | Self::ClientCreate(_) | Self::Phased(_) => true,
@@ -262,11 +278,12 @@ impl EventShellLane {
     fn allowed_session(&self, session: &Session) -> bool {
         match self {
             Self::Dormant(lane) => lane.allowed_session(session),
-            #[cfg(all(test, unix))]
-            Self::FirstMessageFixture(_) => {
+            #[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
+            Self::FirstMessageFixture(fixture) => {
                 let expected: &[&str] = &["orchestration:read", "orchestration:operate"];
                 let response = session.response();
                 response.scopes == expected && response.permissions == expected
+                    && fixture.allows_socket(session.id, session.deadline)
             }
             #[cfg(unix)]
             Self::BoundDispatch { .. } | Self::ClientCreate(_) | Self::Phased(_) => {
@@ -280,7 +297,7 @@ impl EventShellLane {
     fn project_id(&self) -> &str {
         match self {
             Self::Dormant(lane) => lane.project_id(),
-            #[cfg(all(test, unix))]
+            #[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
             Self::FirstMessageFixture(lane) => lane.scope().project.as_str(),
             #[cfg(unix)]
             Self::BoundDispatch { project, .. } | Self::Phased(project) => project.as_str(),
@@ -292,7 +309,7 @@ impl EventShellLane {
     fn dormant(&self) -> Option<&rpc::dormant_shell::Lane> {
         match self {
             Self::Dormant(lane) => Some(lane),
-            #[cfg(all(test, unix))]
+            #[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
             Self::FirstMessageFixture(_) => None,
             #[cfg(unix)]
             Self::BoundDispatch { .. } | Self::ClientCreate(_) | Self::Phased(_) => None,
@@ -1068,6 +1085,52 @@ impl BrowserAuth {
         Ok(())
     }
 
+    /// Developer-only one-shot lane, with a strictly loopback listener and
+    /// no public handoff endpoint. No ordinary server opens this lane.
+    #[cfg(all(unix, feature = "private-first-message-fixture"))]
+    pub(crate) fn with_private_first_message_fixture(
+        mut self,
+        expiry: Instant,
+    ) -> io::Result<DeveloperFirstMessageFixture> {
+        use std::sync::OnceLock;
+
+        self.require_fresh_event_shell()?;
+        let now = Instant::now();
+        let address: SocketAddr = self.shared.authority.parse().map_err(|_| Self::event_shell_refused())?;
+        if address.ip() != std::net::Ipv4Addr::LOCALHOST || address.port() == 0
+            || expiry <= now || expiry > now + Duration::from_secs(60)
+        {
+            return Err(Self::event_shell_refused());
+        }
+        let shared = self.shared.clone();
+        let pin = Arc::new(OnceLock::<(Uuid, Instant)>::new());
+        let active_pin = pin.clone();
+        let (fixture, supervisor, task) = FirstMessageFixture::new(expiry, Arc::new(move || {
+            shared.state.lock().is_ok_and(|state| match active_pin.get() {
+                Some((id, deadline)) => state.session.as_ref().is_some_and(|session| {
+                    session.id == *id && session.deadline == *deadline && *deadline > Instant::now()
+                }),
+                None => state.session.is_none()
+                    && state.bootstrap.as_ref().is_some_and(|bootstrap| bootstrap.deadline > Instant::now()),
+            })
+        })).map_err(|_| Self::event_shell_refused())?;
+        let scope = fixture.scope().clone();
+        let (close, closed) = tokio::sync::oneshot::channel();
+        self.project_rpc_event_shell = Some(Arc::new(EventShellLane::FirstMessageFixture(
+            Box::new(fixture.with_authenticated_close(pin, close)),
+        )));
+        Ok((self, scope, supervisor, task, closed))
+    }
+
+    #[cfg(unix)]
+    fn uses_developer_first_message_fixture(&self) -> bool {
+        #[cfg(any(test, feature = "private-first-message-fixture"))]
+        if let Some(EventShellLane::FirstMessageFixture(fixture)) = self.project_rpc_event_shell.as_deref() {
+            return fixture.requires_authenticated_close();
+        }
+        false
+    }
+
     /// Generated public project ID for a local event-shell handoff. No
     /// ordinary server, session secret, database path or writer is exposed.
     #[doc(hidden)]
@@ -1474,6 +1537,8 @@ pub fn routes(state: BrowserAuth) -> Router {
         #[cfg(unix)]
         let router = if state.phased_discovery.is_some() {
             router.merge(rpc::discoverable_phased_ticket_routes())
+        } else if state.uses_developer_first_message_fixture() {
+            router.merge(rpc::private_first_message_ticket_routes())
         } else {
             router.merge(rpc::ticket_routes())
         };
@@ -1689,7 +1754,7 @@ async fn bound_dispatch_startup_shell(
             no_store(StatusCode::SERVICE_UNAVAILABLE)
         }
         EventShellLane::Dormant(_) => no_store(StatusCode::NOT_FOUND),
-        #[cfg(all(test, unix))]
+        #[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
         EventShellLane::FirstMessageFixture(_) => no_store(StatusCode::NOT_FOUND),
     }
 }
@@ -1842,6 +1907,12 @@ async fn create_session(
     {
         return no_store(StatusCode::FORBIDDEN);
     }
+    #[cfg(unix)]
+    if auth.uses_developer_first_message_fixture()
+        && (headers.contains_key(header::AUTHORIZATION) || headers.contains_key("dpop"))
+    {
+        return denied();
+    }
     let submitted: [u8; 32] = Sha256::digest(input.credential.trim()).into();
     if !state
         .bootstrap
@@ -1886,6 +1957,12 @@ async fn create_session(
         workspace_services: auth.workspace_services.is_some(),
     };
     let response = session.response();
+#[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
+    if let Some(EventShellLane::FirstMessageFixture(fixture)) = auth.project_rpc_event_shell.as_deref()
+        && !fixture.pin_session(session.id, session.deadline)
+    {
+        return denied();
+    }
     // Check and consume under the same lock so two requests cannot use one nonce.
     state.bootstrap = None;
     state.session = Some(session);

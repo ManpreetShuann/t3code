@@ -2,11 +2,11 @@
 //! No ticket issuance, cookie parsing, network setup, Send, or provider boot.
 
 // Parsed in isolation until the full launch owner and settlement are wired.
-#[cfg(test)]
+#[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
 #[path = "first_message_launch.rs"]
 mod first_message_launch;
 
-#[cfg(test)]
+#[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
 #[path = "first_message_fixture_socket.rs"]
 pub(in crate::auth::rpc) mod first_message_fixture_socket;
 

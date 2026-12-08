@@ -3,6 +3,9 @@
 //! and may accept one independently preissued bare Stop when explicitly enabled.
 //! This module neither mints authorization nor registers a route.
 
+#[path = "completed_thread_find.rs"]
+mod completed_thread_find;
+
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket};
@@ -295,6 +298,41 @@ impl Lane {
                     };
                     command_reply(&id, &submitted, sequence, "thread.stop")
                 }
+                Frame::Find(id, request) => {
+                    if !self.has_startup_config() {
+                        return Some(MALFORMED);
+                    }
+                    if !active() {
+                        return None;
+                    }
+                    let result = if request.thread_id == self.thread.as_str() {
+                        self.owner.original_completed_find(request).await.ok().flatten()
+                    } else {
+                        None
+                    };
+                    completed_thread_find::reply(&id, result)
+                }
+                Frame::Family(id, thread) => {
+                    if !self.has_startup_config() {
+                        return Some(MALFORMED);
+                    }
+                    if !active() {
+                        return None;
+                    }
+                    let result = if thread == self.thread {
+                        self.owner.original_thread_family(thread).await.ok().flatten()
+                    } else {
+                        None
+                    };
+                    match result {
+                        Some(value) => success(&id, value),
+                        None => failure(
+                            &id,
+                            json!({"_tag":"OrchestrationV2GetShellSnapshotError",
+                                   "message":"Thread family unavailable"}),
+                        ),
+                    }
+                }
                 Frame::Labels(id, kind, ids) => {
                     if !self.has_startup_config() {
                         return Some(MALFORMED);
@@ -515,6 +553,8 @@ enum Frame {
     Dispatch(Value, ServerCommand),
     Stop(Value, ServerCommand),
     Projection(Value, ThreadId),
+    Family(Value, ThreadId),
+    Find(Value, crate::services::orchestration::thread_find::Request),
     Labels(Value, crate::services::orch_engine::original_thread_labels::ThreadLabels, Vec<String>),
     Subscribe(Value, ThreadId, bool),
     Ack(Value),
@@ -527,7 +567,9 @@ impl Frame {
             Self::Config(id)
             | Self::Dispatch(id, _)
             | Self::Stop(id, _)
+            | Self::Find(id, _)
             | Self::Labels(id, _, _)
+            | Self::Family(id, _)
             | Self::Projection(id, _)
             | Self::Subscribe(id, _, _) => Some(id),
             Self::Ping | Self::Ack(_) | Self::Interrupt(_) => None,
@@ -562,6 +604,12 @@ enum ProjectionMethod {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProjectionPayload {
     thread_id: String,
+}
+
+#[derive(Deserialize)]
+enum FamilyMethod {
+    #[serde(rename = "orchestration.getThreadFamily")]
+    GetThreadFamily,
 }
 
 #[derive(Deserialize)]
@@ -673,6 +721,9 @@ fn decode(raw: &str) -> Result<Frame, ()> {
             _ => Err(()),
         };
     }
+    if let Some((id, request)) = completed_thread_find::decode(raw) {
+        return Ok(Frame::Find(id, request));
+    }
     if let Some((id, kind, ids)) = super::thread_labels::decode(raw) {
         return valid_request_id(&id).then_some(Frame::Labels(id, kind, ids)).ok_or(());
     }
@@ -695,6 +746,12 @@ fn decode(raw: &str) -> Result<Frame, ()> {
             return Err(());
         }
         return Ok(Frame::Projection(frame.id, ThreadId::new(thread)));
+    }
+    if let Ok(frame) = serde_json::from_str::<RequestFrame<ProjectionPayload, FamilyMethod>>(raw) {
+        if !valid_request_id(&frame.id) || !valid_scope_id(&frame.payload.thread_id) {
+            return Err(());
+        }
+        return Ok(Frame::Family(frame.id, ThreadId::new(frame.payload.thread_id)));
     }
     if let Ok(frame) = serde_json::from_str::<RequestFrame<StopPayload, StopMethod>>(raw) {
         let input = frame.payload;
