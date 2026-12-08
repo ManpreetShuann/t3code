@@ -154,6 +154,8 @@ struct AuthState {
     session: Option<Session>,
     tickets: Vec<rpc::Ticket>,
     search_tickets: Vec<SearchTicket>,
+    #[cfg(unix)]
+    phased_lane: Option<Arc<EventShellLane>>,
 }
 
 struct SearchTicket {
@@ -230,6 +232,8 @@ enum EventShellLane {
     #[cfg(unix)]
     ClientCreate(rpc::client_create_lane::Lane),
     #[cfg(unix)]
+    Phased(crate::services::orch_engine::ids::ProjectId),
+    #[cfg(unix)]
     BoundDispatch {
         project: crate::services::orch_engine::ids::ProjectId,
         lane: Box<rpc::original_bound_dispatch::Lane>,
@@ -241,7 +245,7 @@ impl EventShellLane {
         match self {
             Self::Dormant(lane) => lane.can_operate(),
             #[cfg(unix)]
-            Self::BoundDispatch { .. } | Self::ClientCreate(_) => true,
+            Self::BoundDispatch { .. } | Self::ClientCreate(_) | Self::Phased(_) => true,
         }
     }
 
@@ -249,7 +253,7 @@ impl EventShellLane {
         match self {
             Self::Dormant(lane) => lane.allowed_session(session),
             #[cfg(unix)]
-            Self::BoundDispatch { .. } | Self::ClientCreate(_) => {
+            Self::BoundDispatch { .. } | Self::ClientCreate(_) | Self::Phased(_) => {
                 let expected: &[&str] = &["orchestration:read", "orchestration:operate"];
                 let response = session.response();
                 response.scopes == expected && response.permissions == expected
@@ -261,7 +265,7 @@ impl EventShellLane {
         match self {
             Self::Dormant(lane) => lane.project_id(),
             #[cfg(unix)]
-            Self::BoundDispatch { project, .. } => project.as_str(),
+            Self::BoundDispatch { project, .. } | Self::Phased(project) => project.as_str(),
             #[cfg(unix)]
             Self::ClientCreate(lane) => lane.scope().project.as_str(),
         }
@@ -271,8 +275,149 @@ impl EventShellLane {
         match self {
             Self::Dormant(lane) => Some(lane),
             #[cfg(unix)]
-            Self::BoundDispatch { .. } | Self::ClientCreate(_) => None,
+            Self::BoundDispatch { .. } | Self::ClientCreate(_) | Self::Phased(_) => None,
         }
+    }
+}
+
+/// Resolve under the same lock that controls the one-use tickets. A static
+/// lane points to itself; a phased lane has no handler during or after a
+/// failed activation. Existing sockets compare their captured Arc identity.
+fn resolve_event_lane(
+    outer: &Arc<EventShellLane>,
+    _state: &AuthState,
+) -> Option<Arc<EventShellLane>> {
+    #[cfg(unix)]
+    if matches!(outer.as_ref(), EventShellLane::Phased(_)) {
+        return _state.phased_lane.clone();
+    }
+    Some(outer.clone())
+}
+
+#[cfg(unix)]
+fn event_phase_is_current(
+    state: &AuthState,
+    outer: &Arc<EventShellLane>,
+    lane: &Arc<EventShellLane>,
+) -> bool {
+    if matches!(outer.as_ref(), EventShellLane::Phased(_)) {
+        state
+            .phased_lane
+            .as_ref()
+            .is_some_and(|phase| Arc::ptr_eq(phase, lane))
+    } else {
+        Arc::ptr_eq(outer, lane)
+    }
+}
+
+/// The in-process supervisor alone can close Create and activate its exact
+/// ledger. The browser must mint a fresh ticket and reconnect afterward.
+#[cfg(unix)]
+pub struct PhasedClientCreateSupervisor {
+    inner: crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateSupervisor,
+    shared: Arc<Shared>,
+    bind: SocketAddr,
+}
+
+#[cfg(unix)]
+impl PhasedClientCreateSupervisor {
+    pub fn scope(
+        &self,
+    ) -> &crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateScope {
+        self.inner.scope()
+    }
+
+    pub async fn activate(
+        self,
+        peer: tokio::io::DuplexStream,
+        peer_eof: tokio::sync::oneshot::Receiver<()>,
+        stoppable: bool,
+    ) -> io::Result<(
+        crate::services::orch_engine::bound_acp_app_handoff::OriginalDispatchScope,
+        crate::services::orch_engine::bound_acp_app_handoff::EventShellReopenTask,
+    )> {
+        use crate::services::orch_engine::bound_acp_app_handoff::activate_generated_client_thread_dispatch;
+
+        let expected = self.inner.scope().clone();
+        let (parent, expiry) = {
+            let mut state = self
+                .shared
+                .state
+                .lock()
+                .map_err(|_| BrowserAuth::event_shell_refused())?;
+            let phase = state
+                .phased_lane
+                .as_ref()
+                .ok_or_else(BrowserAuth::event_shell_refused)?;
+            let EventShellLane::ClientCreate(create) = phase.as_ref() else {
+                return Err(BrowserAuth::event_shell_refused());
+            };
+            if create.scope().project != expected.project
+                || create.scope().thread != expected.thread
+            {
+                return Err(BrowserAuth::event_shell_refused());
+            }
+            let session = state
+                .session
+                .as_ref()
+                .filter(|s| s.deadline > Instant::now() && phase.allowed_session(s))
+                .ok_or_else(BrowserAuth::event_shell_refused)?;
+            let session = (session.id, session.deadline);
+            // Old tickets and any future phase promotion are serialized with
+            // upgrade. Absence of the phase is intentionally fail-closed.
+            state.phased_lane = None;
+            state.tickets.clear();
+            session
+        };
+
+        let handoff = self
+            .inner
+            .handoff(expiry)
+            .await
+            .map_err(|_| BrowserAuth::event_shell_refused())?;
+        let (owner, scope, task) = activate_generated_client_thread_dispatch(
+            self.bind, handoff, peer, peer_eof, stoppable,
+        )
+        .await
+        .map_err(|_| BrowserAuth::event_shell_refused())?;
+        if scope.bind() != self.bind
+            || scope.project() != &expected.project
+            || scope.thread() != &expected.thread
+            || owner.thread() != &expected.thread
+        {
+            return Err(BrowserAuth::event_shell_refused());
+        }
+        let dispatch = rpc::original_bound_dispatch::Lane::new(
+            owner,
+            scope.thread().clone(),
+            scope.command().clone(),
+        )
+        .with_startup_shell(scope.startup_shell().clone());
+        let dispatch = match scope.stop_command() {
+            Some(stop) => dispatch.with_stop_command(stop.clone()),
+            None => dispatch,
+        };
+        let bound = Arc::new(EventShellLane::BoundDispatch {
+            project: expected.project,
+            lane: Box::new(dispatch),
+        });
+        let mut state = self
+            .shared
+            .state
+            .lock()
+            .map_err(|_| BrowserAuth::event_shell_refused())?;
+        if state.phased_lane.is_some()
+            || !state.session.as_ref().is_some_and(|s| {
+                s.id == parent
+                    && s.deadline == expiry
+                    && expiry > Instant::now()
+                    && bound.allowed_session(s)
+            })
+        {
+            return Err(BrowserAuth::event_shell_refused());
+        }
+        state.phased_lane = Some(bound);
+        Ok((scope, task))
     }
 }
 
@@ -341,6 +486,8 @@ impl BrowserAuth {
                     session: None,
                     tickets: Vec::new(),
                     search_tickets: Vec::new(),
+                    #[cfg(unix)]
+                    phased_lane: None,
                 }),
             }),
         })
@@ -683,6 +830,50 @@ impl BrowserAuth {
         self.project_rpc_event_shell = Some(Arc::new(EventShellLane::ClientCreate(
             rpc::client_create_lane::Lane::new(intake),
         )));
+        Ok((self, supervisor, task))
+    }
+
+    /// Explicit opt-in with a single local listener across Create and Bound.
+    /// After activation, the exact browser session must mint a fresh ticket.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub fn with_private_phased_client_thread_create(
+        mut self,
+    ) -> io::Result<(
+        Self,
+        PhasedClientCreateSupervisor,
+        crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateTask,
+    )> {
+        use crate::services::orch_engine::client_thread_create_intake::{
+            ClientThreadCreateIntake, ClientThreadCreateSupervisor,
+        };
+        self.require_fresh_event_shell()?;
+        let bind: SocketAddr = self
+            .shared
+            .authority
+            .parse()
+            .map_err(|_| Self::event_shell_refused())?;
+        if !bind.ip().is_loopback() || bind.port() == 0 {
+            return Err(Self::event_shell_refused());
+        }
+        let (intake, task) =
+            ClientThreadCreateIntake::new().map_err(|_| Self::event_shell_refused())?;
+        let project = intake.scope().project.clone();
+        let inner = ClientThreadCreateSupervisor::new(intake.clone());
+        let create = Arc::new(EventShellLane::ClientCreate(
+            rpc::client_create_lane::Lane::new(intake),
+        ));
+        self.shared
+            .state
+            .lock()
+            .map_err(|_| Self::event_shell_refused())?
+            .phased_lane = Some(create);
+        self.project_rpc_event_shell = Some(Arc::new(EventShellLane::Phased(project)));
+        let supervisor = PhasedClientCreateSupervisor {
+            inner,
+            shared: self.shared.clone(),
+            bind,
+        };
         Ok((self, supervisor, task))
     }
 
@@ -1296,11 +1487,16 @@ async fn bound_dispatch_startup_shell(
     {
         return no_store(StatusCode::FORBIDDEN);
     }
-    let Some(event_lane) = auth.project_rpc_event_shell.as_deref() else {
+    let Some(event_lane) = auth.project_rpc_event_shell.as_ref() else {
         return no_store(StatusCode::NOT_FOUND);
     };
 
-    let (session_id, expiry) = {
+    if matches!(event_lane.as_ref(), EventShellLane::Phased(_))
+        && (headers.contains_key(header::AUTHORIZATION) || headers.contains_key("dpop"))
+    {
+        return denied();
+    }
+    let (session_id, expiry, selected) = {
         let Ok(state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
         };
@@ -1310,7 +1506,10 @@ async fn bound_dispatch_startup_shell(
         else {
             return denied();
         };
-        (session.id, session.deadline)
+        let Some(selected) = resolve_event_lane(event_lane, &state) else {
+            return no_store(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        (session.id, session.deadline, selected)
     };
     if unique_header(
         &headers,
@@ -1329,26 +1528,28 @@ async fn bound_dispatch_startup_shell(
     if uri.query().is_some() {
         return no_store(StatusCode::BAD_REQUEST);
     }
-    match event_lane {
-        EventShellLane::BoundDispatch { lane, .. } => match lane.startup_json() {
+    let live = || {
+        auth.shared.state.lock().is_ok_and(|state| {
+            event_phase_is_current(&state, event_lane, &selected)
+                && state.session.as_ref().is_some_and(|session| {
+                    session.id == session_id
+                        && session.deadline == expiry
+                        && expiry > Instant::now()
+                        && selected.allowed_session(session)
+                })
+        })
+    };
+    match selected.as_ref() {
+        EventShellLane::BoundDispatch { lane, .. } if live() => match lane.startup_json() {
             Some(bytes) => no_store(([(header::CONTENT_TYPE, "application/json")], bytes.to_vec())),
             None => no_store(StatusCode::CONFLICT),
         },
-        EventShellLane::ClientCreate(lane) => {
-            let live = || {
-                auth.shared.state.lock().is_ok_and(|state| {
-                    state.session.as_ref().is_some_and(|session| {
-                        session.id == session_id
-                            && session.deadline == expiry
-                            && expiry > Instant::now()
-                            && event_lane.allowed_session(session)
-                    })
-                })
-            };
-            match lane.snapshot(expiry, live).await {
-                Some(snapshot) => no_store(Json(snapshot)),
-                None => no_store(StatusCode::SERVICE_UNAVAILABLE),
-            }
+        EventShellLane::ClientCreate(lane) => match lane.snapshot(expiry, live).await {
+            Some(snapshot) => no_store(Json(snapshot)),
+            None => no_store(StatusCode::SERVICE_UNAVAILABLE),
+        },
+        EventShellLane::BoundDispatch { .. } | EventShellLane::Phased(_) => {
+            no_store(StatusCode::SERVICE_UNAVAILABLE)
         }
         EventShellLane::Dormant(_) => no_store(StatusCode::NOT_FOUND),
     }

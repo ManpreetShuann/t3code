@@ -309,6 +309,15 @@ async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
     if !auth.local_request(&headers) || !metadata_compat_origin(&auth, &headers) {
         return no_store(StatusCode::FORBIDDEN);
     }
+    #[cfg(unix)]
+    if auth
+        .project_rpc_event_shell
+        .as_deref()
+        .is_some_and(|lane| matches!(lane, super::EventShellLane::Phased(_)))
+        && (headers.contains_key(header::AUTHORIZATION) || headers.contains_key("dpop"))
+    {
+        return denied();
+    }
     let Ok(mut state) = auth.shared.state.lock() else {
         return no_store(StatusCode::SERVICE_UNAVAILABLE);
     };
@@ -317,11 +326,10 @@ async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
     else {
         return denied();
     };
-    if auth
-        .project_rpc_event_shell
-        .as_ref()
-        .is_some_and(|lane| !lane.allowed_session(session))
-        || (auth.project_rpc_metadata_lane.is_some() && !session.project_metadata_write)
+    if auth.project_rpc_event_shell.as_ref().is_some_and(|lane| {
+        super::resolve_event_lane(lane, &state)
+            .is_none_or(|active| !active.allowed_session(session))
+    }) || (auth.project_rpc_metadata_lane.is_some() && !session.project_metadata_write)
         || ((auth.test_dormant_projection.is_some() || auth.project_rpc_dormant_create.is_some())
             && !session.response().scopes.contains(&"orchestration:read"))
     {
@@ -455,6 +463,7 @@ async fn upgrade(
         metadata_compat,
         dormant_projection,
         services,
+        event_shell,
     ) = {
         let Ok(mut state) = auth.shared.state.lock() else {
             return no_store(StatusCode::SERVICE_UNAVAILABLE);
@@ -471,13 +480,24 @@ async fn upgrade(
         let Some(session) = eligible else {
             return denied();
         };
-        if auth
-            .project_rpc_event_shell
-            .as_ref()
-            .is_some_and(|lane| ticket_digest.is_none() || !lane.allowed_session(session))
-        {
-            return denied();
-        }
+        let event_shell = match &auth.project_rpc_event_shell {
+            Some(outer) => {
+                let Some(active) = super::resolve_event_lane(outer, &state) else {
+                    return denied();
+                };
+                if ticket_digest.is_none() || !active.allowed_session(session) {
+                    return denied();
+                }
+                #[cfg(unix)]
+                if matches!(outer.as_ref(), super::EventShellLane::Phased(_))
+                    && (headers.contains_key(header::AUTHORIZATION) || headers.contains_key("dpop"))
+                {
+                    return denied();
+                }
+                Some(active)
+            }
+            None => None,
+        };
         let metadata_compat = if let Some(lane) = auth.project_rpc_metadata_lane.as_ref() {
             let scoped_create = auth.project_rpc_dormant_create.is_some();
             if ticket_digest.is_none()
@@ -543,12 +563,14 @@ async fn upgrade(
             metadata_compat,
             dormant_projection,
             services,
+            event_shell,
         )
     };
     let native_keybindings_scratch = services
         .as_ref()
         .and(auth.native_keybindings_scratch.clone());
-    let event_shell = auth.project_rpc_event_shell;
+    #[cfg(unix)]
+    let event_outer = auth.project_rpc_event_shell;
     let test_thread = auth.test_thread;
     #[cfg(unix)]
     let shared = auth.shared;
@@ -577,7 +599,9 @@ async fn upgrade(
                         super::EventShellLane::ClientCreate(create) => {
                             let is_live = || {
                                 shared.state.lock().is_ok_and(|state| {
-                                    state.session.as_ref().is_some_and(|session| {
+                                    event_outer.as_ref().is_some_and(|outer| {
+                                        super::event_phase_is_current(&state, outer, &lane)
+                                    }) && state.session.as_ref().is_some_and(|session| {
                                         session.id == session_parent
                                             && session.deadline == expiry
                                             && session.deadline > Instant::now()
@@ -591,11 +615,16 @@ async fn upgrade(
                             )
                             .await
                         }
+                        // A routing marker is never a selected handler.
+                        #[cfg(unix)]
+                        super::EventShellLane::Phased(_) => Ok(Some("Session expired")),
                         #[cfg(unix)]
                         super::EventShellLane::BoundDispatch { lane: dispatch, .. } => {
                             let is_live = || {
                                 shared.state.lock().is_ok_and(|state| {
-                                    state.session.as_ref().is_some_and(|session| {
+                                    event_outer.as_ref().is_some_and(|outer| {
+                                        super::event_phase_is_current(&state, outer, &lane)
+                                    }) && state.session.as_ref().is_some_and(|session| {
                                         session.id == session_parent
                                             && session.deadline == expiry
                                             && session.deadline > Instant::now()
@@ -607,7 +636,9 @@ async fn upgrade(
                                 let state = shared.state.lock().ok()?;
                                 let session = state.session.as_ref()?;
                                 let now = Instant::now();
-                                (session.id == session_parent
+                                (event_outer.as_ref().is_some_and(|outer| {
+                                    super::event_phase_is_current(&state, outer, &lane)
+                                }) && session.id == session_parent
                                     && session.deadline == expiry
                                     && session.deadline > now
                                     && lane.allowed_session(session))
@@ -1267,6 +1298,8 @@ mod tests {
             bootstrap: None,
             tickets: vec![],
             search_tickets: vec![],
+            #[cfg(unix)]
+            phased_lane: None,
         };
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:12345"));

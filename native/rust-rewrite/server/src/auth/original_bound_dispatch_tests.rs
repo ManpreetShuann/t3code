@@ -108,6 +108,131 @@ async fn signed_client_thread_create_persists_and_reads_the_same_catalog() {
     })).await.expect("bounded signed client create");
 }
 
+#[tokio::test]
+async fn phased_signed_dispatch_creates_then_sends_on_one_listener_after_reconnect() {
+    timeout(
+        Duration::from_secs(12),
+        LocalSet::new().run_until(exercise_phased()),
+    )
+    .await
+    .expect("bounded signed Create and reconnect-to-Send");
+}
+
+async fn exercise_phased() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let origin = format!("http://{address}");
+    let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let (auth, supervisor, create_task) = BrowserAuth::new(address, Uuid::new_v4(), Some(&nonce))
+        .unwrap()
+        .with_private_phased_client_thread_create()
+        .unwrap();
+    let create_scope = supervisor.scope().clone();
+    let create_actor = spawn_local(create_task.run());
+    let router = routes(auth);
+    let (shutdown, server) = serve(listener, router.clone());
+    let cookie = sign_in(&router, address, &origin, &nonce).await;
+    let ticket = mint(&router, address, &origin, &cookie).await;
+    let spare = mint(&router, address, &origin, &cookie).await;
+    let (status, mut old_socket) = upgrade(address, &origin, Some(&ticket), None).await;
+    assert_eq!(status, 101);
+    send_json(&mut old_socket, json!({
+        "_tag":"Request","tag":"orchestration.dispatchCommand","id":"create","headers":[],
+        "payload":{"type":"thread.create","projectId":create_scope.project,"threadId":create_scope.thread,
+            "commandId":create_scope.command,"title":"Created before signed reconnect","createdBy":"user",
+            "creationSource":"web","runtimeMode":"approval-required","interactionMode":"default",
+            "branch":null,"worktreePath":null,"modelSelection":{"instanceId":create_scope.instance,"model":create_scope.model}}
+    })).await;
+    let created = timeout(Duration::from_secs(2), frame_json(&mut old_socket))
+        .await.expect("Create reply");
+    let create_sequence = created["exit"]["value"]["sequence"].as_u64().unwrap();
+    assert_eq!(created, ack("create", create_sequence));
+
+    let (stream, synthetic) = duplex(4096);
+    let (finish, hold) = oneshot::channel();
+    let (eof, closed) = oneshot::channel();
+    let peer = tokio::spawn(run_peer(synthetic, hold, eof));
+    let (bound, reopen_task) = timeout(Duration::from_secs(3), supervisor.activate(stream, closed, false))
+        .await.expect("activate exact created owner").unwrap();
+    let reopen_actor = spawn_local(reopen_task);
+    assert_eq!(bound.bind(), address);
+    assert_eq!(bound.project(), &create_scope.project);
+    assert_eq!(bound.thread(), &create_scope.thread);
+    let thread = bound.thread().as_str();
+    let command = bound.command().as_str();
+    let message = Uuid::new_v4().to_string();
+    let exact = |id| dispatch(id, thread, command, &message, PROMPT);
+
+    let (stale, _) = timeout(Duration::from_secs(2), upgrade(address, &origin, Some(&spare), None))
+        .await.expect("stale ticket denial");
+    assert!(matches!(stale, 401 | 403));
+    // The same authenticated TCP socket that succeeded at Create is not
+    // silently upgraded to the next lane, even with a valid Send payload.
+    send_json(&mut old_socket, exact("stale-send")).await;
+    let mut closed = [0_u8; 1];
+    assert_eq!(timeout(Duration::from_secs(2), old_socket.read(&mut closed))
+        .await.expect("stale Create connection closed").unwrap(), 0);
+    drop(old_socket);
+
+    let fresh = mint(&router, address, &origin, &cookie).await;
+    let (status, mut socket) = upgrade(address, &origin, Some(&fresh), None).await;
+    assert_eq!(status, 101);
+    let (reused, _) = upgrade(address, &origin, Some(&fresh), None).await;
+    assert!(matches!(reused, 401 | 403));
+    send_json(&mut socket, exact("fresh-send")).await;
+    let accepted = timeout(Duration::from_secs(2), frame_json(&mut socket))
+        .await.expect("Send reply");
+    let send_sequence = accepted["exit"]["value"]["sequence"].as_u64().unwrap();
+    assert!(send_sequence > create_sequence);
+    assert_eq!(accepted, ack("fresh-send", send_sequence));
+
+    send_json(&mut socket, exact("replay-same-receipt")).await;
+    assert_eq!(
+        timeout(Duration::from_secs(2), frame_json(&mut socket))
+            .await.expect("exact Send receipt replay"),
+        ack("replay-same-receipt", send_sequence)
+    );
+    finish.send(()).unwrap();
+    let projection = timeout(Duration::from_secs(3), async {
+        loop {
+            send_json(&mut socket, open_thread("open-completed", thread)).await;
+            let frame = frame_json(&mut socket).await;
+            if frame["exit"]["_tag"] == "Success" {
+                break frame["exit"]["value"].clone();
+            }
+            assert_eq!(frame, unavailable_projection("open-completed", thread));
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("completed projection before owner retirement");
+    assert_eq!(projection["thread"]["id"], thread);
+    assert_eq!(projection["messages"][1]["text"], REPLY);
+
+    // The router and upgraded socket hold the active phase's owner. Close
+    // both only after the reply is durable so the actor can retire its peer.
+    drop(socket);
+    drop(router);
+    shutdown.send(()).unwrap();
+    timeout(Duration::from_secs(2), server).await.expect("listener shutdown").unwrap().unwrap();
+    timeout(Duration::from_secs(2), peer).await.expect("mock peer exit").unwrap();
+    // The actor consumes the EOF witness and reopens the actual same store
+    // read-only before delivering its durable proof.
+    let reopened = timeout(Duration::from_secs(3), reopen_actor)
+        .await.expect("read-only reopen").unwrap().unwrap();
+    let turn = reopened.turn();
+    assert_eq!(turn.ordinal, 1);
+    assert_eq!(turn.command_id.as_str(), command);
+    assert_eq!(turn.text, PROMPT);
+    assert_eq!(turn.reply, REPLY);
+    assert_eq!(
+        reopened.display_export().unwrap().title(),
+        "Created before signed reconnect"
+    );
+
+    timeout(Duration::from_secs(2), create_actor).await.expect("Create task shutdown").unwrap();
+}
+
 async fn exercise() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
