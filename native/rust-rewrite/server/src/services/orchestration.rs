@@ -35,6 +35,7 @@ pub mod shell;
 pub mod snippet;
 pub mod thread_find;
 pub mod thread_search;
+pub mod thread_text_transcript;
 
 use std::path::{Path, PathBuf};
 

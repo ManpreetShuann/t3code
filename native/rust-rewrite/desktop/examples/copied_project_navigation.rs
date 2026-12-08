@@ -4,8 +4,8 @@ use std::io;
 
 use clap::Parser;
 use gpui::{
-    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, SharedString, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, ScrollHandle, SharedString,
+    Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use t3_native_desktop::persisted_navigation::Navigation;
 
@@ -43,7 +43,11 @@ fn main() -> Result<(), &'static str> {
                 cx.new(|cx| {
                     let focus = cx.focus_handle();
                     focus.focus(window);
-                    CatalogView { model, focus }
+                    CatalogView {
+                        model,
+                        focus,
+                        scroll: ScrollHandle::new(),
+                    }
                 })
             })
             .is_err()
@@ -65,9 +69,9 @@ fn headless(model: &mut Navigation) -> Result<(), &'static str> {
     let first = rows[0].id().to_owned();
     let second = rows[1].id().to_owned();
     let exact = |m: &Navigation, id: &str| m.selected_thread().is_some_and(|row| row.id() == id);
-    if !model.select_thread(&first)
+    if !select_by_key(model, "home", 0)
         || !exact(model, &first)
-        || !model.select_thread(&second)
+        || !select_by_key(model, "down", 0)
         || !exact(model, &second)
         || !model.back()
         || !exact(model, &first)
@@ -81,13 +85,53 @@ fn headless(model: &mut Navigation) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn row_target(key: &str, modifiers: u8, current: Option<usize>, count: usize) -> Option<usize> {
+    if modifiers != 0 || count == 0 {
+        return None;
+    }
+    let last = count - 1;
+    let current = current.filter(|&index| index < count);
+    match key {
+        "up" => Some(current.map_or(last, |index| index.saturating_sub(1))),
+        "down" => Some(current.map_or(0, |index| (index + 1).min(last))),
+        "home" => Some(0),
+        "end" => Some(last),
+        _ => None,
+    }
+}
+
+fn selected_row(model: &Navigation) -> Option<usize> {
+    let id = model.selected_thread()?.id();
+    model.threads().iter().position(|row| row.id() == id)
+}
+
+fn select_by_key(model: &mut Navigation, key: &str, modifiers: u8) -> bool {
+    let Some(index) = row_target(key, modifiers, selected_row(model), model.threads().len()) else {
+        return false;
+    };
+    let id = model.threads()[index].id().to_owned();
+    let _ = model.select_thread(&id);
+    // Consume recognized keys at an edge too, without adding a history visit.
+    true
+}
+
 struct CatalogView {
     model: Navigation,
     focus: FocusHandle,
+    scroll: ScrollHandle,
+}
+
+impl CatalogView {
+    fn reveal_selection(&self) {
+        if let Some(index) = selected_row(&self.model) {
+            self.scroll.scroll_to_item(index);
+        }
+    }
 }
 
 impl Render for CatalogView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let keyboard_focused = self.focus.is_focused(window);
         let selected = self.model.selected_thread().map(|thread| thread.id());
         let title = self.model.selected_title().to_owned();
         let project = self.model.project_title().to_owned();
@@ -109,13 +153,19 @@ impl Render for CatalogView {
                     .rounded_md()
                     .min_w_0()
                     .bg(rgb(if active { 0x244159 } else { 0x141c28 }))
+                    .border_1()
+                    .border_color(rgb(if active && keyboard_focused {
+                        0x9ed9ff
+                    } else {
+                        0x141c28
+                    }))
                     .hover(|style| style.bg(rgb(0x294058)))
                     .child(div().truncate().child(title))
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        if view.model.select_thread(&id) {
-                            cx.notify();
-                        }
+                        view.model.select_thread(&id);
+                        view.reveal_selection();
                         focus.focus(window);
+                        cx.notify();
                     }))
             })
             .collect::<Vec<_>>();
@@ -133,12 +183,17 @@ impl Render for CatalogView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
                 let m = event.keystroke.modifiers;
-                if view.model.history_shortcut(
+                if select_by_key(
+                    &mut view.model,
+                    &event.keystroke.key,
+                    m.number_of_modifiers(),
+                ) || view.model.history_shortcut(
                     &event.keystroke.key,
                     m.secondary(),
                     m.number_of_modifiers(),
                     event.is_held,
                 ) {
+                    view.reveal_selection();
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -180,12 +235,17 @@ impl Render for CatalogView {
                                     } else {
                                         0x141c28
                                     }))
+                                    .border_1()
+                                    .border_color(rgb(if selected.is_none() && keyboard_focused {
+                                        0x9ed9ff
+                                    } else {
+                                        0x141c28
+                                    }))
                                     .child(div().truncate().child(project))
                                     .on_click(cx.listener(|view, _, window, cx| {
-                                        if view.model.select_project() {
-                                            cx.notify();
-                                        }
+                                        view.model.select_project();
                                         view.focus.focus(window);
+                                        cx.notify();
                                     })),
                             )
                             .child(
@@ -193,7 +253,8 @@ impl Render for CatalogView {
                                     .px_3()
                                     .text_sm()
                                     .text_color(rgb(0x9eafc3))
-                                    .child(format!("Saved threads · {}", rows.len())),
+                                    .child(format!("Saved threads · {}", rows.len()))
+                                    .child(div().text_xs().child("↑ ↓ Browse · Home / End")),
                             )
                             .child(
                                 div()
@@ -201,6 +262,7 @@ impl Render for CatalogView {
                                     .flex_1()
                                     .min_h_0()
                                     .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
                                     .children(rows),
                             ),
                     )
@@ -248,8 +310,43 @@ fn nav_button(
                 view.model.back()
             };
             if changed {
-                cx.notify();
+                view.reveal_selection();
             }
             view.focus.focus(window);
+            cx.notify();
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_row_keys_are_unmodified_bounded_and_enter_from_project() {
+        assert_eq!(row_target("down", 0, None, 3), Some(0));
+        assert_eq!(row_target("up", 0, None, 3), Some(2));
+        assert_eq!(row_target("home", 0, Some(2), 3), Some(0));
+        assert_eq!(row_target("end", 0, Some(0), 3), Some(2));
+        assert_eq!(row_target("up", 0, Some(0), 3), Some(0));
+        assert_eq!(row_target("down", 0, Some(2), 3), Some(2));
+        assert_eq!(row_target("down", 1, Some(0), 3), None);
+        assert_eq!(row_target("end", 0, None, 0), None);
+        assert_eq!(row_target("enter", 0, None, 3), None);
+    }
+
+    #[test]
+    fn equal_titles_do_not_alias_navigation_or_edge_repeats() {
+        let frame = br#"{"project":{"id":"project","title":"Saved"},"threads":[
+            {"id":"a","projectId":"project","title":"Same"},
+            {"id":"b","projectId":"project","title":"Same"}]}"#;
+        let mut model = Navigation::from_frame(frame, "project").unwrap();
+        assert!(select_by_key(&mut model, "end", 0));
+        assert_eq!(model.selected_thread().unwrap().id(), "b");
+        assert!(select_by_key(&mut model, "up", 0));
+        assert_eq!(model.selected_thread().unwrap().id(), "a");
+        assert!(select_by_key(&mut model, "up", 0));
+        assert_eq!(selected_row(&model), Some(0));
+        assert!(model.back());
+        assert_eq!(model.selected_thread().unwrap().id(), "b");
+    }
 }
