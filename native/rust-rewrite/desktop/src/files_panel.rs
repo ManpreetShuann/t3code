@@ -97,6 +97,7 @@ pub struct Panel {
     wrap_preview_focus: FocusHandle,
     reveal_file_focus: FocusHandle,
     preview_tabs_focus: FocusHandle,
+    preview_body_focus: FocusHandle,
     git_compare_enabled: bool,
     breadcrumb_focus: [FocusHandle; MAX_DEPTH - 1],
     search_input: Entity<Composer>,
@@ -137,6 +138,8 @@ struct SelectedPreview {
     copied_path: bool,
     copied_preview: bool,
     wrap_preview: bool,
+    content_scroll: ScrollHandle,
+    diff_scroll: ScrollHandle,
 }
 
 #[derive(Clone, Copy)]
@@ -146,6 +149,13 @@ enum TextPreviewAction {
 }
 
 impl SelectedPreview {
+    fn scroll(&self, tab: PreviewTab) -> &ScrollHandle {
+        match tab {
+            PreviewTab::Content => &self.content_scroll,
+            PreviewTab::Diff => &self.diff_scroll,
+        }
+    }
+
     fn loaded_text(&self) -> Option<&str> {
         if self.tab != PreviewTab::Content {
             return None;
@@ -191,6 +201,8 @@ impl PreviewSelection {
             copied_path: false,
             copied_preview: false,
             wrap_preview: false,
+            content_scroll: ScrollHandle::new(),
+            diff_scroll: ScrollHandle::new(),
         });
         Some(PreviewRequested {
             path: path.to_owned(),
@@ -576,30 +588,39 @@ impl Tree {
         false
     }
 
+    // Like the original tree, bulk expansion leaves ignored folders for
+    // explicit opening. Prune their whole subtree even if a loaded child
+    // has no ignored marker of its own.
+    fn bulk_expandable_paths(&self) -> impl Iterator<Item = &String> {
+        self.nodes.iter().filter_map(|(path, node)| {
+            (node.kind == Kind::Directory
+                && !node.children.is_empty()
+                && !node.ignored
+                && !parent_paths(path).any(|ancestor| self.nodes[ancestor].ignored))
+            .then_some(path)
+        })
+    }
+
     /// The action is hidden during search, which uses its own derived expansion.
-    /// Empty directories do not affect eligibility or whether all folders open.
+    /// Empty directories do not affect whether all eligible folders are open.
     fn expand_all_action(&self) -> Option<bool> {
         if self.filtered.is_some() {
             return None;
         }
-        let mut eligible = self
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.kind == Kind::Directory && !node.children.is_empty())
-            .peekable();
-        eligible.peek()?;
-        Some(eligible.any(|(path, _)| !self.expanded.contains(path)))
+        let mut eligible = self.bulk_expandable_paths().peekable();
+        if eligible.peek().is_none() {
+            return (!self.expanded.is_empty()).then_some(false);
+        }
+        Some(eligible.any(|path| !self.expanded.contains(path)))
     }
 
     fn toggle_all_expansion(&mut self) -> bool {
         match self.expand_all_action() {
             None => return false,
-            Some(true) => self.expanded.extend(
-                self.nodes
-                    .iter()
-                    .filter(|(_, node)| node.kind == Kind::Directory && !node.children.is_empty())
-                    .map(|(path, _)| path.clone()),
-            ),
+            Some(true) => {
+                let eligible: Vec<_> = self.bulk_expandable_paths().cloned().collect();
+                self.expanded.extend(eligible);
+            }
             Some(false) => {
                 self.expanded.clear();
                 if let Some((root, _)) =
@@ -796,6 +817,7 @@ impl Panel {
             wrap_preview_focus: cx.focus_handle(),
             reveal_file_focus: cx.focus_handle(),
             preview_tabs_focus: cx.focus_handle(),
+            preview_body_focus: cx.focus_handle(),
             git_compare_enabled: false,
             breadcrumb_focus: std::array::from_fn(|_| cx.focus_handle()),
             search_input,
@@ -1420,13 +1442,23 @@ impl Panel {
         }
     }
 
-    fn activate_cursor(&mut self, cx: &mut Context<Self>) {
-        if let LoadState::Ready(tree) = &mut self.state
-            && tree.activate_cursor()
-        {
+    fn activate_cursor(&mut self, cx: &mut Context<Self>) -> bool {
+        let (changed, selected_file) = if let LoadState::Ready(tree) = &mut self.state {
+            let is_file = tree
+                .cursor
+                .as_deref()
+                .and_then(|path| tree.nodes.get(path))
+                .is_some_and(|node| node.kind == Kind::File);
+            let changed = tree.activate_cursor();
+            (changed, changed && is_file)
+        } else {
+            (false, false)
+        };
+        if changed {
             self.sync_preview(cx);
         }
         cx.notify();
+        selected_file
     }
 
     fn keydown(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1491,8 +1523,8 @@ impl Panel {
                 }
             }
             "enter" | "space" if tree_focused => {
-                if !event.is_held {
-                    self.activate_cursor(cx);
+                if !event.is_held && self.activate_cursor(cx) && k.key == "enter" {
+                    self.preview_body_focus.focus(window);
                 }
             }
             _ => return,
@@ -1543,11 +1575,35 @@ fn diff_line_color(line: &str, palette: Palette) -> u32 {
     }
 }
 
+// Scroll offsets are negative in GPUI. No modifier or text command is
+// consumed, so global Find and the panel's Escape behavior are unchanged.
+fn preview_scroll_y(
+    event: &KeyDownEvent,
+    offset: gpui::Pixels,
+    max: gpui::Pixels,
+    page: gpui::Pixels,
+) -> Option<gpui::Pixels> {
+    if event.keystroke.modifiers.number_of_modifiers() != 0 {
+        return None;
+    }
+    let y = match event.keystroke.key.as_str() {
+        "up" => offset + px(18.),
+        "down" => offset - px(18.),
+        "pageup" => offset + page,
+        "pagedown" => offset - page,
+        "home" => px(0.),
+        "end" => -max,
+        _ => return None,
+    };
+    Some(y.max(-max).min(px(0.)))
+}
+
 fn preview_text(
     text: &str,
     tab: PreviewTab,
     request_id: u64,
     wrap: bool,
+    scroll: &ScrollHandle,
     palette: Palette,
 ) -> impl IntoElement {
     let diff = tab == PreviewTab::Diff;
@@ -1560,6 +1616,7 @@ fn preview_text(
         .min_h_0()
         .when(!wrap, |preview| preview.overflow_x_scroll())
         .overflow_y_scroll()
+        .track_scroll(scroll)
         .px_3()
         .py_2()
         .font_family("monospace")
@@ -1591,15 +1648,24 @@ fn preview_text(
         }))
 }
 
+struct PreviewFocus<'a> {
+    tabs: Option<(&'a FocusHandle, bool)>,
+    body: (&'a FocusHandle, bool),
+}
+
 fn preview_area(
     selected: &SelectedPreview,
     ignored: bool,
     breadcrumbs: gpui::Div,
     comparison: Option<gpui::Div>,
     palette: Palette,
-    tabs_focus: Option<(&FocusHandle, bool)>,
+    focus: PreviewFocus<'_>,
     cx: &mut Context<Panel>,
 ) -> impl IntoElement {
+    let PreviewFocus {
+        tabs: tabs_focus,
+        body: body_focus,
+    } = focus;
     let mode = if tabs_focus.is_some() {
         WorkspaceMode::Sample
     } else {
@@ -1636,13 +1702,20 @@ fn preview_area(
                 tab,
                 selected.request_id,
                 selected.wrap_preview,
+                selected.scroll(tab),
                 palette,
             )
             .into_any_element(),
             PreviewTab::Diff => match preview.diff.as_deref() {
-                Some(diff) if !diff.is_empty() => {
-                    preview_text(diff, tab, selected.request_id, false, palette).into_any_element()
-                }
+                Some(diff) if !diff.is_empty() => preview_text(
+                    diff,
+                    tab,
+                    selected.request_id,
+                    false,
+                    selected.scroll(tab),
+                    palette,
+                )
+                .into_any_element(),
                 _ => preview_message("No changes in this sample file.", palette.muted)
                     .into_any_element(),
             },
@@ -1656,7 +1729,7 @@ fn preview_area(
         .flex_1()
         .min_h_0()
         .child(breadcrumbs)
-        .children((ignored && mode == WorkspaceMode::Sample).then(|| {
+        .children(ignored.then(|| {
             div()
                 .px_3()
                 .text_xs()
@@ -1723,7 +1796,44 @@ fn preview_area(
                 ),
         )
         .children(comparison)
-        .child(body)
+        .child(
+            div()
+                .id("files-preview-body")
+                .track_focus(body_focus.0)
+                .tab_stop(true)
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .border_1()
+                .border_color(if body_focus.1 {
+                    rgb(palette.action)
+                } else {
+                    rgba(0)
+                })
+                .on_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
+                    if !panel.preview_body_focus.is_focused(window) {
+                        return;
+                    }
+                    let Some(selected) = panel.preview.selected.as_ref() else {
+                        return;
+                    };
+                    if !matches!(selected.state, PreviewState::Ready(_)) {
+                        return;
+                    }
+                    let scroll = selected.scroll(panel.mode.preview_tab(selected.tab));
+                    let mut offset = scroll.offset();
+                    let max = scroll.max_offset().height;
+                    let page = scroll.bounds().size.height;
+                    if let Some(y) = preview_scroll_y(event, offset.y, max, page) {
+                        offset.y = y;
+                        scroll.set_offset(offset);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(body),
+        )
 }
 
 impl Render for Panel {
@@ -1852,13 +1962,11 @@ impl Render for Panel {
                             .pr_2()
                             .py_1()
                             .text_sm()
-                            .text_color(rgb(
-                                if node.ignored && self.mode == WorkspaceMode::Sample {
-                                    palette.muted
-                                } else {
-                                    palette.foreground
-                                },
-                            ))
+                            .text_color(rgb(if node.ignored {
+                                palette.muted
+                            } else {
+                                palette.foreground
+                            }))
                             .when(active, |row| row.bg(rgb(palette.sidebar_active)))
                             .when(keyboard, |row| row.bg(rgba(palette.selection_rgba)))
                             .child(
@@ -1872,12 +1980,25 @@ impl Render for Panel {
                                 row.hover(|row| row.bg(rgb(palette.sidebar_active)))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |view, _, window, cx| {
-                                        if let LoadState::Ready(tree) = &mut view.state
-                                            && tree.activate(&path)
-                                        {
+                                        let (changed, selected_file) = match &mut view.state {
+                                            LoadState::Ready(tree) => {
+                                                let is_file = tree
+                                                    .nodes
+                                                    .get(&path)
+                                                    .is_some_and(|node| node.kind == Kind::File);
+                                                let changed = tree.activate(&path);
+                                                (changed, changed && is_file)
+                                            }
+                                            _ => (false, false),
+                                        };
+                                        if changed {
                                             view.sync_preview(cx);
                                         }
-                                        view.focus(window);
+                                        if selected_file {
+                                            view.preview_body_focus.focus(window);
+                                        } else {
+                                            view.focus(window);
+                                        }
                                         cx.notify();
                                     }))
                             })
@@ -1929,10 +2050,16 @@ impl Render for Panel {
                         breadcrumbs,
                         comparison,
                         palette,
-                        (self.mode == WorkspaceMode::Sample).then_some((
-                            &self.preview_tabs_focus,
-                            self.preview_tabs_focus.is_focused(window),
-                        )),
+                        PreviewFocus {
+                            tabs: (self.mode == WorkspaceMode::Sample).then_some((
+                                &self.preview_tabs_focus,
+                                self.preview_tabs_focus.is_focused(window),
+                            )),
+                            body: (
+                                &self.preview_body_focus,
+                                self.preview_body_focus.is_focused(window),
+                            ),
+                        },
                         cx,
                     )
                     .into_any_element()
@@ -2018,6 +2145,23 @@ mod tests {
             entry("README.md", Kind::File),
         ])
         .expect("valid fixture")
+    }
+
+    #[test]
+    fn preview_keyboard_scroll_is_bounded_and_leaves_other_commands_alone() {
+        let event = |key| KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: false,
+        };
+        let move_to = |key, y| preview_scroll_y(&event(key), px(y), px(140.), px(70.));
+        assert_eq!(move_to("down", -18.), Some(px(-36.)));
+        assert_eq!(move_to("up", -2.), Some(px(0.)));
+        assert_eq!(move_to("pagedown", -100.), Some(px(-140.)));
+        assert_eq!(move_to("pageup", -95.), Some(px(-25.)));
+        assert_eq!(move_to("home", -100.), Some(px(0.)));
+        assert_eq!(move_to("end", 0.), Some(px(-140.)));
+        assert_eq!(move_to("secondary-f", -55.), None);
+        assert_eq!(move_to("escape", -55.), None);
     }
 
     #[test]
@@ -2152,6 +2296,62 @@ mod tests {
         assert!(tree.toggle_all_expansion());
         assert_eq!(tree.selected.as_deref(), Some("README.md"));
         assert_eq!(tree.cursor.as_deref(), Some("README.md"));
+    }
+
+    #[test]
+    fn bulk_expansion_skips_ignored_subtrees_but_manual_open_and_search_still_work() {
+        let mut tree = Tree::new(vec![
+            entry("src", Kind::Directory),
+            entry("src/lib.rs", Kind::File),
+            WorkspaceEntry {
+                ignored: true,
+                ..entry("src/generated", Kind::Directory)
+            },
+            entry("src/generated/deep", Kind::Directory),
+            entry("src/generated/deep/report.txt", Kind::File),
+        ])
+        .unwrap();
+
+        assert!(tree.toggle_all_expansion());
+        assert!(tree.is_expanded("src"));
+        assert!(!tree.is_expanded("src/generated"));
+        assert!(!tree.is_expanded("src/generated/deep"));
+        assert!(tree.selected.is_none());
+
+        tree.activate("src/generated");
+        assert!(tree.is_expanded("src/generated"));
+        assert!(!tree.is_expanded("src/generated/deep"));
+        assert!(tree.toggle_all_expansion());
+        assert!(tree.expanded.is_empty());
+
+        assert!(tree.set_filter("report.txt"));
+        assert!(
+            tree.visible()
+                .iter()
+                .any(|(path, _, _)| *path == "src/generated/deep/report.txt")
+        );
+        assert!(tree.selected.is_none());
+        assert!(tree.set_filter(""));
+        assert!(tree.expanded.is_empty());
+    }
+
+    #[test]
+    fn an_ignored_only_tree_can_collapse_a_manually_opened_folder() {
+        let mut tree = Tree::new(vec![
+            WorkspaceEntry {
+                ignored: true,
+                ..entry("cache", Kind::Directory)
+            },
+            entry("cache/index", Kind::File),
+        ])
+        .unwrap();
+        assert_eq!(tree.expand_all_action(), None);
+        tree.activate("cache");
+        assert!(tree.is_expanded("cache"));
+        assert_eq!(tree.expand_all_action(), Some(false));
+        assert!(tree.toggle_all_expansion());
+        assert!(!tree.is_expanded("cache"));
+        assert_eq!(tree.expand_all_action(), None);
     }
 
     #[test]

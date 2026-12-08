@@ -41,8 +41,8 @@ use super::{
 };
 use crate::{
     acp_launch_contract::{
-        ArtifactDigests, DisposableLaunchRequirements, GeneratedWorkspace, RequirementsError,
-        ResourceCeilings,
+        ArtifactDigests, DisposableLaunchRequirements, GeneratedWorkspace, InertLaunchPlan,
+        RequirementsError, ResourceCeilings,
     },
     acp_provider_adapter::AcpProviderAdapter,
     acp_transport::ProtocolGeneration,
@@ -93,6 +93,22 @@ pub struct PreparedSelectedAcp {
 /// and not a provider or OS capability.
 pub struct SelectedAcpActivationWitness(Arc<uuid::Uuid>);
 
+/// Read-only path pairing for a matching inert plan. Never accepted as
+/// transport authority or supplied to an activation API.
+pub struct PreparedAcpDirectories<'a> {
+    host_record_cwd: &'a Path,
+    peer_session_cwd: &'static str,
+}
+
+impl<'a> PreparedAcpDirectories<'a> {
+    pub fn host_record_cwd(&self) -> &'a Path {
+        self.host_record_cwd
+    }
+    pub fn peer_session_cwd(&self) -> &'static str {
+        self.peer_session_cwd
+    }
+}
+
 impl PreparedSelectedAcp {
     pub fn project(&self) -> &ProjectId {
         self.owned.project()
@@ -121,14 +137,30 @@ impl PreparedSelectedAcp {
         artifacts: ArtifactDigests,
         limits: ResourceCeilings,
     ) -> Result<DisposableLaunchRequirements, RequirementsError> {
-        DisposableLaunchRequirements::new(
-            artifacts,
-            GeneratedWorkspace {
-                project_instance: *self.project_namespace.as_bytes(),
-                workdir_instance: *self.generation.as_bytes(),
-            },
-            limits,
-        )
+        DisposableLaunchRequirements::new(artifacts, self.generated_workspace(), limits)
+    }
+
+    fn generated_workspace(&self) -> GeneratedWorkspace {
+        GeneratedWorkspace {
+            project_instance: *self.project_namespace.as_bytes(),
+            workdir_instance: *self.generation.as_bytes(),
+        }
+    }
+
+    /// Keep the host-owned cwd and peer namespace distinct only after the
+    /// inert plan proves this exact prepared scope; neither path authorizes
+    /// an attached stream. No process or peer call happens here.
+    pub fn checked_directories(
+        &self,
+        plan: &InertLaunchPlan,
+    ) -> Stored<PreparedAcpDirectories<'_>> {
+        if !plan.covers_workspace(self.generated_workspace()) {
+            return Err(refused());
+        }
+        Ok(PreparedAcpDirectories {
+            host_record_cwd: self.owned.cwd(),
+            peer_session_cwd: plan.generated_workdir(),
+        })
     }
 
     pub fn activation_witness(&mut self) -> Stored<SelectedAcpActivationWitness> {

@@ -80,7 +80,8 @@ impl AcpProviderAdapter {
     }
 
     /// Bind an injected text-only transport to a caller-chosen, existing
-    /// private directory. The path is sent only as the ACP session cwd; it
+    /// private directory. The canonical path is both the local session
+    /// record cwd and the cwd sent to the peer at ACP session/new. This
     /// is not a sandbox and does not configure or launch the peer. The
     /// supervising caller must isolate the process independently. No request
     /// field can change the directory, and construction never opens a stream.
@@ -201,7 +202,7 @@ impl AcpProviderAdapter {
             return Err(invalid());
         }
 
-        let (cwd, budget) = match &self.bound_cwd {
+        let (local_record_cwd, budget) = match &self.bound_cwd {
             Some(path) => {
                 if allow_fixture_close
                     || self.fixture_progress.is_some()
@@ -216,6 +217,9 @@ impl AcpProviderAdapter {
             }
             None => (FIXTURE_CWD, worker::RuntimeBudget::FIXTURE),
         };
+        // An injected stream has no independently attested peer filesystem.
+        // There is no override: both roles use this same canonical scope.
+        let peer_session_cwd = local_record_cwd;
         let (read, write) = split((self.transport)()?);
         let progress = match &self.fixture_progress {
             Some(progress) => Some(
@@ -236,7 +240,7 @@ impl AcpProviderAdapter {
             BufReader::new(read),
             write,
             &client,
-            cwd,
+            peer_session_cwd,
             self.generation,
             worker::LaunchOptions {
                 progress,
@@ -250,7 +254,7 @@ impl AcpProviderAdapter {
             input,
             capabilities(),
             worker,
-            cwd,
+            local_record_cwd,
             self.bound_cwd.is_some(),
         )?;
         Ok(Arc::new(session))
@@ -466,6 +470,7 @@ mod tests {
                 move || stream.lock().unwrap().take().ok_or_else(invalid),
             )
             .unwrap();
+            let expected_peer_cwd = expected.clone();
             let peer = async move {
                 let (reader, writer) = split(peer);
                 let mut peer = AcpTransport::new(BufReader::new(reader), writer);
@@ -491,7 +496,7 @@ mod tests {
                 assert_eq!(method, "session/new");
                 assert_eq!(
                     params,
-                    json!({"cwd": expected.to_str().unwrap(), "mcpServers": []})
+                    json!({"cwd": expected_peer_cwd.to_str().unwrap(), "mcpServers": []})
                 );
                 peer.write_frame(&Frame::Success {
                     id,
@@ -511,7 +516,10 @@ mod tests {
                 rest: Map::new(),
             });
             let (session, ()) = tokio::join!(opened, peer);
-            assert!(session.is_ok());
+            assert_eq!(
+                session.unwrap().provider_session()["cwd"].as_str(),
+                expected.to_str()
+            );
         })
         .await
         .expect("bound ACP handshake must be bounded");

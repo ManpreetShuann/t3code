@@ -11,6 +11,13 @@ const MAX_TEXT_BYTES: usize = 512 * 1024;
 const MAX_HITS: usize = 512;
 const MAX_ID_BYTES: usize = 1024;
 
+/// A paintable source range, in source order rather than navigation order.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct SourceMatch {
+    pub range: Range<usize>,
+    pub active: bool,
+}
+
 /// One non-overlapping, zero-based occurrence within the raw message body.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Hit {
@@ -126,23 +133,66 @@ impl State {
         self.hits.get(self.active)
     }
 
-    /// Resolve only the active occurrence against the displayed plain text.
-    /// Use the same match order/case folding as the bounded occurrence list;
-    /// do not retain a source offset from an older transcript page.
-    pub(crate) fn active_source_range(
-        &self,
-        message_id: &str,
-        source: &str,
-    ) -> Option<Range<usize>> {
-        let active = self.current().filter(|hit| hit.message_id == message_id)?;
+    /// Rebuild paint ranges for just this row from the exact prefix and hit
+    /// budget already counted by Find. Re-resolving against the displayed
+    /// text avoids using stale offsets if a transcript page has changed.
+    pub(crate) fn source_matches(&self, message_id: &str, source: &str) -> Vec<SourceMatch> {
         let Query::Text(query) = &self.query else {
-            return None;
+            return Vec::new();
         };
-        let source = source.get(..active.source_bytes)?;
+        let Some(first) = self
+            .hits
+            .iter()
+            .position(|hit| hit.message_id == message_id)
+        else {
+            return Vec::new();
+        };
+        let first_hit = &self.hits[first];
+        let Some(source) = source.get(..first_hit.source_bytes) else {
+            return Vec::new();
+        };
+        let count = self.hits[first..]
+            .iter()
+            .take_while(|hit| hit.row_index == first_hit.row_index)
+            .count();
         let needle = fold_search(query);
         let folded = fold_search(source);
-        let (start, found) = folded.match_indices(&needle).nth(active.occurrence)?;
-        source_range(source, start..start + found.len())
+
+        // Folded widths can differ from source widths. Resolve all ranges in
+        // one monotonic pass; rescanning from the row start per hit would make
+        // painting a dense result row quadratic.
+        let mut raw = source.chars();
+        let mut source_byte = 0;
+        let mut folded_byte = 0;
+        let mut advance = |target| {
+            while folded_byte < target {
+                let ch = raw.next()?;
+                folded_byte += fold_scalar(ch).len_utf8();
+                source_byte += ch.len_utf8();
+            }
+            (folded_byte == target).then_some(source_byte)
+        };
+        folded
+            .match_indices(&needle)
+            .take(count)
+            .enumerate()
+            .filter_map(|(occurrence, (offset, found))| {
+                let start = advance(offset)?;
+                let end = advance(offset + found.len())?;
+                Some(SourceMatch {
+                    range: start..end,
+                    active: first + occurrence == self.active,
+                })
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn active_source_range(&self, message_id: &str, source: &str) -> Option<Range<usize>> {
+        self.source_matches(message_id, source)
+            .into_iter()
+            .find(|found| found.active)
+            .map(|found| found.range)
     }
 
     pub fn step(&mut self, backwards: bool) -> bool {
@@ -201,27 +251,6 @@ fn fold_scalar(value: char) -> char {
 
 fn fold_search(text: &str) -> String {
     text.chars().map(fold_scalar).collect()
-}
-
-/// UTF-8 byte widths still change (e.g. curly apostrophes to ASCII).
-/// Map folded byte offsets back to whole scalars in the source.
-fn source_range(source: &str, folded: Range<usize>) -> Option<Range<usize>> {
-    if folded.is_empty() {
-        return None;
-    }
-    let mut start = None;
-    let mut offset = 0;
-    for (raw_start, value) in source.char_indices() {
-        let next = offset + fold_scalar(value).len_utf8();
-        if start.is_none() && folded.start < next {
-            start = Some(raw_start);
-        }
-        if folded.end <= next {
-            return start.map(|begin| begin..raw_start + value.len_utf8());
-        }
-        offset = next;
-    }
-    None
 }
 
 fn bounded_prefix(value: &str, max_bytes: usize) -> &str {
@@ -297,6 +326,67 @@ mod tests {
         );
         let capped = format!("{}東京", "x".repeat(MAX_ROW_BYTES));
         assert_eq!(state.active_source_range("user", &capped), None);
+    }
+
+    #[test]
+    fn highlights_all_counted_occurrences_and_preserves_the_active_one_across_rows() {
+        let mut state = State::default();
+        let source = "🦀 Don’t DON'T";
+        assert!(state.refresh("don't", [("active", source), ("passive", "DON‘T")]));
+        let paint = |state: &State| {
+            state
+                .source_matches("active", source)
+                .into_iter()
+                .map(|found| (&source[found.range], found.active))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paint(&state), vec![("Don’t", true), ("DON'T", false)]);
+        assert_eq!(
+            state.source_matches("passive", "DON‘T"),
+            vec![SourceMatch {
+                range: 0..7,
+                active: false
+            }]
+        );
+        assert!(state.step(false));
+        assert_eq!(paint(&state), vec![("Don’t", false), ("DON'T", true)]);
+        assert!(state.step(false));
+        assert_eq!(paint(&state), vec![("Don’t", false), ("DON'T", false)]);
+        assert_eq!(
+            state.source_matches("passive", "DON‘T"),
+            vec![SourceMatch {
+                range: 0..7,
+                active: true
+            }]
+        );
+        assert!(state.source_matches("unknown", source).is_empty());
+        assert!(state.refresh("", [("active", source)]));
+        assert!(paint(&state).is_empty());
+    }
+
+    #[test]
+    fn passive_highlights_do_not_paint_occurrences_beyond_the_global_budget() {
+        let mut state = State::default();
+        let leading = "i".repeat(MAX_HITS - 1);
+        let last = "İiİ";
+        assert!(state.refresh("i", [("leading", leading.as_str()), ("last", last)]));
+        assert_eq!(state.label(), format!("1/{MAX_HITS}+ (capped)"));
+        assert_eq!(
+            state.source_matches("last", last),
+            vec![SourceMatch {
+                range: 0..2,
+                active: false
+            }]
+        );
+        assert!(state.step(true));
+        assert_eq!(
+            state.source_matches("last", last),
+            vec![SourceMatch {
+                range: 0..2,
+                active: true
+            }]
+        );
+        assert!(state.source_matches("last", "ỉ").is_empty());
     }
 
     #[test]

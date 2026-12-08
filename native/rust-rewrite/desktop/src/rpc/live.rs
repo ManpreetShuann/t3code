@@ -2,8 +2,8 @@
 //!
 //! Each test starts `t3-native-server --workspace-services` on a disposable
 //! state directory and a generated workspace, so nothing here reads real T3
-//! data. The binary is `native/rust-rewrite/target/debug/t3-native-server`;
-//! when it is missing the first test that needs it builds it.
+//! data. Build once through Cargo, or set `T3_TEST_NATIVE_SERVER_BIN` to the
+//! absolute server binary built from the same checkout by the test runner.
 
 use std::{
     io::{BufRead, BufReader},
@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Mutex,
+        OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -33,32 +33,41 @@ fn rewrite_root() -> PathBuf {
 
 /// Build the server once per test run, however many tests ask for it.
 fn server_binary() -> PathBuf {
-    static BUILT: Mutex<bool> = Mutex::new(false);
-    let root = rewrite_root();
-    let binary = root.join("target/debug/t3-native-server");
-    let mut built = BUILT.lock().expect("the build flag is never poisoned");
-    if !*built && !binary.exists() {
-        let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-            .args([
-                "build",
-                "--locked",
-                "-p",
-                "t3-native-server",
-                "--target-dir",
-                "target",
-            ])
-            .current_dir(&root)
-            // The desktop build's target directory must not pull the server into it.
-            .env_remove("CARGO_TARGET_DIR")
-            .env("CARGO_PROFILE_DEV_DEBUG", "0")
-            .env("CARGO_INCREMENTAL", "0")
-            .status()
-            .expect("cargo is on PATH");
-        assert!(status.success(), "could not build t3-native-server");
-    }
-    *built = true;
-    assert!(binary.exists(), "{} is missing", binary.display());
-    binary
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    BINARY
+        .get_or_init(|| {
+            if let Some(binary) = std::env::var_os("T3_TEST_NATIVE_SERVER_BIN") {
+                let binary = PathBuf::from(binary);
+                assert!(
+                    binary.is_absolute() && binary.is_file(),
+                    "T3_TEST_NATIVE_SERVER_BIN must name an existing absolute file"
+                );
+                return binary;
+            }
+            let root = rewrite_root();
+            let binary = root.join("target/debug/t3-native-server");
+            // Let Cargo check fingerprints even if a binary from an older checkout exists.
+            let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+                .args([
+                    "build",
+                    "--locked",
+                    "-p",
+                    "t3-native-server",
+                    "--target-dir",
+                    "target",
+                ])
+                .current_dir(&root)
+                // The desktop build's target directory must not pull the server into it.
+                .env_remove("CARGO_TARGET_DIR")
+                .env("CARGO_PROFILE_DEV_DEBUG", "0")
+                .env("CARGO_INCREMENTAL", "0")
+                .status()
+                .expect("cargo is on PATH");
+            assert!(status.success(), "could not build t3-native-server");
+            assert!(binary.is_file(), "{} is missing", binary.display());
+            binary
+        })
+        .clone()
 }
 
 fn scratch(label: &str) -> PathBuf {
@@ -268,7 +277,9 @@ fn a_call_on_a_closed_connection_answers_instead_of_hanging() {
     // The reader notices the socket is gone and ends whatever is waiting on it.
     let deadline = Instant::now() + STREAM_DEADLINE;
     loop {
-        let outcome = client.request("server.getSettings", json!({})).recv_blocking();
+        let outcome = client
+            .request("server.getSettings", json!({}))
+            .recv_blocking();
         match outcome {
             Err(RpcError::Closed) => break,
             other => assert!(

@@ -8,7 +8,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, App, FontStyle, FontWeight, IntoElement, StyledText, Window, div, prelude::*, px,
-    rgb, rgba,
+    rems, rgb, rgba,
 };
 
 use crate::appearance::Palette;
@@ -949,14 +949,58 @@ fn table(
         .into_any_element()
 }
 
+fn ordered_marker<'a>(block: &Block<'a>) -> Option<&'a str> {
+    let (Block::ListItem { marker, .. } | Block::TaskItem { marker, .. }) = block else {
+        return None;
+    };
+    (marker.len() > 1 && matches!(marker.as_bytes().last(), Some(b'.' | b')'))).then_some(*marker)
+}
+
+/// Match the ordered-list gutter in pinned ChatMarkdown for the flat list
+/// subset supported here. Explicitly written marker numbers stay unchanged.
+fn ordered_list_gutters(blocks: &[Block<'_>]) -> Vec<usize> {
+    let mut gutters = vec![0; blocks.len()];
+    let mut start = 0;
+    while start < blocks.len() {
+        let Some(first) = ordered_marker(&blocks[start]) else {
+            start += 1;
+            continue;
+        };
+        let mut end = start;
+        let mut width = 0;
+        while let Some(marker) = blocks
+            .get(end)
+            .and_then(ordered_marker)
+            .filter(|marker| marker.as_bytes().last() == first.as_bytes().last())
+        {
+            width = width.max(marker.len());
+            end += 1;
+        }
+        gutters[start..end].fill(width);
+        start = end;
+    }
+    gutters
+}
+
+fn ordered_list_marker(marker: &str, gutter: usize) -> impl IntoElement {
+    div()
+        .flex_none()
+        .font_family("monospace")
+        .w(rems(0.7 * gutter as f32))
+        .text_right()
+        .child(marker.to_owned())
+}
+
 /// Display a bounded subset of assistant transcript markup, with explicit copy actions.
 pub(crate) fn render(input: &str, palette: Palette) -> AnyElement {
+    let blocks = parse(input);
+    let gutters = ordered_list_gutters(&blocks);
     div()
         .min_w_0()
         .max_w_full()
         .flex()
         .flex_col()
-        .children(parse(input).into_iter().map(|block| {
+        .children(blocks.into_iter().zip(gutters).map(|(block, gutter)| {
             match block {
                 Block::Text(text) => div()
                     .child(InlineLine(text.to_owned(), palette.composer_surface))
@@ -1016,11 +1060,10 @@ pub(crate) fn render(input: &str, palette: Palette) -> AnyElement {
                     .flex()
                     .gap_2()
                     .pl_3()
-                    .child(div().flex_none().child(if marker.len() == 1 {
-                        "•".into()
-                    } else {
-                        marker.to_owned()
-                    }))
+                    .when(gutter == 0, |item| item.child(div().flex_none().child("•")))
+                    .when(gutter > 0, |item| {
+                        item.child(ordered_list_marker(marker, gutter))
+                    })
                     .child(
                         div()
                             .min_w_0()
@@ -1035,8 +1078,8 @@ pub(crate) fn render(input: &str, palette: Palette) -> AnyElement {
                     .flex()
                     .gap_2()
                     .pl_3()
-                    .when(marker.len() > 1, |item| {
-                        item.child(div().flex_none().child(marker.to_owned()))
+                    .when(gutter > 0, |item| {
+                        item.child(ordered_list_marker(marker, gutter))
                     })
                     .child(div().flex_none().child(if checked { "☑" } else { "☐" }))
                     .child(
@@ -1063,6 +1106,32 @@ pub(crate) fn render(input: &str, palette: Palette) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordered_list_gutter_spans_mixed_plain_and_task_rows_without_renumbering() {
+        let blocks = parse("8. setup\n10. [x] ready\n125. finish\n2) separate\n- bullet\n7. again");
+        assert_eq!(ordered_list_gutters(&blocks), [4, 4, 4, 2, 0, 2]);
+        assert!(matches!(blocks[0], Block::ListItem { marker: "8.", .. }));
+        assert!(matches!(
+            blocks[1],
+            Block::TaskItem {
+                marker: "10.",
+                checked: true,
+                ..
+            }
+        ));
+        assert!(matches!(blocks[2], Block::ListItem { marker: "125.", .. }));
+    }
+
+    #[test]
+    fn ordered_list_gutter_does_not_cross_other_blocks_or_reinterpret_code() {
+        let blocks = parse("8. first\n\n93. second\n\n```\n987654321. literal\n```\n5. last");
+        assert_eq!(ordered_list_gutters(&blocks), [2, 0, 3, 0, 0, 2]);
+        assert!(
+            matches!(&blocks[4], Block::Code { lines, .. } if lines == &["987654321. literal"])
+        );
+        assert!(ordered_list_gutters(&[]).is_empty());
+    }
 
     fn formatted(text: &str) -> Vec<(&str, InlineStyle)> {
         inline(text)

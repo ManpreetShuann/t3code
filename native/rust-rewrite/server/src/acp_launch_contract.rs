@@ -200,12 +200,25 @@ impl std::error::Error for LaunchRefusal {}
 
 /// Only validated, inert data. This is not an authorization token, cannot be
 /// loaded from wire input and does not carry an artifact path or spawn handle.
-#[derive(Debug)]
 pub struct InertLaunchPlan {
     limits: ResourceCeilings,
+    workspace: GeneratedWorkspace,
+}
+
+impl fmt::Debug for InertLaunchPlan {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output
+            .debug_struct("InertLaunchPlan")
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
 }
 
 impl InertLaunchPlan {
+    pub(crate) fn covers_workspace(&self, workspace: GeneratedWorkspace) -> bool {
+        self.workspace == workspace
+    }
+
     pub const fn generated_workdir(&self) -> &'static str {
         GENERATED_ACP_WORKDIR
     }
@@ -249,6 +262,7 @@ fn assess(
     }
     Ok(InertLaunchPlan {
         limits: proof.enforced,
+        workspace: proof.workspace,
     })
 }
 
@@ -590,7 +604,12 @@ mod tests {
             ra.workspace().workdir_instance,
             rb.workspace().workdir_instance
         );
-        assert!(assess(&ra, Some(&mock_proof(&ra))).is_ok());
+        let plan = assess(&ra, Some(&mock_proof(&ra))).unwrap();
+        let directories = a.checked_directories(&plan).unwrap();
+        assert_eq!(directories.host_record_cwd(), a.cwd());
+        assert_eq!(directories.peer_session_cwd(), "/work");
+        assert_ne!(directories.host_record_cwd(), std::path::Path::new("/work"));
+        assert!(b.checked_directories(&plan).is_err());
         assert_eq!(
             assess(&rb, Some(&mock_proof(&ra))).unwrap_err(),
             LaunchRefusal::MissingGates(vec![

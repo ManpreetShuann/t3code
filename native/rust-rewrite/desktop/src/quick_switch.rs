@@ -86,12 +86,13 @@ fn title(thread_title: Option<&str>) -> Option<&str> {
 }
 
 /// The bounded subset of the pinned palette's title search: unquoted words
-/// may occur out of order; a quoted phrase must be adjacent and whole. Native
+/// may occur out of order and omit filler; a quoted phrase must be adjacent and whole. Native
 /// search does not combine fields or search filenames, IDs or message text.
 #[derive(PartialEq, Eq)]
 pub(crate) struct Query {
     text: String,
     exact_phrase: bool,
+    filler_optional: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -121,12 +122,14 @@ impl Query {
             return None;
         }
         let query = query.trim();
-        let quoted = query
-            .strip_prefix('"')
-            .and_then(|body| body.strip_suffix('"'));
-        let text = fold_label(quoted.unwrap_or(query));
+        let exact_phrase = query.starts_with(is_double_quote) && query.ends_with(is_double_quote);
+        let text = fold_label(query.trim_matches(|ch: char| {
+            ch.is_whitespace() || is_double_quote(ch) || matches!(ch, '\'' | '`' | '‘' | '’')
+        }));
+        let filler_optional = text.split_whitespace().any(|word| !is_filler(word));
         Some(Self {
-            exact_phrase: quoted.is_some() && !text.is_empty(),
+            exact_phrase: exact_phrase && !text.is_empty(),
+            filler_optional,
             text,
         })
     }
@@ -148,17 +151,22 @@ impl Query {
         if label.contains(needle) {
             return Some(Rank::Phrase);
         }
-        if needle
-            .split_whitespace()
+        if self
+            .required_words()
             .all(|word| word_start_offsets(label, word).next().is_some())
         {
             return Some(Rank::WordStarts);
         }
-        needle
-            .split_whitespace()
+        self.required_words()
             .all(|word| label.contains(word))
             .then_some(Rank::ContainsTerms)
     }
+    fn required_words(&self) -> impl Iterator<Item = &str> {
+        self.text
+            .split_whitespace()
+            .filter(|word| !self.filler_optional || !is_filler(word))
+    }
+
     /// Choose source spans using the same winning match strategy as ranking.
     pub(crate) fn matching_spans(&self, label: &str) -> Vec<std::ops::Range<usize>> {
         let needle = self.text.as_str();
@@ -204,6 +212,17 @@ impl Query {
         spans.sort_unstable_by_key(|range| range.start);
         spans
     }
+}
+
+fn is_double_quote(ch: char) -> bool {
+    matches!(ch, '"' | '“' | '”')
+}
+
+fn is_filler(word: &str) -> bool {
+    matches!(
+        word,
+        "a" | "an" | "and" | "for" | "in" | "of" | "on" | "the" | "to" | "with"
+    )
 }
 
 fn word_start_offsets<'a>(label: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
@@ -291,6 +310,38 @@ mod tests {
         assert_eq!(
             State::matching(r#""""#, TITLE),
             [Item::Thread, Item::Providers]
+        );
+    }
+
+    #[test]
+    fn natural_queries_can_omit_filler_without_matching_unrelated_titles() {
+        assert_eq!(State::matching("check the launch", TITLE), [Item::Thread]);
+        assert_eq!(State::matching("'check the launch'", TITLE), [Item::Thread]);
+        assert!(State::matching("check the terminal", TITLE).is_empty());
+        assert!(State::matching("the", TITLE).is_empty());
+        assert!(State::matching("the and", Some("Plans and notes")).is_empty());
+        assert_eq!(
+            State::matching("the and", Some("The Plans and Notes")),
+            [Item::Thread]
+        );
+
+        let label = "launch check";
+        let spans = Query::parse("check the launch")
+            .unwrap()
+            .matching_spans(label);
+        let highlights: Vec<_> = spans.into_iter().map(|span| &label[span]).collect();
+        assert_eq!(highlights, ["launch", "check"]);
+    }
+
+    #[test]
+    fn smart_double_quotes_keep_phrase_order_and_require_filler() {
+        assert_eq!(State::matching("“launch check”", TITLE), [Item::Thread]);
+        assert!(State::matching("“check launch”", TITLE).is_empty());
+        assert!(State::matching("“launch and check”", TITLE).is_empty());
+        assert!(State::matching(r#""launch and check""#, TITLE).is_empty());
+        assert_eq!(
+            State::matching("“launch and check”", Some("Launch and check")),
+            [Item::Thread]
         );
     }
 

@@ -3,6 +3,22 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+- **Native project navigation and reading:** Large project sections start
+  with a six-row preview and keep the selected thread visible; pinned and
+  archived sections and full-order thread traversal stay independent.
+  Quick Switch handles smart-quoted phrases and optional filler words.
+  Find highlights counted occurrences in plain user rows with a distinct
+  active result. Ordered Markdown list markers align while retaining their
+  authored numbers. The read-only Git index groups literal paths by directory
+  and shows conflict stages on one row per path, not working-tree status.
+  In Files, opening a preview focuses it for keyboard scrolling; content
+  and diff keep separate positions. Bulk expand skips ignored fixture folders.
+  These are targeted ports, not a measured visual or interaction match.
+- **One server build per test batch:** Headless Desktop RPC tests can use the
+  absolute server binary built from the same candidate, passed through
+  `T3_TEST_NATIVE_SERVER_BIN`. Without that override the tests ask Cargo
+  to check or build the server once instead of trusting a possibly stale file.
+
 - **ACP session-close transport:** A typed close request is available only
   for the currently bound session when the peer advertised support. Only
   a correlated success clears the binding. Failed or dropped exchanges

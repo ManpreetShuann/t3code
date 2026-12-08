@@ -59,23 +59,35 @@ fn picker_highlight(title: String, query: &str, color: u32) -> gpui::StyledText 
     }
 }
 
-fn active_find_message(
-    source: &str,
-    range: Option<std::ops::Range<usize>>,
-    palette: Palette,
-) -> Div {
-    let Some(span) = range.filter(|span| !span.is_empty() && source.get(span.clone()).is_some())
-    else {
+fn find_message(source: &str, matches: Vec<thread_find::SourceMatch>, palette: Palette) -> Div {
+    if matches.is_empty() {
         return div().child(source.to_owned());
-    };
-    div().child(gpui::StyledText::new(source.to_owned()).with_highlights([(
-        span,
-        gpui::HighlightStyle {
-            color: Some(rgb(palette.action_foreground).into()),
-            background_color: Some(rgb(palette.action).into()),
-            ..Default::default()
-        },
-    )]))
+    }
+    div().child(
+        gpui::StyledText::new(source.to_owned()).with_highlights(matches.into_iter().map(
+            |found| {
+                (
+                    found.range,
+                    gpui::HighlightStyle {
+                        color: Some(
+                            rgb(if found.active {
+                                palette.action_foreground
+                            } else {
+                                palette.foreground
+                            })
+                            .into(),
+                        ),
+                        background_color: Some(if found.active {
+                            rgb(palette.action).into()
+                        } else {
+                            rgba(palette.selection_rgba).into()
+                        }),
+                        ..Default::default()
+                    },
+                )
+            },
+        )),
+    )
 }
 
 #[path = "project_draft_ui.rs"]
@@ -826,15 +838,21 @@ fn exact_project_pins(catalog: &Snapshot, pins: &ProjectPinSnapshot) -> bool {
 enum CatalogRow<'a> {
     Project(&'a project_data::Project),
     Heading(&'static str),
+    ProjectPreview(&'a str, usize, bool),
     /// The boolean marks a dormant pin shown in the archived section.
     Thread(&'a project_data::Thread, bool),
 }
+
+// Same initial active-thread count as FOLDER_PREVIEW_COUNT in the original sidebar.
+const CATALOG_PROJECT_PREVIEW: usize = 6;
 
 fn catalog_rows<'a>(
     snapshot: &'a Snapshot,
     expanded: impl Fn(&str) -> bool,
     project_pin_rank: impl Fn(&str) -> Option<usize>,
     pinned_groups: impl Fn(&str) -> project_thread_pins_ui::PinnedGroups<'a>,
+    preview: impl Fn(&str) -> Option<bool>,
+    selected_thread: Option<&str>,
 ) -> Vec<CatalogRow<'a>> {
     let mut rows = Vec::with_capacity(snapshot.projects.len() + snapshot.threads.len());
     let mut projects = snapshot.projects.iter().collect::<Vec<_>>();
@@ -855,6 +873,9 @@ fn catalog_rows<'a>(
             );
         }
         let mut archived = Vec::new();
+        let show_all = preview(&project.id);
+        let mut regular_count = 0;
+        let mut hidden_count = 0;
         for thread in snapshot
             .threads
             .iter()
@@ -863,8 +884,25 @@ fn catalog_rows<'a>(
             if thread.archived_sequence.is_some() {
                 archived.push(thread);
             } else if !pinned.active.iter().any(|item| item.id == thread.id) {
-                rows.push(CatalogRow::Thread(thread, false));
+                let beyond_preview = regular_count >= CATALOG_PROJECT_PREVIEW
+                    && selected_thread != Some(thread.id.as_str());
+                if beyond_preview {
+                    hidden_count += 1;
+                }
+                if show_all != Some(false) || !beyond_preview {
+                    rows.push(CatalogRow::Thread(thread, false));
+                }
+                regular_count += 1;
             }
+        }
+        if let Some(show_all) = show_all
+            && hidden_count > 0
+        {
+            rows.push(CatalogRow::ProjectPreview(
+                &project.id,
+                hidden_count,
+                show_all,
+            ));
         }
         if !archived.is_empty() {
             archived.sort_by_key(|thread| std::cmp::Reverse(thread.archived_sequence));
@@ -1010,7 +1048,9 @@ struct ProjectView {
     selection: Option<Selection>,
     row_focus: BTreeMap<Selection, FocusHandle>,
     project_disclosure_focus: BTreeMap<String, FocusHandle>,
+    project_preview_focus: BTreeMap<String, FocusHandle>,
     collapsed_projects: BTreeSet<String>,
+    full_project_previews: BTreeSet<String>,
     sidebar_visible: bool,
     sidebar_focus: FocusHandle,
     sidebar_toggle_focus: FocusHandle,
@@ -1113,12 +1153,25 @@ impl ProjectView {
             .collect::<Vec<_>>();
         self.collapsed_projects
             .retain(|id| snapshot.projects.iter().any(|project| &project.id == id));
+        self.full_project_previews
+            .retain(|id| snapshot.projects.iter().any(|project| &project.id == id));
         let mut old_disclosures = std::mem::take(&mut self.project_disclosure_focus);
         self.project_disclosure_focus = snapshot
             .projects
             .iter()
             .map(|project| {
                 let focus = old_disclosures
+                    .remove(&project.id)
+                    .unwrap_or_else(|| cx.focus_handle());
+                (project.id.clone(), focus)
+            })
+            .collect();
+        let mut old_previews = std::mem::take(&mut self.project_preview_focus);
+        self.project_preview_focus = snapshot
+            .projects
+            .iter()
+            .map(|project| {
+                let focus = old_previews
                     .remove(&project.id)
                     .unwrap_or_else(|| cx.focus_handle());
                 (project.id.clone(), focus)
@@ -3759,22 +3812,19 @@ impl ProjectView {
                 };
                 [MessageRole::User, MessageRole::Assistant].map(|role| {
                     let key = MessageKey::new(turn, role);
-                    let found_row = self.chat_find.matcher.current().and_then(|hit| {
-                        let row_id = key.feedback_id(thread_id);
-                        (hit.message_id == row_id).then_some(row_id)
-                    });
-                    let found = found_row.is_some();
+                    let row_id = key.feedback_id(thread_id);
+                    let found = self
+                        .chat_find
+                        .matcher
+                        .current()
+                        .is_some_and(|hit| hit.message_id == row_id);
                     let selected =
                         saved_target.is_some_and(|target| target.shown && target.message == key);
                     let (label, body) = match role {
                         MessageRole::User => {
-                            let range = found_row.as_deref().and_then(|id| {
-                                self.chat_find.matcher.active_source_range(id, &turn.text)
-                            });
-                            (
-                                "You".to_owned(),
-                                active_find_message(&turn.text, range, palette),
-                            )
+                            let matches =
+                                self.chat_find.matcher.source_matches(&row_id, &turn.text);
+                            ("You".to_owned(), find_message(&turn.text, matches, palette))
                         }
                         MessageRole::Assistant => (
                             if choice == AcpChoice::default() {
@@ -4517,8 +4567,26 @@ impl ProjectView {
                 |project| !visible_only || !self.collapsed_projects.contains(project),
                 |project| self.project_pin_rank(project),
                 |project| self.thread_pins.groups(snapshot, project),
+                |project| visible_only.then(|| self.full_project_previews.contains(project)),
+                self.selected_thread().map(|thread| thread.id.as_str()),
             )
         })
+    }
+
+    fn toggle_project_preview(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.sidebar_visible
+            || !self.can_toggle_sidebar(cx)
+            || self.transcript_search_open
+            || self.chat.saved_draft.open
+            || self.collapsed_projects.contains(id)
+            || !self.project_preview_focus.contains_key(id)
+        {
+            return;
+        }
+        if !self.full_project_previews.remove(id) {
+            self.full_project_previews.insert(id.to_owned());
+        }
+        cx.notify();
     }
 
     fn toggle_project_disclosure(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -4628,6 +4696,25 @@ impl ProjectView {
                     .text_color(rgb(palette.sidebar_muted))
                     .child(title)
                     .into_any_element(),
+                CatalogRow::ProjectPreview(project_id, hidden_count, showing_all) => {
+                    let action_project_id = project_id.to_owned();
+                    control(
+                        palette,
+                        SharedString::from(format!("native-catalog-project-preview-{project_id}")),
+                        if showing_all {
+                            "Show less".into()
+                        } else {
+                            format!("Show {hidden_count} more").into()
+                        },
+                        &self.project_preview_focus[project_id],
+                        window,
+                        cx,
+                        move |view, _, cx| view.toggle_project_preview(&action_project_id, cx),
+                    )
+                    .pl(px(20.))
+                    .w_full()
+                    .into_any_element()
+                }
                 CatalogRow::Thread(thread, dormant_pin) => {
                     let archived_title = dormant_pin.then(|| format!("{} (pinned)", thread.title));
                     self.row(
@@ -6087,7 +6174,9 @@ pub fn run(
                         selection: approved_files_project.clone().map(Selection::Project),
                         row_focus: BTreeMap::new(),
                         project_disclosure_focus: BTreeMap::new(),
+                        project_preview_focus: BTreeMap::new(),
                         collapsed_projects: BTreeSet::new(),
+                        full_project_previews: BTreeSet::new(),
                         sidebar_visible: true,
                         sidebar_focus: cx.focus_handle(),
                         sidebar_toggle_focus: cx.focus_handle(),
@@ -6350,6 +6439,64 @@ mod tests {
     }
 
     #[test]
+    fn project_preview_keeps_selection_and_only_counts_unpinned_active_threads() {
+        let make_thread = |id: String, archived_sequence| project_data::Thread {
+            title: id.clone(),
+            id,
+            project_id: "project".into(),
+            archived_sequence,
+        };
+        let mut threads = (0..9)
+            .map(|index| make_thread(format!("thread-{index}"), None))
+            .collect::<Vec<_>>();
+        threads.push(make_thread("archived".into(), Some(4)));
+        let snapshot = Snapshot {
+            sequence: 4,
+            projects: vec![project_data::Project {
+                id: "project".into(),
+                title: "Project".into(),
+            }],
+            threads,
+        };
+        let rows_for = |show_all| {
+            catalog_rows(
+                &snapshot,
+                |_| true,
+                |_| None,
+                |_| project_thread_pins_ui::PinnedGroups {
+                    active: vec![&snapshot.threads[0]],
+                    archived: vec![&snapshot.threads[9]],
+                },
+                |_| show_all,
+                Some("thread-8"),
+            )
+        };
+        let short = rows_for(Some(false));
+        assert!(matches!(
+            short[10],
+            CatalogRow::ProjectPreview("project", 1, false)
+        ));
+        assert!(matches!(short[9], CatalogRow::Thread(t, false) if t.id == "thread-8"));
+        assert!(matches!(short[12], CatalogRow::Thread(t, true) if t.id == "archived"));
+        let full = rows_for(Some(true));
+        assert!(matches!(
+            full[11],
+            CatalogRow::ProjectPreview("project", 1, true)
+        ));
+        let traversal = rows_for(None);
+        assert!(
+            !traversal
+                .iter()
+                .any(|row| matches!(row, CatalogRow::ProjectPreview(..)))
+        );
+        assert_eq!(
+            adjacent_catalog_thread(&traversal, Some("thread-8"), true)
+                .map(|(_, thread)| thread.id.as_str()),
+            Some("thread-7")
+        );
+    }
+
+    #[test]
     fn native_thread_step_uses_sidebar_order_and_stops_at_edges() {
         let project = |id: &str| project_data::Project {
             id: id.into(),
@@ -6383,6 +6530,8 @@ mod tests {
                 },
                 _ => PinnedGroups::default(),
             },
+            |_| None,
+            None,
         );
         assert_eq!(rows.len(), 8);
         assert!(matches!(rows[5], CatalogRow::Thread(thread, true) if thread.id == "a-dormant"));
@@ -6408,12 +6557,16 @@ mod tests {
                 assert_eq!(project, "b", "collapsed group must not load children");
                 PinnedGroups::default()
             },
+            |_| None,
+            None,
         );
         let ranked = catalog_rows(
             &snapshot,
             |_| false,
             |id| (id == "b").then_some(0),
             |_| PinnedGroups::default(),
+            |_| None,
+            None,
         );
         assert!(matches!(ranked[0], CatalogRow::Project(project) if project.id == "b"));
         assert!(matches!(ranked[1], CatalogRow::Project(project) if project.id == "a"));

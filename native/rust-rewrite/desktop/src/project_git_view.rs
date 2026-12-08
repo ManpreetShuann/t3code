@@ -1,4 +1,6 @@
 //! Presentation and request fencing for one selected project's read-only index.
+use std::collections::BTreeMap;
+
 use crate::{
     appearance::Palette,
     thread::{ProjectGitEntry, ProjectGitInventory},
@@ -231,6 +233,93 @@ impl HeadView {
     }
 }
 
+/// Mirror the original diff tree's one row per repository path and directory
+/// context, without interpreting index entries as working-tree diff statuses.
+struct IndexedPath<'a> {
+    name: &'a str,
+    stages: &'a [ProjectGitEntry],
+}
+
+impl IndexedPath<'_> {
+    fn unmerged(&self) -> bool {
+        self.stages.iter().any(|entry| entry.stage != 0)
+    }
+}
+
+#[derive(Default)]
+struct IndexListing<'a> {
+    directories: BTreeMap<&'a str, Vec<IndexedPath<'a>>>,
+    loaded_paths: usize,
+    shown_paths: usize,
+}
+
+fn index_listing<'a>(entries: &'a [ProjectGitEntry], filter: &Filter) -> IndexListing<'a> {
+    let mut result = IndexListing::default();
+    // The checked bounded response orders entries by path, then stage.
+    for stages in entries.chunk_by(|left, right| left.path == right.path) {
+        result.loaded_paths += 1;
+        let path = stages[0].path.as_str();
+        if !filter.matches(path) {
+            continue;
+        }
+        let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
+        result
+            .directories
+            .entry(directory)
+            .or_default()
+            .push(IndexedPath { name, stages });
+        result.shown_paths += 1;
+    }
+    result
+}
+
+fn index_stage_label(stage: u8) -> &'static str {
+    match stage {
+        0 => "Index",
+        1 => "Base",
+        2 => "Ours",
+        3 => "Theirs",
+        _ => "Unknown stage",
+    }
+}
+
+fn index_mode_label(mode: &str) -> &str {
+    match mode {
+        "100644" => "File",
+        "100755" => "Executable",
+        "120000" => "Symbolic link",
+        "160000" => "Submodule",
+        other => other,
+    }
+}
+
+fn index_path_row(path: IndexedPath<'_>, palette: Palette) -> Div {
+    let unmerged = path.unmerged();
+    div()
+        .pl_2()
+        .py_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(div().text_sm().child(path.name.to_owned()))
+        .children(unmerged.then(|| {
+            div()
+                .text_xs()
+                .text_color(rgb(palette.warning))
+                .child("Unmerged index path")
+        }))
+        .children(path.stages.iter().map(|entry| {
+            div()
+                .text_xs()
+                .text_color(rgb(palette.muted))
+                .child(format!(
+                    "{} · {}",
+                    index_stage_label(entry.stage),
+                    index_mode_label(&entry.mode),
+                ))
+        }))
+}
+
 pub(super) fn results(state: &State, filter: &Filter, palette: Palette) -> Div {
     let surface = div().flex().flex_col().gap_1();
     match state {
@@ -243,19 +332,15 @@ pub(super) fn results(state: &State, filter: &Filter, palette: Palette) -> Div {
                 .child(*message),
         ),
         State::Loaded(data) => {
-            let shown = data
-                .entries
-                .iter()
-                .filter(|entry| filter.matches(&entry.path))
-                .collect::<Vec<_>>();
+            let listing = index_listing(&data.entries, filter);
             let label = format!(
                 "{} of {} loaded index {} shown",
-                shown.len(),
-                data.entries.len(),
-                if data.entries.len() == 1 {
-                    "entry"
+                listing.shown_paths,
+                listing.loaded_paths,
+                if listing.loaded_paths == 1 {
+                    "path"
                 } else {
-                    "entries"
+                    "paths"
                 },
             );
             surface
@@ -271,14 +356,16 @@ pub(super) fn results(state: &State, filter: &Filter, palette: Palette) -> Div {
                         "Use a single-line filter of at most 256 bytes without control characters.",
                     )
                 }))
-                .children((shown.is_empty() && *filter != Filter::Invalid).then(|| {
-                    div().text_sm().child(if data.entries.is_empty() {
-                        "No indexed paths were loaded."
-                    } else {
-                        "No loaded paths match this filter."
-                    })
-                }))
-                .children(shown.into_iter().map(|row: &ProjectGitEntry| {
+                .children(
+                    (listing.shown_paths == 0 && *filter != Filter::Invalid).then(|| {
+                        div().text_sm().child(if data.entries.is_empty() {
+                            "No indexed paths were loaded."
+                        } else {
+                            "No loaded paths match this filter."
+                        })
+                    }),
+                )
+                .children(listing.directories.into_iter().map(|(directory, paths)| {
                     div()
                         .p_2()
                         .min_w_0()
@@ -286,14 +373,14 @@ pub(super) fn results(state: &State, filter: &Filter, palette: Palette) -> Div {
                         .rounded_md()
                         .flex()
                         .flex_col()
-                        .gap_1()
-                        .child(div().text_sm().child(row.path.clone()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(palette.muted))
-                                .child(format!("Mode {} · Stage {}", row.mode, row.stage)),
-                        )
+                        .child(div().text_xs().text_color(rgb(palette.muted)).child(
+                            if directory.is_empty() {
+                                "Repository root".to_string()
+                            } else {
+                                format!("{directory}/")
+                            },
+                        ))
+                        .children(paths.into_iter().map(|path| index_path_row(path, palette)))
                 }))
         }
     }
@@ -302,6 +389,77 @@ pub(super) fn results(state: &State, filter: &Filter, palette: Palette) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(path: &str, stage: u8, mode: &str) -> ProjectGitEntry {
+        ProjectGitEntry {
+            path: path.into(),
+            stage,
+            mode: mode.into(),
+        }
+    }
+
+    #[test]
+    fn index_listing_groups_full_parent_paths_and_preserves_file_directory_collisions() {
+        let entries = [
+            entry("README.md", 0, "100644"),
+            entry("src", 2, "100644"),
+            entry("src/lib.rs", 0, "100644"),
+            entry("src/nested/lib.rs", 0, "100644"),
+            entry("tests/lib.rs", 0, "100644"),
+        ];
+        let listing = index_listing(&entries, &Filter::All);
+        assert_eq!(listing.loaded_paths, 5);
+        assert_eq!(listing.shown_paths, 5);
+        assert_eq!(
+            listing.directories.keys().copied().collect::<Vec<_>>(),
+            ["", "src", "src/nested", "tests"]
+        );
+        assert_eq!(listing.directories[""][0].name, "README.md");
+        assert_eq!(listing.directories[""][1].name, "src");
+        assert_eq!(listing.directories["src"][0].name, "lib.rs");
+        assert_eq!(listing.directories["src/nested"][0].name, "lib.rs");
+
+        let filtered = index_listing(&entries, &Filter::from_input("NESTED/LIB"));
+        assert_eq!(filtered.loaded_paths, 5);
+        assert_eq!(filtered.shown_paths, 1);
+        assert_eq!(
+            filtered.directories.keys().copied().collect::<Vec<_>>(),
+            ["src/nested"]
+        );
+    }
+
+    #[test]
+    fn index_listing_counts_unmerged_stages_as_one_path_and_labels_actual_stages() {
+        let entries = [
+            entry("src/link", 1, "100644"),
+            entry("src/link", 3, "120000"),
+            entry("src/run", 0, "100755"),
+        ];
+        let listing = index_listing(&entries, &Filter::from_input("SRC"));
+        assert_eq!((listing.loaded_paths, listing.shown_paths), (2, 2));
+        let paths = &listing.directories["src"];
+        assert_eq!(paths[0].name, "link");
+        assert!(paths[0].unmerged());
+        assert_eq!(
+            paths[0]
+                .stages
+                .iter()
+                .map(|entry| (
+                    index_stage_label(entry.stage),
+                    index_mode_label(&entry.mode)
+                ))
+                .collect::<Vec<_>>(),
+            [("Base", "File"), ("Theirs", "Symbolic link")]
+        );
+        assert!(!paths[1].unmerged());
+        assert_eq!(index_stage_label(paths[1].stages[0].stage), "Index");
+        assert_eq!(index_mode_label(&paths[1].stages[0].mode), "Executable");
+        assert_eq!(index_mode_label("160000"), "Submodule");
+
+        let invalid = index_listing(&entries, &Filter::Invalid);
+        assert_eq!((invalid.loaded_paths, invalid.shown_paths), (2, 0));
+        assert!(invalid.directories.is_empty());
+    }
 
     #[test]
     fn git_head_is_explicit_separately_retryable_and_only_labels_known_facts() {

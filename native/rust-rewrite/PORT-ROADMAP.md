@@ -122,7 +122,11 @@ provider, or enable a second selected Send or the original bounded
 history route. The supervisor may now prepare the exact disposable scope
 and working directory before connecting a peer. Activation consumes one
 matching in-process witness; crossed preparations fail before any ACP
-handshake. This witness is not process-isolation proof. The explicit
+handshake. This witness is not process-isolation proof. The inert
+readiness contract binds any eventual plan to that exact prepared scope
+and keeps the local recorded cwd separate from the peer-private
+`/work`. Current synthetic transport behavior is unchanged; there is
+still no independently verified production host or stream authority. The explicit
 selected-retained supervisor path can reopen one naturally completed
 pair after the exact peer and both writers are gone. Its native-only artifact rechecks the same catalog selection,
 immutable creation receipt, and real stored message IDs in a fresh
