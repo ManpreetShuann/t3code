@@ -34,6 +34,7 @@ for project, title in [("approved-fixture", "Generated project"), ("unapproved-f
 for thread, project, title in [
     ("alpha", "approved-fixture", "First saved thread"),
     ("beta", "approved-fixture", "Second saved thread"),
+    ("title-only", "approved-fixture", "Unapproved title-only thread"),
     ("foreign", "unapproved-fixture", "Do not disclose"),
 ]:
     payload = json.dumps({"id": thread,"projectId": project,"title": title,
@@ -45,7 +46,7 @@ for thread, project, title in [
         " VALUES (?,?,?,'fixture','approval-required','default',?,?,?)",
         (thread, project, title, at, at, payload),
     )
-for thread in ("alpha", "foreign"):
+for thread in ("alpha", "beta", "foreign"):
     run = f"run-{thread}"
     payload = json.dumps({"id": run, "threadId": thread, "status": "completed"})
     connection.execute(
@@ -57,6 +58,8 @@ for thread in ("alpha", "foreign"):
         (100, "user_message", "Generated question with literal <example> text"),
         (101, "assistant_message", "Generated stored response"),
     ]:
+        if thread != "alpha":
+            text = f"{thread} only: {text}"
         item = f"item-{thread}-{ordinal}"
         payload = json.dumps({
             "id": item, "threadId": thread, "runId": run, "ordinal": ordinal, "type": kind,
@@ -91,8 +94,95 @@ if [[ $# == 3 ]]; then
     fi
     printf '%s\n' "$text_receipt"
 fi
+# Compose the offline bundle through the same two executables. Approvals
+# are supplied separately at both ends, never inferred from the saved rows.
+snapshot="$scratch/closed-copy.sqlite"
+bundle="$scratch/bundle.bin"
+"$1" --copied-snapshot "$snapshot" --project approved-fixture --bundle \
+    --thread alpha --thread beta >"$bundle"
+bundle_view=("$2" --bundle --project-id approved-fixture --headless)
+bundle_receipt="$("${bundle_view[@]}" --approved-thread-id alpha --approved-thread-id beta <"$bundle")"
+[[ "$bundle_receipt" == 'Native copied project bundle verified scoped saved text navigation.' ]]
+
+# One approval is also valid, without silently pulling other text.
+"$1" --copied-snapshot "$snapshot" --project approved-fixture --bundle \
+    --thread alpha >"$scratch/single.bin"
+[[ "$("${bundle_view[@]}" --approved-thread-id alpha <"$scratch/single.bin")" == "$bundle_receipt" ]]
+
+# Non-roster metadata is available for navigation, but neither foreign
+# metadata, workspace roots, nor any unapproved transcript may be present.
+python3 - "$bundle" "$scratch" <<'PYBUNDLE'
+import json, struct, sys
+from pathlib import Path
+
+frame = Path(sys.argv[1]).read_bytes()
+for expected in (b"Unapproved title-only thread", b"Generated stored response",
+                 b"beta only: Generated stored response"):
+    assert expected in frame, expected
+for refused in (b"foreign only:", b"Do not disclose", b"not-a-workspace"):
+    assert refused not in frame, refused
+
+# Re-encode well-formed records with mismatched identities and titles,
+# so these failures test data binding rather than just a bad magic byte.
+magic = b"T3CB\x01"
+assert frame.startswith(magic)
+position = len(magic)
+records = []
+while position < len(frame):
+    length, = struct.unpack_from(">I", frame, position)
+    position += 4
+    records.append(frame[position:position + length])
+    position += length
+assert position == len(frame) and len(records) == 3
+catalog, alpha, beta = records
+root = Path(sys.argv[2])
+
+def write(name, *records):
+    wire = magic + b"".join(struct.pack(">I", len(record)) + record for record in records)
+    (root / name).write_bytes(wire)
+
+write("swapped.bin", catalog, beta, alpha)
+crossed = json.loads(alpha)
+crossed["transcript"]["title"] = "A mismatched title"
+write("wrong-title.bin", catalog, json.dumps(crossed).encode(), beta)
+assert b"beta only:" not in (root / "single.bin").read_bytes()
+PYBUNDLE
+
+reject() {
+    local label=$1
+    shift
+    if "$@" >"$scratch/rejected.out" 2>/dev/null || [[ -s "$scratch/rejected.out" ]]; then
+        printf 'Copied bundle accepted or disclosed output for %s.\n' "$label" >&2
+        exit 1
+    fi
+}
+reject 'a foreign thread' "$1" --copied-snapshot "$snapshot" \
+    --project approved-fixture --bundle --thread alpha --thread foreign
+reject 'a duplicate thread' "$1" --copied-snapshot "$snapshot" \
+    --project approved-fixture --bundle --thread alpha --thread alpha
+reject 'an empty approval roster' "$1" --copied-snapshot "$snapshot" \
+    --project approved-fixture --bundle
+reject 'more than four approvals' "$1" --copied-snapshot "$snapshot" \
+    --project approved-fixture --bundle --thread alpha --thread beta --thread title-only --thread foreign --thread extra
+reject 'a crossed project' "$2" --bundle --project-id unapproved-fixture --headless \
+    --approved-thread-id alpha --approved-thread-id beta <"$bundle"
+reject 'a smaller approved roster' "${bundle_view[@]}" --approved-thread-id alpha <"$bundle"
+reject 'a reversed approved roster' "${bundle_view[@]}" \
+    --approved-thread-id beta --approved-thread-id alpha <"$bundle"
+reject 'duplicate viewer approvals' "${bundle_view[@]}" \
+    --approved-thread-id alpha --approved-thread-id alpha <"$bundle"
+reject 'a title-only substitute' "${bundle_view[@]}" \
+    --approved-thread-id alpha --approved-thread-id title-only <"$bundle"
+cp -- "$bundle" "$scratch/trailing.bin"
+printf '\000' >>"$scratch/trailing.bin"
+head -c -1 -- "$bundle" >"$scratch/truncated.bin"
+for invalid in trailing.bin truncated.bin frame.json swapped.bin wrong-title.bin; do
+    reject "$invalid" "${bundle_view[@]}" \
+        --approved-thread-id alpha --approved-thread-id beta <"$scratch/$invalid"
+done
 [[ "$(sha256sum -- "$scratch/closed-copy.sqlite")" == "$before" ]]
 for suffix in journal wal shm; do
     [[ ! -e "$scratch/closed-copy.sqlite-$suffix" ]]
 done
 printf '%s\n' "$receipt"
+printf '%s\n' "$bundle_receipt"

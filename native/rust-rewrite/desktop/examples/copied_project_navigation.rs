@@ -5,9 +5,18 @@ use std::io;
 use clap::Parser;
 use gpui::{
     App, Application, Bounds, Context, FocusHandle, KeyDownEvent, ScrollHandle, SharedString,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    Window, WindowBounds, WindowOptions, div, point, prelude::*, px, rgb, size,
 };
-use t3_native_desktop::persisted_navigation::Navigation;
+use t3_native_desktop::{
+    persisted_navigation::Navigation,
+    persisted_transcript::{SavedTranscript, TextRole},
+};
+
+#[path = "support/copied_project_navigation_bundle.rs"]
+mod bundle;
+use bundle::{Transcripts, check_bundle, read_bundle, selected_transcript};
+
+const TRANSCRIPT_PAGE: usize = 16;
 
 #[derive(Parser)]
 #[command(about = "Browse titles in one verified read-only original project catalog from stdin")]
@@ -15,7 +24,13 @@ struct Args {
     /// Independently approved original project ID.
     #[arg(long)]
     project_id: String,
-    /// Do not open a window; verify navigation with two saved rows.
+    /// Read a bundle instead of a standalone catalog.
+    #[arg(long, requires = "approved_thread_id")]
+    bundle: bool,
+    /// Separately approved transcript IDs in wire order (1 to 4 with --bundle).
+    #[arg(long, requires = "bundle")]
+    approved_thread_id: Vec<String>,
+    /// Do not open a window; verify scoped navigation.
     #[arg(long)]
     headless: bool,
 }
@@ -26,10 +41,22 @@ fn main() -> Result<(), &'static str> {
     if io::IsTerminal::is_terminal(&reader) {
         return Err("Provide one approved catalog frame through stdin.");
     }
-    let mut model = Navigation::read_frame(reader.lock(), &args.project_id)?;
+    let (mut model, transcripts) = if args.bundle {
+        read_bundle(reader.lock(), &args.project_id, &args.approved_thread_id)?
+    } else {
+        (
+            Navigation::read_frame(reader.lock(), &args.project_id)?,
+            Transcripts::new(),
+        )
+    };
     if args.headless {
-        headless(&mut model)?;
-        println!("Native copied project catalog verified exact saved-thread navigation.");
+        if args.bundle {
+            check_bundle(&mut model, &transcripts)?;
+            println!("Native copied project bundle verified scoped saved text navigation.");
+        } else {
+            headless(&mut model)?;
+            println!("Native copied project catalog verified exact saved-thread navigation.");
+        }
         return Ok(());
     }
     Application::new().run(move |cx: &mut App| {
@@ -47,6 +74,8 @@ fn main() -> Result<(), &'static str> {
                         model,
                         focus,
                         scroll: ScrollHandle::new(),
+                        transcripts,
+                        pane: TranscriptPane::default(),
                     }
                 })
             })
@@ -119,10 +148,36 @@ struct CatalogView {
     model: Navigation,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    transcripts: Transcripts,
+    pane: TranscriptPane,
+}
+
+#[derive(Default)]
+struct TranscriptPane {
+    shown_thread: Option<String>,
+    page: usize,
+    scroll: ScrollHandle,
+}
+
+impl TranscriptPane {
+    fn sync(&mut self, selected: Option<&SavedTranscript>) {
+        let id = selected.map(SavedTranscript::thread_id);
+        if self.shown_thread.as_deref() != id {
+            self.shown_thread = id.map(str::to_owned);
+            self.page = selected.map_or(0, |copy| page_count(copy.items().len()) - 1);
+            self.scroll = ScrollHandle::new();
+        }
+    }
+}
+
+fn page_count(rows: usize) -> usize {
+    rows.div_ceil(TRANSCRIPT_PAGE).max(1)
 }
 
 impl CatalogView {
-    fn reveal_selection(&self) {
+    fn reveal_selection(&mut self) {
+        self.pane
+            .sync(selected_transcript(&self.model, &self.transcripts));
         if let Some(index) = selected_row(&self.model) {
             self.scroll.scroll_to_item(index);
         }
@@ -169,10 +224,11 @@ impl Render for CatalogView {
                     }))
             })
             .collect::<Vec<_>>();
+        let transcript = self.render_transcript(cx);
         let message = if selected.is_some() {
-            "This view contains the saved thread title only. It does not load messages or start a provider."
+            "No approved text copy for this thread. Its title is still available."
         } else {
-            "Select a saved thread to inspect its title. This catalog opens without chat or write access."
+            "Select a saved thread. This catalog opens without chat or write access."
         };
         div()
             .size_full()
@@ -244,6 +300,7 @@ impl Render for CatalogView {
                                     .child(div().truncate().child(project))
                                     .on_click(cx.listener(|view, _, window, cx| {
                                         view.model.select_project();
+                                        view.reveal_selection();
                                         view.focus.focus(window);
                                         cx.notify();
                                     })),
@@ -270,6 +327,7 @@ impl Render for CatalogView {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .min_h_0()
                             .p_6()
                             .flex()
                             .flex_col()
@@ -282,9 +340,116 @@ impl Render for CatalogView {
                                     .child(nav_button("copied-forward", "Forward", true, cx)),
                             )
                             .child(div().text_2xl().truncate().child(title))
-                            .child(div().text_sm().text_color(rgb(0xa7bad0)).child(message)),
+                            .children(
+                                transcript.is_none().then(|| {
+                                    div().text_sm().text_color(rgb(0xa7bad0)).child(message)
+                                }),
+                            )
+                            .children(transcript),
                     ),
             )
+    }
+}
+
+impl CatalogView {
+    fn render_transcript(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let copy = selected_transcript(&self.model, &self.transcripts)?;
+        let rows = copy.items();
+        let pages = page_count(rows.len());
+        let page = self.pane.page.min(pages - 1);
+        let start = page * TRANSCRIPT_PAGE;
+        let end = (start + TRANSCRIPT_PAGE).min(rows.len());
+        let messages = rows[start..end].iter().map(|item| {
+            let (label, panel) = match item.role() {
+                TextRole::User => ("You", 0x22374b),
+                TextRole::Assistant => ("Assistant", 0x202b37),
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .rounded_md()
+                .p_3()
+                .bg(rgb(panel))
+                .child(div().text_xs().text_color(rgb(0xa7bbd0)).child(label))
+                .child(div().text_sm().child(item.text().to_owned()))
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .children((page > 0).then(|| {
+                            self.page_button("copy-older", "Older", false, copy.thread_id(), cx)
+                        }))
+                        .children((page + 1 < pages).then(|| {
+                            self.page_button("copy-newer", "Newer", true, copy.thread_id(), cx)
+                        }))
+                        .child(div().text_xs().text_color(rgb(0x9eafc3)).child(format!(
+                            "Saved text · Page {} of {}",
+                            page + 1,
+                            pages
+                        ))),
+                )
+                .child(
+                    div()
+                        .id("copied-catalog-text")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_2()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.pane.scroll)
+                        .when(rows.is_empty(), |pane| {
+                            pane.child("No settled local plain-text messages in this copy.")
+                        })
+                        .children(messages),
+                ),
+        )
+    }
+
+    fn page_button(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        newer: bool,
+        expected: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let expected = expected.to_owned();
+        div()
+            .id(id)
+            .cursor_pointer()
+            .rounded_md()
+            .px_2()
+            .py_1()
+            .bg(rgb(0x243346))
+            .hover(|style| style.bg(rgb(0x305071)))
+            .child(title)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                let Some(copy) = selected_transcript(&view.model, &view.transcripts)
+                    .filter(|copy| copy.thread_id() == expected)
+                else {
+                    return;
+                };
+                let max = page_count(copy.items().len()) - 1;
+                view.pane.page = if newer {
+                    (view.pane.page + 1).min(max)
+                } else {
+                    view.pane.page.saturating_sub(1)
+                };
+                view.pane.scroll.set_offset(point(px(0.), px(0.)));
+                view.focus.focus(window);
+                cx.notify();
+            }))
     }
 }
 

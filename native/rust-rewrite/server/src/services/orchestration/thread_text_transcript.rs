@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{Connection, Row, params, types::ValueRef};
+use rusqlite::{Connection, Row, Transaction, params, types::ValueRef};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -64,6 +64,19 @@ pub fn read_persisted_thread_text_transcript(
         return Err(invalid());
     }
     let tx = sql.unchecked_transaction().map_err(unavailable)?;
+    let transcript = read_thread_text_in_snapshot(&tx, approved_project_id, exact_thread_id)?;
+    tx.commit().map_err(unavailable)?;
+    Ok(transcript)
+}
+
+pub(super) fn read_thread_text_in_snapshot(
+    tx: &Transaction<'_>,
+    approved_project_id: &str,
+    exact_thread_id: &str,
+) -> Stored<SavedThreadTextTranscript> {
+    if !valid_label(approved_project_id, MAX_ID) || !valid_label(exact_thread_id, MAX_ID) {
+        return Err(invalid());
+    }
     for table in [
         "projection_projects",
         "orchestration_v2_projection_threads",
@@ -162,7 +175,6 @@ pub fn read_persisted_thread_text_transcript(
         }
         items
     };
-    tx.commit().map_err(unavailable)?;
     Ok(SavedThreadTextTranscript {
         thread_id: exact_thread_id.into(),
         title,

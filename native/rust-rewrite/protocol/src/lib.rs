@@ -1,3 +1,4 @@
+pub mod copied_bundle;
 pub mod persisted_navigation;
 mod retained_preview_transcript;
 pub use retained_preview_transcript::{

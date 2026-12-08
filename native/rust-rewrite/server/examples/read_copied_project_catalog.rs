@@ -19,17 +19,19 @@ mod linux {
         io::Errno,
         process::geteuid,
     };
-    use t3_native_protocol::persisted_navigation::{
-        PERSISTED_NAVIGATION_MAX_WIRE_BYTES, PersistedNavigationCatalog,
+    use t3_native_protocol::{
+        copied_bundle::MAX_BUNDLE_TRANSCRIPTS,
+        persisted_navigation::{PERSISTED_NAVIGATION_MAX_WIRE_BYTES, PersistedNavigationCatalog},
     };
     use t3_native_server::services::orchestration::{
+        copied_project_bundle::read_persisted_copied_project_bundle,
         project_threads_catalog::read_persisted_project_threads_catalog,
         thread_text_transcript::{
             SavedThreadTextTranscript, read_persisted_thread_text_transcript,
         },
     };
 
-    pub(super) const USAGE: &str = "Expected --copied-snapshot /absolute/private/copy.sqlite --project EXACT_PROJECT_ID [--thread EXACT_THREAD_ID].";
+    pub(super) const USAGE: &str = "Expected --copied-snapshot /absolute/private/copy.sqlite --project EXACT_PROJECT_ID [--thread EXACT_THREAD_ID | --bundle --thread EXACT_THREAD_ID [--thread EXACT_THREAD_ID ...]].";
     pub(super) const REFUSED: &str = "The copied project data could not be read safely.";
     const MAX_TRANSCRIPT_WIRE_BYTES: usize = 4 * 1024 * 1024 + 4096;
     const MAX_DB_BYTES: i64 = 32 * 1024 * 1024;
@@ -41,6 +43,7 @@ mod linux {
         pub path: PathBuf,
         pub project: String,
         pub thread: Option<String>,
+        pub bundle: Vec<String>,
     }
 
     pub(super) fn arguments(
@@ -55,14 +58,25 @@ mod linux {
             return Err(USAGE);
         }
         let project = read_id(args.next())?;
+        let mut bundle = Vec::new();
         let thread = match args.next().as_deref() {
             None => None,
-            Some(flag) if flag == OsStr::new("--thread") => {
-                let id = read_id(args.next())?;
-                if id.starts_with("--") {
+            Some(flag) if flag == OsStr::new("--thread") => Some(read_thread_id(args.next())?),
+            Some(flag) if flag == OsStr::new("--bundle") => {
+                while let Some(flag) = args.next() {
+                    if flag != OsStr::new("--thread") || bundle.len() == MAX_BUNDLE_TRANSCRIPTS {
+                        return Err(USAGE);
+                    }
+                    let id = read_thread_id(args.next())?;
+                    if bundle.contains(&id) {
+                        return Err(USAGE);
+                    }
+                    bundle.push(id);
+                }
+                if bundle.is_empty() {
                     return Err(USAGE);
                 }
-                Some(id)
+                None
             }
             Some(_) => return Err(USAGE),
         };
@@ -73,6 +87,7 @@ mod linux {
             path,
             project,
             thread,
+            bundle,
         })
     }
 
@@ -81,6 +96,14 @@ mod linux {
             .and_then(|value| value.into_string().ok())
             .ok_or(USAGE)?;
         if id.is_empty() || id.len() > 256 || id.trim() != id || id.chars().any(char::is_control) {
+            return Err(USAGE);
+        }
+        Ok(id)
+    }
+
+    fn read_thread_id(argument: Option<OsString>) -> Result<String, &'static str> {
+        let id = read_id(argument)?;
+        if id.starts_with("--") {
             return Err(USAGE);
         }
         Ok(id)
@@ -102,6 +125,23 @@ mod linux {
         project: &str,
         thread: Option<&str>,
     ) -> Result<Vec<u8>, &'static str> {
+        read_output(path, project, thread, None)
+    }
+
+    pub(super) fn read_bundle(
+        path: &Path,
+        project: &str,
+        thread_ids: &[String],
+    ) -> Result<Vec<u8>, &'static str> {
+        read_output(path, project, None, Some(thread_ids))
+    }
+
+    fn read_output(
+        path: &Path,
+        project: &str,
+        thread: Option<&str>,
+        bundle: Option<&[String]>,
+    ) -> Result<Vec<u8>, &'static str> {
         let scope = Snapshot::probe(path)?;
         scope.require_stable()?;
         let sql = Connection::open_with_flags(
@@ -118,7 +158,9 @@ mod linux {
         sql.pragma_update(None, "query_only", true)
             .map_err(|_| REFUSED)?;
         scope.require_stable()?;
-        let wire = if let Some(thread_id) = thread {
+        let wire = if let Some(ids) = bundle {
+            read_persisted_copied_project_bundle(&sql, project, ids).map_err(|_| REFUSED)?
+        } else if let Some(thread_id) = thread {
             let transcript = read_persisted_thread_text_transcript(&sql, project, thread_id)
                 .map_err(|_| REFUSED)?;
             if transcript.thread_id != thread_id {
@@ -433,6 +475,40 @@ mod linux {
         }
 
         #[test]
+        fn bundle_emits_only_the_selected_transcript_and_leaves_the_snapshot_unchanged() {
+            let (directory, path) = fixture(false);
+            let before = fs::read(&path).unwrap();
+            let wire = read_bundle(&path, PROJECT, &[THREAD.into()]).unwrap();
+            let mut frames = wire.strip_prefix(b"T3CB\x01").unwrap();
+            let mut next = || {
+                let (length, rest) = frames.split_at(4);
+                let length = u32::from_be_bytes(length.try_into().unwrap()) as usize;
+                let (frame, tail) = rest.split_at(length);
+                frames = tail;
+                serde_json::from_slice::<Value>(frame).unwrap()
+            };
+            assert_eq!(next()["project"]["id"], PROJECT);
+            let transcript = next();
+            assert_eq!(transcript["projectId"], PROJECT);
+            assert_eq!(transcript["transcript"]["threadId"], THREAD);
+            assert_eq!(
+                transcript["transcript"]["items"][1]["text"],
+                "Generated answer"
+            );
+            assert!(frames.is_empty());
+            assert_eq!(
+                read_bundle(&path, PROJECT, &[THREAD.into(), "thread-other".into()]).unwrap_err(),
+                REFUSED
+            );
+            assert_eq!(
+                read_bundle(&path, PROJECT, &[THREAD.into(), THREAD.into()]).unwrap_err(),
+                REFUSED
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert_eq!(directory.path().read_dir().unwrap().count(), 1);
+        }
+
+        #[test]
         fn rejects_links_sidecars_public_paths_and_wal_even_without_a_sidecar() {
             let (dir, path) = fixture(false);
             let symlink_path = dir.path().join("link.sqlite");
@@ -489,7 +565,8 @@ mod linux {
                 Input {
                     path: PathBuf::from("/copy.sqlite"),
                     project: PROJECT.into(),
-                    thread: None
+                    thread: None,
+                    bundle: Vec::new()
                 }
             );
             assert!(cli(&["--copied-snapshot", "/copy.sqlite", "--thread", PROJECT]).is_err());
@@ -525,6 +602,28 @@ mod linux {
             .unwrap();
             assert_eq!(chosen.project, PROJECT);
             assert_eq!(chosen.thread.as_deref(), Some("thread-exact"));
+            let prefix = [
+                "--copied-snapshot",
+                "/copy.sqlite",
+                "--project",
+                PROJECT,
+                "--bundle",
+            ];
+            assert!(cli(&prefix).is_err());
+            for suffix in [
+                vec!["--thread", THREAD, "--thread", THREAD],
+                vec!["--thread", THREAD, "--thread"],
+                vec![
+                    "--thread", "1", "--thread", "2", "--thread", "3", "--thread", "4", "--thread",
+                    "5",
+                ],
+            ] {
+                assert!(cli(&[prefix.as_slice(), &suffix].concat()).is_err());
+            }
+            let chosen =
+                cli(&[prefix.as_slice(), &["--thread", "b", "--thread", "a"]].concat()).unwrap();
+            assert_eq!(chosen.bundle, ["b", "a"]);
+            assert_eq!(chosen.thread, None);
             let (directory, _) = fixture(false);
             let missing = directory.path().join("does-not-exist.snapshot");
             assert_eq!(read(&missing, PROJECT, None).unwrap_err(), REFUSED);
@@ -543,7 +642,12 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
-    match linux::read(&input.path, &input.project, input.thread.as_deref()) {
+    let result = if input.bundle.is_empty() {
+        linux::read(&input.path, &input.project, input.thread.as_deref())
+    } else {
+        linux::read_bundle(&input.path, &input.project, &input.bundle)
+    };
+    match result {
         Ok(wire) if std::io::stdout().lock().write_all(&wire).is_ok() => {
             std::process::ExitCode::SUCCESS
         }

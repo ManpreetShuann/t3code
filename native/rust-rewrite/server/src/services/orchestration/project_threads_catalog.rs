@@ -2,7 +2,7 @@
 //! paths, repository data, provider fields, transcript, routes, or mutations.
 //! The caller is responsible for approving the project and opening its DB.
 
-use rusqlite::{Connection, Row, types::ValueRef};
+use rusqlite::{Connection, Row, Transaction, types::ValueRef};
 use serde::Serialize;
 
 use super::{
@@ -76,6 +76,18 @@ pub fn read_persisted_project_threads_catalog(
         return Err(invalid());
     }
     let tx = sql.unchecked_transaction().map_err(unavailable)?;
+    let catalog = read_project_threads_in_snapshot(&tx, approved_project_id)?;
+    tx.commit().map_err(unavailable)?;
+    Ok(catalog)
+}
+
+pub(super) fn read_project_threads_in_snapshot(
+    tx: &Transaction<'_>,
+    approved_project_id: &str,
+) -> Stored<ProjectThreadsCatalog> {
+    if !valid_text(approved_project_id, MAX_ID_BYTES) {
+        return Err(invalid());
+    }
     for name in [PROJECTS, THREADS] {
         let ordinary: bool = tx
             .query_row(
@@ -141,7 +153,6 @@ pub fn read_persisted_project_threads_catalog(
         }
         threads
     };
-    tx.commit().map_err(unavailable)?;
     Ok(ProjectThreadsCatalog { project, threads })
 }
 

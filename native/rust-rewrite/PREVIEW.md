@@ -457,3 +457,22 @@ THREAD_ID`. Its read-only view pages the saved items without starting a
 session. The generated smoke script accepts this viewer path as a third
 argument. No real database or graphical window interaction is tested by
 that smoke.
+
+To browse more than one independently approved saved thread in the same
+project, use the opt-in bundle mode. List the exact same approved thread IDs
+in the same order on both sides of the pipe (one to four distinct IDs):
+
+```sh
+"$SERVER_READER" --copied-snapshot /absolute/private/copy.sqlite \
+  --project PROJECT_ID --bundle --thread THREAD_A --thread THREAD_B |
+  "$NATIVE_TEXT_VIEW" --bundle --project-id PROJECT_ID \
+    --approved-thread-id THREAD_A --approved-thread-id THREAD_B
+```
+
+Here `NATIVE_TEXT_VIEW` is the absolute path to the `copied_thread_text`
+desktop example. The bundle contains only completed user and assistant text
+for the listed threads. It does not discover or open other threads, start
+a provider, or modify the copy. Keep the pipe local and do not redirect the
+reader's output into logs. Add `--headless` to the viewer when checking the
+pipeline against a generated disposable snapshot. That check does not
+verify visual appearance or live provider behavior.

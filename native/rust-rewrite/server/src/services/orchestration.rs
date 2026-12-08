@@ -16,6 +16,7 @@
 //! in a later wave and stay with the older lane in `auth/rpc.rs` until then.
 
 pub mod checkpoints;
+pub mod copied_project_bundle;
 pub mod db;
 pub mod decode;
 pub mod diffs;
