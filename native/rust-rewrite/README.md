@@ -79,10 +79,14 @@ cargo run --locked -p t3-native-server --example event_shell_sidebar -- \
 
 The window reads the same Rust event-backed shell used by the original
 protocol. It opens a fresh disposable project and only shows its project and
-thread labels. Refresh is read-only. The example does not open real project
+thread labels. It follows verified updates; Refresh reconnects if the stream
+disconnects. Open a selected dormant thread to read its empty conversation
+from the same store. The example's session is read-only. It does not open real project
 paths, create threads from the desktop, or start a provider.
 Use `--check` before the executable path to verify the authorized native
-snapshot read without displaying a window.
+snapshot and stream synchronization without displaying a window.
+Use `--check-delta` to verify that the read-only client receives a new
+synthetic thread after the supervisor commits it and opens its projection.
 
 ## Reopen a saved synthetic ACP transcript
 

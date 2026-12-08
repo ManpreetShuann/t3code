@@ -3,6 +3,7 @@
 import argparse
 import base64
 from contextlib import closing, contextmanager
+from datetime import datetime
 import hashlib
 import http.client
 import json
@@ -15,10 +16,13 @@ from uuid import uuid4
 from smoke_local_workspace import DEFAULT_READY, listener
 from smoke_native_projects import expect
 from smoke_original_thread_archive import typed_error
-from smoke_original_thread_create import CHECK_CODEC, PINNED, create, denied_method, sign_in
+from smoke_original_thread_create import (
+    CHECK_CODEC, EMPTY_COLLECTIONS, PINNED, PROJECTION, create, denied_method,
+    projection_error, sign_in,
+)
 from smoke_original_thread_rename import (
     SYNTHETIC_SECRET, TICKETS, expect_policy_closed, expect_upgrade_denied,
-    mint, open_socket, write,
+    call, mint, open_socket, write,
 )
 
 SHELL = "/api/orchestration/shell"
@@ -33,6 +37,10 @@ exact(OrchestrationV2ShellHttpSnapshot, wire.after);
 exact(schemas.dispatchCommand.input, wire.input);
 exact(schemas.dispatchCommand.output, wire.ack);
 exact(OrchestrationV2DispatchCommandError, wire.error);
+exact(schemas.getThreadProjection.input, wire.projectionRequest);
+exact(schemas.getThreadProjection.input, wire.foreignProjectionRequest);
+exact(schemas.getThreadProjection.output, wire.projection);
+exact(OrchestrationV2GetThreadProjectionError, wire.projectionError);
 """
 
 
@@ -81,10 +89,51 @@ def rpc_create(request, cookie, origin, command, name):
         return write(socket, command, name)
 
 
+def exact_empty_projection(value, command, shell_thread):
+    assert set(value) == {"thread", "updatedAt", *EMPTY_COLLECTIONS}
+    assert all(value[key] == [] for key in EMPTY_COLLECTIONS)
+    expected = {
+        key: command[key] for key in (
+            "projectId", "title", "createdBy", "creationSource", "modelSelection",
+            "runtimeMode", "interactionMode", "branch", "worktreePath", "titleRenamed",
+        )
+    }
+    expected.update({
+        "id": command["threadId"],
+        "providerInstanceId": command["modelSelection"]["instanceId"],
+        "activeProviderThreadId": None,
+        "pullRequests": [],
+        "lineage": {
+            "parentThreadId": None, "relationshipToParent": None,
+            "rootThreadId": command["threadId"],
+        },
+        "forkedFrom": None,
+        "createdAt": shell_thread["createdAt"],
+        "updatedAt": shell_thread["updatedAt"],
+        "archivedAt": None,
+        "settledOverride": None,
+        "settledAt": None,
+        "snoozedUntil": None,
+        "lastVisitedAt": None,
+        "deletedAt": None,
+    })
+    assert value["thread"] == expected
+    assert value["updatedAt"] == expected["updatedAt"] == expected["createdAt"]
+    assert datetime.fromisoformat(value["updatedAt"].replace("Z", "+00:00")).utcoffset().total_seconds() == 0
+
+
 def smoke(server, scratch):
-    with launch(server, scratch, False) as (request, nonce, _):
+    thread, foreign = (str(uuid4()) for _ in range(2))
+    projection_request = {"threadId": thread}
+    foreign_projection_request = {"threadId": foreign}
+    with launch(server, scratch, False) as (request, nonce, origin):
         cookie = sign_in(request, nonce)
         denied(request("GET", SHELL, headers={**cookie, **PROTOCOL}))
+        for method, payload in (
+            (PROJECTION, projection_request), ("orchestration.subscribeShell", {}),
+        ):
+            with open_socket(mint(request, cookie, origin), origin) as socket:
+                denied_method(socket, method, payload)
 
     with launch(server, scratch, True) as (request, nonce, origin):
         denied(request("GET", SHELL, headers=PROTOCOL))
@@ -111,9 +160,9 @@ def smoke(server, scratch):
         digest = base64.urlsafe_b64encode(hashlib.sha256(identity.encode()).digest())
         assert before["projectIdentities"] == digest.decode().rstrip("=")
 
-        thread, foreign = (str(uuid4()) for _ in range(2))
         start = create(project["id"], thread)
         start["modelSelection"]["instanceId"] = "dormant-shell-scratch"
+        start.update(creationSource="mobile", interactionMode="plan", titleRenamed=True)
         ticket = mint(request, cookie, origin)
         expect_upgrade_denied(ticket.split("&wsTicket=", 1)[0], origin, 400, additional_headers=cookie)
         expect_upgrade_denied(ticket, "https://outside.invalid", 403)
@@ -124,7 +173,14 @@ def smoke(server, scratch):
             expect_policy_closed(socket, wrong)
         assert read_shell(request, cookie) == before
         with open_socket(ticket, origin) as socket:
+            projection_error(call(socket, PROJECTION, projection_request, "not-created"), thread)
             accepted = write(socket, start, "create")
+            projection = call(socket, PROJECTION, projection_request, "created-projection")
+            assert projection["_tag"] == "Success"
+            missing = projection_error(
+                call(socket, PROJECTION, foreign_projection_request, "foreign-projection"),
+                foreign,
+            )
         expect_upgrade_denied(ticket, origin, 401)
         assert accepted == {"_tag": "Success", "value": {"sequence": before["snapshotSequence"] + 1}}
         after = read_shell(request, cookie)
@@ -141,10 +197,22 @@ def smoke(server, scratch):
         assert rpc_create(request, cookie, origin, start, "same-receipt") == accepted
         changed = {**start, "title": "Conflicting generated title"}
         error = typed_error(rpc_create(request, cookie, origin, changed, "changed-replay"), changed)
+        exact_empty_projection(projection["value"], start, row)
         with open_socket(mint(request, cookie, origin), origin) as socket:
-            denied_method(socket, "orchestration.getThreadProjection", {"threadId": thread})
+            assert call(socket, PROJECTION, projection_request, "new-ticket-projection") == projection
+        for method, payload in (
+            ("orchestration.getThreadTitles", {"threadIds": [thread]}),
+            (PROJECTION, {**projection_request, "cursor": str(after["snapshotSequence"])}),
+        ):
+            with open_socket(mint(request, cookie, origin), origin) as socket:
+                denied_method(socket, method, payload)
         assert read_shell(request, cookie) == after
-        return {"before": before, "after": after, "input": start, "ack": accepted["value"], "error": error}
+        return {
+            "before": before, "after": after, "input": start, "ack": accepted["value"],
+            "error": error, "projectionRequest": projection_request,
+            "foreignProjectionRequest": foreign_projection_request,
+            "projection": projection["value"], "projectionError": missing,
+        }
 
 
 def main():
@@ -163,7 +231,7 @@ def main():
         ["node", "--input-type=module", "--eval", CODEC, str(source)],
         input=json.dumps(witness), text=True, timeout=15, check=True,
     )
-    print("Pinned original shell exposed the committed project and thread with the actual event cursor.")
+    print("Pinned shell and thread projection read the same committed dormant thread without advancing the event cursor.")
 
 
 if __name__ == "__main__":

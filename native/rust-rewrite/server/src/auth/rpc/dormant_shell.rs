@@ -2,6 +2,7 @@
 //! one generated project, inert thread.create and a bounded original shell stream.
 
 use std::{
+    io,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -31,9 +32,10 @@ use crate::{
             command::ServerCommand,
             dormant_shell_owner::DormantShellOwner,
             dormant_shell_snapshot::{
-                DormantShellStream, read_dormant_shell, read_dormant_shell_deltas,
-                read_dormant_shell_stream,
+                DormantShellStream, read_dormant_event_thread_projection, read_dormant_shell,
+                read_dormant_shell_deltas, read_dormant_shell_stream,
             },
+            ids::ThreadId,
         },
         orchestration::db::Stored,
     },
@@ -44,10 +46,10 @@ const MAX_SHELL_BYTES: usize = 128 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(125);
 const MAX_SAFE_SEQUENCE: u64 = 9_007_199_254_740_991;
 
-pub(super) fn allowed_session(session: &Session) -> bool {
-    let response = session.response();
-    response.scopes == ["orchestration:read", "orchestration:operate"]
-        && response.permissions == response.scopes
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(in crate::auth) enum Access {
+    ReadOnly,
+    Operate,
 }
 
 #[derive(Deserialize)]
@@ -72,21 +74,111 @@ pub(super) fn allowed_upgrade_query(uri: &Uri) -> bool {
 pub(crate) struct Lane {
     owner: Arc<DormantShellOwner>,
     slots: Arc<Semaphore>,
+    access: Access,
+}
+
+const SYNTHETIC_DELTA_TITLE: &str = "Synthetic event-shell thread";
+
+/// Process-local, one-use authority for one fixed synthetic original commit.
+/// No clone, serialization, input IDs, or bootstrap/session credentials.
+#[doc(hidden)]
+pub struct EventShellDeltaFixture {
+    owner: Arc<DormantShellOwner>,
+    thread: String,
+    command: String,
+}
+
+impl EventShellDeltaFixture {
+    pub fn thread_id(&self) -> &str {
+        &self.thread
+    }
+
+    pub fn title(&self) -> &'static str {
+        SYNTHETIC_DELTA_TITLE
+    }
+
+    /// Uses the original writer's transactional projection and receipt path
+    /// with a server-generated synthetic user/web-shaped fixture operation.
+    /// No request, desktop identity, or external account is involved.
+    pub fn commit(self) -> io::Result<u64> {
+        let refused = || io::Error::other("The disposable event delta could not be committed.");
+        let command = ServerCommand::decode_client(&json!({
+            "type":"thread.create",
+            "commandId":self.command,
+            "threadId":self.thread,
+            "projectId":self.owner.project_id(),
+            "title":SYNTHETIC_DELTA_TITLE,
+            "createdBy":"user",
+            "creationSource":"web",
+            "modelSelection":{"instanceId":self.owner.provider_instance(),"model":self.owner.model()},
+            "runtimeMode":"approval-required",
+            "interactionMode":"default",
+            "branch":null,
+            "worktreePath":null,
+        }))
+        .map_err(|_| refused())?;
+        self.owner
+            .dispatch_thread_create(&command)
+            .map_err(|_| refused())
+    }
 }
 
 impl Lane {
-    pub(crate) fn new() -> Stored<Self> {
+    pub(in crate::auth) fn new(access: Access) -> Stored<Self> {
         Ok(Self {
             owner: Arc::new(DormantShellOwner::new()?),
             slots: Arc::new(Semaphore::new(4)),
+            access,
         })
+    }
+
+    pub(in crate::auth) fn new_delta_test() -> Stored<(Self, EventShellDeltaFixture)> {
+        let lane = Self::new(Access::ReadOnly)?;
+        let thread = Uuid::new_v4().to_string();
+        let command = Uuid::new_v4().to_string();
+        let fixture = EventShellDeltaFixture {
+            owner: lane.owner.clone(),
+            thread,
+            command,
+        };
+        Ok((lane, fixture))
+    }
+
+    pub(in crate::auth) fn can_operate(&self) -> bool {
+        self.access == Access::Operate
+    }
+
+    pub(super) fn allowed_session(&self, session: &Session) -> bool {
+        let expected: &[&str] = match self.access {
+            Access::ReadOnly => &["orchestration:read"],
+            Access::Operate => &["orchestration:read", "orchestration:operate"],
+        };
+        let response = session.response();
+        response.scopes == expected && response.permissions == expected
     }
 
     pub(in crate::auth) fn project_id(&self) -> &str {
         self.owner.project_id().as_str()
     }
 
-    async fn dispatch(&self, id: Value, command: ServerCommand, expiry: Instant) -> Value {
+    async fn dispatch(
+        &self,
+        id: Value,
+        command: ServerCommand,
+        expiry: Instant,
+        session_can_operate: bool,
+    ) -> Value {
+        if !self.can_operate() || !session_can_operate {
+            return failure(
+                &id,
+                json!({
+                    "_tag":"EnvironmentAuthorizationError",
+                    "requiredScope":"orchestration:operate",
+                    "requiredPermission":"orchestration:operate",
+                    "message":"This event-shell session cannot create threads.",
+                }),
+            );
+        }
         if !matches_scope(&self.owner, &command) || Instant::now() >= expiry {
             return command_error(&id, &command);
         }
@@ -108,6 +200,40 @@ impl Lane {
                 if (1..=MAX_SAFE_SEQUENCE).contains(&sequence) && Instant::now() < expiry =>
             {
                 success(&id, json!({"sequence":sequence}))
+            }
+            _ => error,
+        }
+    }
+
+    // Upgrade is already scoped to this exact read-capable ticket. This
+    // independent unary never asks for the lane's optional operate scope.
+    async fn projection(&self, id: Value, thread: ThreadId, expiry: Instant) -> Value {
+        if Instant::now() >= expiry {
+            return projection_error(&id, &thread);
+        }
+        let Ok(slot) = self.slots.clone().try_acquire_owned() else {
+            return projection_error(&id, &thread);
+        };
+        let error = projection_error(&id, &thread);
+        let owner = self.owner.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            if Instant::now() >= expiry {
+                return None;
+            }
+            read_dormant_event_thread_projection(&owner, thread.as_str())
+                .ok()
+                .flatten()
+        })
+        .await;
+        match result {
+            Ok(Some(projection)) if Instant::now() < expiry => {
+                let reply = success(&id, projection);
+                if serde_json::to_vec(&reply).is_ok_and(|bytes| bytes.len() <= MAX_SHELL_BYTES) {
+                    reply
+                } else {
+                    error
+                }
             }
             _ => error,
         }
@@ -157,6 +283,7 @@ impl Lane {
         &self,
         socket: &mut WebSocket,
         expiry: Instant,
+        session_can_operate: bool,
     ) -> Option<&'static str> {
         let mut stream: Option<Subscription> = None;
         let mut tick = interval(POLL_INTERVAL);
@@ -195,7 +322,16 @@ impl Lane {
                         if stream.as_ref().is_some_and(|active| active.id == id) {
                             return Some("RPC request ID is already active");
                         }
-                        Some(self.dispatch(id, command, expiry).await)
+                        Some(
+                            self.dispatch(id, command, expiry, session_can_operate)
+                                .await,
+                        )
+                    }
+                    Ok(WireMessage::Projection(id, thread)) => {
+                        if stream.as_ref().is_some_and(|active| active.id == id) {
+                            return Some("RPC request ID is already active");
+                        }
+                        Some(self.projection(id, thread, expiry).await)
                     }
                     Ok(WireMessage::Subscribe(id, input)) => {
                         if stream.as_ref().is_some_and(|active| active.id == id) {
@@ -328,6 +464,17 @@ fn interrupt(stream: &mut Option<Subscription>, id: &Value) -> Option<Value> {
     }))
 }
 
+fn projection_error(id: &Value, thread: &ThreadId) -> Value {
+    failure(
+        id,
+        json!({
+            "_tag":"OrchestrationV2GetThreadProjectionError",
+            "threadId":thread.as_str(),
+            "message":"The requested disposable thread projection is unavailable.",
+        }),
+    )
+}
+
 fn shell_failure(id: &Value) -> Value {
     failure(
         id,
@@ -352,10 +499,13 @@ pub(crate) async fn http_shell(
     {
         return no_store(StatusCode::FORBIDDEN);
     }
+    let Some(lane) = auth.project_rpc_event_shell.as_ref() else {
+        return no_store(StatusCode::NOT_FOUND);
+    };
     let session = || {
         let state = auth.shared.state.lock().ok()?;
         authenticated_session(&state, &headers, &auth.shared.cookie_name, Instant::now())
-            .filter(|session| allowed_session(session))
+            .filter(|session| lane.allowed_session(session))
             .map(|session| (session.id, session.deadline))
     };
     let Some((before, expiry)) = session() else {
@@ -371,9 +521,6 @@ pub(crate) async fn http_shell(
     if uri.query().is_some() {
         return no_store(StatusCode::BAD_REQUEST);
     }
-    let Some(lane) = auth.project_rpc_event_shell.as_ref() else {
-        return no_store(StatusCode::NOT_FOUND);
-    };
     let Ok(slot) = lane.slots.clone().try_acquire_owned() else {
         return unavailable();
     };
@@ -409,6 +556,7 @@ fn unavailable() -> Response {
 
 enum WireMessage {
     Create(Value, ServerCommand),
+    Projection(Value, ThreadId),
     Subscribe(Value, Subscribe),
     Ack(Value),
     Interrupt(Value),
@@ -416,13 +564,13 @@ enum WireMessage {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SubscribeFrame {
+struct RequestFrame<T, M> {
     #[serde(rename = "_tag")]
     _kind: RequestKind,
     id: Value,
     #[serde(rename = "tag")]
-    _method: SubscribeMethod,
-    payload: Subscribe,
+    _method: M,
+    payload: T,
     #[serde(default, rename = "headers")]
     _headers: Vec<(String, String)>,
     #[serde(rename = "traceId")]
@@ -437,6 +585,18 @@ struct SubscribeFrame {
 enum SubscribeMethod {
     #[serde(rename = "orchestration.subscribeShell")]
     Shell,
+}
+
+#[derive(Deserialize)]
+enum ProjectionMethod {
+    #[serde(rename = "orchestration.getThreadProjection")]
+    Projection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Projection {
+    thread_id: String,
 }
 
 #[derive(Deserialize)]
@@ -480,7 +640,8 @@ fn decode_message(raw: &str) -> Result<WireMessage, ()> {
     let route: Value = serde_json::from_str(raw).map_err(|_| ())?;
     match route["_tag"].as_str() {
         Some("Request") if route["tag"] == "orchestration.subscribeShell" => {
-            let frame: SubscribeFrame = serde_json::from_str(raw).map_err(|_| ())?;
+            let frame: RequestFrame<Subscribe, SubscribeMethod> =
+                serde_json::from_str(raw).map_err(|_| ())?;
             let input = frame.payload;
             if !valid_id(&frame.id)
                 || input
@@ -500,6 +661,17 @@ fn decode_message(raw: &str) -> Result<WireMessage, ()> {
             // send or suppress. A digest never substitutes for proof of a cursor.
             Ok(WireMessage::Subscribe(frame.id, input))
         }
+        Some("Request") if route["tag"] == "orchestration.getThreadProjection" => {
+            let frame: RequestFrame<Projection, ProjectionMethod> =
+                serde_json::from_str(raw).map_err(|_| ())?;
+            if !valid_id(&frame.id) || !canonical_uuid(&frame.payload.thread_id) {
+                return Err(());
+            }
+            Ok(WireMessage::Projection(
+                frame.id,
+                ThreadId::new(frame.payload.thread_id),
+            ))
+        }
         Some("Request") => {
             let (id, command) = decode(raw)?;
             Ok(WireMessage::Create(id, command))
@@ -513,25 +685,6 @@ fn decode_message(raw: &str) -> Result<WireMessage, ()> {
         },
         _ => Err(()),
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Frame {
-    #[serde(rename = "_tag")]
-    _kind: RequestKind,
-    id: Value,
-    #[serde(rename = "tag")]
-    _method: DispatchMethod,
-    payload: Create,
-    #[serde(default, rename = "headers")]
-    _headers: Vec<(String, String)>,
-    #[serde(rename = "traceId")]
-    _trace_id: Option<String>,
-    #[serde(rename = "spanId")]
-    _span_id: Option<String>,
-    #[serde(rename = "sampled")]
-    _sampled: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -629,7 +782,7 @@ fn decode(raw: &str) -> Result<(Value, ServerCommand), ()> {
     if raw.len() > MAX_BYTES {
         return Err(());
     }
-    let frame: Frame = serde_json::from_str(raw).map_err(|_| ())?;
+    let frame: RequestFrame<Create, DispatchMethod> = serde_json::from_str(raw).map_err(|_| ())?;
     let create = frame.payload;
     if !valid_id(&frame.id)
         || create.title.is_empty()
@@ -684,6 +837,149 @@ mod tests {
                 "modelSelection":{"instanceId":"dormant-shell-scratch","model":"inert-dormant-model"},
                 "runtimeMode":"approval-required","interactionMode":"default",
                 "branch":null,"worktreePath":null}})
+    }
+
+    #[test]
+    fn one_use_synthetic_delta_changes_only_its_paired_read_only_owner() {
+        let (lane, fixture) = Lane::new_delta_test().unwrap();
+        let unrelated = Lane::new(Access::ReadOnly).unwrap();
+        assert!(!lane.can_operate());
+        assert!(Uuid::parse_str(fixture.thread_id()).is_ok());
+        let thread = fixture.thread_id().to_owned();
+        let title = fixture.title();
+        let before = read_dormant_shell(&lane.owner).unwrap();
+        let unrelated_before = read_dormant_shell(&unrelated.owner).unwrap();
+        assert_eq!(before["threads"], json!([]));
+
+        let sequence = fixture.commit().unwrap();
+        let after = read_dormant_shell(&lane.owner).unwrap();
+        let rows = after["threads"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], thread);
+        assert_eq!(rows[0]["title"], title);
+        assert_eq!(rows[0]["projectId"], lane.project_id());
+        assert_eq!(after["snapshotSequence"], sequence);
+        assert_eq!(
+            read_dormant_shell(&unrelated.owner).unwrap(),
+            unrelated_before
+        );
+        assert!(!lane.can_operate());
+    }
+
+    #[tokio::test]
+    async fn exact_raw_create_cannot_mutate_a_read_only_lane_or_a_read_only_session() {
+        for (access, session_can_operate, allowed) in [
+            (Access::ReadOnly, false, false),
+            (Access::ReadOnly, true, false),
+            (Access::Operate, false, false),
+            (Access::Operate, true, true),
+        ] {
+            let lane = Lane::new(access).unwrap();
+            let expiry = Instant::now() + Duration::from_secs(3);
+            let mut frame = request();
+            frame["payload"]["projectId"] = json!(lane.project_id());
+            let WireMessage::Create(id, command) = decode_message(&frame.to_string()).unwrap()
+            else {
+                panic!("expected exact pinned Create");
+            };
+            let before = read_dormant_shell(&lane.owner).unwrap();
+            assert_eq!(before["threads"], json!([]));
+            let result = lane
+                .dispatch(id, command, expiry, session_can_operate)
+                .await;
+            let after = read_dormant_shell(&lane.owner).unwrap();
+            if allowed {
+                assert_eq!(result["exit"]["_tag"], "Success");
+                assert_eq!(
+                    after["snapshotSequence"],
+                    result["exit"]["value"]["sequence"]
+                );
+                assert_eq!(after["threads"][0]["id"], frame["payload"]["threadId"]);
+            } else {
+                assert_eq!(result["exit"]["_tag"], "Failure");
+                let error = &result["exit"]["cause"][0]["error"];
+                assert_eq!(error["_tag"], "EnvironmentAuthorizationError");
+                assert_eq!(error["requiredPermission"], "orchestration:operate");
+                assert_eq!(after, before);
+                let subscribe = json!({"_tag":"Request","id":"shell","tag":"orchestration.subscribeShell",
+                    "headers":[],"payload":{"afterSequence":before["snapshotSequence"],"requestCompletionMarker":true}});
+                let WireMessage::Subscribe(_, input) =
+                    decode_message(&subscribe.to_string()).unwrap()
+                else {
+                    panic!("expected pinned Subscribe");
+                };
+                let batch = lane.initial(input, expiry).await.unwrap();
+                assert_eq!(batch.items, vec![json!({"kind":"synchronized"})]);
+            }
+        }
+    }
+
+    #[test]
+    fn projection_unary_accepts_only_one_canonical_thread_selector() {
+        let raw = r#"{"_tag":"Request","id":"projection","tag":"orchestration.getThreadProjection",
+            "headers":[],"payload":{"threadId":"dbe0b3cd-be6c-4dfb-a438-389e722de8b1"}}"#;
+        let WireMessage::Projection(id, thread) = decode_message(raw).unwrap() else {
+            panic!("expected the original projection unary");
+        };
+        assert_eq!(id, "projection");
+        assert_eq!(thread.as_str(), "dbe0b3cd-be6c-4dfb-a438-389e722de8b1");
+        for bad in [
+            raw.replace("dbe0b3cd", "DBE0B3CD"),
+            raw.replace("dbe0b3cd-be6c-4dfb-a438-389e722de8b1", "foreign-label"),
+            raw.replace(r#""payload":{"#, r#""payload":{"afterSequence":1,"#),
+            raw.replace(
+                r#""payload":{"#,
+                r#""payload":{"projectId":"not-requested","#,
+            ),
+            raw.replace(
+                r#""payload":{"#,
+                r#""payload":{"threadId":"dbe0b3cd-be6c-4dfb-a438-389e722de8b1","#,
+            ),
+            raw.replace(
+                r#""id":"projection""#,
+                r#""id":"projection","id":"projection""#,
+            ),
+            raw.replace("getThreadProjection", "getThreadProjectionExtra"),
+        ] {
+            assert!(decode_message(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_projection_returns_only_its_own_committed_root() {
+        let (lane, author) = Lane::new_delta_test().unwrap();
+        let thread = ThreadId::new(author.thread_id());
+        let expiry = Instant::now() + Duration::from_secs(3);
+        let id = json!("local-projection");
+        let missing = lane.projection(id.clone(), thread.clone(), expiry).await;
+        assert_eq!(missing["requestId"], id);
+        assert_eq!(
+            missing["exit"]["cause"][0]["error"]["_tag"],
+            "OrchestrationV2GetThreadProjectionError"
+        );
+        assert_eq!(
+            missing["exit"]["cause"][0]["error"]["threadId"],
+            thread.as_str()
+        );
+
+        author.commit().unwrap();
+        assert!(!lane.can_operate());
+        let before = read_dormant_shell(&lane.owner).unwrap();
+        let local = lane.projection(id.clone(), thread.clone(), expiry).await;
+        assert_eq!(local["exit"]["_tag"], "Success");
+        assert_eq!(local["exit"]["value"]["thread"]["id"], thread.as_str());
+        assert_eq!(
+            local["exit"]["value"]["thread"]["projectId"],
+            lane.project_id()
+        );
+
+        let foreign = Lane::new(Access::ReadOnly).unwrap();
+        assert_eq!(
+            foreign.projection(id.clone(), thread.clone(), expiry).await,
+            missing
+        );
+        assert_eq!(lane.projection(id, thread, Instant::now()).await, missing);
+        assert_eq!(read_dormant_shell(&lane.owner).unwrap(), before);
     }
 
     #[test]

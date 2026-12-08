@@ -3,6 +3,9 @@ mod acp_fixture;
 mod project_acp_drafts;
 mod project_metadata;
 mod rpc;
+
+#[doc(hidden)]
+pub use rpc::dormant_shell::EventShellDeltaFixture;
 mod shared_history;
 mod thread_fixture;
 mod workspace_fixture;
@@ -552,18 +555,56 @@ impl BrowserAuth {
 
     /// Independently own the disposable original event-backed shell. There
     /// is no caller-supplied store, project, path, provider or metadata lane.
-    pub fn with_project_rpc_event_shell(mut self) -> io::Result<Self> {
-        let refused = || {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Event-backed shell requires a fresh, dedicated loopback bootstrap.",
-            )
-        };
+    pub fn with_project_rpc_event_shell(self) -> io::Result<Self> {
+        self.with_event_shell_access(rpc::dormant_shell::Access::Operate)
+    }
+
+    /// Explicit private Rust-only mode for the native sidebar supervisor.
+    /// No CLI, caller-provided source, or write capability.
+    #[doc(hidden)]
+    pub fn with_private_event_shell_viewer(self) -> io::Result<Self> {
+        self.with_event_shell_access(rpc::dormant_shell::Access::ReadOnly)
+    }
+
+    /// Create one fresh read-only sidebar lane and a distinct, one-use
+    /// server-side synthetic fixture. The returned authority is never sent
+    /// to a child, exposed as a route, or inferred from the bootstrap.
+    #[doc(hidden)]
+    pub fn with_private_event_shell_delta_test(
+        mut self,
+    ) -> io::Result<(Self, EventShellDeltaFixture)> {
+        self.require_fresh_event_shell()?;
+        let (lane, fixture) =
+            rpc::dormant_shell::Lane::new_delta_test().map_err(|_| Self::event_shell_refused())?;
+        self.project_rpc_event_shell = Some(Arc::new(lane));
+        Ok((self, fixture))
+    }
+
+    fn event_shell_refused() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Event-backed shell requires a fresh, dedicated loopback bootstrap.",
+        )
+    }
+
+    fn with_event_shell_access(mut self, access: rpc::dormant_shell::Access) -> io::Result<Self> {
+        self.require_fresh_event_shell()?;
+        self.project_rpc_event_shell = Some(Arc::new(
+            rpc::dormant_shell::Lane::new(access).map_err(|_| Self::event_shell_refused())?,
+        ));
+        Ok(self)
+    }
+
+    fn require_fresh_event_shell(&self) -> io::Result<()> {
         if Arc::strong_count(&self.shared) != 1 {
-            return Err(refused());
+            return Err(Self::event_shell_refused());
         }
         let fresh = {
-            let state = self.shared.state.lock().map_err(|_| refused())?;
+            let state = self
+                .shared
+                .state
+                .lock()
+                .map_err(|_| Self::event_shell_refused())?;
             state.session.is_none()
                 && state
                     .bootstrap
@@ -586,12 +627,9 @@ impl BrowserAuth {
             || self.project_rpc_metadata_lane.is_some()
             || self.project_rpc_dormant_create.is_some()
         {
-            return Err(refused());
+            return Err(Self::event_shell_refused());
         }
-        self.project_rpc_event_shell = Some(Arc::new(
-            rpc::dormant_shell::Lane::new().map_err(|_| refused())?,
-        ));
-        Ok(self)
+        Ok(())
     }
 
     /// Generated public project ID for a local event-shell handoff. No
@@ -1175,6 +1213,14 @@ async fn create_session(
         return no_store(StatusCode::SERVICE_UNAVAILABLE);
     };
     let now = Instant::now();
+    if auth
+        .project_rpc_event_shell
+        .as_ref()
+        .is_some_and(|lane| !lane.can_operate())
+        && unique_header(&headers, header::ORIGIN) != Some(Some(auth.shared.origin.as_str()))
+    {
+        return no_store(StatusCode::FORBIDDEN);
+    }
     let submitted: [u8; 32] = Sha256::digest(input.credential.trim()).into();
     if !state
         .bootstrap
@@ -1203,7 +1249,10 @@ async fn create_session(
         digest: Sha256::digest(token).into(),
         deadline: now + SESSION_TTL,
         expires_at,
-        fixture_operate: auth.project_rpc_event_shell.is_some()
+        fixture_operate: auth
+            .project_rpc_event_shell
+            .as_ref()
+            .is_some_and(|lane| lane.can_operate())
             || auth
                 .test_thread
                 .as_ref()
@@ -1452,6 +1501,106 @@ mod tests {
                 .status(),
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    #[tokio::test]
+    async fn private_event_shell_viewer_bootstraps_and_mints_only_an_exact_origin_read_session() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt as _;
+
+        let address = "127.0.0.1:1234".parse().unwrap();
+        let nonce = "a".repeat(64);
+        let fresh = || BrowserAuth::new(address, Uuid::new_v4(), Some(&nonce)).unwrap();
+        assert!(fresh().event_shell_project_id().is_none());
+        for (auth, scopes) in [
+            (
+                fresh().with_private_event_shell_viewer().unwrap(),
+                serde_json::json!(["orchestration:read"]),
+            ),
+            (
+                fresh().with_project_rpc_event_shell().unwrap(),
+                serde_json::json!(["orchestration:read", "orchestration:operate"]),
+            ),
+        ] {
+            let project = auth.event_shell_project_id().unwrap().to_owned();
+            let read_only = scopes.as_array().unwrap().len() == 1;
+            let router = routes(auth);
+            let send = |method: &'static str,
+                        path: &'static str,
+                        origin: Option<&'static str>,
+                        cookie: Option<&str>,
+                        body: Body| {
+                let mut request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(header::HOST, "127.0.0.1:1234");
+                if let Some(origin) = origin {
+                    request = request.header(header::ORIGIN, origin);
+                }
+                if let Some(cookie) = cookie {
+                    request = request.header(header::COOKIE, cookie);
+                }
+                router.clone().oneshot(
+                    request
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header("x-t3-orchestration-protocol", "2")
+                        .body(body)
+                        .unwrap(),
+                )
+            };
+            let body = || Body::from(serde_json::json!({"credential":nonce}).to_string());
+            if read_only {
+                let refused = send("POST", AUTH_BROWSER_SESSION_PATH, None, None, body())
+                    .await
+                    .unwrap();
+                assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+            }
+            let origin = Some("http://127.0.0.1:1234");
+            let signed = send("POST", AUTH_BROWSER_SESSION_PATH, origin, None, body())
+                .await
+                .unwrap();
+            assert_eq!(signed.status(), StatusCode::OK);
+            let cookie = signed.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned();
+            let bytes = axum::body::to_bytes(signed.into_body(), 4096)
+                .await
+                .unwrap();
+            let session: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(session["scopes"], scopes);
+            assert_eq!(session["permissions"], scopes);
+
+            let snapshot = send(
+                "GET",
+                "/api/orchestration/shell",
+                origin,
+                Some(&cookie),
+                Body::empty(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(snapshot.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(snapshot.into_body(), 16_384)
+                .await
+                .unwrap();
+            let snapshot: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(snapshot["projects"][0]["id"], project);
+            assert_eq!(snapshot["threads"], serde_json::json!([]));
+
+            let ticket = "/api/auth/websocket-ticket/rpc";
+            let unscoped = send("POST", ticket, None, Some(&cookie), Body::empty())
+                .await
+                .unwrap();
+            assert_eq!(unscoped.status(), StatusCode::FORBIDDEN);
+            let scoped = send("POST", ticket, origin, Some(&cookie), Body::empty())
+                .await
+                .unwrap();
+            assert_eq!(scoped.status(), StatusCode::OK);
+        }
     }
 
     #[tokio::test]

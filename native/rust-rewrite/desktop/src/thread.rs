@@ -13,7 +13,14 @@ use crate::{
 };
 #[path = "event_shell_data.rs"]
 mod event_shell_data;
-pub(crate) use event_shell_data::EventShellSnapshot;
+pub(crate) use event_shell_data::{
+    EventShellSnapshot, EventShellThread, EventShellThreadProjection,
+};
+#[path = "event_shell_stream.rs"]
+mod event_shell_stream;
+#[path = "event_shell_thread.rs"]
+mod event_shell_thread;
+pub(crate) use event_shell_stream::{EventShellUpdate, EventShellWatch};
 #[path = "project_appearance_data.rs"]
 mod project_appearance_data;
 #[path = "project_composer_data.rs"]
@@ -168,6 +175,41 @@ struct Permissions {
     permissions: Vec<String>,
 }
 
+impl Permissions {
+    fn is_exact_event_shell_reader(&self) -> bool {
+        self.authenticated
+            && self.scopes.as_slice() == ["orchestration:read"]
+            && self.permissions.as_slice() == ["orchestration:read"]
+    }
+}
+
+#[cfg(test)]
+mod event_shell_scope_tests {
+    use super::*;
+
+    #[test]
+    fn event_shell_login_accepts_only_matching_read_only_grants() {
+        let permits = |authenticated: bool, scopes: &[&str], permissions: &[&str]| {
+            Permissions {
+                authenticated,
+                scopes: scopes.iter().map(|value| (*value).to_owned()).collect(),
+                permissions: permissions
+                    .iter()
+                    .map(|value| (*value).to_owned())
+                    .collect(),
+            }
+            .is_exact_event_shell_reader()
+        };
+        let read = ["orchestration:read"];
+        let write = ["orchestration:read", "orchestration:operate"];
+        assert!(permits(true, &read, &read));
+        assert!(!permits(false, &read, &read));
+        assert!(!permits(true, &write, &read));
+        assert!(!permits(true, &read, &write));
+        assert!(!permits(true, &write, &write));
+    }
+}
+
 #[derive(Clone)]
 pub struct Session {
     server: SocketAddr,
@@ -178,6 +220,40 @@ pub struct Session {
     project_synthetic_chat: bool,
     project_generated_composer: bool,
     project_acp_drafts: bool,
+}
+
+/// Read-only event-shell capability. Only the exact scoped sign-in can
+/// construct this wrapper; it does not expose the generic Session.
+#[derive(Clone)]
+pub(crate) struct EventShellViewerSession(Session);
+
+impl EventShellViewerSession {
+    pub(crate) fn login(server: SocketAddr, nonce: &str) -> PreviewResult<Self> {
+        Session::login_with_scope(server, nonce, true).map(Self)
+    }
+
+    pub(crate) fn event_shell_snapshot(&self, project: &str) -> PreviewResult<EventShellSnapshot> {
+        self.0.event_shell_snapshot(project)
+    }
+
+    /// Open the exact selected dormant thread over a new ticketed socket.
+    /// The verified baseline row is retained for strict projection decoding.
+    pub(crate) fn event_shell_thread_projection(
+        &self,
+        project: &str,
+        selected: &EventShellThread,
+    ) -> PreviewResult<EventShellThreadProjection> {
+        self.0.require_event_shell_scope(project)?;
+        event_shell_thread::open(&self.0, project, selected)
+    }
+
+    pub(crate) fn watch_event_shell(
+        &self,
+        project: &str,
+        initial: EventShellSnapshot,
+    ) -> PreviewResult<EventShellWatch> {
+        self.0.watch_event_shell(project, initial)
+    }
 }
 
 /// Separate local read-only capability. The bearer never becomes a test
@@ -964,6 +1040,14 @@ impl Session {
     }
 
     pub fn login(server: SocketAddr, nonce: &str) -> PreviewResult<Self> {
+        Self::login_with_scope(server, nonce, false)
+    }
+
+    fn login_with_scope(
+        server: SocketAddr,
+        nonce: &str,
+        exact_event_reader: bool,
+    ) -> PreviewResult<Self> {
         if !server.ip().is_loopback() || server.port() == 0 || !token(nonce) {
             return Err("Use a loopback server and a fresh test bootstrap credential.");
         }
@@ -988,6 +1072,9 @@ impl Session {
             .limit(4096)
             .read_json()
             .map_err(|_| "The test server returned an invalid session.")?;
+        if exact_event_reader && !permissions.is_exact_event_shell_reader() {
+            return Err("The event-shell viewer requires the exact read-only session.");
+        }
         let has = |scope: &str| {
             permissions.scopes.iter().any(|entry| entry == scope)
                 && permissions.permissions.iter().any(|entry| entry == scope)
@@ -1231,18 +1318,12 @@ impl Session {
         Ok(format!("http://{}", self.server))
     }
 
-    /// Read only the explicitly handed-off dormant event catalog. A
-    /// successful generic login alone supplies neither its project scope
-    /// nor a fallback to the native-projects or transcript routes.
-    pub(crate) fn event_shell_snapshot(
-        &self,
-        expected_project: &str,
-    ) -> PreviewResult<EventShellSnapshot> {
+    fn require_event_shell_scope(&self, expected_project: &str) -> PreviewResult<()> {
         if !self.server.ip().is_loopback()
             || self.server.port() == 0
             || !valid_cookie(&self.cookie)
             || !event_shell_data::canonical_project_id(expected_project)
-            || !self.writable
+            || self.writable
             || self.acp_drafts_writable
             || self.project_metadata_write
             || self.project_synthetic_chat
@@ -1251,6 +1332,14 @@ impl Session {
         {
             return Err("Use an explicit local event-shell handoff.");
         }
+        Ok(())
+    }
+
+    /// Read only the explicitly handed-off dormant event catalog. A
+    /// successful generic login alone supplies neither its project scope
+    /// nor a fallback to the native-projects or transcript routes.
+    fn event_shell_snapshot(&self, expected_project: &str) -> PreviewResult<EventShellSnapshot> {
+        self.require_event_shell_scope(expected_project)?;
         let origin = format!("http://{}", self.server);
         let mut response = http_agent()
             .get(format!("{origin}{}", event_shell_data::ENDPOINT))
@@ -1276,6 +1365,20 @@ impl Session {
             .read_json()
             .map_err(|_| event_shell_data::INVALID)?;
         wire.checked(expected_project)
+    }
+
+    /// Attach only to the verified disposable shell from a previously read
+    /// exact project snapshot; this consumes no bootstrap and makes no writes.
+    fn watch_event_shell(
+        &self,
+        expected_project: &str,
+        initial: EventShellSnapshot,
+    ) -> PreviewResult<EventShellWatch> {
+        self.require_event_shell_scope(expected_project)?;
+        if initial.project.id != expected_project {
+            return Err(event_shell_data::INVALID);
+        }
+        event_shell_stream::watch(self.clone(), initial)
     }
 
     pub fn project_snapshot(&self) -> PreviewResult<Snapshot> {
@@ -1563,9 +1666,17 @@ impl Session {
     }
 
     fn socket(&self) -> PreviewResult<WebSocket<TcpStream>> {
+        self.socket_with_limits(64 * 1024, TIMEOUT)
+    }
+
+    fn socket_with_limits(
+        &self,
+        max_frame: usize,
+        timeout: Duration,
+    ) -> PreviewResult<WebSocket<TcpStream>> {
         let server = self.server;
         let origin = format!("http://{server}");
-        let agent = http_agent();
+        let agent = http_agent_with_timeout(timeout);
         let ticket: Ticket = agent
             .post(format!("{origin}/api/auth/websocket-ticket/rpc"))
             .header("Origin", &origin)
@@ -1592,16 +1703,16 @@ impl Session {
                 .parse()
                 .map_err(|_| "The test server origin was invalid.")?,
         );
-        let socket = TcpStream::connect_timeout(&server, TIMEOUT)
+        let socket = TcpStream::connect_timeout(&server, timeout)
             .and_then(|socket| {
-                socket.set_read_timeout(Some(TIMEOUT))?;
-                socket.set_write_timeout(Some(TIMEOUT))?;
+                socket.set_read_timeout(Some(timeout))?;
+                socket.set_write_timeout(Some(timeout))?;
                 Ok::<_, io::Error>(socket)
             })
             .map_err(|_| "The test socket was unavailable.")?;
         let config = WebSocketConfig::default()
-            .max_frame_size(Some(64 * 1024))
-            .max_message_size(Some(64 * 1024));
+            .max_frame_size(Some(max_frame))
+            .max_message_size(Some(max_frame));
         let (ws, _) = client_with_config(request, socket, Some(config))
             .map_err(|_| "The test socket rejected the RPC ticket.")?;
         Ok(ws)

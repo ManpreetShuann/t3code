@@ -238,7 +238,10 @@ async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
     else {
         return denied();
     };
-    if (auth.project_rpc_event_shell.is_some() && !dormant_shell::allowed_session(session))
+    if auth
+        .project_rpc_event_shell
+        .as_ref()
+        .is_some_and(|lane| !lane.allowed_session(session))
         || (auth.project_rpc_metadata_lane.is_some() && !session.project_metadata_write)
         || ((auth.test_dormant_projection.is_some() || auth.project_rpc_dormant_create.is_some())
             && !session.response().scopes.contains(&"orchestration:read"))
@@ -379,8 +382,10 @@ async fn upgrade(
         let Some(session) = eligible else {
             return denied();
         };
-        if auth.project_rpc_event_shell.is_some()
-            && (ticket_digest.is_none() || !dormant_shell::allowed_session(session))
+        if auth
+            .project_rpc_event_shell
+            .as_ref()
+            .is_some_and(|lane| ticket_digest.is_none() || !lane.allowed_session(session))
         {
             return denied();
         }
@@ -466,7 +471,11 @@ async fn upgrade(
             .max_message_size(message_limit)
             .on_upgrade(move |mut socket| async move {
                 let close = if let Some(lane) = event_shell {
-                    tokio::time::timeout_at(expiry.into(), lane.serve(&mut socket, expiry)).await
+                    tokio::time::timeout_at(
+                        expiry.into(),
+                        lane.serve(&mut socket, expiry, fixture_operate),
+                    )
+                    .await
                 } else {
                     tokio::time::timeout_at(
                         expiry.into(),

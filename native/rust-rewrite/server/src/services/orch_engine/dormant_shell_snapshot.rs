@@ -32,6 +32,43 @@ pub(crate) fn read_dormant_shell(owner: &DormantShellOwner) -> Stored<Value> {
     })
 }
 
+/// Point-in-time original AppThread projection for the same event owner.
+/// No shell summary, replay position, or separate catalog supplies this read.
+pub(crate) fn read_dormant_event_thread_projection(
+    owner: &DormantShellOwner,
+    thread_id: &str,
+) -> Stored<Option<Value>> {
+    if !canonical_uuid(thread_id) || thread_id == owner.project_id().as_str() {
+        return Err(refused());
+    }
+    with_verified_shell(owner, |_, shell| {
+        let Some(row) = shell
+            .threads
+            .into_iter()
+            .find(|row| row.app_thread["id"].as_str() == Some(thread_id))
+        else {
+            return Ok(None);
+        };
+        let mut thread = row.app_thread;
+        let fields = thread.as_object_mut().ok_or_else(refused)?;
+        let updated_at = fields.get("updatedAt").cloned().ok_or_else(refused)?;
+        // Persisted on the server's thread state but not declared in the
+        // original RPC's AppThread schema. This is not a missing fact.
+        fields.remove("snoozedAt");
+        // The immutable creation event, its receipt and exact projection
+        // agree, and the same transaction proved all runtime/item surfaces
+        // empty: no history or provider state is being inferred or hidden.
+        Ok(Some(json!({
+            "thread":thread, "updatedAt":updated_at,
+            "runs":[], "attempts":[], "nodes":[], "subagents":[],
+            "providerSessions":[], "providerThreads":[], "providerTurns":[],
+            "runtimeRequests":[], "messages":[], "plans":[], "turnItems":[],
+            "checkpointScopes":[], "checkpoints":[], "contextHandoffs":[],
+            "contextTransfers":[], "visibleTurnItems":[]
+        })))
+    })
+}
+
 /// One coherent initial or live read. The owner transports these frames;
 /// no cursor, acknowledgement, or subscription state is stored here.
 pub(crate) struct DormantShellStream {
@@ -141,9 +178,15 @@ struct SequencedShellRow {
     shell: Value,
 }
 
+struct SequencedThread {
+    sequence: u64,
+    shell: Value,
+    app_thread: Value,
+}
+
 struct VerifiedShell {
     project: SequencedShellRow,
-    threads: Vec<SequencedShellRow>,
+    threads: Vec<SequencedThread>,
 }
 
 impl VerifiedShell {
@@ -290,10 +333,14 @@ fn read_projection(tx: &Transaction<'_>, scope: &ShellScope<'_>) -> Stored<Verif
                     shell: project_shell(tx, scope, &event)?,
                 });
             }
-            "thread" if project.is_some() => threads.push(SequencedShellRow {
-                sequence,
-                shell: thread_shell(tx, scope, &event)?,
-            }),
+            "thread" if project.is_some() => {
+                let (shell, app_thread) = thread_shell(tx, scope, &event)?;
+                threads.push(SequencedThread {
+                    sequence,
+                    shell,
+                    app_thread,
+                });
+            }
             _ => return Err(refused()),
         }
     }
@@ -391,7 +438,11 @@ fn project_shell(tx: &Transaction<'_>, scope: &ShellScope<'_>, event: &EventRow)
     }))
 }
 
-fn thread_shell(tx: &Transaction<'_>, scope: &ShellScope<'_>, event: &EventRow) -> Stored<Value> {
+fn thread_shell(
+    tx: &Transaction<'_>,
+    scope: &ShellScope<'_>,
+    event: &EventRow,
+) -> Stored<(Value, Value)> {
     let title = event.payload["title"]
         .as_str()
         .filter(|title| valid_title(title))
@@ -447,10 +498,11 @@ fn thread_shell(tx: &Transaction<'_>, scope: &ShellScope<'_>, event: &EventRow) 
         ],
         |row| row.get(0),
     )?;
-    if read_json(&stored)? != event.payload {
+    let app_thread = read_json(&stored)?;
+    if app_thread != event.payload {
         return Err(refused());
     }
-    let mut shell = event.payload.clone();
+    let mut shell = app_thread.clone();
     let Value::Object(fields) = json!({
         "latestRunId":null, "latestRunRequestedAt":null, "latestRunStartedAt":null,
         "latestRunCompletedAt":null, "latestRunStopRequested":false, "latestRunBackgroundWake":false,
@@ -468,7 +520,7 @@ fn thread_shell(tx: &Transaction<'_>, scope: &ShellScope<'_>, event: &EventRow) 
     let shell_fields = shell.as_object_mut().ok_or_else(refused)?;
     shell_fields.remove("titleRenamed"); // AppThread state, not part of ThreadShell.
     shell_fields.extend(fields);
-    Ok(shell)
+    Ok((shell, app_thread))
 }
 
 fn require_pristine_surfaces(tx: &Transaction<'_>) -> Stored<()> {
@@ -568,6 +620,77 @@ mod tests {
         .unwrap();
         let sequence = owner.dispatch_thread_create(&command).unwrap();
         (thread, sequence)
+    }
+
+    #[test]
+    fn original_projection_uses_exact_durable_authored_thread_without_shell_fields() {
+        let owner = DormantShellOwner::new().unwrap();
+        let other = DormantShellOwner::new().unwrap();
+        let (thread, _) = create(&owner);
+        let (other_thread, _) = create(&other);
+        let projected = read_dormant_event_thread_projection(&owner, &thread)
+            .unwrap()
+            .unwrap();
+        let mut durable = owner
+            .with_store(|store| {
+                let stored: String = store.connection().query_row(
+                "SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id=?1",
+                [&thread],
+                |row| row.get(0),
+            )?;
+                read_json(&stored)
+            })
+            .unwrap();
+        durable.as_object_mut().unwrap().remove("snoozedAt");
+        assert_eq!(projected["thread"], durable);
+        assert_eq!(projected["thread"]["titleRenamed"], true);
+        assert_eq!(projected["updatedAt"], durable["updatedAt"]);
+        assert_eq!(projected.as_object().unwrap().len(), 18);
+        for field in [
+            "runs",
+            "attempts",
+            "nodes",
+            "subagents",
+            "providerSessions",
+            "providerThreads",
+            "providerTurns",
+            "runtimeRequests",
+            "messages",
+            "plans",
+            "turnItems",
+            "checkpointScopes",
+            "checkpoints",
+            "contextHandoffs",
+            "contextTransfers",
+            "visibleTurnItems",
+        ] {
+            assert_eq!(projected[field], json!([]), "{field}");
+        }
+        assert!(
+            read_dormant_event_thread_projection(&owner, &other_thread)
+                .unwrap()
+                .is_none()
+        );
+        assert!(read_dormant_event_thread_projection(&owner, owner.project_id().as_str()).is_err());
+        assert!(read_dormant_event_thread_projection(&owner, &format!(" {thread}")).is_err());
+    }
+
+    #[test]
+    fn original_projection_refuses_mutated_durable_payload_even_for_absent_id() {
+        let owner = DormantShellOwner::new().unwrap();
+        let (thread, _) = create(&owner);
+        owner
+            .with_store(|store| {
+                store.connection().execute(
+                    "UPDATE orchestration_v2_projection_threads
+                 SET payload_json=json_remove(payload_json,'$.titleRenamed') WHERE thread_id=?1",
+                    [&thread],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(read_dormant_event_thread_projection(&owner, &thread).is_err());
+        assert!(read_dormant_event_thread_projection(&owner, &Uuid::new_v4().to_string()).is_err());
     }
 
     #[test]
