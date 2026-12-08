@@ -176,6 +176,25 @@ struct Args {
         "native_keybindings_scratch", "workspace_file", "workspace_git_compare",
     ])]
     enable_project_rpc_dormant_create: bool,
+    /// Serve the original event-backed shell and dormant create in disposable state.
+    #[arg(long, conflicts_with_all = [
+        "state_dir", "native_project_metadata", "enable_synthetic_project_chat",
+        "enable_generated_project_composer", "enable_shared_project_history",
+        "enable_wire_project_composer", "enable_wire_two_project_composer",
+        "enable_wire_stream_project_composer", "enable_wire_plan_project_composer",
+        "enable_search_stream_fixture", "enable_project_acp_drafts", "enable_project_rpc_dormant_create",
+        "enable_project_rpc_title_compat", "enable_project_rpc_archive_compat",
+        "enable_project_rpc_pin_compat", "enable_project_rpc_shell_compat",
+        "enable_project_git_index", "enable_project_git_head", "readiness_secret",
+        "test_thread_fixture", "test_dormant_projection", "test_turn_submit",
+        "test_acp_drafts", "test_web_startup", "probe_codex_app_server",
+        "probe_mock_codex_turn", "probe_mock_codex_interrupt", "probe_acp_agent",
+        "probe_acp_json", "probe_generated_git_status", "probe_generated_git_diff",
+        "link_native_project_workspace", "unlink_native_project_workspace",
+        "native_project_workspace_path", "workspace_root", "workspace_services",
+        "native_keybindings_scratch", "workspace_file", "workspace_git_compare",
+    ])]
+    enable_project_rpc_event_shell: bool,
     /// Manage disabled custom ACP configuration drafts, without launching an executable.
     #[arg(long, requires = "native_project_metadata")]
     enable_project_acp_drafts: bool,
@@ -338,6 +357,9 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
+    if args.enable_project_rpc_event_shell {
+        return serve_project_rpc_event_shell(args.listen).await;
+    }
     if args.enable_project_rpc_dormant_create {
         return serve_project_rpc_dormant_create(args.listen).await;
     }
@@ -715,6 +737,40 @@ async fn serve_project_rpc_dormant_create(listen: SocketAddr) -> Result<(), Box<
             server_version: format!("{}-rust-preview", env!("CARGO_PKG_VERSION")),
             capabilities: Capabilities::default(),
             orchestration_protocol_version: None,
+        },
+        readiness_secret: None,
+    };
+    eprintln!(
+        "Listening on http://{} (Rust preview, loopback only)",
+        listener.local_addr()?
+    );
+    axum::serve(listener, router(state).merge(auth_routes(auth)))
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    Ok(())
+}
+
+async fn serve_project_rpc_event_shell(listen: SocketAddr) -> Result<(), Box<dyn Error>> {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return Err("The event-backed shell fixture is supported on Linux and macOS.".into());
+    }
+    let nonce = std::env::var("T3_NATIVE_DESKTOP_BOOTSTRAP")
+        .map_err(|_| "Event-backed shell requires an explicit fresh bootstrap credential.")?;
+    if nonce.bytes().all(|byte| byte == b'0') {
+        return Err("Event-backed shell requires a random bootstrap credential.".into());
+    }
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let id = uuid::Uuid::new_v4();
+    let auth = BrowserAuth::new(listener.local_addr()?, id, Some(&nonce))?
+        .with_project_rpc_event_shell()?;
+    let state = AppState {
+        descriptor: EnvironmentDescriptor {
+            environment_id: id.to_string(),
+            label: "T3 event-backed shell fixture".into(),
+            platform: Platform::current(),
+            server_version: format!("{}-rust-preview", env!("CARGO_PKG_VERSION")),
+            capabilities: Capabilities::default(),
+            orchestration_protocol_version: Some(2),
         },
         readiness_secret: None,
     };
@@ -1190,6 +1246,40 @@ mod project_mode_tests {
                 Args::try_parse_from(args).err().unwrap().kind(),
                 ErrorKind::ArgumentConflict,
                 "{flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn event_shell_is_explicit_and_excludes_existing_modes_and_caller_state() {
+        const EVENT: &str = "--enable-project-rpc-event-shell";
+        assert!(
+            !Args::try_parse_from(["app"])
+                .unwrap()
+                .enable_project_rpc_event_shell
+        );
+        assert!(
+            Args::try_parse_from(["app", EVENT, "--listen", "127.0.0.1:0"])
+                .unwrap()
+                .enable_project_rpc_event_shell
+        );
+        assert!(Args::try_parse_from(["app", EVENT, "--listen", "0.0.0.0:0"]).is_err());
+        for other in [
+            &["--enable-project-rpc-dormant-create"][..],
+            &["--enable-search-stream-fixture"],
+            &["--enable-generated-project-composer"],
+            &["--enable-wire-project-composer"],
+            &["--native-project-metadata", "--state-dir", "/unused"],
+            &["--test-dormant-projection", "--state-dir", "/unused"],
+            &["--workspace-services", "/unused", "--state-dir", "/unused"],
+            &["--state-dir", "/unused"],
+        ] {
+            let mut args = vec!["app", EVENT];
+            args.extend_from_slice(other);
+            assert_eq!(
+                Args::try_parse_from(args).err().unwrap().kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{other:?}"
             );
         }
     }

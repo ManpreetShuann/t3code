@@ -1,0 +1,609 @@
+//! One opt-in startup scratch store with genuine original application events.
+//! No native catalog, replay stream, provider runtime, or caller-owned path.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+use rusqlite::{Transaction, TransactionBehavior, params};
+use serde_json::{Value, json};
+use uuid::{Uuid, Variant, Version};
+
+use super::{
+    command::ServerCommand,
+    event::{DomainEvent, EventBase, EventKind},
+    ids::{CommandId, IdAllocator, ProjectId, ProviderInstanceId, Timestamp},
+    store_sqlite::agent_event,
+};
+use crate::services::orchestration::{
+    db::{Store, StoreError, Stored},
+    events::{EventStore, ProjectEvent},
+    receipts::{Aggregate, Receipt, ReceiptStore},
+};
+
+pub(super) const MAX_DORMANT_THREADS: usize = 32;
+const PROJECT_TITLE: &str = "Dormant shell scratch project";
+const PROVIDER: &str = "dormant-shell-scratch";
+const MODEL: &str = "inert-dormant-model";
+const MAX_TITLE_BYTES: usize = 160;
+const MAX_SAFE_SEQUENCE: i64 = 9_007_199_254_740_991;
+
+pub(crate) struct DormantShellOwner {
+    store: Mutex<Store>,
+    project: ProjectId,
+    project_command: CommandId,
+    workspace: PathBuf,
+    instance: ProviderInstanceId,
+    // Keep the directory until after its DB connection is closed.
+    _directory: tempfile::TempDir,
+}
+
+impl DormantShellOwner {
+    pub(crate) fn new() -> Stored<Self> {
+        let directory = tempfile::Builder::new()
+            .prefix("t3-dormant-shell-")
+            .tempdir()
+            .map_err(|_| refused())?;
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir(&workspace).map_err(|_| refused())?;
+        let workspace = workspace.canonicalize().map_err(|_| refused())?;
+        let store = Store::open(&directory.path().join("state"))?;
+        let project = ProjectId::new(Uuid::new_v4().to_string());
+        let project_command = CommandId::new(format!("server:{}", Uuid::new_v4()));
+        create_project(&store, &project, &project_command, &workspace)?;
+        Ok(Self {
+            store: Mutex::new(store),
+            project,
+            project_command,
+            workspace,
+            instance: ProviderInstanceId::new(PROVIDER),
+            _directory: directory,
+        })
+    }
+
+    pub(crate) fn project_id(&self) -> &ProjectId {
+        &self.project
+    }
+
+    pub(super) fn project_title(&self) -> &'static str {
+        PROJECT_TITLE
+    }
+
+    pub(super) fn project_command_id(&self) -> &CommandId {
+        &self.project_command
+    }
+
+    pub(super) fn workspace(&self) -> &Path {
+        &self.workspace
+    }
+
+    pub(crate) fn provider_instance(&self) -> &ProviderInstanceId {
+        &self.instance
+    }
+
+    pub(crate) fn model(&self) -> &'static str {
+        MODEL
+    }
+
+    /// Only the scoped shell reader may borrow this connection. Its snapshot
+    /// must not mutate storage or leak a connection to the transport.
+    pub(super) fn with_store<T>(&self, read: impl FnOnce(&Store) -> Stored<T>) -> Stored<T> {
+        let store = self.store.lock().map_err(|_| refused())?;
+        read(&store)
+    }
+
+    /// Return the accepted original event sequence, not a native catalog
+    /// revision. Exact retries reuse the proved event and change nothing.
+    pub(crate) fn dispatch_thread_create(&self, command: &ServerCommand) -> Stored<u64> {
+        let create = Create::checked(self, command)?;
+        let store = self.store.lock().map_err(|_| refused())?;
+        let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+        if !self.project_is_active(&tx)? {
+            return Err(refused());
+        }
+
+        let receipts = ReceiptStore::on_connection(&tx);
+        if let Some(replay) = receipts.get(command.command_id().as_str())? {
+            let sequence = verify_replay(&tx, self, command, &create, &replay)?;
+            tx.commit()?;
+            return Ok(sequence);
+        }
+
+        let duplicate: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=?1
+                UNION ALL SELECT 1 FROM projection_threads WHERE thread_id=?1
+                UNION ALL SELECT 1 FROM orchestration_events
+                    WHERE (aggregate_kind='thread' AND stream_id=?1) OR command_id=?2
+                UNION ALL SELECT 1 FROM orchestration_command_receipts
+                    WHERE aggregate_kind='thread' AND aggregate_id=?1
+                UNION ALL SELECT 1 FROM orchestration_v2_command_receipts
+                    WHERE thread_id=?1 OR command_id=?2
+            )",
+            params![command.thread_id().as_str(), command.command_id().as_str()],
+            |row| row.get(0),
+        )?;
+        let thread_count: usize = tx.query_row(
+            "SELECT count(*) FROM (SELECT 1 FROM orchestration_v2_projection_threads LIMIT ?1)",
+            [MAX_DORMANT_THREADS],
+            |row| row.get(0),
+        )?;
+        if duplicate || thread_count >= MAX_DORMANT_THREADS {
+            return Err(refused());
+        }
+
+        let now = timestamp();
+        let mut base = EventBase::server(
+            IdAllocator::random().next_event_id(),
+            command.thread_id().clone(),
+            Timestamp::new(now.clone()),
+        );
+        base.provider_instance_id = Some(self.instance.clone());
+        let event = DomainEvent::new(
+            base,
+            EventKind::parse("thread.created").ok_or_else(refused)?,
+            create.payload(self, command, &now),
+        );
+        let rows = EventStore::append_in_transaction(
+            &tx,
+            Some(command.command_id().as_str()),
+            &[agent_event(&event)],
+        )?;
+        let [stored] = rows.as_slice() else {
+            return Err(refused());
+        };
+        let sequence = safe_sequence(stored.sequence)?;
+        if tx.execute(
+            "INSERT INTO orchestration_v2_projection_threads (
+                thread_id,project_id,title,default_provider,provider_instance_id,runtime_mode,
+                interaction_mode,active_provider_thread_id,created_at,updated_at,archived_at,
+                deleted_at,payload_json,fork_run_ids_json
+             ) VALUES (?1,?2,?3,?4,?4,'approval-required',?5,NULL,?6,?6,NULL,NULL,?7,NULL)",
+            params![
+                command.thread_id().as_str(),
+                self.project.as_str(),
+                create.title,
+                self.instance.as_str(),
+                create.interaction,
+                now,
+                event.payload.to_string()
+            ],
+        )? != 1
+            || !receipts.insert_if_absent(&accepted(
+                command.command_id(),
+                Aggregate::Thread,
+                command.thread_id().as_str(),
+                "thread.create",
+                now,
+                stored.sequence,
+            ))?
+        {
+            return Err(refused());
+        }
+        tx.commit()?;
+        Ok(sequence)
+    }
+
+    fn project_is_active(&self, tx: &Transaction<'_>) -> Stored<bool> {
+        let root = self.workspace.to_str().ok_or_else(refused)?;
+        Ok(tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM projection_projects p
+                JOIN orchestration_command_receipts receipt ON receipt.command_id=?3
+                JOIN orchestration_events e ON e.sequence=receipt.result_sequence
+                WHERE p.project_id=?1 AND p.workspace_root=?2 AND p.title=?4
+                  AND p.archived_at IS NULL AND p.deleted_at IS NULL
+                  AND receipt.aggregate_kind='project' AND receipt.aggregate_id=?1
+                  AND receipt.command_type='project.create' AND receipt.status='accepted'
+                  AND receipt.error IS NULL AND receipt.accepted_at=p.created_at
+                  AND e.aggregate_kind='project' AND e.stream_id=?1 AND e.stream_version=0
+                  AND e.event_type='project.created' AND e.command_id=?3 AND e.correlation_id=?3
+                  AND e.causation_event_id IS NULL AND e.actor_kind='server'
+                  AND e.application_event_version=2 AND e.occurred_at=p.created_at
+                  AND p.created_at=p.updated_at
+            )",
+            params![
+                self.project.as_str(),
+                root,
+                self.project_command.as_str(),
+                PROJECT_TITLE
+            ],
+            |row| row.get(0),
+        )?)
+    }
+}
+
+fn create_project(
+    store: &Store,
+    project: &ProjectId,
+    command: &CommandId,
+    workspace: &Path,
+) -> Stored<()> {
+    let workspace = workspace.to_str().ok_or_else(refused)?;
+    let now = timestamp();
+    let payload = json!({
+        "projectId": project, "title": PROJECT_TITLE, "workspaceRoot": workspace,
+        "defaultModelSelection": null, "faviconPath": null, "projectIcon": null,
+        "scripts": [], "createdAt": now, "updatedAt": now
+    });
+    let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+    let event_id = IdAllocator::random().next_event_id();
+    let sequence = EventStore::new(store).append_project_event(&ProjectEvent {
+        event_id: event_id.as_str(),
+        aggregate_id: project.as_str(),
+        event_type: "project.created",
+        occurred_at: &now,
+        command_id: Some(command.as_str()),
+        causation_event_id: None,
+        correlation_id: Some(command.as_str()),
+        payload: &payload,
+        metadata: &json!({}),
+    })?;
+    safe_sequence(sequence)?;
+    if tx.execute(
+        "INSERT INTO projection_projects (
+            project_id,title,workspace_root,scripts_json,created_at,updated_at,deleted_at,
+            default_model_selection_json,default_thread_env_mode,favicon_path,auto_pull,
+            project_icon_json,pinned_at,archived_at,has_custom_title,tracked_folders_json
+         ) VALUES (?1,?2,?3,'[]',?4,?4,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,0,'[]')",
+        params![project.as_str(), PROJECT_TITLE, workspace, now],
+    )? != 1
+        || !ReceiptStore::on_connection(&tx).insert_if_absent(&accepted(
+            command,
+            Aggregate::Project,
+            project.as_str(),
+            "project.create",
+            now,
+            sequence,
+        ))?
+    {
+        return Err(refused());
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+struct Create<'a> {
+    title: &'a str,
+    source: &'a str,
+    interaction: &'a str,
+    renamed: bool,
+}
+
+impl<'a> Create<'a> {
+    fn checked(scope: &DormantShellOwner, command: &'a ServerCommand) -> Stored<Self> {
+        let body = command.body();
+        let field = |name| body.get(name).and_then(Value::as_str);
+        let title = field("title")
+            .filter(|title| plain_title(title))
+            .ok_or_else(refused)?;
+        let source = field("creationSource")
+            .filter(|source| matches!(*source, "web" | "mobile"))
+            .ok_or_else(refused)?;
+        let interaction = field("interactionMode")
+            .filter(|mode| matches!(*mode, "default" | "plan"))
+            .ok_or_else(refused)?;
+        let renamed = match body.get("titleRenamed") {
+            None => false,
+            Some(Value::Bool(true)) => true,
+            _ => return Err(refused()),
+        };
+        if command.type_tag() != "thread.create"
+            || !canonical_uuid(command.command_id().as_str())
+            || !canonical_uuid(command.thread_id().as_str())
+            || field("projectId") != Some(scope.project.as_str())
+            || command.thread_id().as_str() == scope.project.as_str()
+            || command.command_id().as_str() == scope.project.as_str()
+            || command.command_id().as_str() == command.thread_id().as_str()
+            || field("createdBy") != Some("user")
+            || field("runtimeMode") != Some("approval-required")
+            || body.get("modelSelection") != Some(&json!({"instanceId":scope.instance,"model":MODEL}))
+            || body.get("branch") != Some(&Value::Null)
+            || body.get("worktreePath") != Some(&Value::Null)
+            // The checked command decoder already requires the core fields.
+            // Reject all optional launch/work data including a first prompt.
+            || body.len() != 11 + usize::from(renamed)
+        {
+            return Err(refused());
+        }
+        Ok(Self {
+            title,
+            source,
+            interaction,
+            renamed,
+        })
+    }
+
+    fn payload(&self, scope: &DormantShellOwner, command: &ServerCommand, now: &str) -> Value {
+        dormant_thread_payload(
+            scope,
+            command.thread_id().as_str(),
+            self.title,
+            self.source,
+            self.interaction,
+            now,
+            self.renamed,
+        )
+    }
+}
+
+/// Exact shared original event payload. Callers must independently validate
+/// provenance, identifiers, time and metadata before using this comparison.
+pub(super) fn dormant_thread_payload(
+    scope: &DormantShellOwner,
+    thread_id: &str,
+    title: &str,
+    source: &str,
+    interaction: &str,
+    now: &str,
+    title_renamed: bool,
+) -> Value {
+    let mut payload = json!({
+        "createdBy":"user", "creationSource":source,
+        "id":thread_id, "projectId":scope.project, "title":title,
+        "providerInstanceId":scope.instance,
+        "modelSelection":{"instanceId":scope.instance,"model":MODEL},
+        "runtimeMode":"approval-required", "interactionMode":interaction,
+        "branch":null, "worktreePath":null, "activeProviderThreadId":null,
+        "pullRequests":[],
+        "lineage":{"parentThreadId":null,"relationshipToParent":null,"rootThreadId":thread_id},
+        "forkedFrom":null, "createdAt":now, "updatedAt":now, "archivedAt":null,
+        "settledOverride":null, "settledAt":null, "snoozedUntil":null,
+        "snoozedAt":null, "lastVisitedAt":null, "deletedAt":null
+    });
+    if title_renamed {
+        payload["titleRenamed"] = json!(true);
+    }
+    payload
+}
+
+fn verify_replay(
+    tx: &Transaction<'_>,
+    scope: &DormantShellOwner,
+    command: &ServerCommand,
+    create: &Create<'_>,
+    receipt: &Receipt,
+) -> Stored<u64> {
+    let thread = command.thread_id().as_str();
+    if receipt.aggregate_kind != Aggregate::Thread
+        || receipt.aggregate_id != thread
+        || receipt.command_type != "thread.create"
+        || receipt.status != "accepted"
+        || receipt.error.is_some()
+        || !canonical_stamp(&receipt.accepted_at)
+    {
+        return Err(refused());
+    }
+    let sequence = safe_sequence(receipt.result_sequence)?;
+    let payload = create
+        .payload(scope, command, &receipt.accepted_at)
+        .to_string();
+    let exact: bool = tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM orchestration_events e
+            JOIN orchestration_v2_projection_threads t ON t.thread_id=e.stream_id
+            WHERE e.sequence=?1 AND e.aggregate_kind='thread' AND e.application_event_version=2
+              AND e.stream_version=0 AND e.event_type='thread.created'
+              AND e.stream_id=?2 AND e.command_id=?3 AND e.correlation_id=?3
+              AND e.actor_kind='server' AND e.causation_event_id IS NULL
+              AND e.occurred_at=?4 AND e.payload_json=?5
+              AND e.metadata_json=json_object('providerInstanceId',?6)
+              AND t.project_id=?7 AND t.title=?8 AND t.interaction_mode=?9
+              AND t.runtime_mode='approval-required' AND t.default_provider=?6
+              AND t.provider_instance_id=?6 AND t.created_at=?4 AND t.updated_at=?4
+              AND t.payload_json=?5 AND t.active_provider_thread_id IS NULL
+              AND t.fork_run_ids_json IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM orchestration_events other
+                   WHERE other.aggregate_kind='thread' AND other.stream_id=?2 AND other.sequence<>?1)
+        )",
+        params![receipt.result_sequence, thread, command.command_id().as_str(), receipt.accepted_at,
+            payload, scope.instance.as_str(), scope.project.as_str(), create.title, create.interaction],
+        |row| row.get(0),
+    )?;
+    if !exact {
+        return Err(refused());
+    }
+    Ok(sequence)
+}
+
+fn accepted(
+    command: &CommandId,
+    aggregate_kind: Aggregate,
+    aggregate_id: &str,
+    kind: &str,
+    accepted_at: String,
+    sequence: i64,
+) -> Receipt {
+    Receipt {
+        command_id: command.as_str().to_owned(),
+        aggregate_kind,
+        aggregate_id: aggregate_id.to_owned(),
+        command_type: kind.to_owned(),
+        accepted_at,
+        result_sequence: sequence,
+        status: "accepted".into(),
+        error: None,
+    }
+}
+
+fn canonical_uuid(value: &str) -> bool {
+    value.len() == 36
+        && Uuid::try_parse(value).is_ok_and(|uuid| {
+            uuid.get_variant() == Variant::RFC4122
+                && uuid.get_version() == Some(Version::Random)
+                && uuid.hyphenated().to_string() == value
+        })
+}
+
+fn plain_title(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_TITLE_BYTES
+        && value.trim() == value
+        && !value.chars().any(|scalar| {
+            scalar.is_control()
+                || matches!(
+                    scalar,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}'
+                        | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        })
+}
+
+fn timestamp() -> String {
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+fn canonical_stamp(value: &str) -> bool {
+    value.len() == 24
+        && value
+            .parse::<jiff::Timestamp>()
+            .is_ok_and(|stamp| stamp.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string() == value)
+}
+
+fn safe_sequence(value: i64) -> Stored<u64> {
+    if !(1..=MAX_SAFE_SEQUENCE).contains(&value) {
+        return Err(refused());
+    }
+    u64::try_from(value).map_err(|_| refused())
+}
+
+fn refused() -> StoreError {
+    StoreError("private dormant shell command unavailable".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn authored(owner: &DormantShellOwner, source: &str, mode: &str) -> Value {
+        json!({
+            "type":"thread.create",
+            "commandId":Uuid::new_v4().to_string(),
+            "threadId":Uuid::new_v4().to_string(),
+            "projectId":owner.project_id(), "title":"Authored scratch thread",
+            "createdBy":"user", "creationSource":source,
+            "modelSelection":{"instanceId":owner.provider_instance(),"model":owner.model()},
+            "runtimeMode":"approval-required", "interactionMode":mode,
+            "branch":null,"worktreePath":null
+        })
+    }
+
+    fn dispatch(owner: &DormantShellOwner, value: &Value) -> Stored<u64> {
+        let command = ServerCommand::decode_client(value).map_err(|_| refused())?;
+        owner.dispatch_thread_create(&command)
+    }
+
+    fn head(owner: &DormantShellOwner) -> i64 {
+        owner
+            .with_store(|store| EventStore::new(store).latest_application_sequence())
+            .unwrap()
+    }
+
+    #[test]
+    fn events_projection_and_original_receipts_share_one_sequence() {
+        let owner = DormantShellOwner::new().unwrap();
+        assert!(owner.workspace().is_dir());
+        let boot = head(&owner);
+        assert_eq!(boot, 1);
+        let mut input = authored(&owner, "mobile", "plan");
+        input["titleRenamed"] = json!(true);
+        let actual = dispatch(&owner, &input).unwrap();
+        assert_eq!(dispatch(&owner, &input).unwrap(), actual);
+        assert_eq!(head(&owner), i64::try_from(actual).unwrap());
+        owner
+            .with_store(|store| {
+                let receipts = ReceiptStore::new(store);
+                let project_receipt = receipts.get(owner.project_command_id().as_str())?.unwrap();
+                assert_eq!(project_receipt.aggregate_kind, Aggregate::Project);
+                assert_eq!(project_receipt.result_sequence, boot);
+                let receipt = receipts.get(input["commandId"].as_str().unwrap())?.unwrap();
+                assert_eq!(receipt.aggregate_kind, Aggregate::Thread);
+                assert_eq!(receipt.result_sequence, i64::try_from(actual).unwrap());
+                let (event, projected): (String, String) = store.connection().query_row(
+                    "SELECT e.payload_json,t.payload_json FROM orchestration_events e
+                     JOIN orchestration_v2_projection_threads t ON t.thread_id=e.stream_id
+                     WHERE e.sequence=?1 AND e.event_type='thread.created'",
+                    [receipt.result_sequence],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                assert_eq!(projected, event);
+                let projected: Value = serde_json::from_str(&projected).unwrap();
+                assert_eq!(projected["creationSource"], "mobile");
+                assert_eq!(projected["interactionMode"], "plan");
+                assert_eq!(projected["titleRenamed"], true);
+                assert_eq!(projected["createdAt"], receipt.accepted_at);
+                assert!(projected.get("historyOrigin").is_none());
+                Ok(())
+            })
+            .unwrap();
+        let mut changed = input.clone();
+        changed["title"] = json!("Replay must match");
+        assert!(dispatch(&owner, &changed).is_err());
+        let mut collision = input;
+        collision["commandId"] = json!(Uuid::new_v4().to_string());
+        assert!(dispatch(&owner, &collision).is_err());
+        assert_eq!(head(&owner), i64::try_from(actual).unwrap());
+    }
+
+    #[test]
+    fn invalid_scope_and_failed_projection_do_not_leave_event_or_receipt() {
+        let owner = DormantShellOwner::new().unwrap();
+        let boot = head(&owner);
+        let command = authored(&owner, "web", "default");
+        for (key, value) in [
+            ("projectId", json!(Uuid::new_v4().to_string())),
+            ("createdBy", json!("system")),
+            ("creationSource", json!("server")),
+            (
+                "modelSelection",
+                json!({"instanceId":"other","model":MODEL}),
+            ),
+            ("worktreePath", json!("/not-a-generated-workspace")),
+            ("titleRenamed", json!(false)),
+        ] {
+            let mut tampered = command.clone();
+            tampered[key] = value;
+            assert!(dispatch(&owner, &tampered).is_err(), "{key}");
+        }
+        {
+            let store = owner.store.lock().unwrap();
+            store
+                .connection()
+                .execute_batch(
+                    "CREATE TEMP TRIGGER abort_shell_thread BEFORE INSERT
+                 ON orchestration_v2_projection_threads
+                 BEGIN SELECT RAISE(ABORT,'only a synthetic test fault'); END;",
+                )
+                .unwrap();
+        }
+        assert!(dispatch(&owner, &command).is_err());
+        assert_eq!(head(&owner), boot);
+        owner
+            .with_store(|store| {
+                assert!(
+                    ReceiptStore::new(store)
+                        .get(command["commandId"].as_str().unwrap())?
+                        .is_none()
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn cap_does_not_prevent_reading_the_original_receipt_for_exact_replay() {
+        let owner = DormantShellOwner::new().unwrap();
+        let first = authored(&owner, "web", "default");
+        let first_sequence = dispatch(&owner, &first).unwrap();
+        for _ in 1..MAX_DORMANT_THREADS {
+            dispatch(&owner, &authored(&owner, "mobile", "plan")).unwrap();
+        }
+        let capped = head(&owner);
+        assert!(dispatch(&owner, &authored(&owner, "web", "default")).is_err());
+        assert_eq!(dispatch(&owner, &first).unwrap(), first_sequence);
+        assert_eq!(head(&owner), capped);
+    }
+}

@@ -68,6 +68,22 @@ To check the same Rust desktop client without opening a window, add
 `--headless` before the desktop executable path. The check sends two fixed
 prompts, stops the second, and confirms the first saved reply is unchanged.
 
+### Open the read-only native project sidebar
+
+On Linux with the same desktop build, run:
+
+```sh
+cargo run --locked -p t3-native-server --example event_shell_sidebar -- \
+  "$(realpath desktop/target/debug/t3-native-desktop)"
+```
+
+The window reads the same Rust event-backed shell used by the original
+protocol. It opens a fresh disposable project and only shows its project and
+thread labels. Refresh is read-only. The example does not open real project
+paths, create threads from the desktop, or start a provider.
+Use `--check` before the executable path to verify the authorized native
+snapshot read without displaying a window.
+
 ## Reopen a saved synthetic ACP transcript
 
 With the same desktop build, run:

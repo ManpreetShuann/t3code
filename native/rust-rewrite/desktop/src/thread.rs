@@ -11,6 +11,9 @@ use crate::{
     project_chat_data::{self, ChatPage, ChatRequest, RunSnapshot},
     project_data::{self, Command, Receipt, Snapshot},
 };
+#[path = "event_shell_data.rs"]
+mod event_shell_data;
+pub(crate) use event_shell_data::EventShellSnapshot;
 #[path = "project_appearance_data.rs"]
 mod project_appearance_data;
 #[path = "project_composer_data.rs"]
@@ -1226,6 +1229,53 @@ impl Session {
             return Err("Native project metadata is not enabled in this session.");
         }
         Ok(format!("http://{}", self.server))
+    }
+
+    /// Read only the explicitly handed-off dormant event catalog. A
+    /// successful generic login alone supplies neither its project scope
+    /// nor a fallback to the native-projects or transcript routes.
+    pub(crate) fn event_shell_snapshot(
+        &self,
+        expected_project: &str,
+    ) -> PreviewResult<EventShellSnapshot> {
+        if !self.server.ip().is_loopback()
+            || self.server.port() == 0
+            || !valid_cookie(&self.cookie)
+            || !event_shell_data::canonical_project_id(expected_project)
+            || !self.writable
+            || self.acp_drafts_writable
+            || self.project_metadata_write
+            || self.project_synthetic_chat
+            || self.project_generated_composer
+            || self.project_acp_drafts
+        {
+            return Err("Use an explicit local event-shell handoff.");
+        }
+        let origin = format!("http://{}", self.server);
+        let mut response = http_agent()
+            .get(format!("{origin}{}", event_shell_data::ENDPOINT))
+            .header("Origin", &origin)
+            .header("Cookie", &self.cookie)
+            .header("X-T3-Orchestration-Protocol", "2")
+            .call()
+            .map_err(|_| "Could not read the local disposable event shell.")?;
+        if response.status().as_u16() != 200
+            || !response
+                .headers()
+                .get("Content-Type")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(';').next())
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+        {
+            return Err(event_shell_data::INVALID);
+        }
+        let wire: event_shell_data::Wire = response
+            .body_mut()
+            .with_config()
+            .limit(event_shell_data::MAX_BODY)
+            .read_json()
+            .map_err(|_| event_shell_data::INVALID)?;
+        wire.checked(expected_project)
     }
 
     pub fn project_snapshot(&self) -> PreviewResult<Snapshot> {

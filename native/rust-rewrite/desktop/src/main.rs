@@ -7,6 +7,8 @@ mod bound_acp_project_handoff;
 mod bound_acp_project_wire;
 mod bound_acp_stop2_check;
 mod composer;
+mod event_shell_launch;
+mod event_shell_window;
 mod files_dock_width;
 mod files_panel;
 mod fixture_acp_ui;
@@ -4260,6 +4262,20 @@ fn parse_scripted_engine_fixture(
 
 fn main() {
     let args = std::env::args_os().collect::<Vec<_>>();
+    match event_shell_launch::selected(args.get(1..).unwrap_or_default()) {
+        Ok(Some(mode)) => {
+            if let Err(error) = event_shell_launch::run(mode) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+        Ok(None) => {}
+    }
     match bound_acp_stop2_check::startup_selected(args.get(1..).unwrap_or_default()) {
         Ok(true) => {
             if bound_acp_stop2_check::run().is_ok() {

@@ -107,6 +107,7 @@ pub struct BrowserAuth {
     shared_project_history: bool,
     project_rpc_metadata_lane: Option<Arc<rpc::native_metadata::Lane>>,
     project_rpc_dormant_create: Option<Arc<tempfile::TempDir>>,
+    project_rpc_event_shell: Option<Arc<rpc::dormant_shell::Lane>>,
     project_rpc_title_compat: bool,
     project_rpc_archive_compat: bool,
     project_rpc_pin_compat: bool,
@@ -249,6 +250,7 @@ impl BrowserAuth {
             shared_project_history: false,
             project_rpc_metadata_lane: None,
             project_rpc_dormant_create: None,
+            project_rpc_event_shell: None,
             project_rpc_title_compat: false,
             project_rpc_archive_compat: false,
             project_rpc_pin_compat: false,
@@ -321,6 +323,7 @@ impl BrowserAuth {
             .get_mut()
             .map_err(|_| invalid())?;
         if self.search_fixture
+            || self.project_rpc_event_shell.is_some()
             || self.config.is_some()
             || self.test_thread.is_some()
             || self.test_dormant_projection.is_some()
@@ -473,6 +476,7 @@ impl BrowserAuth {
                     .is_some_and(|entry| entry.deadline > Instant::now())
         };
         if !ready
+            || self.project_rpc_event_shell.is_some()
             || self.search_fixture
             || self.config.is_some()
             || self.test_thread.is_some()
@@ -529,6 +533,7 @@ impl BrowserAuth {
             .bootstrap
             .is_some();
         if !has_bootstrap
+            || self.project_rpc_event_shell.is_some()
             || self.search_fixture
             || self.test_thread.is_some()
             || self.config.is_some()
@@ -543,6 +548,59 @@ impl BrowserAuth {
         }
         self.project_metadata = Some(Arc::new(store));
         Ok(self)
+    }
+
+    /// Independently own the disposable original event-backed shell. There
+    /// is no caller-supplied store, project, path, provider or metadata lane.
+    pub fn with_project_rpc_event_shell(mut self) -> io::Result<Self> {
+        let refused = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Event-backed shell requires a fresh, dedicated loopback bootstrap.",
+            )
+        };
+        if Arc::strong_count(&self.shared) != 1 {
+            return Err(refused());
+        }
+        let fresh = {
+            let state = self.shared.state.lock().map_err(|_| refused())?;
+            state.session.is_none()
+                && state
+                    .bootstrap
+                    .as_ref()
+                    .is_some_and(|entry| entry.deadline > Instant::now())
+        };
+        if !fresh
+            || self.project_rpc_event_shell.is_some()
+            || self.search_fixture
+            || self.config.is_some()
+            || self.test_thread.is_some()
+            || self.test_dormant_projection.is_some()
+            || self.test_acp_drafts.is_some()
+            || self.test_acp_chat.is_some()
+            || self.test_web_startup
+            || self.project_metadata.is_some()
+            || self.generated_project_composer.is_some()
+            || self.workspace_services.is_some()
+            || self.native_keybindings_scratch.is_some()
+            || self.project_rpc_metadata_lane.is_some()
+            || self.project_rpc_dormant_create.is_some()
+        {
+            return Err(refused());
+        }
+        self.project_rpc_event_shell = Some(Arc::new(
+            rpc::dormant_shell::Lane::new().map_err(|_| refused())?,
+        ));
+        Ok(self)
+    }
+
+    /// Generated public project ID for a local event-shell handoff. No
+    /// ordinary server, session secret, database path or writer is exposed.
+    #[doc(hidden)]
+    pub fn event_shell_project_id(&self) -> Option<&str> {
+        self.project_rpc_event_shell
+            .as_ref()
+            .map(|lane| lane.project_id())
     }
 
     /// Generate and own an isolated catalog for one original create-only
@@ -561,6 +619,7 @@ impl BrowserAuth {
                     .is_some_and(|entry| entry.deadline > Instant::now())
         };
         if !fresh
+            || self.project_rpc_event_shell.is_some()
             || self.search_fixture
             || self.config.is_some()
             || self.test_thread.is_some()
@@ -773,6 +832,7 @@ impl BrowserAuth {
                     .is_some_and(|entry| entry.deadline > Instant::now())
         };
         if !ready
+            || self.project_rpc_event_shell.is_some()
             || self.search_fixture
             || self.config.is_some()
             || self.test_thread.is_some()
@@ -805,6 +865,7 @@ impl BrowserAuth {
         writable: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         if self.search_fixture
+            || self.project_rpc_event_shell.is_some()
             || self.project_metadata.is_some()
             || self.generated_project_composer.is_some()
             || self.test_dormant_projection.is_some()
@@ -844,6 +905,7 @@ impl BrowserAuth {
             .is_some();
         if !can_bootstrap
             || self.search_fixture
+            || self.project_rpc_event_shell.is_some()
             || self.test_thread.is_some()
             || self.project_metadata.is_some()
             || self.generated_project_composer.is_some()
@@ -933,7 +995,14 @@ pub fn routes(state: BrowserAuth) -> Router {
     let router = Router::new()
         .route(AUTH_SESSION_PATH, get(get_session))
         .route(AUTH_BROWSER_SESSION_PATH, post(create_session));
-    let router = if state.search_fixture {
+    let router = if state.project_rpc_event_shell.is_some() {
+        router
+            .route(
+                "/api/orchestration/shell",
+                get(rpc::dormant_shell::http_shell),
+            )
+            .merge(rpc::ticket_routes())
+    } else if state.search_fixture {
         router.merge(rpc::search_lane_routes(state.authored_search.is_some()))
     } else if state.generated_project_composer.is_some() {
         let router = router.merge(project_metadata::generated_routes());
@@ -1134,10 +1203,11 @@ async fn create_session(
         digest: Sha256::digest(token).into(),
         deadline: now + SESSION_TTL,
         expires_at,
-        fixture_operate: auth
-            .test_thread
-            .as_ref()
-            .is_some_and(|store| store.writable),
+        fixture_operate: auth.project_rpc_event_shell.is_some()
+            || auth
+                .test_thread
+                .as_ref()
+                .is_some_and(|store| store.writable),
         fixture_acp_write: auth.test_acp_drafts.is_some(),
         project_metadata_write: auth.project_metadata.is_some(),
         generated_project_composer: auth.generated_project_composer.is_some(),

@@ -85,6 +85,8 @@ mod continuation_start_snapshot_sqlite;
 mod continuation_terminal_scope_sqlite;
 pub mod decider;
 pub mod dispatch;
+pub(crate) mod dormant_shell_owner;
+pub(crate) mod dormant_shell_snapshot;
 pub mod effect;
 pub mod errors;
 pub mod event;

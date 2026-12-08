@@ -1,5 +1,7 @@
 #[path = "dormant_projection.rs"]
 pub(super) mod dormant_projection;
+#[path = "rpc/dormant_shell.rs"]
+pub(super) mod dormant_shell;
 #[path = "rpc/native_metadata.rs"]
 pub(super) mod native_metadata;
 #[path = "rpc/native_shell.rs"]
@@ -220,7 +222,7 @@ fn incompatible() -> Response {
 }
 
 fn metadata_compat_origin(auth: &BrowserAuth, headers: &HeaderMap) -> bool {
-    auth.project_rpc_metadata_lane.is_none()
+    (auth.project_rpc_metadata_lane.is_none() && auth.project_rpc_event_shell.is_none())
         || super::unique_header(headers, header::ORIGIN) == Some(Some(auth.shared.origin.as_str()))
 }
 
@@ -236,7 +238,8 @@ async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
     else {
         return denied();
     };
-    if (auth.project_rpc_metadata_lane.is_some() && !session.project_metadata_write)
+    if (auth.project_rpc_event_shell.is_some() && !dormant_shell::allowed_session(session))
+        || (auth.project_rpc_metadata_lane.is_some() && !session.project_metadata_write)
         || ((auth.test_dormant_projection.is_some() || auth.project_rpc_dormant_create.is_some())
             && !session.response().scopes.contains(&"orchestration:read"))
     {
@@ -318,6 +321,7 @@ fn read_only_web_environment(
 async fn upgrade(
     State(auth): State<BrowserAuth>,
     headers: HeaderMap,
+    uri: Uri,
     query: Result<Query<UpgradeQuery>, axum::extract::rejection::QueryRejection>,
     socket: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
@@ -329,6 +333,9 @@ async fn upgrade(
     };
     if query.orchestration_protocol.as_deref() != Some("2") {
         return incompatible();
+    }
+    if auth.project_rpc_event_shell.is_some() && !dormant_shell::allowed_upgrade_query(&uri) {
+        return no_store(StatusCode::BAD_REQUEST);
     }
     let Ok(socket) = socket else {
         return denied();
@@ -372,6 +379,11 @@ async fn upgrade(
         let Some(session) = eligible else {
             return denied();
         };
+        if auth.project_rpc_event_shell.is_some()
+            && (ticket_digest.is_none() || !dormant_shell::allowed_session(session))
+        {
+            return denied();
+        }
         let metadata_compat = if let Some(lane) = auth.project_rpc_metadata_lane.as_ref() {
             let scoped_create = auth.project_rpc_dormant_create.is_some();
             if ticket_digest.is_none()
@@ -441,6 +453,7 @@ async fn upgrade(
     let native_keybindings_scratch = services
         .as_ref()
         .and(auth.native_keybindings_scratch.clone());
+    let event_shell = auth.project_rpc_event_shell;
     let test_thread = auth.test_thread;
     let message_limit = if services.is_some() {
         MAX_SERVICE_MESSAGE_BYTES
@@ -452,26 +465,30 @@ async fn upgrade(
             .max_frame_size(message_limit)
             .max_message_size(message_limit)
             .on_upgrade(move |mut socket| async move {
-                let close = tokio::time::timeout_at(
-                    expiry.into(),
-                    serve(
-                        &mut socket,
-                        Connection {
-                            configuration,
-                            web_startup_environment,
-                            test_thread,
-                            fixture_operate,
-                            can_read,
-                            fixture_catalog,
-                            metadata_compat,
-                            dormant_projection,
-                            services,
-                            native_keybindings_scratch,
-                            ..Default::default()
-                        },
-                    ),
-                )
-                .await
+                let close = if let Some(lane) = event_shell {
+                    tokio::time::timeout_at(expiry.into(), lane.serve(&mut socket, expiry)).await
+                } else {
+                    tokio::time::timeout_at(
+                        expiry.into(),
+                        serve(
+                            &mut socket,
+                            Connection {
+                                configuration,
+                                web_startup_environment,
+                                test_thread,
+                                fixture_operate,
+                                can_read,
+                                fixture_catalog,
+                                metadata_compat,
+                                dormant_projection,
+                                services,
+                                native_keybindings_scratch,
+                                ..Default::default()
+                            },
+                        ),
+                    )
+                    .await
+                }
                 .unwrap_or(Some("Session expired"));
                 if let Some(reason) = close {
                     let _ = tokio::time::timeout(
