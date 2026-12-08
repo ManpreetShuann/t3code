@@ -1,5 +1,5 @@
 //! One opt-in startup scratch store with genuine original application events.
-//! No native catalog, replay stream, provider runtime, or caller-owned path.
+//! No native catalog, provider runtime, or caller-owned path.
 
 use std::{
     path::{Path, PathBuf},
@@ -12,6 +12,7 @@ use uuid::{Uuid, Variant, Version};
 
 use super::{
     command::ServerCommand,
+    dormant_shell_snapshot::{MAX_DORMANT_RENAMES, VerifiedShell, read_verified_dormant_shell},
     event::{DomainEvent, EventBase, EventKind},
     ids::{CommandId, IdAllocator, ProjectId, ProviderInstanceId, Timestamp},
     store_sqlite::agent_event,
@@ -103,9 +104,10 @@ impl DormantShellOwner {
             return Err(refused());
         }
 
+        let history = read_verified_dormant_shell(&tx, self)?;
         let receipts = ReceiptStore::on_connection(&tx);
         if let Some(replay) = receipts.get(command.command_id().as_str())? {
-            let sequence = verify_replay(&tx, self, command, &create, &replay)?;
+            let sequence = verify_create_replay(&history, self, command, &create, &replay)?;
             tx.commit()?;
             return Ok(sequence);
         }
@@ -178,6 +180,103 @@ impl DormantShellOwner {
                 now,
                 stored.sequence,
             ))?
+        {
+            return Err(refused());
+        }
+        tx.commit()?;
+        Ok(sequence)
+    }
+
+    /// Append the original title metadata event only for a verified active
+    /// dormant thread. Caller must already have the writer's operate scope.
+    pub(crate) fn dispatch_thread_title_update(&self, command: &ServerCommand) -> Stored<u64> {
+        let title = title_only(self, command)?;
+        let thread = command.thread_id().as_str();
+        let command_id = command.command_id().as_str();
+        let store = self.store.lock().map_err(|_| refused())?;
+        let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+        let history = read_verified_dormant_shell(&tx, self)?;
+        let current = history.current_app_thread(thread).ok_or_else(refused)?;
+        let receipts = ReceiptStore::on_connection(&tx);
+        if let Some(replay) = receipts.get(command_id)? {
+            let sequence = prove_title_replay(&history, command, title, &replay)?;
+            tx.commit()?;
+            return Ok(sequence);
+        }
+
+        let occupied: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM orchestration_events WHERE command_id=?1
+                UNION ALL SELECT 1 FROM orchestration_v2_command_receipts WHERE command_id=?1
+                UNION ALL SELECT 1 FROM orchestration_v2_events WHERE command_id=?1
+            )",
+            [command_id],
+            |row| row.get(0),
+        )?;
+        if occupied || history.rename_count() >= MAX_DORMANT_RENAMES {
+            return Err(refused());
+        }
+
+        let updated = current["updatedAt"].as_str().ok_or_else(refused)?;
+        let old_title = current["title"].as_str().ok_or_else(refused)?;
+        let created = current["createdAt"].as_str().ok_or_else(refused)?;
+        let mode = current["interactionMode"].as_str().ok_or_else(refused)?;
+        let now = timestamp();
+        if !canonical_stamp(updated) || now.as_str() < updated {
+            return Err(refused());
+        }
+        let next_version = history
+            .thread_stream_version(thread)
+            .and_then(|version| version.checked_add(1))
+            .ok_or_else(refused)?;
+        let original = current.to_string();
+        let mut base = EventBase::server(
+            IdAllocator::random().next_event_id(),
+            command.thread_id().clone(),
+            Timestamp::new(now.clone()),
+        );
+        base.provider_instance_id = Some(self.instance.clone());
+        let event = DomainEvent::new(
+            base,
+            EventKind::parse("thread.metadata-updated").ok_or_else(refused)?,
+            dormant_title_payload(current, title, &now),
+        );
+        let rows =
+            EventStore::append_in_transaction(&tx, Some(command_id), &[agent_event(&event)])?;
+        let [appended] = rows.as_slice() else {
+            return Err(refused());
+        };
+        let sequence = safe_sequence(appended.sequence)?;
+        let actual_version: i64 = tx.query_row(
+            "SELECT stream_version FROM orchestration_events
+              WHERE sequence=?1 AND aggregate_kind='thread' AND stream_id=?2 AND command_id=?3",
+            params![appended.sequence, thread, command_id],
+            |row| row.get(0),
+        )?;
+        if actual_version != next_version
+            || tx.execute(
+                "UPDATE orchestration_v2_projection_threads
+                 SET title=?1,updated_at=?2,payload_json=?3
+                 WHERE thread_id=?4 AND project_id=?5 AND default_provider=?6
+                   AND provider_instance_id=?6 AND runtime_mode='approval-required'
+                   AND interaction_mode=?7 AND created_at=?8 AND updated_at=?9 AND title=?10
+                   AND active_provider_thread_id IS NULL AND fork_run_ids_json IS NULL
+                   AND archived_at IS NULL AND deleted_at IS NULL
+                   AND typeof(payload_json)='text' AND CAST(payload_json AS BLOB)=CAST(?11 AS BLOB)",
+                params![title, now, event.payload.to_string(), thread, self.project.as_str(),
+                    self.instance.as_str(), mode, created, updated, old_title, original],
+            )? != 1
+            || !receipts.insert_if_absent(&accepted(
+                command.command_id(), Aggregate::Thread, thread, "thread.metadata.update",
+                now, appended.sequence,
+            ))?
+        {
+            return Err(refused());
+        }
+        let verified = read_verified_dormant_shell(&tx, self)?;
+        if verified.proven_command(command_id)
+            != Some(("thread.metadata-updated", thread, sequence, &event.payload))
+            || verified.current_app_thread(thread) != Some(&event.payload)
         {
             return Err(refused());
         }
@@ -358,50 +457,95 @@ pub(super) fn dormant_thread_payload(
     payload
 }
 
-fn verify_replay(
-    tx: &Transaction<'_>,
+fn title_only<'a>(scope: &DormantShellOwner, command: &'a ServerCommand) -> Stored<&'a str> {
+    let thread = command.thread_id().as_str();
+    let command_id = command.command_id().as_str();
+    if command.type_tag() != "thread.metadata.update"
+        || !canonical_uuid(thread)
+        || !canonical_uuid(command_id)
+        || command_id == thread
+        || command_id == scope.project.as_str()
+        || thread == scope.project.as_str()
+        || command.body().len() != 3
+    {
+        return Err(refused());
+    }
+    command
+        .body()
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|value| plain_title(value))
+        .ok_or_else(refused)
+}
+
+/// Exact pinned title-only transform. The caller proves the prior full app
+/// row and validates the title/clock before using or comparing this payload.
+pub(super) fn dormant_title_payload(previous: &Value, title: &str, updated_at: &str) -> Value {
+    let mut next = previous.clone();
+    next["title"] = json!(title);
+    next["titleRenamed"] = json!(true);
+    next["titleRegeneration"] = Value::Null;
+    next["updatedAt"] = json!(updated_at);
+    next
+}
+
+fn prove_thread_replay<'a>(
+    history: &'a VerifiedShell,
+    command: &ServerCommand,
+    receipt: &Receipt,
+    operation: &str,
+    event_kind: &str,
+) -> Stored<(u64, &'a Value)> {
+    let thread = command.thread_id().as_str();
+    let sequence = safe_sequence(receipt.result_sequence)?;
+    let (stored_kind, stored_thread, stored_sequence, payload) = history
+        .proven_command(command.command_id().as_str())
+        .ok_or_else(refused)?;
+    if receipt.aggregate_kind != Aggregate::Thread
+        || receipt.aggregate_id != thread
+        || receipt.command_type != operation
+        || receipt.status != "accepted"
+        || receipt.error.is_some()
+        || !canonical_stamp(&receipt.accepted_at)
+        || stored_kind != event_kind
+        || stored_thread != thread
+        || stored_sequence != sequence
+        || payload["updatedAt"].as_str() != Some(receipt.accepted_at.as_str())
+    {
+        return Err(refused());
+    }
+    Ok((sequence, payload))
+}
+
+fn verify_create_replay(
+    history: &VerifiedShell,
     scope: &DormantShellOwner,
     command: &ServerCommand,
     create: &Create<'_>,
     receipt: &Receipt,
 ) -> Stored<u64> {
-    let thread = command.thread_id().as_str();
-    if receipt.aggregate_kind != Aggregate::Thread
-        || receipt.aggregate_id != thread
-        || receipt.command_type != "thread.create"
-        || receipt.status != "accepted"
-        || receipt.error.is_some()
-        || !canonical_stamp(&receipt.accepted_at)
-    {
+    let (sequence, payload) =
+        prove_thread_replay(history, command, receipt, "thread.create", "thread.created")?;
+    if payload != &create.payload(scope, command, &receipt.accepted_at) {
         return Err(refused());
     }
-    let sequence = safe_sequence(receipt.result_sequence)?;
-    let payload = create
-        .payload(scope, command, &receipt.accepted_at)
-        .to_string();
-    let exact: bool = tx.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM orchestration_events e
-            JOIN orchestration_v2_projection_threads t ON t.thread_id=e.stream_id
-            WHERE e.sequence=?1 AND e.aggregate_kind='thread' AND e.application_event_version=2
-              AND e.stream_version=0 AND e.event_type='thread.created'
-              AND e.stream_id=?2 AND e.command_id=?3 AND e.correlation_id=?3
-              AND e.actor_kind='server' AND e.causation_event_id IS NULL
-              AND e.occurred_at=?4 AND e.payload_json=?5
-              AND e.metadata_json=json_object('providerInstanceId',?6)
-              AND t.project_id=?7 AND t.title=?8 AND t.interaction_mode=?9
-              AND t.runtime_mode='approval-required' AND t.default_provider=?6
-              AND t.provider_instance_id=?6 AND t.created_at=?4 AND t.updated_at=?4
-              AND t.payload_json=?5 AND t.active_provider_thread_id IS NULL
-              AND t.fork_run_ids_json IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL
-              AND NOT EXISTS (SELECT 1 FROM orchestration_events other
-                   WHERE other.aggregate_kind='thread' AND other.stream_id=?2 AND other.sequence<>?1)
-        )",
-        params![receipt.result_sequence, thread, command.command_id().as_str(), receipt.accepted_at,
-            payload, scope.instance.as_str(), scope.project.as_str(), create.title, create.interaction],
-        |row| row.get(0),
+    Ok(sequence)
+}
+
+fn prove_title_replay(
+    history: &VerifiedShell,
+    command: &ServerCommand,
+    title: &str,
+    receipt: &Receipt,
+) -> Stored<u64> {
+    let (sequence, payload) = prove_thread_replay(
+        history,
+        command,
+        receipt,
+        "thread.metadata.update",
+        "thread.metadata-updated",
     )?;
-    if !exact {
+    if payload["title"].as_str() != Some(title) {
         return Err(refused());
     }
     Ok(sequence)
@@ -604,6 +748,132 @@ mod tests {
         let capped = head(&owner);
         assert!(dispatch(&owner, &authored(&owner, "web", "default")).is_err());
         assert_eq!(dispatch(&owner, &first).unwrap(), first_sequence);
+        assert_eq!(head(&owner), capped);
+    }
+
+    fn rename(thread: &Value, title: &str) -> Value {
+        json!({
+            "type":"thread.metadata.update", "commandId":Uuid::new_v4().to_string(),
+            "threadId":thread, "title":title,
+        })
+    }
+
+    fn dispatch_title(owner: &DormantShellOwner, value: &Value) -> Stored<u64> {
+        let command = ServerCommand::decode_client(value).map_err(|_| refused())?;
+        owner.dispatch_thread_title_update(&command)
+    }
+
+    #[test]
+    fn title_rename_replays_the_historical_result_and_preserves_immutable_facts() {
+        let owner = DormantShellOwner::new().unwrap();
+        let create = authored(&owner, "mobile", "plan");
+        let thread = &create["threadId"];
+        let first = dispatch(&owner, &create).unwrap();
+        let same = rename(thread, create["title"].as_str().unwrap());
+        let same_sequence = dispatch_title(&owner, &same).unwrap();
+        assert!(same_sequence > first);
+        let changed = rename(thread, "Changed only the title");
+        let last = dispatch_title(&owner, &changed).unwrap();
+        assert!(last > same_sequence);
+        assert_eq!(dispatch_title(&owner, &same).unwrap(), same_sequence);
+        assert_eq!(dispatch(&owner, &create).unwrap(), first);
+        assert_eq!(head(&owner), i64::try_from(last).unwrap());
+
+        let mut conflict = same.clone();
+        conflict["title"] = changed["title"].clone();
+        assert!(dispatch_title(&owner, &conflict).is_err());
+        owner.with_store(|store| {
+            let conn = store.connection();
+            let (version, raw, kind, seq, at): (i64,String,String,i64,String) = conn.query_row(
+                "SELECT e.stream_version,t.payload_json,r.command_type,r.result_sequence,r.accepted_at
+                FROM orchestration_v2_projection_threads t
+                JOIN orchestration_events e ON e.stream_id=t.thread_id AND e.event_type='thread.metadata-updated'
+                JOIN orchestration_command_receipts r ON r.command_id=e.command_id
+                WHERE t.thread_id=?1 AND e.sequence=?2",
+                params![thread.as_str().unwrap(),i64::try_from(last).unwrap()],
+                |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+            )?;
+            let current: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(version, 2);
+            assert_eq!(kind, "thread.metadata.update");
+            assert_eq!(seq, i64::try_from(last).unwrap());
+            assert_eq!(current["title"], changed["title"]);
+            assert_eq!(current["titleRenamed"], true);
+            assert_eq!(current.get("titleRegeneration"), Some(&Value::Null));
+            assert_eq!(current["updatedAt"], at);
+            assert_eq!(current["creationSource"], "mobile");
+            assert_eq!(current["interactionMode"], "plan");
+            assert_eq!(current["modelSelection"], create["modelSelection"]);
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn title_projection_or_receipt_failure_rolls_back_the_appended_event() {
+        let owner = DormantShellOwner::new().unwrap();
+        let create = authored(&owner, "web", "default");
+        dispatch(&owner, &create).unwrap();
+        let before = head(&owner);
+        let command = rename(&create["threadId"], "Never committed");
+        let mut extra = command.clone();
+        extra["branch"] = Value::Null;
+        assert!(dispatch_title(&owner, &extra).is_err());
+        assert!(
+            dispatch_title(
+                &owner,
+                &rename(&json!(Uuid::new_v4().to_string()), "Foreign")
+            )
+            .is_err()
+        );
+        for sql in [
+            "CREATE TEMP TRIGGER abort_rename BEFORE UPDATE ON orchestration_v2_projection_threads
+             BEGIN SELECT RAISE(ABORT,'synthetic title projection error'); END;",
+            "CREATE TEMP TRIGGER abort_rename BEFORE INSERT ON orchestration_command_receipts
+             BEGIN SELECT RAISE(ABORT,'synthetic title receipt error'); END;",
+        ] {
+            owner
+                .with_store(|store| {
+                    store.connection().execute_batch(sql)?;
+                    Ok(())
+                })
+                .unwrap();
+            assert!(dispatch_title(&owner, &command).is_err());
+            assert_eq!(head(&owner), before);
+            owner
+                .with_store(|store| {
+                    let conn = store.connection();
+                    let title: String = conn.query_row(
+                        "SELECT title FROM orchestration_v2_projection_threads WHERE thread_id=?1",
+                        [create["threadId"].as_str().unwrap()],
+                        |row| row.get(0),
+                    )?;
+                    assert_eq!(title, create["title"].as_str().unwrap());
+                    assert!(
+                        ReceiptStore::new(store)
+                            .get(command["commandId"].as_str().unwrap())?
+                            .is_none()
+                    );
+                    conn.execute_batch("DROP TRIGGER abort_rename;")?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn fresh_renames_capped_without_losing_original_receipts() {
+        let owner = DormantShellOwner::new().unwrap();
+        let create = authored(&owner, "web", "default");
+        let first_create = dispatch(&owner, &create).unwrap();
+        let first = rename(&create["threadId"], "One");
+        let first_rename = dispatch_title(&owner, &first).unwrap();
+        for _ in 1..MAX_DORMANT_RENAMES {
+            dispatch_title(&owner, &rename(&create["threadId"], "Repeated")).unwrap();
+        }
+        let capped = head(&owner);
+        assert!(dispatch_title(&owner, &rename(&create["threadId"], "Over limit")).is_err());
+        assert_eq!(dispatch_title(&owner, &first).unwrap(), first_rename);
+        assert_eq!(dispatch(&owner, &create).unwrap(), first_create);
         assert_eq!(head(&owner), capped);
     }
 }

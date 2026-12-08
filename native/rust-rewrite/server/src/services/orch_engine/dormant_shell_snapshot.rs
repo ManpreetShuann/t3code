@@ -1,8 +1,11 @@
 //! Complete pinned shell snapshot for the dedicated disposable event owner.
-//! Only its own bounded immutable creation events may source replay.
+//! Only its own bounded creation and title events may source replay.
 //! No provider access, legacy reads, or general catalog projection.
 
-use std::io::ErrorKind;
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::ErrorKind,
+};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Transaction, params};
@@ -11,16 +14,16 @@ use sha2::{Digest, Sha256};
 use uuid::{Uuid, Variant, Version};
 
 use super::{
-    dormant_shell_owner::{DormantShellOwner, MAX_DORMANT_THREADS, dormant_thread_payload},
+    dormant_shell_owner::{
+        DormantShellOwner, MAX_DORMANT_THREADS, dormant_thread_payload, dormant_title_payload,
+    },
     shell_replay_sqlite::read_shell_replay,
     subscribe_shell::ShellResumePlan,
 };
-use crate::services::orchestration::{
-    db::{StoreError, Stored},
-    events::EventStore,
-};
+use crate::services::orchestration::db::{StoreError, Stored};
 
-const MAX_EVENTS: usize = MAX_DORMANT_THREADS + 1;
+pub(super) const MAX_DORMANT_RENAMES: usize = 32;
+const MAX_EVENTS: usize = MAX_DORMANT_THREADS + MAX_DORMANT_RENAMES + 1;
 const MAX_SAFE_SEQUENCE: i64 = 9_007_199_254_740_991;
 
 pub(crate) fn read_dormant_shell(owner: &DormantShellOwner) -> Stored<Value> {
@@ -42,20 +45,15 @@ pub(crate) fn read_dormant_event_thread_projection(
         return Err(refused());
     }
     with_verified_shell(owner, |_, shell| {
-        let Some(row) = shell
-            .threads
-            .into_iter()
-            .find(|row| row.app_thread["id"].as_str() == Some(thread_id))
-        else {
+        let Some(mut thread) = shell.current_app_thread(thread_id).cloned() else {
             return Ok(None);
         };
-        let mut thread = row.app_thread;
         let fields = thread.as_object_mut().ok_or_else(refused)?;
         let updated_at = fields.get("updatedAt").cloned().ok_or_else(refused)?;
         // Persisted on the server's thread state but not declared in the
         // original RPC's AppThread schema. This is not a missing fact.
         fields.remove("snoozedAt");
-        // The immutable creation event, its receipt and exact projection
+        // The complete event fold, its receipts and exact projection
         // agree, and the same transaction proved all runtime/item surfaces
         // empty: no history or provider state is being inferred or hidden.
         Ok(Some(json!({
@@ -134,6 +132,23 @@ fn with_verified_shell<T>(
     owner: &DormantShellOwner,
     read: impl FnOnce(&Transaction<'_>, VerifiedShell) -> Stored<T>,
 ) -> Stored<T> {
+    owner
+        .with_store(|store| {
+            let tx = store.connection().unchecked_transaction()?;
+            let shell = read_verified_dormant_shell(&tx, owner)?;
+            let value = read(&tx, shell)?;
+            tx.commit()?;
+            Ok(value)
+        })
+        .map_err(|_| refused())
+}
+
+/// Shared proof on the caller's already-owned SQLite transaction. Never
+/// accesses the owner's mutex; the caller must supply its exact store.
+pub(super) fn read_verified_dormant_shell(
+    tx: &Transaction<'_>,
+    owner: &DormantShellOwner,
+) -> Stored<VerifiedShell> {
     let path = owner.workspace();
     let workspace = path.to_str().ok_or_else(refused)?;
     if !path.is_absolute()
@@ -146,31 +161,24 @@ fn with_verified_shell<T>(
     {
         return Err(refused());
     }
-    owner
-        .with_store(|store| {
-            let tx = store.connection().unchecked_transaction()?;
-            require_pristine_surfaces(&tx)?;
-            let scope = ShellScope {
-                owner,
-                project: owner.project_id().as_str(),
-                title: owner.project_title(),
-                workspace,
-                instance: owner.provider_instance().as_str(),
-                project_command: owner.project_command_id().as_str(),
-            };
-            let shell = read_projection(&tx, &scope)?;
-            // The application head covers both project and V2 thread
-            // events and must equal the last fully verified actual row in
-            // this same SQLite snapshot. Receipts never supply the cursor.
-            let head = EventStore::new(store).latest_application_sequence()?;
-            if u64::try_from(head).ok() != Some(shell.event_head()) {
-                return Err(refused());
-            }
-            let value = read(&tx, shell)?;
-            tx.commit()?;
-            Ok(value)
-        })
-        .map_err(|_| refused())
+    require_pristine_surfaces(tx)?;
+    let scope = ShellScope {
+        owner,
+        project: owner.project_id().as_str(),
+        title: owner.project_title(),
+        workspace,
+        instance: owner.provider_instance().as_str(),
+        project_command: owner.project_command_id().as_str(),
+    };
+    let shell = read_projection(tx, &scope)?;
+    // Match the EventStore application head in the exact caller transaction.
+    let head = read_shell_replay(tx, None, false)
+        .map_err(|_| refused())?
+        .application_head;
+    if head != shell.event_head() {
+        return Err(refused());
+    }
+    Ok(shell)
 }
 
 struct SequencedShellRow {
@@ -182,35 +190,68 @@ struct SequencedThread {
     sequence: u64,
     shell: Value,
     app_thread: Value,
+    event_type: String,
+    thread_id: String,
+    command: String,
+    stream_version: i64,
 }
 
-struct VerifiedShell {
+pub(super) struct VerifiedShell {
     project: SequencedShellRow,
-    threads: Vec<SequencedThread>,
+    history: Vec<SequencedThread>,
+    latest: BTreeMap<String, usize>,
+    renames: usize,
 }
 
 impl VerifiedShell {
+    pub(super) fn current_app_thread(&self, id: &str) -> Option<&Value> {
+        self.latest
+            .get(id)
+            .map(|&index| &self.history[index].app_thread)
+    }
+
+    pub(super) fn thread_stream_version(&self, id: &str) -> Option<i64> {
+        self.latest
+            .get(id)
+            .map(|&index| self.history[index].stream_version)
+    }
+
+    pub(super) fn proven_command(&self, command_id: &str) -> Option<(&str, &str, u64, &Value)> {
+        self.history
+            .iter()
+            .find(|row| row.command == command_id)
+            .map(|row| {
+                (
+                    row.event_type.as_str(),
+                    row.thread_id.as_str(),
+                    row.sequence,
+                    &row.app_thread,
+                )
+            })
+    }
+
+    pub(super) fn rename_count(&self) -> usize {
+        self.renames
+    }
+
     fn event_head(&self) -> u64 {
-        self.threads
+        self.history
             .last()
             .map_or(self.project.sequence, |row| row.sequence)
     }
 
-    fn into_snapshot(mut self) -> Value {
+    fn into_snapshot(self) -> Value {
         let head = self.event_head();
-        // Preserve the original GET and thread-shell ordering instead of
-        // reusing chronological replay order for a snapshot.
-        self.threads.sort_by(|left, right| {
-            (left.shell["updatedAt"].as_str(), left.shell["id"].as_str()).cmp(&(
-                right.shell["updatedAt"].as_str(),
-                right.shell["id"].as_str(),
-            ))
-        });
-        let threads = self
-            .threads
-            .into_iter()
-            .map(|row| row.shell)
+        // Historical events are never returned as duplicate snapshot rows.
+        let mut threads = self
+            .latest
+            .values()
+            .map(|&index| &self.history[index].shell)
             .collect::<Vec<_>>();
+        threads.sort_by(|left, right| {
+            (left["updatedAt"].as_str(), left["id"].as_str())
+                .cmp(&(right["updatedAt"].as_str(), right["id"].as_str()))
+        });
         json!({
             "schemaVersion":2,
             "snapshotSequence":head,
@@ -230,7 +271,7 @@ impl VerifiedShell {
         // A number in a legal AUTOINCREMENT hole is not evidence a client
         // holds this scratch store's rows. Neither is a future sequence or
         // zero: the real startup snapshot always includes ProjectCreated.
-        if after != self.project.sequence && !self.threads.iter().any(|row| row.sequence == after) {
+        if after != self.project.sequence && !self.history.iter().any(|row| row.sequence == after) {
             return Ok(None);
         }
         let admission =
@@ -246,7 +287,7 @@ impl VerifiedShell {
             ShellResumePlan::Replay { .. } => return Err(refused()),
             ShellResumePlan::Snapshot | ShellResumePlan::SnapshotRequired => return Ok(None),
         }
-        let rows = self.threads.iter().filter(|row| row.sequence > after);
+        let rows = self.history.iter().filter(|row| row.sequence > after);
         let count = u64::try_from(rows.clone().count()).map_err(|_| refused())?;
         match admission.evidence {
             None if after == head && count == 0 => {}
@@ -254,7 +295,7 @@ impl VerifiedShell {
             _ => return Err(refused()),
         }
         // The only project already existed at every admitted snapshot.
-        // These immutable rows have exactly one verified creation apiece.
+        // Each delta retains its own proved historical state, not the latest row.
         Ok(Some(
             rows.map(|row| {
                 json!({
@@ -296,7 +337,10 @@ fn read_projection(tx: &Transaction<'_>, scope: &ShellScope<'_>) -> Stored<Verif
     )?;
     let mut rows = statement.query([MAX_EVENTS + 1])?;
     let mut project = None;
-    let mut threads = Vec::new();
+    let mut history: Vec<SequencedThread> = Vec::new();
+    let mut latest: BTreeMap<String, usize> = BTreeMap::new();
+    let mut commands = HashSet::new();
+    let mut renames = 0;
     let mut seen = 0;
     while let Some(row) = rows.next()? {
         seen += 1;
@@ -315,9 +359,10 @@ fn read_projection(tx: &Transaction<'_>, scope: &ShellScope<'_>) -> Stored<Verif
         };
         let cause: Option<&str> = row.get_ref(10)?.as_str_or_null().map_err(|_| refused())?;
         let correlation: Option<&str> = row.get_ref(11)?.as_str_or_null().map_err(|_| refused())?;
+        let stream_version: i64 = row.get(8)?;
         if !(1..=MAX_SAFE_SEQUENCE).contains(&event.sequence)
             || !valid_stamp(&event.stamp)
-            || row.get::<_, i64>(8)? != 0
+            || !commands.insert(event.command.clone())
             || row.get::<_, i64>(9)? != 2
             || cause.is_some()
             || correlation != Some(event.command.as_str())
@@ -327,18 +372,42 @@ fn read_projection(tx: &Transaction<'_>, scope: &ShellScope<'_>) -> Stored<Verif
         }
         let sequence = u64::try_from(event.sequence).map_err(|_| refused())?;
         match event.kind.as_str() {
-            "project" if seen == 1 => {
+            "project" if seen == 1 && stream_version == 0 => {
                 project = Some(SequencedShellRow {
                     sequence,
                     shell: project_shell(tx, scope, &event)?,
                 });
             }
             "thread" if project.is_some() => {
-                let (shell, app_thread) = thread_shell(tx, scope, &event)?;
-                threads.push(SequencedThread {
+                verify_thread_identity(scope, &event)?;
+                let prior = latest.get(&event.stream).map(|&index| &history[index]);
+                match (event.event_type.as_str(), prior) {
+                    ("thread.created", None)
+                        if stream_version == 0 && latest.len() < MAX_DORMANT_THREADS =>
+                    {
+                        verify_creation(scope, &event)?;
+                        require_receipt(tx, &event, "thread.create")?;
+                    }
+                    ("thread.metadata-updated", Some(prior))
+                        if prior.stream_version.checked_add(1) == Some(stream_version)
+                            && renames < MAX_DORMANT_RENAMES =>
+                    {
+                        verify_rename(&prior.app_thread, &event)?;
+                        require_receipt(tx, &event, "thread.metadata.update")?;
+                        renames += 1;
+                    }
+                    _ => return Err(refused()),
+                }
+                let shell = thread_shell(&event.payload)?;
+                latest.insert(event.stream.clone(), history.len());
+                history.push(SequencedThread {
                     sequence,
                     shell,
-                    app_thread,
+                    app_thread: event.payload,
+                    event_type: event.event_type,
+                    thread_id: event.stream,
+                    command: event.command,
+                    stream_version,
                 });
             }
             _ => return Err(refused()),
@@ -359,12 +428,17 @@ fn read_projection(tx: &Transaction<'_>, scope: &ShellScope<'_>) -> Stored<Verif
             ))
         },
     )?;
-    if counts != (1, threads.len(), seen) {
+    if counts != (1, latest.len(), seen) {
         return Err(refused());
+    }
+    for (id, &index) in &latest {
+        verify_latest_thread(tx, scope, id, &history[index].app_thread)?;
     }
     Ok(VerifiedShell {
         project: project.ok_or_else(refused)?,
-        threads,
+        history,
+        latest,
+        renames,
     })
 }
 
@@ -438,11 +512,20 @@ fn project_shell(tx: &Transaction<'_>, scope: &ShellScope<'_>, event: &EventRow)
     }))
 }
 
-fn thread_shell(
-    tx: &Transaction<'_>,
-    scope: &ShellScope<'_>,
-    event: &EventRow,
-) -> Stored<(Value, Value)> {
+fn verify_thread_identity(scope: &ShellScope<'_>, event: &EventRow) -> Stored<()> {
+    if !canonical_uuid(&event.stream)
+        || !canonical_uuid(&event.command)
+        || event.stream == scope.project
+        || event.command == scope.project
+        || event.stream == event.command
+        || event.metadata != json!({"providerInstanceId":scope.instance})
+    {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+fn verify_creation(scope: &ShellScope<'_>, event: &EventRow) -> Stored<()> {
     let title = event.payload["title"]
         .as_str()
         .filter(|title| valid_title(title))
@@ -460,48 +543,64 @@ fn thread_shell(
         Some(Value::Bool(true)) => true,
         _ => return Err(refused()),
     };
-    if event.event_type != "thread.created"
-        || !canonical_uuid(&event.stream)
-        || !canonical_uuid(&event.command)
-        || event.stream == scope.project
-        || event.command == scope.project
-        || event.stream == event.command
-        || event.metadata != json!({"providerInstanceId":scope.instance})
-        || event.payload
-            != dormant_thread_payload(
-                scope.owner,
-                &event.stream,
-                title,
-                source,
-                interaction,
-                &event.stamp,
-                renamed,
-            )
+    if event.payload
+        != dormant_thread_payload(
+            scope.owner,
+            &event.stream,
+            title,
+            source,
+            interaction,
+            &event.stamp,
+            renamed,
+        )
     {
         return Err(refused());
     }
-    require_receipt(tx, event, "thread.create")?;
+    Ok(())
+}
+
+fn verify_rename(prior: &Value, event: &EventRow) -> Stored<()> {
+    let title = event.payload["title"]
+        .as_str()
+        .filter(|title| valid_title(title))
+        .ok_or_else(refused)?;
+    if event.payload != dormant_title_payload(prior, title, &event.stamp) {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+fn verify_latest_thread(
+    tx: &Transaction<'_>,
+    scope: &ShellScope<'_>,
+    id: &str,
+    app_thread: &Value,
+) -> Stored<()> {
     let stored: String = tx.query_row(
         "SELECT payload_json FROM orchestration_v2_projection_threads
           WHERE thread_id=?1 AND project_id=?2 AND title=?3
             AND default_provider=?4 AND provider_instance_id=?4
             AND runtime_mode='approval-required' AND interaction_mode=?5
-            AND created_at=?6 AND updated_at=?6 AND active_provider_thread_id IS NULL
+            AND created_at=?6 AND updated_at=?7 AND active_provider_thread_id IS NULL
             AND fork_run_ids_json IS NULL AND archived_at IS NULL AND deleted_at IS NULL",
         params![
-            event.stream,
+            id,
             scope.project,
-            title,
+            app_thread["title"].as_str().ok_or_else(refused)?,
             scope.instance,
-            interaction,
-            event.stamp
+            app_thread["interactionMode"].as_str().ok_or_else(refused)?,
+            app_thread["createdAt"].as_str().ok_or_else(refused)?,
+            app_thread["updatedAt"].as_str().ok_or_else(refused)?
         ],
         |row| row.get(0),
     )?;
-    let app_thread = read_json(&stored)?;
-    if app_thread != event.payload {
+    if &read_json(&stored)? != app_thread {
         return Err(refused());
     }
+    Ok(())
+}
+
+fn thread_shell(app_thread: &Value) -> Stored<Value> {
     let mut shell = app_thread.clone();
     let Value::Object(fields) = json!({
         "latestRunId":null, "latestRunRequestedAt":null, "latestRunStartedAt":null,
@@ -520,7 +619,7 @@ fn thread_shell(
     let shell_fields = shell.as_object_mut().ok_or_else(refused)?;
     shell_fields.remove("titleRenamed"); // AppThread state, not part of ThreadShell.
     shell_fields.extend(fields);
-    Ok((shell, app_thread))
+    Ok(shell)
 }
 
 fn require_pristine_surfaces(tx: &Transaction<'_>) -> Stored<()> {
@@ -691,6 +790,145 @@ mod tests {
             .unwrap();
         assert!(read_dormant_event_thread_projection(&owner, &thread).is_err());
         assert!(read_dormant_event_thread_projection(&owner, &Uuid::new_v4().to_string()).is_err());
+    }
+
+    fn rename(owner: &DormantShellOwner, thread: &str, title: &str) -> (String, u64) {
+        let command_id = Uuid::new_v4().to_string();
+        let command = ServerCommand::decode_client(&json!({
+            "type":"thread.metadata.update", "commandId":command_id, "threadId":thread,
+            "title":title
+        }))
+        .unwrap();
+        (
+            command_id,
+            owner.dispatch_thread_title_update(&command).unwrap(),
+        )
+    }
+
+    #[test]
+    fn original_title_replay_returns_historical_shells_across_real_sequence_gaps() {
+        let owner = DormantShellOwner::new().unwrap();
+        let project_sequence = read_dormant_shell(&owner).unwrap()["snapshotSequence"]
+            .as_u64()
+            .unwrap();
+        let (thread, initial) = create(&owner);
+        let before = read_dormant_event_thread_projection(&owner, &thread)
+            .unwrap()
+            .unwrap();
+        owner
+            .with_store(|store| {
+                store.connection().execute(
+                    "UPDATE sqlite_sequence SET seq=12 WHERE name='orchestration_events'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let (first_command, first) = rename(&owner, &thread, "First title");
+        let (second_command, second) = rename(&owner, &thread, "Second title");
+        assert_eq!((first, second), (13, 14));
+
+        let snapshot = read_dormant_shell(&owner).unwrap();
+        assert_eq!(snapshot["snapshotSequence"], second);
+        assert_eq!(snapshot["threads"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["threads"][0]["title"], "Second title");
+        let after = read_dormant_event_thread_projection(&owner, &thread)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after["thread"]["title"], "Second title");
+        assert_eq!(after["thread"]["titleRegeneration"], Value::Null);
+        assert_eq!(after["thread"]["createdAt"], before["thread"]["createdAt"]);
+        assert_eq!(after["updatedAt"], after["thread"]["updatedAt"]);
+
+        let since_project = read_dormant_shell_deltas(&owner, project_sequence).unwrap();
+        assert_eq!(since_project.items.len(), 3);
+        for (item, sequence, title) in [
+            (&since_project.items[0], initial, "Pinned authored scratch"),
+            (&since_project.items[1], first, "First title"),
+            (&since_project.items[2], second, "Second title"),
+        ] {
+            assert_eq!(item["sequence"], sequence);
+            assert_eq!(item["thread"]["id"], thread);
+            assert_eq!(item["thread"]["title"], title);
+        }
+        let since_first = read_dormant_shell_deltas(&owner, first).unwrap();
+        assert_eq!(since_first.items.as_slice(), &since_project.items[2..]);
+        assert!(read_dormant_shell_deltas(&owner, 12).is_err());
+        owner
+            .with_store(|store| {
+                let tx = store.connection().unchecked_transaction()?;
+                let verified = read_verified_dormant_shell(&tx, &owner)?;
+                assert_eq!(verified.rename_count(), 2);
+                assert_eq!(verified.thread_stream_version(&thread), Some(2));
+                let (_, _, sequence, old) = verified.proven_command(&first_command).unwrap();
+                assert_eq!(old["title"], "First title");
+                assert_eq!(sequence, first);
+                let (_, _, sequence, current) = verified.proven_command(&second_command).unwrap();
+                assert_eq!(current["title"], "Second title");
+                assert_eq!(sequence, second);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn rename_verifier_rejects_history_tampering_even_with_a_valid_latest_row() {
+        for sql in [
+            "UPDATE orchestration_events SET stream_version=8 WHERE sequence=?1",
+            "UPDATE orchestration_events SET payload_json=json_set(payload_json,'$.creationSource','web') WHERE sequence=?1",
+            "UPDATE orchestration_events SET metadata_json='{}' WHERE sequence=?1",
+            "UPDATE orchestration_command_receipts SET command_type='thread.create' WHERE result_sequence=?1",
+            "UPDATE orchestration_command_receipts SET result_sequence=1 WHERE result_sequence=?1",
+            "UPDATE orchestration_events SET command_id=(SELECT command_id FROM orchestration_events WHERE event_type='thread.created'), correlation_id=(SELECT command_id FROM orchestration_events WHERE event_type='thread.created') WHERE sequence=?1",
+        ] {
+            let owner = DormantShellOwner::new().unwrap();
+            let (thread, _) = create(&owner);
+            let (_, first) = rename(&owner, &thread, "First title");
+            rename(&owner, &thread, "Second title");
+            owner
+                .with_store(|store| {
+                    assert_eq!(
+                        store
+                            .connection()
+                            .execute(sql, [i64::try_from(first).unwrap()])?,
+                        1,
+                        "{sql}"
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            assert!(read_dormant_shell(&owner).is_err(), "{sql}");
+            assert!(
+                read_dormant_event_thread_projection(&owner, &thread).is_err(),
+                "{sql}"
+            );
+            assert!(read_dormant_shell_deltas(&owner, 1).is_err(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn title_history_cap_counts_transitions_not_current_rows() {
+        let owner = DormantShellOwner::new().unwrap();
+        let (thread, initial) = create(&owner);
+        for _ in 0..MAX_DORMANT_RENAMES {
+            rename(&owner, &thread, "Same visible title");
+        }
+        let command = ServerCommand::decode_client(&json!({
+            "type":"thread.metadata.update", "commandId":Uuid::new_v4().to_string(),
+            "threadId":thread, "title":"One too many"
+        }))
+        .unwrap();
+        assert!(owner.dispatch_thread_title_update(&command).is_err());
+        let after = read_dormant_shell(&owner).unwrap();
+        assert_eq!(after["threads"].as_array().unwrap().len(), 1);
+        assert_eq!(after["threads"][0]["title"], "Same visible title");
+        assert_eq!(
+            read_dormant_shell_deltas(&owner, initial)
+                .unwrap()
+                .items
+                .len(),
+            MAX_DORMANT_RENAMES
+        );
     }
 
     #[test]

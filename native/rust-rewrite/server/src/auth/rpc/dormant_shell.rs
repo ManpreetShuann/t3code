@@ -45,6 +45,8 @@ const MAX_BYTES: usize = 4096;
 const MAX_SHELL_BYTES: usize = 128 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(125);
 const MAX_SAFE_SEQUENCE: u64 = 9_007_199_254_740_991;
+const THREAD_CREATE: &str = "thread.create";
+const THREAD_RENAME: &str = "thread.metadata.update";
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::auth) enum Access {
@@ -175,11 +177,14 @@ impl Lane {
                     "_tag":"EnvironmentAuthorizationError",
                     "requiredScope":"orchestration:operate",
                     "requiredPermission":"orchestration:operate",
-                    "message":"This event-shell session cannot create threads.",
+                    "message":match command.type_tag() {
+                        THREAD_RENAME => "This event-shell session cannot rename threads.",
+                        _ => "This event-shell session cannot create threads.",
+                    },
                 }),
             );
         }
-        if !matches_scope(&self.owner, &command) || Instant::now() >= expiry {
+        if !matches_write_scope(&self.owner, &command) || Instant::now() >= expiry {
             return command_error(&id, &command);
         }
         let Ok(slot) = self.slots.clone().try_acquire_owned() else {
@@ -192,7 +197,11 @@ impl Lane {
             if Instant::now() >= expiry {
                 return None;
             }
-            owner.dispatch_thread_create(&command).ok()
+            match command.type_tag() {
+                THREAD_CREATE => owner.dispatch_thread_create(&command).ok(),
+                THREAD_RENAME => owner.dispatch_thread_title_update(&command).ok(),
+                _ => None,
+            }
         })
         .await;
         match result {
@@ -318,7 +327,7 @@ impl Lane {
             };
             let frame = match message {
                 Message::Text(raw) => match decode_message(raw.as_str()) {
-                    Ok(WireMessage::Create(id, command)) => {
+                    Ok(WireMessage::Create(id, command) | WireMessage::Rename(id, command)) => {
                         if stream.as_ref().is_some_and(|active| active.id == id) {
                             return Some("RPC request ID is already active");
                         }
@@ -556,6 +565,7 @@ fn unavailable() -> Response {
 
 enum WireMessage {
     Create(Value, ServerCommand),
+    Rename(Value, ServerCommand),
     Projection(Value, ThreadId),
     Subscribe(Value, Subscribe),
     Ack(Value),
@@ -672,9 +682,20 @@ fn decode_message(raw: &str) -> Result<WireMessage, ()> {
                 ThreadId::new(frame.payload.thread_id),
             ))
         }
-        Some("Request") => {
-            let (id, command) = decode(raw)?;
-            Ok(WireMessage::Create(id, command))
+        Some("Request") if route["tag"] == "orchestration.dispatchCommand" => {
+            match route["payload"]["type"].as_str() {
+                Some(THREAD_CREATE) => {
+                    let (id, command) = decode(raw)?;
+                    Ok(WireMessage::Create(id, command))
+                }
+                Some(THREAD_RENAME) => {
+                    // Route by the loose discriminator only, then decode the
+                    // original bytes so duplicate fields never normalize.
+                    let (id, command) = decode_rename(raw)?;
+                    Ok(WireMessage::Rename(id, command))
+                }
+                _ => Err(()),
+            }
         }
         Some("Ack" | "Interrupt") => match serde_json::from_str::<Control>(raw).map_err(|_| ())? {
             Control::Ack { id } if valid_id(&id) => Ok(WireMessage::Ack(id)),
@@ -803,7 +824,66 @@ fn decode(raw: &str) -> Result<(Value, ServerCommand), ()> {
     Ok((frame.id, command))
 }
 
-fn matches_scope(owner: &DormantShellOwner, command: &ServerCommand) -> bool {
+#[derive(Deserialize, Serialize)]
+enum RenameKind {
+    #[serde(rename = "thread.metadata.update")]
+    Rename,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Rename {
+    #[serde(rename = "type")]
+    kind: RenameKind,
+    command_id: String,
+    thread_id: String,
+    title: String,
+}
+
+fn decode_rename(raw: &str) -> Result<(Value, ServerCommand), ()> {
+    if raw.len() > MAX_BYTES {
+        return Err(());
+    }
+    let frame: RequestFrame<Rename, DispatchMethod> = serde_json::from_str(raw).map_err(|_| ())?;
+    let rename = frame.payload;
+    if !valid_id(&frame.id)
+        || !canonical_uuid(&rename.command_id)
+        || !canonical_uuid(&rename.thread_id)
+        || rename.command_id == rename.thread_id
+        || !valid_rename_title(&rename.title)
+    {
+        return Err(());
+    }
+    let payload = serde_json::to_value(rename).map_err(|_| ())?;
+    let command = ServerCommand::decode_client(&payload).map_err(|_| ())?;
+    Ok((frame.id, command))
+}
+
+fn valid_rename_title(title: &str) -> bool {
+    !title.is_empty()
+        && title.len() <= 160
+        && title.trim() == title
+        && !title.chars().any(|ch| {
+            ch.is_control() || matches!(
+                ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            )
+        })
+}
+
+fn matches_write_scope(owner: &DormantShellOwner, command: &ServerCommand) -> bool {
+    match command.type_tag() {
+        THREAD_CREATE => matches_create_scope(owner, command),
+        // Rename has no client-supplied project. Ownership of the exact
+        // existing thread is proved by the owner inside its write transaction.
+        THREAD_RENAME => {
+            command.thread_id().as_str() != owner.project_id().as_str()
+                && command.command_id().as_str() != owner.project_id().as_str()
+        }
+        _ => false,
+    }
+}
+
+fn matches_create_scope(owner: &DormantShellOwner, command: &ServerCommand) -> bool {
     command.field("projectId").and_then(Value::as_str) == Some(owner.project_id().as_str())
         && command.field("modelSelection").is_some_and(|model| {
             model["instanceId"].as_str() == Some(owner.provider_instance().as_str())
@@ -817,8 +897,11 @@ fn command_error(id: &Value, command: &ServerCommand) -> Value {
         json!({
             "_tag":"OrchestrationV2DispatchCommandError",
             "commandId":command.command_id().as_str(),
-            "commandType":"thread.create",
-            "message":"The dormant thread could not be created in this disposable project.",
+            "commandType":command.type_tag(),
+            "message":match command.type_tag() {
+                THREAD_RENAME => "The dormant thread could not be renamed in this disposable project.",
+                _ => "The dormant thread could not be created in this disposable project.",
+            },
         }),
     )
 }
@@ -980,6 +1063,106 @@ mod tests {
         );
         assert_eq!(lane.projection(id, thread, Instant::now()).await, missing);
         assert_eq!(read_dormant_shell(&lane.owner).unwrap(), before);
+    }
+
+    fn rename_request(thread: &str) -> Value {
+        json!({
+            "_tag":"Request","id":"rename-1","tag":"orchestration.dispatchCommand","headers":[],
+            "payload":{"type":THREAD_RENAME, "commandId":"90091bde-d616-4bd7-90cc-be6e9fb52599",
+            "threadId":thread,"title":"Exact title café"}
+        })
+    }
+
+    #[test]
+    fn rename_accepts_only_the_pinned_literal_title_envelope() {
+        let request = rename_request("dbe0b3cd-be6c-4dfb-a438-389e722de8b1");
+        let raw = request.to_string();
+        let WireMessage::Rename(id, command) = decode_message(&raw).unwrap() else {
+            panic!("expected exact original title mutation");
+        };
+        assert_eq!(id, "rename-1");
+        assert_eq!(command.type_tag(), THREAD_RENAME);
+        assert_eq!(
+            command.field("title").and_then(Value::as_str),
+            Some("Exact title café")
+        );
+
+        for (field, value) in [
+            ("title", Value::Null),
+            ("title", json!(" title")),
+            ("title", json!("title ")),
+            ("title", json!("")),
+            ("title", json!("\u{202e}title")),
+            ("title", json!("a".repeat(161))),
+            ("title", json!("title\nnext")),
+            ("threadId", json!("DBE0B3CD-be6c-4dfb-a438-389e722de8b1")),
+            ("threadId", request["payload"]["commandId"].clone()),
+            ("titleRenamed", json!(true)),
+            ("projectId", json!("untrusted")),
+            ("branch", Value::Null),
+            ("runtimeMode", json!("approval-required")),
+            ("modelSelection", Value::Null),
+            ("type", json!("thread.metadata.delete")),
+        ] {
+            let mut invalid = request.clone();
+            invalid["payload"][field] = value;
+            assert!(decode_message(&invalid.to_string()).is_err(), "{field}");
+        }
+        let mut no_title = request;
+        no_title["payload"].as_object_mut().unwrap().remove("title");
+        assert!(decode_message(&no_title.to_string()).is_err());
+        for malformed in [
+            raw.replace(r#""id":"rename-1""#, r#""id":"wrong","id":"rename-1""#),
+            raw.replace(r#""title":"#, r#""title":"duplicate","title":"#),
+            raw.replace(r#""threadId":"#, r#""threadId":"duplicate","threadId":"#),
+            raw.replace(r#""type":"#, r#""type":"duplicate","type":"#),
+            format!("{}{raw}", " ".repeat(MAX_BYTES)),
+        ] {
+            assert!(decode_message(&malformed).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn title_mutation_does_not_escape_read_only_unknown_or_expired_scope() {
+        let (read_only, fixture) = Lane::new_delta_test().unwrap();
+        let known = fixture.thread_id().to_owned();
+        fixture.commit().unwrap();
+        let initial = read_dormant_shell(&read_only.owner).unwrap();
+        let initial_detail = read_dormant_event_thread_projection(&read_only.owner, &known)
+            .unwrap()
+            .unwrap();
+        let WireMessage::Rename(id, command) =
+            decode_message(&rename_request(&known).to_string()).unwrap()
+        else {
+            panic!("expected exact original title mutation");
+        };
+        let expiry = Instant::now() + Duration::from_secs(3);
+        // An operate claim still cannot change the readonly lane.
+        let denied = read_only.dispatch(id, command, expiry, true).await;
+        let error = &denied["exit"]["cause"][0]["error"];
+        assert_eq!(error["_tag"], "EnvironmentAuthorizationError");
+        assert_eq!(error["requiredScope"], "orchestration:operate");
+        assert_eq!(error["requiredPermission"], "orchestration:operate");
+        assert_eq!(read_dormant_shell(&read_only.owner).unwrap(), initial);
+        assert_eq!(
+            read_dormant_event_thread_projection(&read_only.owner, &known).unwrap(),
+            Some(initial_detail)
+        );
+
+        let writer = Lane::new(Access::Operate).unwrap();
+        let before = read_dormant_shell(&writer.owner).unwrap();
+        for deadline in [Instant::now(), Instant::now() + Duration::from_secs(3)] {
+            let WireMessage::Rename(id, command) =
+                decode_message(&rename_request(&known).to_string()).unwrap()
+            else {
+                panic!("expected exact original title mutation");
+            };
+            let refused = writer.dispatch(id, command, deadline, true).await;
+            let error = &refused["exit"]["cause"][0]["error"];
+            assert_eq!(error["_tag"], "OrchestrationV2DispatchCommandError");
+            assert_eq!(error["commandType"], THREAD_RENAME);
+            assert_eq!(read_dormant_shell(&writer.owner).unwrap(), before);
+        }
     }
 
     #[test]
