@@ -40,6 +40,8 @@ use project_bound_composer::BoundOp;
 mod project_catalog_groups;
 #[path = "project_thread_pins_ui.rs"]
 mod project_thread_pins_ui;
+#[path = "sidebar_width_pref.rs"]
+mod sidebar_width_pref;
 
 fn picker_highlight(title: String, query: &str, color: u32) -> gpui::StyledText {
     let matches = project_catalog_groups::match_ranges(&title, query);
@@ -1150,6 +1152,8 @@ struct ProjectView {
     full_project_previews: BTreeSet<String>,
     sidebar_visible: bool,
     sidebar_width: f32,
+    sidebar_width_pref: Option<sidebar_width_pref::Preference>,
+    sidebar_resize_dirty: bool,
     sidebar_resize_focus: FocusHandle,
     sidebar_resize_epoch: u64,
     sidebar_focus: FocusHandle,
@@ -5180,12 +5184,10 @@ fn control(
 }
 
 const SIDEBAR_RAIL: f32 = 7.;
-const SIDEBAR_DEFAULT_WIDTH: f32 = 256.;
+const SIDEBAR_DEFAULT_WIDTH: f32 = sidebar_width_pref::DEFAULT_WIDTH;
 
 fn native_sidebar_width_limits(viewport: f32) -> (f32, f32) {
-    let minimum = (viewport * 0.28).clamp(120., 208.);
-    let maximum = (viewport.floor() - SIDEBAR_RAIL - 640.).max(minimum);
-    (minimum, maximum)
+    sidebar_width_pref::effective_limits(viewport, SIDEBAR_RAIL)
 }
 
 struct SidebarResizeDrag {
@@ -5206,7 +5208,7 @@ impl Render for SidebarResizeHint {
                 .text_xs()
                 .bg(rgb(palette.composer_surface))
                 .text_color(rgb(palette.foreground))
-                .child("Resize sidebar (Left/Right, Home/End)")
+                .child("Resize sidebar (Left/Right, Home/End); double-click to reset")
         })
     }
 }
@@ -5254,6 +5256,7 @@ impl ProjectView {
                 || self.sidebar_resize_focus.is_focused(window),
             self.sidebar_toggle_focus.is_focused(window),
         );
+        self.finish_sidebar_drag();
         self.sidebar_visible = !self.sidebar_visible;
         self.sidebar_resize_epoch = self.sidebar_resize_epoch.wrapping_add(1);
         match focus {
@@ -5265,6 +5268,19 @@ impl ProjectView {
         }
         cx.notify();
         true
+    }
+
+    fn save_sidebar_width(&mut self) {
+        self.sidebar_resize_dirty = false;
+        if let Some(pref) = &self.sidebar_width_pref {
+            let _ = pref.save(self.sidebar_width);
+        }
+    }
+
+    fn finish_sidebar_drag(&mut self) {
+        if self.sidebar_resize_dirty {
+            self.save_sidebar_width();
+        }
     }
 
     fn render_sidebar_resize(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -5284,7 +5300,20 @@ impl ProjectView {
             })
             .hover(|rail| rail.bg(rgba(palette.selection_rgba)))
             .tooltip(|_, cx| cx.new(|_| SidebarResizeHint(true)).into())
-            .on_click(cx.listener(|view, _, window, _| view.sidebar_resize_focus.focus(window)))
+            .on_click(cx.listener(|view, event: &gpui::ClickEvent, window, cx| {
+                view.sidebar_resize_focus.focus(window);
+                if event.click_count() == 2 && view.sidebar_visible && view.can_toggle_sidebar(cx) {
+                    view.sidebar_width = SIDEBAR_DEFAULT_WIDTH;
+                    view.sidebar_resize_epoch = view.sidebar_resize_epoch.wrapping_add(1);
+                    view.save_sidebar_width();
+                    cx.notify();
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|view, event: &gpui::MouseUpEvent, _, _| {
+                if event.button == gpui::MouseButton::Left {
+                    view.finish_sidebar_drag();
+                }
+            }))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if !view.sidebar_visible
                     || !view.sidebar_resize_focus.is_focused(window)
@@ -5305,6 +5334,7 @@ impl ProjectView {
                 };
                 if width != current {
                     view.sidebar_width = width;
+                    view.save_sidebar_width();
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -5342,6 +5372,7 @@ impl ProjectView {
                     let width = proposed.clamp(min, max);
                     if width != view.sidebar_width.clamp(min, max) {
                         view.sidebar_width = width;
+                        view.sidebar_resize_dirty = true;
                         cx.notify();
                     }
                 },
@@ -6459,6 +6490,14 @@ pub fn run(
     wire_preview: WirePreview,
     bound_handoff: Option<BoundComposerHandoff>,
 ) {
+    let sidebar_width_pref = (bound_handoff.is_none()
+        && matches!(wire_preview, WirePreview::None)
+        && !session.is_generated_project_composer())
+    .then(sidebar_width_pref::Preference::from_env)
+    .flatten();
+    let sidebar_width = sidebar_width_pref
+        .as_ref()
+        .map_or(SIDEBAR_DEFAULT_WIDTH, sidebar_width_pref::Preference::load);
     Application::new().run(move |cx: &mut App| {
         appearance::install(cx, appearance);
         composer::bind(cx);
@@ -6707,7 +6746,9 @@ pub fn run(
                         collapsed_projects: BTreeSet::new(),
                         full_project_previews: BTreeSet::new(),
                         sidebar_visible: true,
-                        sidebar_width: SIDEBAR_DEFAULT_WIDTH,
+                        sidebar_width,
+                        sidebar_width_pref: sidebar_width_pref.clone(),
+                        sidebar_resize_dirty: false,
                         sidebar_resize_focus: cx.focus_handle(),
                         sidebar_resize_epoch: 0,
                         sidebar_focus: cx.focus_handle(),

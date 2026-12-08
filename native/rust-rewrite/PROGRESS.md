@@ -3,6 +3,24 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+- **Native selected-thread Stop preview:** The real desktop launcher can
+  stop the second synthetic ACP turn after its running text is visible,
+  without removing the completed first reply. The separate natural
+  two-turn launcher still completes both replies. The cloud check is
+  headless and uses a fake peer; graphical use and live providers are
+  not verified.
+- **Persisted project snapshot foundation:** An unmounted projector reads
+  the pinned project rows from an explicitly supplied read-only SQLite
+  connection. It excludes deleted rows and does not scan folders, run
+  scripts or Git, or add a route. Repository and favicon discovery remain
+  out of scope.
+- **Native sidebar width:** Ordinary project windows can keep resize
+  preferences across launches when `T3_NATIVE_SIDEBAR_PREFERENCES_DIR` is
+  set to an existing canonical private Unix directory (mode 0700).
+  Double-click the separator to reset; shrinking the window does not
+  overwrite the preference. Private previews do not use this setting.
+  Graphical validation is pending.
+
 - **Native project navigation and reading:** Large project sections start
   with a six-row preview and keep the selected thread visible; pinned and
   archived sections and full-order thread traversal stay independent.

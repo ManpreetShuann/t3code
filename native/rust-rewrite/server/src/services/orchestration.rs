@@ -26,6 +26,7 @@ mod fold_table;
 pub mod git;
 pub mod matcher;
 pub mod native_child_work;
+pub mod projects;
 pub mod projection;
 pub mod reads;
 pub mod receipts;
