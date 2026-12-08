@@ -1,3 +1,6 @@
+#[cfg(unix)]
+#[path = "rpc/client_create_lane.rs"]
+pub(super) mod client_create_lane;
 #[path = "dormant_projection.rs"]
 pub(super) mod dormant_projection;
 #[path = "rpc/dormant_shell.rs"]
@@ -567,6 +570,24 @@ async fn upgrade(
                             tokio::time::timeout_at(
                                 expiry.into(),
                                 lane.serve(&mut socket, expiry, fixture_operate),
+                            )
+                            .await
+                        }
+                        #[cfg(unix)]
+                        super::EventShellLane::ClientCreate(create) => {
+                            let is_live = || {
+                                shared.state.lock().is_ok_and(|state| {
+                                    state.session.as_ref().is_some_and(|session| {
+                                        session.id == session_parent
+                                            && session.deadline == expiry
+                                            && session.deadline > Instant::now()
+                                            && lane.allowed_session(session)
+                                    })
+                                })
+                            };
+                            tokio::time::timeout_at(
+                                expiry.into(),
+                                create.serve(&mut socket, expiry, is_live),
                             )
                             .await
                         }

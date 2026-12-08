@@ -42,6 +42,72 @@ async fn private_signed_original_dispatch_accepts_one_exact_command_and_reopens_
     .expect("bounded signed original dispatch");
 }
 
+#[tokio::test]
+async fn signed_client_thread_create_persists_and_reads_the_same_catalog() {
+    timeout(Duration::from_secs(8), LocalSet::new().run_until(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = format!("http://{address}");
+        let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let (auth, supervisor, task) = BrowserAuth::new(address, Uuid::new_v4(), Some(&nonce))
+            .unwrap().with_private_client_thread_create().unwrap();
+        let scope = supervisor.scope().clone();
+        let actor = spawn_local(task.run());
+        let router = routes(auth);
+        let cookie = sign_in(&router, address, &origin, &nonce).await;
+        let snapshot = |authenticated| {
+            let mut request = Request::get("/api/orchestration/shell")
+                .header(header::HOST, address.to_string())
+                .header(header::ORIGIN, &origin)
+                .header("x-t3-orchestration-protocol", "2");
+            if authenticated { request = request.header(header::COOKIE, &cookie); }
+            router.clone().oneshot(request.body(Body::empty()).unwrap())
+        };
+        assert_eq!(snapshot(false).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let read = |response: Response<Body>| async move {
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+        let before = read(snapshot(true).await.unwrap()).await;
+        assert_eq!(before["threads"], json!([]));
+        let ticket = mint(&router, address, &origin, &cookie).await;
+        let (shutdown, server) = serve(listener, router.clone());
+        let (status, mut socket) = upgrade(address, &origin, Some(&ticket), None).await;
+        assert_eq!(status, 101);
+        let create = |id| json!({"_tag":"Request","tag":"orchestration.dispatchCommand","id":id,"headers":[],
+            "payload":{"type":"thread.create","projectId":scope.project,"threadId":scope.thread,
+                "commandId":scope.command,"title":"Created through signed client","createdBy":"user",
+                "creationSource":"web","runtimeMode":"approval-required","interactionMode":"default",
+                "branch":null,"worktreePath":null,"modelSelection":{"instanceId":scope.instance,"model":scope.model}}});
+        send_json(&mut socket, create("created")).await;
+        let frame = frame_json(&mut socket).await;
+        let sequence = frame["exit"]["value"]["sequence"].as_u64().expect("actual creation receipt");
+        assert_eq!(frame, ack("created", sequence));
+        assert!(sequence > before["snapshotSequence"].as_u64().unwrap());
+        send_json(&mut socket, create("replay")).await;
+        assert_eq!(frame_json(&mut socket).await, ack("replay", sequence));
+        let after = read(snapshot(true).await.unwrap()).await;
+        assert_eq!(after["snapshotSequence"], sequence);
+        let [thread] = after["threads"].as_array().unwrap().as_slice() else { panic!("one owned thread") };
+        assert_eq!(thread["id"], scope.thread.as_str());
+        assert_eq!(thread["projectId"], scope.project.as_str());
+        let (owner, receipt) = supervisor
+            .handoff(std::time::Instant::now() + Duration::from_secs(2)).await
+            .expect("one trusted in-process handoff after the signed Create")
+            .into_parts();
+        assert_eq!(receipt, sequence);
+        assert_eq!(owner.thread(), &scope.thread);
+        assert_eq!(owner.project(), &scope.project);
+        drop(owner);
+        drop(socket);
+        drop(router);
+        shutdown.send(()).unwrap();
+        server.await.unwrap().unwrap();
+        actor.await.unwrap();
+    })).await.expect("bounded signed client create");
+}
+
 async fn exercise() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

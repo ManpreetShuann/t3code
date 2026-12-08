@@ -948,6 +948,10 @@ fn valid_id(id: &Value) -> bool {
             .is_some_and(|id| id.unsigned_abs() <= MAX_SAFE_SEQUENCE)
 }
 
+pub(super) fn decode_client_create(raw: &str) -> Result<(Value, ServerCommand), ()> {
+    decode(raw)
+}
+
 fn decode(raw: &str) -> Result<(Value, ServerCommand), ()> {
     if raw.len() > MAX_BYTES {
         return Err(());

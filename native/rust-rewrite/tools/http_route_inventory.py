@@ -223,11 +223,14 @@ def rust_routes(server_src: Path, repo: Path, constants: dict[str, str]) -> list
     for path in sorted(server_src.rglob("*.rs")):
         text = read(path)
         source = str(path.relative_to(repo.parent))
+        # Prefer unqualified constants from the Rust module declaring the route.
+        # Modules routinely use the same local name (for example PATH).
+        local = constants | collect_constants([path], RS_CONST)
         for match in RS_ROUTE.finditer(text):
             args = arguments(text, match.end() - 1)
             if len(args) < 2:
                 continue
-            route = resolve(args[0], constants)
+            route = resolve(args[0], local)
             if route is None or not route.startswith("/"):
                 continue
             for method in RS_METHOD.findall(args[1]):

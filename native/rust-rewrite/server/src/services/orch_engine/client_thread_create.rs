@@ -1,0 +1,230 @@
+//! Keep a generated local shell dormant until the authorized client creates
+//! its one preissued thread, then move exactly that ledger to the ACP owner.
+//! This is not an auth check, RPC mount, runtime launcher, or Send admission.
+
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::{
+    bound_acp_owned_store::BoundAcpOwnedStore,
+    command::{Origin, ServerCommand},
+    dormant_shell_owner::DormantShellOwner,
+    dormant_shell_snapshot::read_dormant_shell,
+    ids::{CommandId, ProjectId, ProviderInstanceId, ThreadId},
+};
+use crate::services::orchestration::db::{StoreError, Stored};
+
+/// Only the trusted, authenticated in-process supervisor owns this capability.
+/// Never allocate another owner from a duplicate wire request.
+pub(super) struct PendingClientThreadCreate {
+    owner: DormantShellOwner,
+    thread: ThreadId,
+    create_command: CommandId,
+    accepted: Option<u64>,
+}
+
+pub struct ClientThreadHandoff {
+    pub(super) owned: BoundAcpOwnedStore,
+    /// Actual original thread.created event sequence, NOT a Send receipt.
+    pub(super) create_sequence: u64,
+}
+
+impl ClientThreadHandoff {
+    /// Transfer the verified original SQLite owner and its actual Create
+    /// receipt to an in-process supervisor. This is not a Send result.
+    pub fn into_parts(self) -> (BoundAcpOwnedStore, u64) {
+        (self.owned, self.create_sequence)
+    }
+}
+
+impl PendingClientThreadCreate {
+    pub(super) fn new() -> Stored<Self> {
+        let owner = DormantShellOwner::new()?;
+        let thread = ThreadId::new(Uuid::new_v4().to_string());
+        let create_command = CommandId::new(Uuid::new_v4().to_string());
+        if thread.as_str() == owner.project_id().as_str()
+            || create_command.as_str() == owner.project_id().as_str()
+            || create_command.as_str() == thread.as_str()
+        {
+            return Err(refused());
+        }
+        Ok(Self {
+            owner,
+            thread,
+            create_command,
+            accepted: None,
+        })
+    }
+
+    pub(super) fn project(&self) -> &ProjectId {
+        self.owner.project_id()
+    }
+
+    pub(super) fn thread(&self) -> &ThreadId {
+        &self.thread
+    }
+
+    pub(super) fn create_command(&self) -> &CommandId {
+        &self.create_command
+    }
+
+    pub(super) fn instance(&self) -> &ProviderInstanceId {
+        self.owner.provider_instance()
+    }
+
+    pub(super) fn model(&self) -> &'static str {
+        self.owner.model()
+    }
+
+    /// Canonical shell from the same ledger, before and after Create. The
+    /// caller must authenticate before disclosing generated workspace paths.
+    pub(super) fn snapshot(&self) -> Stored<Value> {
+        read_dormant_shell(&self.owner)
+    }
+
+    /// Caller already proved its original operate authority; matching offered
+    /// IDs is an additional capability fence, never a substitute for auth.
+    /// Identical retries before transfer read the persisted receipt again.
+    pub(super) fn admit(&mut self, command: &ServerCommand) -> Stored<u64> {
+        if command.origin() != Origin::Client
+            || command.type_tag() != "thread.create"
+            || command.command_id() != &self.create_command
+            || command.thread_id() != &self.thread
+            || command.body().get("projectId").and_then(Value::as_str)
+                != Some(self.project().as_str())
+        {
+            return Err(refused());
+        }
+
+        // Checks all ordinary create fields and makes event, projection, and
+        // original receipt atomic. Its retry path compares the exact payload.
+        let sequence = self.owner.dispatch_thread_create(command)?;
+        if self.accepted.is_some_and(|accepted| accepted != sequence) {
+            return Err(refused());
+        }
+        self.accepted = Some(sequence);
+        Ok(sequence)
+    }
+
+    /// Consumes the only dormant owner: no second writer, path supplied by
+    /// the client, transport start, or second database connection is made.
+    pub(super) fn handoff(self) -> Stored<ClientThreadHandoff> {
+        let create_sequence = self.accepted.ok_or_else(refused)?;
+        let seed = self.owner.into_bound_seed(&self.thread)?;
+        let owned = BoundAcpOwnedStore::from_event_shell_seed(seed)?;
+        Ok(ClientThreadHandoff {
+            owned,
+            create_sequence,
+        })
+    }
+}
+
+fn refused() -> StoreError {
+    StoreError("Generated original thread creation is not available.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::orchestration::{
+        events::EventStore,
+        receipts::{Aggregate, ReceiptStore},
+    };
+    use serde_json::json;
+
+    fn command(scope: &PendingClientThreadCreate) -> Value {
+        json!({
+            "type":"thread.create", "commandId":scope.create_command(),
+            "projectId":scope.project(), "threadId":scope.thread(), "title":"Client-created thread",
+            "createdBy":"user", "creationSource":"web", "runtimeMode":"approval-required",
+            "interactionMode":"default", "branch":null, "worktreePath":null,
+            "modelSelection":{"instanceId":scope.instance(),"model":scope.model()},
+        })
+    }
+
+    #[test]
+    fn client_thread_create_reuses_receipt_and_moves_the_same_ledger() {
+        let mut pending = PendingClientThreadCreate::new().unwrap();
+        let project = pending.project().clone();
+        let thread = pending.thread().clone();
+        let command_id = pending.create_command().clone();
+        let body = command(&pending);
+        let initial = pending.snapshot().unwrap();
+        assert_eq!(initial["projects"][0]["id"], project.as_str());
+        assert_eq!(initial["threads"], json!([]));
+
+        for field in ["threadId", "projectId", "commandId"] {
+            let mut wrong = body.clone();
+            wrong[field] = json!(Uuid::new_v4().to_string());
+            assert!(
+                pending
+                    .admit(&ServerCommand::decode_client(&wrong).unwrap())
+                    .is_err()
+            );
+        }
+        assert_eq!(pending.snapshot().unwrap(), initial);
+        let sequence = pending
+            .admit(&ServerCommand::decode_client(&body).unwrap())
+            .unwrap();
+        assert_eq!(
+            pending
+                .admit(&ServerCommand::decode_client(&body).unwrap())
+                .unwrap(),
+            sequence
+        );
+        let mut conflicting = body.clone();
+        conflicting["title"] = json!("Changed on retry");
+        assert!(
+            pending
+                .admit(&ServerCommand::decode_client(&conflicting).unwrap())
+                .is_err()
+        );
+
+        let created = pending.snapshot().unwrap();
+        assert_eq!(created["snapshotSequence"], sequence);
+        assert_eq!(created["threads"][0]["id"], thread.as_str());
+        pending
+            .owner
+            .with_store(|store| {
+                store.connection().execute_batch(
+                    "CREATE TEMP TABLE client_create_same_connection (marker TEXT);
+                 INSERT INTO client_create_same_connection VALUES ('owned');",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let handoff = pending.handoff().unwrap();
+        assert_eq!(handoff.create_sequence, sequence);
+        assert_eq!(handoff.owned.project(), &project);
+        assert_eq!(handoff.owned.thread(), &thread);
+        let store = handoff.owned.store();
+        let probe: String = store
+            .connection()
+            .query_row(
+                "SELECT marker FROM client_create_same_connection",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(probe, "owned");
+        let receipt = ReceiptStore::new(store)
+            .get(command_id.as_str())
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.aggregate_kind, Aggregate::Thread);
+        assert_eq!(receipt.command_type, "thread.create");
+        assert_eq!(receipt.result_sequence, i64::try_from(sequence).unwrap());
+        assert_eq!(
+            EventStore::new(store)
+                .latest_application_sequence()
+                .unwrap(),
+            receipt.result_sequence
+        );
+    }
+
+    #[test]
+    fn client_thread_create_cannot_handoff_without_actual_admission() {
+        assert!(PendingClientThreadCreate::new().unwrap().handoff().is_err());
+    }
+}

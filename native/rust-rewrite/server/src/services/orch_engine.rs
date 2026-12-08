@@ -80,6 +80,10 @@ pub mod bound_acp_stop_outcome;
 pub mod bound_acp_stopped_reopen_proof;
 pub mod bound_acp_two_turn_history;
 pub mod checkpoint_intent;
+#[cfg(unix)]
+mod client_thread_create;
+#[cfg(unix)]
+pub mod client_thread_create_intake;
 pub mod command;
 pub mod command_replay_sqlite;
 pub mod commit;

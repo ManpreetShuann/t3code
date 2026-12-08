@@ -228,6 +228,8 @@ impl Session {
 enum EventShellLane {
     Dormant(rpc::dormant_shell::Lane),
     #[cfg(unix)]
+    ClientCreate(rpc::client_create_lane::Lane),
+    #[cfg(unix)]
     BoundDispatch {
         project: crate::services::orch_engine::ids::ProjectId,
         lane: Box<rpc::original_bound_dispatch::Lane>,
@@ -239,7 +241,7 @@ impl EventShellLane {
         match self {
             Self::Dormant(lane) => lane.can_operate(),
             #[cfg(unix)]
-            Self::BoundDispatch { .. } => true,
+            Self::BoundDispatch { .. } | Self::ClientCreate(_) => true,
         }
     }
 
@@ -247,7 +249,7 @@ impl EventShellLane {
         match self {
             Self::Dormant(lane) => lane.allowed_session(session),
             #[cfg(unix)]
-            Self::BoundDispatch { .. } => {
+            Self::BoundDispatch { .. } | Self::ClientCreate(_) => {
                 let expected: &[&str] = &["orchestration:read", "orchestration:operate"];
                 let response = session.response();
                 response.scopes == expected && response.permissions == expected
@@ -260,6 +262,8 @@ impl EventShellLane {
             Self::Dormant(lane) => lane.project_id(),
             #[cfg(unix)]
             Self::BoundDispatch { project, .. } => project.as_str(),
+            #[cfg(unix)]
+            Self::ClientCreate(lane) => lane.scope().project.as_str(),
         }
     }
 
@@ -267,7 +271,7 @@ impl EventShellLane {
         match self {
             Self::Dormant(lane) => Some(lane),
             #[cfg(unix)]
-            Self::BoundDispatch { .. } => None,
+            Self::BoundDispatch { .. } | Self::ClientCreate(_) => None,
         }
     }
 }
@@ -656,6 +660,30 @@ impl BrowserAuth {
             rpc::dormant_shell::Lane::new(access).map_err(|_| Self::event_shell_refused())?,
         )));
         Ok(self)
+    }
+
+    /// Explicit in-process generated thread creation surface. No user path,
+    /// share, process, or arbitrary caller-selected thread is enrolled.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub fn with_private_client_thread_create(
+        mut self,
+    ) -> io::Result<(
+        Self,
+        crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateSupervisor,
+        crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateTask,
+    )> {
+        use crate::services::orch_engine::client_thread_create_intake::{
+            ClientThreadCreateIntake, ClientThreadCreateSupervisor,
+        };
+        self.require_fresh_event_shell()?;
+        let (intake, task) =
+            ClientThreadCreateIntake::new().map_err(|_| Self::event_shell_refused())?;
+        let supervisor = ClientThreadCreateSupervisor::new(intake.clone());
+        self.project_rpc_event_shell = Some(Arc::new(EventShellLane::ClientCreate(
+            rpc::client_create_lane::Lane::new(intake),
+        )));
+        Ok((self, supervisor, task))
     }
 
     /// Dedicated generated supervisor handoff. The caller cannot create
@@ -1271,17 +1299,19 @@ async fn bound_dispatch_startup_shell(
     let Some(event_lane) = auth.project_rpc_event_shell.as_deref() else {
         return no_store(StatusCode::NOT_FOUND);
     };
-    let EventShellLane::BoundDispatch { lane, .. } = event_lane else {
-        return no_store(StatusCode::NOT_FOUND);
+
+    let (session_id, expiry) = {
+        let Ok(state) = auth.shared.state.lock() else {
+            return no_store(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        let Some(session) =
+            authenticated_session(&state, &headers, &auth.shared.cookie_name, Instant::now())
+                .filter(|session| event_lane.allowed_session(session))
+        else {
+            return denied();
+        };
+        (session.id, session.deadline)
     };
-    let Ok(state) = auth.shared.state.lock() else {
-        return no_store(StatusCode::SERVICE_UNAVAILABLE);
-    };
-    if !authenticated_session(&state, &headers, &auth.shared.cookie_name, Instant::now())
-        .is_some_and(|session| event_lane.allowed_session(session))
-    {
-        return denied();
-    }
     if unique_header(
         &headers,
         axum::http::HeaderName::from_static("x-t3-orchestration-protocol"),
@@ -1299,9 +1329,28 @@ async fn bound_dispatch_startup_shell(
     if uri.query().is_some() {
         return no_store(StatusCode::BAD_REQUEST);
     }
-    match lane.startup_json() {
-        Some(bytes) => no_store(([(header::CONTENT_TYPE, "application/json")], bytes.to_vec())),
-        None => no_store(StatusCode::CONFLICT),
+    match event_lane {
+        EventShellLane::BoundDispatch { lane, .. } => match lane.startup_json() {
+            Some(bytes) => no_store(([(header::CONTENT_TYPE, "application/json")], bytes.to_vec())),
+            None => no_store(StatusCode::CONFLICT),
+        },
+        EventShellLane::ClientCreate(lane) => {
+            let live = || {
+                auth.shared.state.lock().is_ok_and(|state| {
+                    state.session.as_ref().is_some_and(|session| {
+                        session.id == session_id
+                            && session.deadline == expiry
+                            && expiry > Instant::now()
+                            && event_lane.allowed_session(session)
+                    })
+                })
+            };
+            match lane.snapshot(expiry, live).await {
+                Some(snapshot) => no_store(Json(snapshot)),
+                None => no_store(StatusCode::SERVICE_UNAVAILABLE),
+            }
+        }
+        EventShellLane::Dormant(_) => no_store(StatusCode::NOT_FOUND),
     }
 }
 
