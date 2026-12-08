@@ -74,6 +74,8 @@ pub mod bound_acp_start;
 pub mod bound_acp_stop;
 pub mod bound_acp_stop_begin;
 pub mod bound_acp_stop_outcome;
+#[cfg(unix)]
+pub mod bound_acp_stopped_reopen_proof;
 pub mod bound_acp_two_turn_history;
 pub mod checkpoint_intent;
 pub mod command;

@@ -3,16 +3,17 @@
 //! and may accept one independently preissued bare Stop when explicitly enabled.
 //! This module neither mints authorization nor registers a route.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::time::timeout_at;
+use tokio::time::{MissedTickBehavior, interval, timeout, timeout_at};
 
-use super::{failure, success};
+use super::{chunk, failure, success};
 use crate::services::orch_engine::{
     bound_acp_actor::BoundAcpOwner,
+    bound_acp_app_handoff::OriginalDispatchStartupShell,
     bound_acp_original_bounded::BoundAcpOriginalBounded,
     command::ServerCommand,
     ids::{CommandId, MessageId, ThreadId},
@@ -24,6 +25,10 @@ use crate::services::orch_engine::{
 
 pub(in crate::auth) const MAX_FRAME_BYTES: usize = MAX_SIGNED_DISPATCH_WIRE_FRAME_BYTES;
 const MAX_SEQUENCE: u64 = 9_007_199_254_740_991;
+const WATCH_LIMIT: Duration = Duration::from_secs(12);
+const POLL_INTERVAL: Duration = Duration::from_millis(125);
+const POLL_LIMIT: Duration = Duration::from_millis(100);
+const MAX_CHUNK: usize = 256 * 1024;
 const MALFORMED: &str = "Unsupported or malformed original dispatch RPC frame";
 
 pub(in crate::auth) struct Lane {
@@ -31,6 +36,7 @@ pub(in crate::auth) struct Lane {
     thread: ThreadId,
     command: CommandId,
     stop_command: Option<CommandId>,
+    startup_shell: Option<OriginalDispatchStartupShell>,
 }
 
 impl Lane {
@@ -40,6 +46,7 @@ impl Lane {
             thread,
             command,
             stop_command: None,
+            startup_shell: None,
         }
     }
 
@@ -50,6 +57,18 @@ impl Lane {
             self.stop_command = Some(stop);
         }
         self
+    }
+
+    pub(in crate::auth) fn with_startup_shell(
+        mut self,
+        shell: OriginalDispatchStartupShell,
+    ) -> Self {
+        self.startup_shell = Some(shell);
+        self
+    }
+
+    pub(in crate::auth) fn startup_json(&self) -> Option<&[u8]> {
+        self.startup_shell.as_ref()?.json_if_open()
     }
 
     /// A dedicated ticket upgrade supplies expiry and a callback proving the
@@ -72,8 +91,26 @@ impl Lane {
         socket: &mut WebSocket,
         active: &impl Fn() -> bool,
     ) -> Option<&'static str> {
+        let mut watch: Option<Watch> = None;
+        let mut tick = interval(POLL_INTERVAL);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         while active() {
-            let Some(Ok(message)) = socket.recv().await else {
+            let next = tokio::select! {
+                message = socket.recv() => message,
+                _ = tick.tick(), if watch.is_some() => {
+                    if !active() {
+                        return None;
+                    }
+                    if let Some(reply) = self.poll_watch(&mut watch).await {
+                        if !active() {
+                            return None;
+                        }
+                        socket.send(Message::Text(reply.to_string().into())).await.ok()?;
+                    }
+                    continue;
+                }
+            };
+            let Some(Ok(message)) = next else {
                 return None;
             };
             if !active() {
@@ -88,8 +125,34 @@ impl Lane {
                 Message::Close(_) => return None,
                 Message::Binary(_) => return Some(MALFORMED),
             };
+            if frame
+                .request_id()
+                .is_some_and(|id| watch.as_ref().is_some_and(|pending| &pending.id == id))
+            {
+                return Some("RPC request ID is already active");
+            }
             let reply = match frame {
                 Frame::Ping => json!({"_tag":"Pong"}),
+                Frame::Subscribe(id, thread, marker) => {
+                    if thread != self.thread || watch.is_some() {
+                        projection_reply(&id, &thread, None)
+                    } else {
+                        watch = Some(Watch::new(id, marker));
+                        continue;
+                    }
+                }
+                Frame::Ack(id) => {
+                    let Some(reply) = finish_watch(&mut watch, &id, false) else {
+                        continue;
+                    };
+                    reply
+                }
+                Frame::Interrupt(id) => {
+                    let Some(reply) = finish_watch(&mut watch, &id, true) else {
+                        continue;
+                    };
+                    reply
+                }
                 Frame::Dispatch(id, command) => {
                     let submitted = command.command_id().clone();
                     let permitted = exact_command(&command, &self.thread, &self.command);
@@ -97,6 +160,11 @@ impl Lane {
                         return None;
                     }
                     let sequence = if permitted {
+                        // Even an unconfirmed admission can change the store.
+                        // Never serve the frozen startup snapshot after here.
+                        if let Some(shell) = &self.startup_shell {
+                            shell.close();
+                        }
                         self.owner.dispatch_original_message(command).await.ok()
                     } else {
                         None
@@ -138,6 +206,115 @@ impl Lane {
         }
         None
     }
+
+    async fn poll_watch(&self, watch: &mut Option<Watch>) -> Option<Value> {
+        let current = watch.as_mut()?;
+        if Instant::now() >= current.deadline {
+            let expired = watch.take()?;
+            return Some(projection_reply(&expired.id, &self.thread, None));
+        }
+        if current.awaiting_ack {
+            return None;
+        }
+        // Only the actor's durable read can establish the terminal snapshot.
+        // A temporary mailbox refusal/timeout is not terminal evidence.
+        let snapshot = timeout(POLL_LIMIT, self.owner.original_bounded()).await;
+        match snapshot {
+            Ok(Ok(BoundAcpOriginalBounded::Completed(snapshot))) => {
+                if let Some(item) =
+                    completed_watch_chunk(&current.id, &self.thread, *snapshot, current.marker)
+                {
+                    current.awaiting_ack = true;
+                    current.deadline = Instant::now() + WATCH_LIMIT;
+                    Some(item)
+                } else {
+                    let failed = watch.take()?;
+                    Some(projection_reply(&failed.id, &self.thread, None))
+                }
+            }
+            Ok(Ok(BoundAcpOriginalBounded::Interrupted)) => {
+                let interrupted = watch.take()?;
+                Some(projection_reply(&interrupted.id, &self.thread, None))
+            }
+            Ok(Ok(BoundAcpOriginalBounded::Absent | BoundAcpOriginalBounded::Pending))
+            | Ok(Err(_))
+            | Err(_) => None,
+        }
+    }
+}
+
+struct Watch {
+    id: Value,
+    marker: bool,
+    awaiting_ack: bool,
+    deadline: Instant,
+}
+
+impl Watch {
+    fn new(id: Value, marker: bool) -> Self {
+        Self {
+            id,
+            marker,
+            awaiting_ack: false,
+            deadline: Instant::now() + WATCH_LIMIT,
+        }
+    }
+}
+
+fn finish_watch(watch: &mut Option<Watch>, id: &Value, interrupt: bool) -> Option<Value> {
+    let current = watch.as_ref()?;
+    if &current.id != id || (!interrupt && !current.awaiting_ack) {
+        return None;
+    }
+    *watch = None;
+    Some(if interrupt {
+        json!({"_tag":"Exit","requestId":id,
+            "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}})
+    } else {
+        success(id, Value::Null)
+    })
+}
+
+fn completed_watch_chunk(
+    id: &Value,
+    thread: &ThreadId,
+    mut snapshot: Value,
+    marker: bool,
+) -> Option<Value> {
+    let fields = snapshot.as_object_mut()?;
+    let projection = fields.get("projection")?;
+    // The pinned watermark is the max local TurnItem ordinal, not the run
+    // ordinal. This verified first-turn projection carries both local rows.
+    let mut latest = 0;
+    for item in projection.get("turnItems")?.as_array()? {
+        let ordinal = item.get("ordinal")?.as_u64()?;
+        if item.get("threadId")?.as_str() != Some(thread.as_str())
+            || !(1..=MAX_SEQUENCE).contains(&ordinal)
+        {
+            return None;
+        }
+        latest = latest.max(ordinal);
+    }
+    if fields.len() != 5
+        || !fields
+            .get("snapshotSequence")?
+            .as_u64()
+            .is_some_and(|sequence| (1..=MAX_SEQUENCE).contains(&sequence))
+        || projection["thread"]["id"].as_str() != Some(thread.as_str())
+        || !fields.get("hasMoreHistory")?.is_boolean()
+        || !(fields.get("historyCursor")?.is_null() || fields.get("historyCursor")?.is_string())
+        || latest == 0
+        || fields.get("latestLocalTurnOrdinal")?.as_u64() != Some(latest)
+    {
+        return None;
+    }
+    fields.insert("kind".into(), json!("snapshot"));
+    let mut items = vec![snapshot];
+    if marker {
+        items.push(json!({"kind":"synchronized"}));
+    }
+    let response = chunk(id, items);
+    (serde_json::to_vec(&response).ok()?.len() <= MAX_CHUNK).then_some(response)
 }
 
 enum Frame {
@@ -145,6 +322,21 @@ enum Frame {
     Dispatch(Value, ServerCommand),
     Stop(Value, ServerCommand),
     Projection(Value, ThreadId),
+    Subscribe(Value, ThreadId, bool),
+    Ack(Value),
+    Interrupt(Value),
+}
+
+impl Frame {
+    fn request_id(&self) -> Option<&Value> {
+        match self {
+            Self::Dispatch(id, _)
+            | Self::Stop(id, _)
+            | Self::Projection(id, _)
+            | Self::Subscribe(id, _, _) => Some(id),
+            Self::Ping | Self::Ack(_) | Self::Interrupt(_) => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -216,6 +408,39 @@ struct StopPayload {
     thread_id: String,
 }
 
+#[derive(Deserialize)]
+enum SubscribeMethod {
+    #[serde(rename = "orchestration.subscribeThread")]
+    Subscribe,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SubscribePayload {
+    thread_id: String,
+    #[serde(default, deserialize_with = "present_boolean")]
+    request_completion_marker: Option<bool>,
+}
+
+fn present_boolean<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(value).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "_tag", deny_unknown_fields)]
+enum Control {
+    Ack {
+        #[serde(rename = "requestId")]
+        id: Value,
+    },
+    Interrupt {
+        #[serde(rename = "requestId")]
+        id: Value,
+        #[serde(default)]
+        interruptors: Vec<()>,
+    },
+}
+
 fn valid_scope_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
@@ -237,6 +462,28 @@ fn decode(raw: &str) -> Result<Frame, ()> {
     }
     if serde_json::from_str::<Ping>(raw).is_ok() {
         return Ok(Frame::Ping);
+    }
+    if let Ok(control) = serde_json::from_str::<Control>(raw) {
+        return match control {
+            Control::Ack { id } if valid_request_id(&id) => Ok(Frame::Ack(id)),
+            Control::Interrupt { id, interruptors }
+                if interruptors.is_empty() && valid_request_id(&id) =>
+            {
+                Ok(Frame::Interrupt(id))
+            }
+            _ => Err(()),
+        };
+    }
+    if let Ok(frame) = serde_json::from_str::<RequestFrame<SubscribePayload, SubscribeMethod>>(raw)
+    {
+        if !valid_request_id(&frame.id) || !valid_scope_id(&frame.payload.thread_id) {
+            return Err(());
+        }
+        return Ok(Frame::Subscribe(
+            frame.id,
+            ThreadId::new(frame.payload.thread_id),
+            frame.payload.request_completion_marker.unwrap_or(false),
+        ));
     }
     if let Ok(frame) =
         serde_json::from_str::<RequestFrame<ProjectionPayload, ProjectionMethod>>(raw)
@@ -357,6 +604,81 @@ mod tests {
     }
 
     #[test]
+    fn subscription_only_accepts_exact_shape_and_correlated_controls() {
+        let raw = json!({"_tag":"Request","id":"watch","tag":"orchestration.subscribeThread",
+            "payload":{"threadId":THREAD,"requestCompletionMarker":true}})
+        .to_string();
+        let Frame::Subscribe(id, thread, marker) = decode(&raw).unwrap() else {
+            panic!("expected exact original Subscribe");
+        };
+        assert_eq!(thread.as_str(), THREAD);
+        assert!(marker);
+        for bad in [
+            raw.replace("true", "null"),
+            raw.replace(r#""threadId":"#, r#""afterSequence":1,"threadId":"#),
+            raw.replace(r#""threadId":"#, r#""acceptCompactIds":true,"threadId":"#),
+            raw.replace(r#""threadId":"#, r#""threadId":"duplicate","threadId":"#),
+            r#"{"_tag":"Ack","requestId":"watch","sequence":1}"#.into(),
+            r#"{"_tag":"Interrupt","requestId":"watch","interruptors":[null]}"#.into(),
+        ] {
+            assert!(decode(&bad).is_err());
+        }
+        assert!(matches!(
+            decode(r#"{"_tag":"Ack","requestId":"watch"}"#),
+            Ok(Frame::Ack(_))
+        ));
+        assert!(matches!(
+            decode(r#"{"_tag":"Interrupt","requestId":"watch","interruptors":[]}"#),
+            Ok(Frame::Interrupt(_))
+        ));
+        let mut watch = Some(Watch::new(id.clone(), marker));
+        assert!(finish_watch(&mut watch, &id, false).is_none());
+        assert!(finish_watch(&mut watch, &json!("outside"), true).is_none());
+        watch.as_mut().unwrap().awaiting_ack = true;
+        assert!(finish_watch(&mut watch, &json!("outside"), false).is_none());
+        assert_eq!(
+            finish_watch(&mut watch, &id, false),
+            Some(success(&id, Value::Null))
+        );
+        assert!(watch.is_none());
+        let mut watch = Some(Watch::new(id.clone(), false));
+        assert_eq!(
+            finish_watch(&mut watch, &id, true).unwrap()["exit"]["cause"][0]["_tag"],
+            "Interrupt"
+        );
+        assert!(watch.is_none());
+    }
+
+    #[test]
+    fn builds_one_snapshot_chunk_only_from_exact_scoped_completed_actor_shape() {
+        let id = json!("watch");
+        let thread = ThreadId::new(THREAD);
+        let verified = json!({
+            "snapshotSequence":19, "projection":{"thread":{"id":THREAD},"turnItems":[
+                {"id":"durable-prompt","threadId":THREAD,"ordinal":1},
+                {"id":"durable-reply","threadId":THREAD,"ordinal":2}
+            ]},
+            "historyCursor":null, "hasMoreHistory":false, "latestLocalTurnOrdinal":2,
+        });
+        let projected = completed_watch_chunk(&id, &thread, verified.clone(), true).unwrap();
+        assert_eq!(projected["requestId"], id);
+        assert_eq!(projected["values"][0]["kind"], "snapshot");
+        assert_eq!(projected["values"][0]["projection"], verified["projection"]);
+        assert_eq!(projected["values"][0]["snapshotSequence"], 19);
+        assert_eq!(projected["values"][1], json!({"kind":"synchronized"}));
+        assert!(
+            completed_watch_chunk(&id, &ThreadId::new("outside"), verified.clone(), false)
+                .is_none()
+        );
+        let mut wrong_ordinal = verified.clone();
+        wrong_ordinal["latestLocalTurnOrdinal"] = json!(1);
+        assert!(completed_watch_chunk(&id, &thread, wrong_ordinal, false).is_none());
+        let mut invalid = verified;
+        invalid["snapshotSequence"] = json!(0);
+        assert!(completed_watch_chunk(&id, &thread, invalid, false).is_none());
+    }
+
+    #[test]
     fn stop_is_bare_and_correlates_only_the_preissued_command_and_thread() {
         let raw = json!({"_tag":"Request","id":"stop-1","tag":"orchestration.dispatchCommand",
             "payload":{"type":"thread.stop","commandId":CMD,"threadId":THREAD}})
@@ -447,7 +769,6 @@ mod tests {
             format!("{}{raw}", " ".repeat(MAX_FRAME_BYTES)),
             r#"{"_tag":"Ping","extra":true}"#.into(),
             r#"{"_tag":"Ping","_tag":"Ping"}"#.into(),
-            r#"{"_tag":"Ack","requestId":"original-send"}"#.into(),
         ] {
             assert!(decode(&bad).is_err());
         }
@@ -467,11 +788,15 @@ mod tests {
         for bad in [
             raw.replace(r#""threadId":"#, r#""afterSequence":1,"threadId":"#),
             raw.replace(r#""threadId":"#, r#""threadId":"another","threadId":"#),
-            raw.replace("getThreadProjection", "subscribeThread"),
+            raw.replace("getThreadProjection", "subscribeShell"),
             raw.replace(r#""id":"opened""#, r#""id":9007199254740992"#),
         ] {
             assert!(decode(&bad).is_err());
         }
+        assert!(matches!(
+            decode(&raw.replace("getThreadProjection", "subscribeThread")),
+            Ok(Frame::Subscribe(_, _, false))
+        ));
         let projection = json!({"thread":{"id":THREAD}});
         let snapshot = || {
             BoundAcpOriginalBounded::Completed(Box::new(json!({

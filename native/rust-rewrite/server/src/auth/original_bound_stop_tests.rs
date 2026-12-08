@@ -23,7 +23,7 @@ use super::{BrowserAuth, routes};
 use crate::{
     acp_transport::{AcpTransport, Frame},
     services::orch_engine::{
-        bound_acp_app_handoff::provision_generated_original_stoppable_dispatch,
+        bound_acp_app_handoff::provision_generated_original_stopped_reopen_dispatch,
         bound_acp_native_history::BoundAcpNativeHistory,
         bound_acp_route_status::BoundAcpRouteStatus,
     },
@@ -55,9 +55,10 @@ async fn exercise() {
     let (eof, closed) = oneshot::channel();
     let peer = tokio::spawn(run_peer(synthetic, eof));
     let (owner, scope, actor) =
-        provision_generated_original_stoppable_dispatch(address, stream, closed)
+        provision_generated_original_stopped_reopen_dispatch(address, stream, closed)
             .await
             .unwrap();
+    let project = scope.project().clone();
     let thread = scope.thread().as_str().to_owned();
     let command = scope.command().clone();
     let stop = scope.stop_command().unwrap().as_str().to_owned();
@@ -166,10 +167,17 @@ async fn exercise() {
     shutdown.send(()).unwrap();
     server.await.unwrap().unwrap();
     peer.await.unwrap();
-    assert!(
-        actor.await.unwrap().is_err(),
-        "natural-only reopen must not claim completion"
-    );
+    let proof = actor
+        .await
+        .unwrap()
+        .expect("verified interrupted reopen after peer EOF");
+    assert_eq!(proof.project(), &project);
+    assert_eq!(proof.thread().as_str(), thread);
+    assert_eq!(proof.commands().0, &command);
+    assert_eq!(proof.commands().1.as_str(), stop);
+    let (saved_stop, terminal) = proof.sequences();
+    assert_eq!(saved_stop, stop_sequence);
+    assert!(terminal > saved_stop);
 }
 
 fn bare_stop(id: &str, thread: &str, command: &str) -> Value {

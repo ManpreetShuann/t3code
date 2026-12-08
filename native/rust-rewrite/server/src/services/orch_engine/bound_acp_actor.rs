@@ -130,6 +130,7 @@ enum Request {
     OriginalDispatch(Box<BoundAcpOwnerSend>, oneshot::Sender<Stored<u64>>),
     Stop(ServerCommand, Reply),
     OriginalStop(ServerCommand, oneshot::Sender<Stored<u64>>),
+    OriginalActivePreview(ThreadId, CommandId, oneshot::Sender<Stored<Option<String>>>),
     Status(CommandId, Reply),
     History(CommandId, oneshot::Sender<Stored<BoundAcpNativeHistory>>),
     OriginalHistory(oneshot::Sender<Stored<BoundAcpOriginalHistoryRead>>),
@@ -207,6 +208,25 @@ impl BoundAcpOwner {
         let (respond, response) = oneshot::channel();
         self.tx
             .try_send(Request::OriginalDispatch(Box::new(send), respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    /// Read one ephemeral prefix from the explicitly scoped signed owner.
+    /// The caller must authenticate the socket and authorize this exact thread.
+    /// This is a point-in-time display hint, never a replayable transcript item.
+    pub async fn original_active_preview(&self, thread: &ThreadId) -> Stored<Option<String>> {
+        let scope = self.original_dispatch.as_ref().ok_or_else(refused)?;
+        if thread != &self.thread {
+            return Err(refused());
+        }
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalActivePreview(
+                thread.clone(),
+                scope.command.clone(),
+                respond,
+            ))
             .map_err(|_| refused())?;
         response.await.map_err(|_| unresolved())?
     }
@@ -317,7 +337,7 @@ pub fn new_bound_acp_owner(
 ) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
     let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
     Ok((owner, async move {
-        let (owned, _, _) = run(owned, &binding, &adapter, live.as_ref(), rx, None, false).await;
+        let (owned, _, _, _) = run(owned, &binding, &adapter, live.as_ref(), rx, None, false).await;
         drop(live);
         drop(adapter);
         drop(owned);
@@ -538,7 +558,7 @@ fn new_two_slot_bound_acp_owner_inner(
     owner.selected_natural_only = slots.selected_natural_only;
     owner.selected_second_stoppable = slots.selected_second_stoppable;
     Ok((owner, async move {
-        let (owned, _, _) = run(
+        let (owned, _, _, _) = run(
             owned,
             &binding,
             &adapter,
@@ -576,7 +596,7 @@ pub(super) fn new_retained_bound_acp_owner(
     }
     let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
     Ok((owner, async move {
-        let (owned, saved, _) =
+        let (owned, saved, _, _) =
             run(owned, &binding, &adapter, live.as_ref(), rx, None, false).await;
         let terminal = match saved {
             None => Ok(()),
@@ -623,7 +643,7 @@ pub(super) fn new_selected_retained_bound_acp_owner(
     }
     let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
     Ok((owner, async move {
-        let (owned, saved, completed_naturally) =
+        let (owned, saved, completed_naturally, _) =
             run(owned, &binding, &adapter, live.as_ref(), rx, None, true).await;
         let candidate: Stored<SelectedRetiredProof> = (|| {
             let send = saved.ok_or_else(unresolved)?;
@@ -707,6 +727,22 @@ pub fn new_original_dispatch_stoppable_event_shell_owner(
     BoundAcpOwner,
     impl Future<Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>>,
 )> {
+    let (scope, stop) = original_stoppable_scope(&binding, approved)?;
+    new_event_shell_reopen_owner_inner(
+        owned,
+        binding,
+        adapter,
+        live,
+        peer_eof,
+        (Some(scope), Some(stop)),
+    )
+}
+
+#[cfg(unix)]
+fn original_stoppable_scope(
+    binding: &BoundAcpStart,
+    approved: (CommandId, CommandId, ModelSelection),
+) -> Stored<(OriginalDispatchScope, CommandId)> {
     let (send, stop, model) = approved;
     let stop_id = stop.as_str();
     if send == stop
@@ -719,14 +755,70 @@ pub fn new_original_dispatch_stoppable_event_shell_owner(
     }
     let scope =
         OriginalDispatchScope::new(send, binding.thread().clone(), binding.instance(), model)?;
-    new_event_shell_reopen_owner_inner(
-        owned,
-        binding,
-        adapter,
-        live,
-        peer_eof,
-        (Some(scope), Some(stop)),
-    )
+    Ok((scope, stop))
+}
+
+/// Explicit interruption-only retirement. Existing natural reopen owners do
+/// not mint this proof. The trusted in-process supervisor owns peer EOF and
+/// sends it only after observing transport closure.
+#[cfg(unix)]
+pub fn new_original_dispatch_stopped_event_shell_owner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+    peer_eof: oneshot::Receiver<()>,
+    approved: (CommandId, CommandId, ModelSelection),
+) -> Stored<(
+    BoundAcpOwner,
+    impl Future<Output = Stored<super::bound_acp_stopped_reopen_proof::StoppedReopenProof>>,
+)> {
+    let expected_send = approved.0.clone();
+    let (scope, expected_stop) = original_stoppable_scope(&binding, approved)?;
+    if owned.selected_enrollment().is_some()
+        || owned.retention_enrolled()
+        || Arc::strong_count(&live) != 1
+        || Arc::weak_count(&live) != 0
+    {
+        return Err(refused());
+    }
+    let genesis = owned.capture_event_shell_genesis(&binding)?;
+    let (mut owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
+    owner.original_dispatch = Some(scope);
+    owner.original_stop = Some(expected_stop.clone());
+    Ok((owner, async move {
+        let (owned, saved, naturally_completed, stopped) =
+            run(owned, &binding, &adapter, live.as_ref(), rx, None, true).await;
+        let witness: Stored<_> = (|| {
+            let send = saved.ok_or_else(unresolved)?;
+            let stop = stopped.ok_or_else(unresolved)?;
+            if naturally_completed
+                || send.command.command_id() != &expected_send
+                || stop.command_id() != &expected_stop
+                || !matches!(
+                    first_history(&owned, &binding, &send)?,
+                    BoundAcpNativeHistory::Interrupted
+                )
+            {
+                return Err(unresolved());
+            }
+            let accepted_at = first_accepted_at(owned.store().connection(), &binding, &send)?;
+            Ok((send, stop, accepted_at))
+        })();
+        let ended = live.subscribe();
+        drop(live);
+        drop(adapter);
+        timeout(RETIRE_LIMIT, async {
+            while !ended.is_closed() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            peer_eof.await.map_err(|_| unresolved())
+        })
+        .await
+        .map_err(|_| unresolved())??;
+        let (send, stop, accepted_at) = witness?;
+        owned.reopen_stopped_event_shell(genesis, &binding, &send, &accepted_at, &stop)
+    }))
 }
 
 fn new_event_shell_reopen_owner_inner(
@@ -751,7 +843,7 @@ fn new_event_shell_reopen_owner_inner(
     let (mut owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
     (owner.original_dispatch, owner.original_stop) = original;
     Ok((owner, async move {
-        let (owned, saved, naturally_completed) =
+        let (owned, saved, naturally_completed, _) =
             run(owned, &binding, &adapter, live.as_ref(), rx, None, true).await;
         let witness: Stored<_> = (|| {
             let send = saved.ok_or_else(unresolved)?;
@@ -843,7 +935,12 @@ async fn run(
     mut rx: mpsc::Receiver<Request>,
     slots: Option<TwoSlots>,
     keep_terminal_for_retirement: bool,
-) -> (BoundAcpOwnedStore, Option<Box<BoundAcpOwnerSend>>, bool) {
+) -> (
+    BoundAcpOwnedStore,
+    Option<Box<BoundAcpOwnerSend>>,
+    bool,
+    Option<ServerCommand>,
+) {
     let mut saved: Option<Box<BoundAcpOwnerSend>> = None;
     let mut saved_stop: Option<ServerCommand> = None;
     let mut second: Option<SecondSlot> = None;
@@ -1011,6 +1108,40 @@ async fn run(
                         let _ = respond.send(Err(error));
                     }
                 }
+            }
+            Some(Request::OriginalActivePreview(thread, command, respond)) => {
+                if slots.is_some()
+                    || !keep_terminal_for_retirement
+                    || owned.selected_enrollment().is_some()
+                    || &thread != binding.thread()
+                {
+                    let _ = respond.send(Err(refused()));
+                    continue;
+                }
+                // A terminal event already received must beat a preview read,
+                // even if it arrived while the mailbox was waiting.
+                poll_first(
+                    &owned,
+                    &mut active,
+                    &mut naturally_completed,
+                    true,
+                    &mut ids,
+                );
+                let answer = match (saved.as_deref(), active.as_mut()) {
+                    (Some(send), Some(current))
+                        if send.command.command_id() == &command
+                            && !current.stopping
+                            && saved_stop.is_none() =>
+                    {
+                        match status(&owned, binding, send, Some(current)) {
+                            Ok(BoundAcpRouteStatus::Running { prefix }) => Ok(prefix),
+                            Ok(_) => Ok(None),
+                            Err(error) => Err(error),
+                        }
+                    }
+                    _ => Ok(None),
+                };
+                let _ = respond.send(answer);
             }
             Some(Request::OriginalStop(command, respond)) => {
                 let Some(send) = saved
@@ -1358,7 +1489,7 @@ async fn run(
     }
     let completed_naturally = naturally_completed.is_some();
     drop(naturally_completed);
-    (owned, saved, completed_naturally)
+    (owned, saved, completed_naturally, saved_stop)
 }
 
 struct SecondSlot {
@@ -1703,6 +1834,9 @@ fn answer_second_in_progress(
             let _ = respond.send(Err(refused()));
         }
         Request::OriginalStop(_, respond) => {
+            let _ = respond.send(Err(refused()));
+        }
+        Request::OriginalActivePreview(_, _, respond) => {
             let _ = respond.send(Err(refused()));
         }
         Request::OriginalHistory(respond) => {

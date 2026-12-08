@@ -23,6 +23,7 @@ use super::{
     bound_acp_actor::{
         BoundAcpOwner, new_original_dispatch_event_shell_owner,
         new_original_dispatch_stoppable_event_shell_owner,
+        new_original_dispatch_stopped_event_shell_owner,
     },
     bound_acp_http::bound_acp_generated_two_turn_history_router,
 };
@@ -78,6 +79,11 @@ pub type EventShellReopenTask = Pin<
             Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>,
         >,
     >,
+>;
+
+#[cfg(unix)]
+pub type EventShellStoppedReopenTask = Pin<
+    Box<dyn Future<Output = Stored<super::bound_acp_stopped_reopen_proof::StoppedReopenProof>>>,
 >;
 
 enum ProvisionedOwner {
@@ -666,6 +672,66 @@ pub async fn provision_generated_event_shell_reopen_app(
     Ok((router, owner))
 }
 
+/// Verified original shell captured before moving the dormant writer. Clones
+/// share a one-way startup gate: the signed socket closes it before admitting
+/// an eligible Send; the HTTP handler checks it before returning the bytes.
+/// This is never a live catalog or authority to read another store.
+#[cfg(unix)]
+#[derive(Clone)]
+pub struct OriginalDispatchStartupShell(Arc<OriginalStartupShellState>);
+
+#[cfg(unix)]
+struct OriginalStartupShellState {
+    json: Vec<u8>,
+    open: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(unix)]
+impl OriginalDispatchStartupShell {
+    fn capture(
+        owner: &super::dormant_shell_owner::DormantShellOwner,
+        thread: &ThreadId,
+    ) -> Stored<Self> {
+        let view = super::dormant_shell_snapshot::read_dormant_shell(owner)?;
+        let projects = view["projects"].as_array().ok_or_else(refused)?;
+        let threads = view["threads"].as_array().ok_or_else(refused)?;
+        if !matches!(projects.as_slice(), [project]
+            if project["id"].as_str() == Some(owner.project_id().as_str()))
+            || !matches!(threads.as_slice(), [row]
+                if row["id"].as_str() == Some(thread.as_str())
+                   && row["projectId"].as_str() == Some(owner.project_id().as_str()))
+            || !view["archivedThreads"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        {
+            return Err(refused());
+        }
+        let json = serde_json::to_vec(&view).map_err(|_| refused())?;
+        if json.len() > 128 * 1024 {
+            return Err(refused());
+        }
+        Ok(Self(Arc::new(OriginalStartupShellState {
+            json,
+            open: std::sync::atomic::AtomicBool::new(true),
+        })))
+    }
+
+    /// The caller still needs to prove the exact active signed session.
+    pub fn json_if_open(&self) -> Option<&[u8]> {
+        self.0
+            .open
+            .load(std::sync::atomic::Ordering::Acquire)
+            .then_some(self.0.json.as_slice())
+    }
+
+    /// Retire for all copies before Send, even if delivery is unconfirmed.
+    pub fn close(&self) {
+        self.0
+            .open
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// Immutable exact scope for an already generated one-thread owner. None of
 /// these IDs grants authority; a separate supervisor signs/authenticates the
 /// client and binds the listener at the pre-agreed address.
@@ -676,6 +742,7 @@ pub struct OriginalDispatchScope {
     thread: ThreadId,
     command: CommandId,
     stop_command: Option<CommandId>,
+    startup_shell: OriginalDispatchStartupShell,
 }
 
 #[cfg(unix)]
@@ -698,6 +765,10 @@ impl OriginalDispatchScope {
 
     pub fn stop_command(&self) -> Option<&CommandId> {
         self.stop_command.as_ref()
+    }
+
+    pub fn startup_shell(&self) -> &OriginalDispatchStartupShell {
+        &self.startup_shell
     }
 }
 
@@ -727,6 +798,41 @@ pub async fn provision_generated_original_stoppable_dispatch(
     provision_generated_original_dispatch_inner(bind, peer, peer_eof, true).await
 }
 
+/// Explicitly select interruption-only read-only reopen for the exact
+/// generated original Send and bare Stop. The returned owner and scope can
+/// use the existing signed original RPC lane. Only the task can produce the
+/// stopped proof, after exact interrupted settlement and trusted peer EOF.
+/// This creates neither a listener nor a reusable transcript or provider.
+#[cfg(unix)]
+pub async fn provision_generated_original_stopped_reopen_dispatch(
+    bind: SocketAddr,
+    peer: tokio::io::DuplexStream,
+    peer_eof: tokio::sync::oneshot::Receiver<()>,
+) -> Stored<(
+    BoundAcpOwner,
+    OriginalDispatchScope,
+    EventShellStoppedReopenTask,
+)> {
+    let PreparedOriginalDispatch {
+        owned,
+        binding,
+        adapter,
+        live,
+        scope,
+        model,
+    } = prepare_original_dispatch(bind, peer, true).await?;
+    let stop = scope.stop_command.clone().ok_or_else(refused)?;
+    let (owner, task) = new_original_dispatch_stopped_event_shell_owner(
+        owned,
+        binding,
+        adapter,
+        live,
+        peer_eof,
+        (scope.command.clone(), stop, model),
+    )?;
+    Ok((owner, scope, Box::pin(task)))
+}
+
 #[cfg(unix)]
 async fn provision_generated_original_dispatch_inner(
     bind: SocketAddr,
@@ -734,28 +840,14 @@ async fn provision_generated_original_dispatch_inner(
     peer_eof: tokio::sync::oneshot::Receiver<()>,
     stoppable: bool,
 ) -> Stored<(BoundAcpOwner, OriginalDispatchScope, EventShellReopenTask)> {
-    // The helper consumes the original dormant writer into the exact event
-    // store; no old owner, path, or writable handle leaves this function.
-    let (host, owned) = generate_event_shell_thread(bind)?;
-    let model = bound_model(&host);
-    let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
-    let (adapter, live, idle) = open_bound_peer(&host, &owned, &session, &model, peer).await?;
-    let scope = OriginalDispatchScope {
-        bind: host.bind,
-        project: owned.project().clone(),
-        thread: owned.thread().clone(),
-        command: CommandId::new(uuid::Uuid::new_v4().to_string()),
-        stop_command: stoppable.then(|| CommandId::new(uuid::Uuid::new_v4().to_string())),
-    };
-    let binding = BoundAcpStart::capture(
-        &scope.project,
-        &scope.thread,
-        &session,
-        &host.instance,
-        owned.cwd(),
-        live.provider_session(),
-        &idle,
-    )?;
+    let PreparedOriginalDispatch {
+        owned,
+        binding,
+        adapter,
+        live,
+        scope,
+        model,
+    } = prepare_original_dispatch(bind, peer, stoppable).await?;
     let (owner, task): (BoundAcpOwner, EventShellReopenTask) =
         if let Some(stop) = scope.stop_command.clone() {
             let (owner, task) = new_original_dispatch_stoppable_event_shell_owner(
@@ -781,6 +873,59 @@ async fn provision_generated_original_dispatch_inner(
     Ok((owner, scope, task))
 }
 
+#[cfg(unix)]
+struct PreparedOriginalDispatch {
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+    scope: OriginalDispatchScope,
+    model: ModelSelection,
+}
+
+#[cfg(unix)]
+async fn prepare_original_dispatch(
+    bind: SocketAddr,
+    peer: tokio::io::DuplexStream,
+    stoppable: bool,
+) -> Stored<PreparedOriginalDispatch> {
+    // Capture the verified dormant shell before the handoff; no additional
+    // readable database handle outlives that exclusive owner.
+    let (host, owned, startup_shell) = generate_event_shell_thread_observed(
+        bind,
+        EventShellPreviewTitle::new("Original Rust thread")?,
+        OriginalDispatchStartupShell::capture,
+    )?;
+    let model = bound_model(&host);
+    let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
+    let (adapter, live, idle) = open_bound_peer(&host, &owned, &session, &model, peer).await?;
+    let scope = OriginalDispatchScope {
+        bind: host.bind,
+        project: owned.project().clone(),
+        thread: owned.thread().clone(),
+        command: CommandId::new(uuid::Uuid::new_v4().to_string()),
+        stop_command: stoppable.then(|| CommandId::new(uuid::Uuid::new_v4().to_string())),
+        startup_shell,
+    };
+    let binding = BoundAcpStart::capture(
+        &scope.project,
+        &scope.thread,
+        &session,
+        &host.instance,
+        owned.cwd(),
+        live.provider_session(),
+        &idle,
+    )?;
+    Ok(PreparedOriginalDispatch {
+        owned,
+        binding,
+        adapter,
+        live,
+        scope,
+        model,
+    })
+}
+
 fn generate_event_shell_thread(bind: SocketAddr) -> Stored<(BoundAcpAppHost, BoundAcpOwnedStore)> {
     generate_event_shell_thread_with_title(
         bind,
@@ -792,6 +937,15 @@ fn generate_event_shell_thread_with_title(
     bind: SocketAddr,
     title: EventShellPreviewTitle,
 ) -> Stored<(BoundAcpAppHost, BoundAcpOwnedStore)> {
+    let (host, owned, ()) = generate_event_shell_thread_observed(bind, title, |_, _| Ok(()))?;
+    Ok((host, owned))
+}
+
+fn generate_event_shell_thread_observed<T>(
+    bind: SocketAddr,
+    title: EventShellPreviewTitle,
+    observe: impl FnOnce(&super::dormant_shell_owner::DormantShellOwner, &ThreadId) -> Stored<T>,
+) -> Stored<(BoundAcpAppHost, BoundAcpOwnedStore, T)> {
     use super::{command::ServerCommand, dormant_shell_owner::DormantShellOwner};
 
     if !bind.ip().is_loopback() || bind.port() == 0 {
@@ -821,6 +975,7 @@ fn generate_event_shell_thread_with_title(
     }))
     .map_err(|_| refused())?;
     owner.dispatch_thread_create(&command)?;
+    let observed = observe(&owner, &thread)?;
     let seed = owner.into_bound_seed(&thread)?;
     if seed.model() != host.model {
         return Err(refused());
@@ -832,7 +987,7 @@ fn generate_event_shell_thread_with_title(
     {
         return Err(refused());
     }
-    Ok((host, owned))
+    Ok((host, owned, observed))
 }
 
 async fn provision<T>(
@@ -1290,6 +1445,32 @@ mod original_provision_tests {
             assert_eq!(scope.thread(), owner.thread());
             assert_ne!(scope.thread().as_str(), scope.project().as_str());
             assert_ne!(scope.thread().as_str(), scope.command().as_str());
+            let initial = scope.startup_shell();
+            let view: serde_json::Value =
+                serde_json::from_slice(initial.json_if_open().unwrap()).unwrap();
+            assert_eq!(view["schemaVersion"], 2);
+            assert_eq!(view["snapshotSequence"], 2);
+            let [project] = view["projects"].as_array().unwrap().as_slice() else {
+                panic!("one authored project");
+            };
+            let [thread] = view["threads"].as_array().unwrap().as_slice() else {
+                panic!("one authored thread");
+            };
+            assert_eq!(project["id"], scope.project().as_str());
+            assert_eq!(thread["id"], scope.thread().as_str());
+            assert_eq!(thread["projectId"], scope.project().as_str());
+            assert_eq!(thread["title"], "Original Rust thread");
+            assert!(
+                view["projectIdentities"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+            );
+            assert_eq!(view["archivedThreads"], json!([]));
+
+            let shared = initial.clone();
+            shared.close();
+            assert!(initial.json_if_open().is_none());
+            assert!(shared.json_if_open().is_none());
             drop(owner);
             assert!(
                 task.await.is_err(),

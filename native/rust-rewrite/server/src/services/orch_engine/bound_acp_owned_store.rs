@@ -514,6 +514,28 @@ impl BoundAcpOwnedStore {
         )
     }
 
+    #[cfg(unix)]
+    pub(super) fn reopen_stopped_event_shell(
+        self,
+        genesis: super::bound_acp_event_shell_reopen::EventShellGenesis,
+        binding: &super::bound_acp_start::BoundAcpStart,
+        send: &super::bound_acp_actor::BoundAcpOwnerSend,
+        accepted_at: &Timestamp,
+        stop: &ServerCommand,
+    ) -> Stored<super::bound_acp_stopped_reopen_proof::StoppedReopenProof> {
+        genesis.reopen_stopped_after_peer_closed(
+            super::bound_acp_event_shell_reopen::EventShellClosedInput {
+                directory: self._root,
+                store: self.store,
+                outbox: self.outbox,
+                binding,
+                send,
+                accepted_at,
+            },
+            stop,
+        )
+    }
+
     /// Exact selected disposable catalog only. No provider acquisition,
     /// existing orchestration state adoption, or retention capability.
     pub(super) fn new_selected(

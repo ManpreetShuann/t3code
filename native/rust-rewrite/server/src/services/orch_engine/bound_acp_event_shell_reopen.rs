@@ -23,6 +23,8 @@ use super::{
     },
     bound_acp_selected_retained_snapshot::SelectedCompletedTranscript,
     bound_acp_start::BoundAcpStart,
+    bound_acp_stopped_reopen_proof::{StoppedReopenProof, prove_stopped_reopen},
+    command::ServerCommand,
     first_send::FirstSendIds,
     first_send_sqlite::FirstSendRequest,
     ids::{MessageId, ProjectId, ThreadId, Timestamp},
@@ -245,22 +247,65 @@ impl EventShellGenesis {
         self,
         input: EventShellClosedInput<'_>,
     ) -> Stored<EventShellReopenedTranscript> {
+        self.require_live_file(&input)?;
+        let original =
+            self.read_completed(&input.store, input.binding, input.send, input.accepted_at)?;
+        let binding = input.binding;
+        let send = input.send;
+        let accepted_at = input.accepted_at;
+        self.with_readonly_closed_file(input, |reader| {
+            let reopened = self.read_completed(reader, binding, send, accepted_at)?;
+            if reopened != original {
+                return Err(refused());
+            }
+            Ok(reopened)
+        })
+    }
+
+    pub(super) fn reopen_stopped_after_peer_closed(
+        self,
+        input: EventShellClosedInput<'_>,
+        stop: &ServerCommand,
+    ) -> Stored<StoppedReopenProof> {
+        self.require_live_file(&input)?;
+        let binding = input.binding;
+        let send = input.send;
+        let accepted_at = input.accepted_at;
+        self.with_readonly_closed_file(input, |reader| {
+            // Check the exact authored genesis in the reopened immutable
+            // store, not merely matching path and SQLite schema.
+            let tx = reader.connection().unchecked_transaction()?;
+            if genesis_rows(&tx, binding)? != self.rows {
+                return Err(refused());
+            }
+            tx.commit()?;
+            prove_stopped_reopen(reader, binding, send, accepted_at, stop)
+        })
+    }
+
+    fn require_live_file(&self, input: &EventShellClosedInput<'_>) -> Stored<()> {
+        if input.directory.path().canonicalize().ok().as_deref() != Some(self.root.as_path())
+            || store_path(&input.store).as_deref() != Some(self.database.as_path())
+            || self.root.join("workspace").to_str() != Some(input.binding.cwd())
+        {
+            return Err(refused());
+        }
+        self.require_identity()
+    }
+
+    /// Shared physical close/reopen gate. No writer or file path is returned.
+    fn with_readonly_closed_file<T>(
+        &self,
+        input: EventShellClosedInput<'_>,
+        read: impl FnOnce(&Store) -> Stored<T>,
+    ) -> Stored<T> {
         let EventShellClosedInput {
             directory,
             store,
             outbox,
-            binding,
-            send,
-            accepted_at,
+            ..
         } = input;
-        if directory.path().canonicalize().ok().as_deref() != Some(self.root.as_path())
-            || store_path(&store).as_deref() != Some(self.database.as_path())
-            || self.root.join("workspace").to_str() != Some(binding.cwd())
-        {
-            return Err(refused());
-        }
         self.require_identity()?;
-        let original = self.read_completed(&store, binding, send, accepted_at)?;
         drop(outbox);
         close_writer(store)?;
         self.require_closed_file()?;
@@ -277,10 +322,7 @@ impl EventShellGenesis {
         let readonly = Store::from_retained_readonly(reader, self.database.clone())?;
         check_manifest(readonly.connection())?;
         self.require_identity()?;
-        let reopened = self.read_completed(&readonly, binding, send, accepted_at)?;
-        if reopened != original {
-            return Err(refused());
-        }
+        let reopened = read(&readonly)?;
         drop(readonly);
         self.require_closed_file()?;
         drop(directory);

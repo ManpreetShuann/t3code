@@ -4,6 +4,8 @@ mod acp_fixture;
 mod original_bound_dispatch_tests;
 #[cfg(all(test, unix))]
 mod original_bound_stop_tests;
+#[cfg(all(test, unix))]
+mod original_bound_stream_tests;
 mod original_projects;
 #[cfg(all(test, target_os = "linux"))]
 mod persisted_project_navigation_fixture;
@@ -671,6 +673,7 @@ impl BrowserAuth {
             scope.thread().clone(),
             scope.command().clone(),
         );
+        let lane = lane.with_startup_shell(scope.startup_shell().clone());
         let lane = match scope.stop_command() {
             Some(stop) => lane.with_stop_command(stop.clone()),
             None => lane,
@@ -1129,6 +1132,14 @@ pub fn routes(state: BrowserAuth) -> Router {
                 get(rpc::dormant_shell::http_shell),
             )
         } else {
+            #[cfg(unix)]
+            {
+                router.route(
+                    "/api/orchestration/shell",
+                    get(bound_dispatch_startup_shell),
+                )
+            }
+            #[cfg(not(unix))]
             router
         }
     } else if state.search_fixture {
@@ -1167,6 +1178,60 @@ pub fn routes(state: BrowserAuth) -> Router {
     router
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .with_state(state)
+}
+
+// An honest single startup read. Admission closes this view before queuing
+// Send; it is not a replacement for a changing authenticated shell.
+#[cfg(unix)]
+async fn bound_dispatch_startup_shell(
+    State(auth): State<BrowserAuth>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+) -> Response {
+    if method != axum::http::Method::GET {
+        return no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]));
+    }
+    if !auth.local_request(&headers)
+        || unique_header(&headers, header::ORIGIN) != Some(Some(auth.shared.origin.as_str()))
+    {
+        return no_store(StatusCode::FORBIDDEN);
+    }
+    let Some(event_lane) = auth.project_rpc_event_shell.as_deref() else {
+        return no_store(StatusCode::NOT_FOUND);
+    };
+    let EventShellLane::BoundDispatch { lane, .. } = event_lane else {
+        return no_store(StatusCode::NOT_FOUND);
+    };
+    let Ok(state) = auth.shared.state.lock() else {
+        return no_store(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    if !authenticated_session(&state, &headers, &auth.shared.cookie_name, Instant::now())
+        .is_some_and(|session| event_lane.allowed_session(session))
+    {
+        return denied();
+    }
+    if unique_header(
+        &headers,
+        axum::http::HeaderName::from_static("x-t3-orchestration-protocol"),
+    ) != Some(Some("2"))
+    {
+        return no_store((
+            StatusCode::UPGRADE_REQUIRED,
+            Json(serde_json::json!({
+                "code":"orchestration_protocol_incompatible",
+                "message":"Update this client to one that supports orchestration protocol 2.",
+                "orchestrationProtocolVersion":2,
+            })),
+        ));
+    }
+    if uri.query().is_some() {
+        return no_store(StatusCode::BAD_REQUEST);
+    }
+    match lane.startup_json() {
+        Some(bytes) => no_store(([(header::CONTENT_TYPE, "application/json")], bytes.to_vec())),
+        None => no_store(StatusCode::CONFLICT),
+    }
 }
 
 fn dormant_create_refused() -> io::Error {
