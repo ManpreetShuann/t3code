@@ -1,6 +1,8 @@
 mod acp_chat;
 mod acp_fixture;
 mod original_projects;
+#[cfg(all(test, unix))]
+mod original_bound_dispatch_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod persisted_project_navigation_fixture;
 mod project_acp_drafts;
@@ -114,7 +116,7 @@ pub struct BrowserAuth {
     shared_project_history: bool,
     project_rpc_metadata_lane: Option<Arc<rpc::native_metadata::Lane>>,
     project_rpc_dormant_create: Option<Arc<tempfile::TempDir>>,
-    project_rpc_event_shell: Option<Arc<rpc::dormant_shell::Lane>>,
+    project_rpc_event_shell: Option<Arc<EventShellLane>>,
     project_rpc_title_compat: bool,
     project_rpc_archive_compat: bool,
     project_rpc_pin_compat: bool,
@@ -210,6 +212,55 @@ impl Session {
             permissions: scopes,
             session_method: COOKIE_METHOD,
             expires_at: self.expires_at.clone(),
+        }
+    }
+}
+
+// Both opt-in event lanes reuse the same mutually exclusive bootstrap/ticket
+// slot. A signed bound owner never coexists with a dormant writer.
+enum EventShellLane {
+    Dormant(rpc::dormant_shell::Lane),
+    #[cfg(unix)]
+    BoundDispatch {
+        project: crate::services::orch_engine::ids::ProjectId,
+        lane: rpc::original_bound_dispatch::Lane,
+    },
+}
+
+impl EventShellLane {
+    fn can_operate(&self) -> bool {
+        match self {
+            Self::Dormant(lane) => lane.can_operate(),
+            #[cfg(unix)]
+            Self::BoundDispatch { .. } => true,
+        }
+    }
+
+    fn allowed_session(&self, session: &Session) -> bool {
+        match self {
+            Self::Dormant(lane) => lane.allowed_session(session),
+            #[cfg(unix)]
+            Self::BoundDispatch { .. } => {
+                let expected: &[&str] = &["orchestration:read", "orchestration:operate"];
+                let response = session.response();
+                response.scopes == expected && response.permissions == expected
+            }
+        }
+    }
+
+    fn project_id(&self) -> &str {
+        match self {
+            Self::Dormant(lane) => lane.project_id(),
+            #[cfg(unix)]
+            Self::BoundDispatch { project, .. } => project.as_str(),
+        }
+    }
+
+    fn dormant(&self) -> Option<&rpc::dormant_shell::Lane> {
+        match self {
+            Self::Dormant(lane) => Some(lane),
+            #[cfg(unix)]
+            Self::BoundDispatch { .. } => None,
         }
     }
 }
@@ -581,7 +632,7 @@ impl BrowserAuth {
         self.require_fresh_event_shell()?;
         let (lane, fixture) =
             rpc::dormant_shell::Lane::new_delta_test().map_err(|_| Self::event_shell_refused())?;
-        self.project_rpc_event_shell = Some(Arc::new(lane));
+        self.project_rpc_event_shell = Some(Arc::new(EventShellLane::Dormant(lane)));
         Ok((self, fixture))
     }
 
@@ -594,9 +645,33 @@ impl BrowserAuth {
 
     fn with_event_shell_access(mut self, access: rpc::dormant_shell::Access) -> io::Result<Self> {
         self.require_fresh_event_shell()?;
-        self.project_rpc_event_shell = Some(Arc::new(
+        self.project_rpc_event_shell = Some(Arc::new(EventShellLane::Dormant(
             rpc::dormant_shell::Lane::new(access).map_err(|_| Self::event_shell_refused())?,
-        ));
+        )));
+        Ok(self)
+    }
+
+    /// Dedicated generated supervisor handoff. The caller cannot create
+    /// the scope from HTTP or compose it with an existing auth mode.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub fn with_private_original_bound_dispatch(
+        mut self,
+        owner: crate::services::orch_engine::bound_acp_actor::BoundAcpOwner,
+        scope: crate::services::orch_engine::bound_acp_app_handoff::OriginalDispatchScope,
+    ) -> io::Result<Self> {
+        self.require_fresh_event_shell()?;
+        if scope.bind().to_string() != self.shared.authority || owner.thread() != scope.thread() {
+            return Err(Self::event_shell_refused());
+        }
+        self.project_rpc_event_shell = Some(Arc::new(EventShellLane::BoundDispatch {
+            project: scope.project().clone(),
+            lane: rpc::original_bound_dispatch::Lane::new(
+                owner,
+                scope.thread().clone(),
+                scope.command().clone(),
+            ),
+        }));
         Ok(self)
     }
 
@@ -1039,13 +1114,16 @@ pub fn routes(state: BrowserAuth) -> Router {
     let router = Router::new()
         .route(AUTH_SESSION_PATH, get(get_session))
         .route(AUTH_BROWSER_SESSION_PATH, post(create_session));
-    let router = if state.project_rpc_event_shell.is_some() {
-        router
-            .route(
+    let router = if let Some(lane) = state.project_rpc_event_shell.as_ref() {
+        let router = router.merge(rpc::ticket_routes());
+        if lane.dormant().is_some() {
+            router.route(
                 "/api/orchestration/shell",
                 get(rpc::dormant_shell::http_shell),
             )
-            .merge(rpc::ticket_routes())
+        } else {
+            router
+        }
     } else if state.search_fixture {
         router.merge(rpc::search_lane_routes(state.authored_search.is_some()))
     } else if state.generated_project_composer.is_some() {
@@ -1227,7 +1305,7 @@ async fn create_session(
     if auth
         .project_rpc_event_shell
         .as_ref()
-        .is_some_and(|lane| !lane.can_operate())
+        .is_some_and(|lane| lane.dormant().is_none() || !lane.can_operate())
         && unique_header(&headers, header::ORIGIN) != Some(Some(auth.shared.origin.as_str()))
     {
         return no_store(StatusCode::FORBIDDEN);

@@ -238,6 +238,35 @@ fn persist_intake(
     Ok(result)
 }
 
+/// Return the durable acceptance cursor for the exact previously admitted
+/// bound original command, not a Start ACK, live status, or terminal cursor.
+pub(super) fn read_exact_bound_send_receipt(
+    store: &Store,
+    binding: &BoundAcpStart,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+) -> Stored<u64> {
+    if request.thread != binding.thread()
+        || request.target.instance != binding.instance()
+        || request.target.provider_thread != binding.provider_thread()
+        || request.provider_template != binding.idle()
+    {
+        return Err(conflict());
+    }
+    let dispatch = bind_ordinary_text_dispatch(command, request.thread, request.message)
+        .map_err(|_| conflict())?;
+    check_intake_replay(
+        store,
+        Some(binding.project()),
+        Some(binding),
+        command,
+        &dispatch,
+        &request,
+    )?
+    .filter(|sequence| (1..=9_007_199_254_740_991).contains(sequence))
+    .ok_or_else(conflict)
+}
+
 // Both the early receipt and the writer's duplicate branch must revalidate
 // ownership and the exact request on one read snapshot. In the duplicate
 // branch the writer only returned a sequence; it wrote no durable work.

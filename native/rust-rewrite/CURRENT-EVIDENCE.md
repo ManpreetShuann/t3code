@@ -16,6 +16,30 @@ ledger](UI-PARITY.md) is an older snapshot, not a current count of screens.
 | Native screens and visual parity | Native catalog Quick Switch and General, Appearance and Keybindings surfaces exist, but **0 actual original/native screen pairs have recorded scores**. The baseline's 47 renderer route files do not count panels, controls or states; headless tests and unpaired screenshots are not visual evidence. | Compare the same populated, empty, focused, busy and error states on a supported graphical host. Follow the capture rules and require at least 0.95 per representative pair plus interaction review. |
 | Release and cutover | Git/worktrees, terminal and attachments, unchanged clients, migration, packaging and performance still need workflow-level release evidence. | Verify against disposable repositories and migration copies, launch packaged builds, and benchmark the same workflows and hardware against the original. |
 
+## Dec 8 server-first checkpoint
+
+Static audit at Rust revision `068225dccc992499e57afc1c58f1c3e250be6059`
+compared to the pinned original: **16 of 86 original HTTP method/path
+registrations have Rust matches; 70 do not**. The scan finds 51 distinct
+Rust method/path registrations including native-only and fixture routes.
+It does not measure WebSocket behavior (245 original tags), authentication
+compatibility, or default availability. Recent generated loopback tests
+cover original project, thread snapshot, and transcript reads. Synthetic
+streaming, Stop and durable replay have separate acceptance paths, not
+one ordinary unchanged-client server workflow.
+
+Prioritize one loopback-only local server release candidate before desktop
+polish. The acceptance test must start from an empty disposable store,
+create a project and a thread via the original contract, stream and
+complete one turn, stop a second turn, restart the Rust process, and reopen
+the same saved project and thread via the original contract. It must prove
+no duplicate committed turns and no promotion of stopped provisional text.
+The normal client path must not infer identifiers from fixture seeds or read
+a separate projection database to create the appearance of integration.
+An explicitly selected synthetic provider is acceptable for this milestone;
+default-route availability and real-provider verification remain separate
+gates, as do migration of existing workspaces and full server parity.
+
 ## Verified on December 7, 2026: synthetic ACP session close
 
 The opt-in, in-memory ACP preview performs best-effort close of the exact

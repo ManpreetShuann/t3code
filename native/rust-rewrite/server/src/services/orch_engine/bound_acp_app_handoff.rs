@@ -19,7 +19,10 @@ use serde_json::{Map, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 #[cfg(unix)]
-use super::bound_acp_http::bound_acp_generated_two_turn_history_router;
+use super::{
+    bound_acp_actor::{BoundAcpOwner, new_original_dispatch_event_shell_owner},
+    bound_acp_http::bound_acp_generated_two_turn_history_router,
+};
 
 use super::{
     bound_acp_actor::{
@@ -44,7 +47,10 @@ use super::{
     },
     bound_acp_start::BoundAcpStart,
     ids::{CommandId, ProjectId, ProviderInstanceId, ProviderSessionId, ThreadId, Timestamp},
-    provider::{AdapterError, EnsureThreadInput, OpenSessionInput, ProviderAdapter},
+    provider::{
+        AdapterError, EnsureThreadInput, ModelSelection, OpenSessionInput, ProviderAdapter,
+        ProviderSession,
+    },
 };
 use crate::{
     acp_launch_contract::{
@@ -63,7 +69,7 @@ type RetainedOwnerTask = Pin<Box<dyn Future<Output = Stored<BoundAcpRetainedArti
 type SelectedRetainedOwnerTask = Pin<Box<dyn Future<Output = Stored<SelectedRetiredArtifact>>>>;
 
 #[cfg(unix)]
-type EventShellReopenTask = Pin<
+pub type EventShellReopenTask = Pin<
     Box<
         dyn Future<
             Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>,
@@ -657,6 +663,79 @@ pub async fn provision_generated_event_shell_reopen_app(
     Ok((router, owner))
 }
 
+/// Immutable exact scope for an already generated one-thread owner. None of
+/// these IDs grants authority; a separate supervisor signs/authenticates the
+/// client and binds the listener at the pre-agreed address.
+#[cfg(unix)]
+pub struct OriginalDispatchScope {
+    bind: SocketAddr,
+    project: ProjectId,
+    thread: ThreadId,
+    command: CommandId,
+}
+
+#[cfg(unix)]
+impl OriginalDispatchScope {
+    pub fn bind(&self) -> SocketAddr {
+        self.bind
+    }
+
+    pub fn project(&self) -> &ProjectId {
+        &self.project
+    }
+
+    pub fn thread(&self) -> &ThreadId {
+        &self.thread
+    }
+
+    pub fn command(&self) -> &CommandId {
+        &self.command
+    }
+}
+
+/// Provision the single original Dispatch owner before any HTTP or socket
+/// route exists. Only an injected in-process ACP peer is accepted. As with
+/// the existing generated reopen owner, the trusted caller reports peer EOF,
+/// releases every mailbox handle, and drives the returned local task once.
+/// No listener, authentication token, provider process, or route is created.
+#[cfg(unix)]
+pub async fn provision_generated_original_dispatch(
+    bind: SocketAddr,
+    peer: tokio::io::DuplexStream,
+    peer_eof: tokio::sync::oneshot::Receiver<()>,
+) -> Stored<(BoundAcpOwner, OriginalDispatchScope, EventShellReopenTask)> {
+    // The helper consumes the original dormant writer into the exact event
+    // store; no old owner, path, or writable handle leaves this function.
+    let (host, owned) = generate_event_shell_thread(bind)?;
+    let model = bound_model(&host);
+    let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
+    let (adapter, live, idle) = open_bound_peer(&host, &owned, &session, &model, peer).await?;
+    let scope = OriginalDispatchScope {
+        bind: host.bind,
+        project: owned.project().clone(),
+        thread: owned.thread().clone(),
+        command: CommandId::new(uuid::Uuid::new_v4().to_string()),
+    };
+    let binding = BoundAcpStart::capture(
+        &scope.project,
+        &scope.thread,
+        &session,
+        &host.instance,
+        owned.cwd(),
+        live.provider_session(),
+        &idle,
+    )?;
+    let (owner, task) = new_original_dispatch_event_shell_owner(
+        owned,
+        binding,
+        adapter,
+        live,
+        peer_eof,
+        (scope.command.clone(), model),
+    )?;
+    Ok((owner, scope, Box::pin(task)))
+}
+
 fn generate_event_shell_thread(bind: SocketAddr) -> Stored<(BoundAcpAppHost, BoundAcpOwnedStore)> {
     generate_event_shell_thread_with_title(
         bind,
@@ -809,53 +888,8 @@ where
         .transpose()?;
     let project = owned.project().clone();
     let thread = owned.thread().clone();
-    let model = Map::from_iter([
-        ("instanceId".to_owned(), json!(host.instance.as_str())),
-        ("model".to_owned(), json!(host.model.as_str())),
-    ]);
-    let wire = Mutex::new(Some(peer));
-    let adapter = AcpProviderAdapter::with_bound_transport(
-        host.instance.clone(),
-        &host.model,
-        ProtocolGeneration::V2,
-        owned.cwd(),
-        move || {
-            let unavailable =
-                || AdapterError::new("AcpScratchWire", "ACP scratch wire unavailable.");
-            wire.lock()
-                .map_err(|_| unavailable())?
-                .take()
-                .ok_or_else(unavailable)
-        },
-    )
-    .map_err(|_| refused())?;
-
-    let (live, idle) = tokio::time::timeout(STARTUP_LIMIT, async {
-        let live = adapter
-            .open_session(OpenSessionInput {
-                thread_id: thread.clone(),
-                provider_session_id: session.clone(),
-                model_selection: model.clone(),
-                runtime_policy: Map::new(),
-                rest: Map::new(),
-            })
-            .await
-            .map_err(|_| refused())?;
-        authorize_first_model(preference, live.confirmed_startup_model(), true)
-            .map_err(|_| refused())?;
-        let idle = live
-            .ensure_thread(EnsureThreadInput {
-                thread_id: thread.clone(),
-                model_selection: model.clone(),
-                runtime_policy: Map::new(),
-                rest: Map::new(),
-            })
-            .await
-            .map_err(|_| refused())?;
-        Ok::<_, StoreError>((live, idle))
-    })
-    .await
-    .map_err(|_| refused())??;
+    let model = bound_model(&host);
+    let (adapter, live, idle) = open_bound_peer(&host, &owned, &session, &model, peer).await?;
 
     if original_projects
         || (second_command.is_some()
@@ -1061,6 +1095,164 @@ where
     Ok((router, actor))
 }
 
+fn bound_model(host: &BoundAcpAppHost) -> ModelSelection {
+    Map::from_iter([
+        ("instanceId".to_owned(), json!(host.instance.as_str())),
+        ("model".to_owned(), json!(host.model.as_str())),
+    ])
+}
+
+// Shared single-peer startup, separate from any listener, HTTP config or
+// owner task. No launch factory can reconnect or access a real provider.
+async fn open_bound_peer<T>(
+    host: &BoundAcpAppHost,
+    owned: &BoundAcpOwnedStore,
+    session: &ProviderSessionId,
+    model: &ModelSelection,
+    peer: T,
+) -> Stored<(
+    AcpProviderAdapter,
+    Arc<dyn ProviderSession>,
+    serde_json::Value,
+)>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let preference = BoundAcpModelPreference::Exact(&host.model);
+    authorize_first_model(preference, Some(&host.model), true).map_err(|_| refused())?;
+    let wire = Mutex::new(Some(peer));
+    let adapter = AcpProviderAdapter::with_bound_transport(
+        host.instance.clone(),
+        &host.model,
+        ProtocolGeneration::V2,
+        owned.cwd(),
+        move || {
+            let unavailable =
+                || AdapterError::new("AcpScratchWire", "ACP scratch wire unavailable.");
+            wire.lock()
+                .map_err(|_| unavailable())?
+                .take()
+                .ok_or_else(unavailable)
+        },
+    )
+    .map_err(|_| refused())?;
+
+    let (live, idle) = tokio::time::timeout(STARTUP_LIMIT, async {
+        let live = adapter
+            .open_session(OpenSessionInput {
+                thread_id: owned.thread().clone(),
+                provider_session_id: session.clone(),
+                model_selection: model.clone(),
+                runtime_policy: Map::new(),
+                rest: Map::new(),
+            })
+            .await
+            .map_err(|_| refused())?;
+        authorize_first_model(preference, live.confirmed_startup_model(), true)
+            .map_err(|_| refused())?;
+        let idle = live
+            .ensure_thread(EnsureThreadInput {
+                thread_id: owned.thread().clone(),
+                model_selection: model.clone(),
+                runtime_policy: Map::new(),
+                rest: Map::new(),
+            })
+            .await
+            .map_err(|_| refused())?;
+        Ok::<_, StoreError>((live, idle))
+    })
+    .await
+    .map_err(|_| refused())??;
+    Ok((adapter, live, idle))
+}
+
 fn refused() -> StoreError {
     StoreError("ACP scratch application provisioning refused".into())
+}
+
+#[cfg(all(test, unix))]
+mod original_provision_tests {
+    use super::*;
+
+    use crate::acp_transport::{AcpTransport, Frame};
+    use serde_json::json;
+    use tokio::{
+        io::{BufReader, duplex, split},
+        sync::oneshot,
+        time::timeout,
+    };
+
+    #[tokio::test]
+    async fn original_provision_admits_only_a_private_loopback_and_one_injected_peer() {
+        for nonlocal in ["192.0.2.1:12345", "127.0.0.1:0"] {
+            let (wire, _untouched) = duplex(4096);
+            let (_eof, closed) = oneshot::channel();
+            assert!(
+                provision_generated_original_dispatch(nonlocal.parse().unwrap(), wire, closed)
+                    .await
+                    .is_err()
+            );
+        }
+        timeout(Duration::from_secs(5), async {
+            let (wire, other) = duplex(4096);
+            let (eof, closed) = oneshot::channel();
+            let fixture = tokio::spawn(async move {
+                let (read, write) = split(other);
+                let mut peer = AcpTransport::new(BufReader::new(read), write);
+                for (expected, response) in [
+                    (
+                        "initialize",
+                        json!({"protocolVersion":2,"info":{"name":"fixture","version":"1"}}),
+                    ),
+                    (
+                        "session/new",
+                        json!({"sessionId":"signed-original-fixture","configOptions":[{
+                            "configId":"model","name":"Fixture","category":"model","type":"select",
+                            "currentValue":"inert-dormant-model",
+                            "options":[{"value":"inert-dormant-model","name":"Fixture"}]
+                        }]}),
+                    ),
+                ] {
+                    let Some(Frame::Request {
+                        id,
+                        method,
+                        params: Some(params),
+                    }) = peer.read_frame().await.unwrap()
+                    else {
+                        panic!("expected exactly one synthetic startup frame");
+                    };
+                    assert_eq!(method, expected);
+                    if method == "session/new" {
+                        assert_eq!(params["mcpServers"], json!([]));
+                    }
+                    peer.write_frame(&Frame::Success {
+                        id,
+                        result: response,
+                    })
+                    .await
+                    .unwrap();
+                }
+                // Provisioning itself cannot dispatch a prompt or start
+                // another peer. No signed lane or listener was opened.
+                assert!(peer.read_frame().await.unwrap().is_none());
+                let _ = eof.send(());
+            });
+            let bind = "127.0.0.1:12345".parse().unwrap();
+            let (owner, scope, task) = provision_generated_original_dispatch(bind, wire, closed)
+                .await
+                .unwrap();
+            assert_eq!(scope.bind(), bind);
+            assert_eq!(scope.thread(), owner.thread());
+            assert_ne!(scope.thread().as_str(), scope.project().as_str());
+            assert_ne!(scope.thread().as_str(), scope.command().as_str());
+            drop(owner);
+            assert!(
+                task.await.is_err(),
+                "no Send occurred, so there is no retained reply"
+            );
+            fixture.await.unwrap();
+        })
+        .await
+        .expect("bounded synthetic supervisor cleanup");
+    }
 }

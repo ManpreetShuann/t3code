@@ -41,13 +41,27 @@ pub(crate) fn read_dormant_event_thread_projection(
     owner: &DormantShellOwner,
     thread_id: &str,
 ) -> Stored<Option<Value>> {
+    Ok(read_dormant_event_thread_snapshot(owner, thread_id)?.map(|(_, projection)| projection))
+}
+
+/// Original ThreadSnapshot uses the selected thread's highest v2 event
+/// sequence, not the application head. Read it with its proven projection.
+pub(crate) fn read_dormant_event_thread_snapshot(
+    owner: &DormantShellOwner,
+    thread_id: &str,
+) -> Stored<Option<(u64, Value)>> {
     if !canonical_uuid(thread_id) || thread_id == owner.project_id().as_str() {
         return Err(refused());
     }
     with_verified_shell(owner, |_, shell| {
-        let Some(mut thread) = shell.current_app_thread(thread_id).cloned() else {
+        let Some(row) = shell
+            .latest
+            .get(thread_id)
+            .map(|&index| &shell.history[index])
+        else {
             return Ok(None);
         };
+        let mut thread = row.app_thread.clone();
         let fields = thread.as_object_mut().ok_or_else(refused)?;
         let updated_at = fields.get("updatedAt").cloned().ok_or_else(refused)?;
         // Persisted on the server's thread state but not declared in the
@@ -56,14 +70,17 @@ pub(crate) fn read_dormant_event_thread_projection(
         // The complete event fold, its receipts and exact projection
         // agree, and the same transaction proved all runtime/item surfaces
         // empty: no history or provider state is being inferred or hidden.
-        Ok(Some(json!({
-            "thread":thread, "updatedAt":updated_at,
-            "runs":[], "attempts":[], "nodes":[], "subagents":[],
-            "providerSessions":[], "providerThreads":[], "providerTurns":[],
-            "runtimeRequests":[], "messages":[], "plans":[], "turnItems":[],
-            "checkpointScopes":[], "checkpoints":[], "contextHandoffs":[],
-            "contextTransfers":[], "visibleTurnItems":[]
-        })))
+        Ok(Some((
+            row.sequence,
+            json!({
+                "thread":thread, "updatedAt":updated_at,
+                "runs":[], "attempts":[], "nodes":[], "subagents":[],
+                "providerSessions":[], "providerThreads":[], "providerTurns":[],
+                "runtimeRequests":[], "messages":[], "plans":[], "turnItems":[],
+                "checkpointScopes":[], "checkpoints":[], "contextHandoffs":[],
+                "contextTransfers":[], "visibleTurnItems":[]
+            }),
+        )))
     })
 }
 

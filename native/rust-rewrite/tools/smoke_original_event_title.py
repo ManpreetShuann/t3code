@@ -14,6 +14,7 @@ from smoke_original_thread_create import EMPTY_COLLECTIONS, PINNED, PROJECTION, 
 from smoke_original_thread_rename import call, expect_policy_closed, mint, open_socket, write
 
 TITLE = "thread.metadata.update"
+SUBSCRIBE_THREAD = "orchestration.subscribeThread"
 CHECK = CODEC.split("exact(OrchestrationV2ShellHttpSnapshot, wire.before);", 1)[0] + """
 for (const shell of wire.shells) exact(OrchestrationV2ShellHttpSnapshot, shell);
 for (const row of wire.accepted) {
@@ -28,6 +29,14 @@ exact(schemas.getThreadProjection.input, wire.detailRequest);
 exact(schemas.getThreadProjection.output, wire.detail);
 exact(schemas.subscribeShell.input, wire.resume);
 for (const item of wire.items) exact(schemas.subscribeShell.output, item);
+for (const row of wire.opens) {
+  exact(schemas.subscribeThread.input, row.input);
+  for (const item of row.items) exact(schemas.subscribeThread.output, item);
+}
+for (const row of wire.rejectedOpens) {
+  exact(schemas.subscribeThread.input, row.input);
+  exact(OrchestrationV2GetThreadProjectionError, row.error);
+}
 """
 
 
@@ -127,8 +136,49 @@ def smoke(server, scratch):
             no_frame(watch)
             cancel(watch, "history")
         assert read_shell(request, cookie) == after
+
+        # A sibling created later moves the application head, not this
+        # thread's snapshotSequence. Reopening never reads the sibling.
+        sibling = create(project["id"], str(uuid4()))
+        sibling["modelSelection"]["instanceId"] = "dormant-shell-scratch"
+        with fresh() as writer:
+            assert write(writer, sibling, "sibling") == {
+                "_tag": "Success", "value": {"sequence": after["snapshotSequence"] + 1}
+            }
+        opens, rejected_opens = [], []
+        snapshot = {"kind": "snapshot", "snapshotSequence": after["snapshotSequence"],
+                    "projection": projection}
+        for opts in ({}, {"acceptBoundedSnapshot": True, "requestCompletionMarker": True,
+                          "acceptCompactIds": True, "acceptCompactTurnItems": True}):
+            payload = {**detail_request, **opts}
+            expected = [snapshot] if not opts else [
+                {**snapshot, "historyCursor": None, "hasMoreHistory": False,
+                 "latestLocalTurnOrdinal": None}, MARKER,
+            ]
+            with fresh() as reader:
+                reader.send(json.dumps({"_tag": "Request", "id": "open",
+                                        "tag": SUBSCRIBE_THREAD, "payload": payload}))
+                assert chunk(reader, "open") == expected
+                control(reader, "Ack", "other")
+                no_frame(reader)
+                control(reader, "Ack", "open")
+                exit_frame = json.loads(reader.recv(timeout=4))
+                assert exit_frame == {"_tag": "Exit", "requestId": "open",
+                                      "exit": {"_tag": "Success", "value": None}}
+                opens.append({"input": payload, "items": expected})
+
+        with fresh() as reader:
+            for payload in ({"threadId": str(uuid4())}, {"threadId": project["id"]},
+                            {**detail_request, "afterSequence": after["snapshotSequence"]}):
+                reply = call(reader, SUBSCRIBE_THREAD, payload, "unavailable")
+                assert reply["_tag"] == "Failure"
+                error = reply["cause"][0]["error"]
+                assert error["_tag"] == "OrchestrationV2GetThreadProjectionError"
+                assert error["threadId"] == payload["threadId"]
+                rejected_opens.append({"input": payload, "error": error})
         return {"shells": [before, after], "accepted": accepted, "denied": denied,
-                "detailRequest": detail_request, "detail": projection, "resume": resume, "items": items}
+                "detailRequest": detail_request, "detail": projection, "resume": resume, "items": items,
+                "opens": opens, "rejectedOpens": rejected_opens}
 
 
 def main():
@@ -147,7 +197,7 @@ def main():
         ["node", "--input-type=module", "--eval", CHECK, str(source)],
         input=json.dumps(witness), text=True, timeout=15, check=True,
     )
-    print("Pinned title edits, unchanged replay receipts, and real historical shell titles passed.")
+    print("Pinned title edits, historical shell deltas, and thread snapshot reopen passed.")
 
 
 if __name__ == "__main__":

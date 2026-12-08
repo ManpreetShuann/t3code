@@ -52,6 +52,9 @@ pub mod bound_acp_model_policy;
 pub mod bound_acp_native_history;
 pub mod bound_acp_original_bounded;
 mod bound_acp_original_cursor;
+mod bound_acp_original_dispatch;
+#[cfg(all(test, unix))]
+mod bound_acp_original_dispatch_tests;
 pub mod bound_acp_original_history;
 pub mod bound_acp_original_projects;
 pub mod bound_acp_owned_store;

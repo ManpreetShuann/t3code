@@ -20,6 +20,7 @@ use super::{
         read_bound_acp_native_history,
     },
     bound_acp_original_bounded::{BoundAcpOriginalBounded, read_bound_acp_original_bounded},
+    bound_acp_original_dispatch::OriginalDispatchScope,
     bound_acp_original_history::{
         BoundAcpOriginalHistory, BoundAcpOriginalTwoTurnPage, read_bound_acp_original_history,
     },
@@ -41,7 +42,7 @@ use super::{
     command::ServerCommand,
     continuation_sqlite::ContinuationRequest,
     first_send::FirstSendIds,
-    first_send_sqlite::FirstSendRequest,
+    first_send_sqlite::{FirstSendRequest, read_exact_bound_send_receipt},
     ids::{
         CheckpointScopeId, CommandId, IdAllocator, MessageId, NodeId, RunAttemptId, RunId,
         ThreadId, Timestamp,
@@ -123,6 +124,7 @@ pub enum BoundAcpOriginalHistoryRead {
 
 enum Request {
     Send(Box<BoundAcpOwnerSend>, Reply),
+    OriginalDispatch(Box<BoundAcpOwnerSend>, oneshot::Sender<Stored<u64>>),
     Stop(ServerCommand, Reply),
     Status(CommandId, Reply),
     History(CommandId, oneshot::Sender<Stored<BoundAcpNativeHistory>>),
@@ -142,6 +144,7 @@ pub struct BoundAcpOwner {
     ordered_second_stop_command: Option<CommandId>,
     selected_natural_only: bool,
     selected_second_stoppable: bool,
+    original_dispatch: Option<OriginalDispatchScope>,
 }
 
 impl BoundAcpOwner {
@@ -168,7 +171,8 @@ impl BoundAcpOwner {
     }
 
     pub async fn send(&self, send: BoundAcpOwnerSend) -> Stored<BoundAcpRouteStatus> {
-        if !bounded(send.command.body())
+        if self.original_dispatch.is_some()
+            || !bounded(send.command.body())
             || !bounded(&send.model)
             || [
                 &send.message.as_str(),
@@ -184,6 +188,22 @@ impl BoundAcpOwner {
         }
         self.submit(|respond| Request::Send(Box::new(send), respond))
             .await
+    }
+
+    /// One explicitly approved original message command on a sealed generated
+    /// event-root owner. The caller must authenticate and check operate scope
+    /// before exposing this capability. Success proves only durable intake.
+    pub async fn dispatch_original_message(&self, command: ServerCommand) -> Stored<u64> {
+        let scope = self.original_dispatch.as_ref().ok_or_else(refused)?;
+        if !bounded(command.body()) {
+            return Err(refused());
+        }
+        let send = scope.bind(command)?;
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalDispatch(Box::new(send), respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
     }
 
     pub async fn stop(&self, command: ServerCommand) -> Stored<BoundAcpRouteStatus> {
@@ -621,6 +641,44 @@ pub(super) fn new_event_shell_reopen_owner(
     BoundAcpOwner,
     impl Future<Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>>,
 )> {
+    new_event_shell_reopen_owner_inner(owned, binding, adapter, live, peer_eof, None)
+}
+
+/// Opt in to the original dispatch intake on a verified generated dormant
+/// root. No ordinary owner, socket route or selected native lane gets this
+/// authority. The authenticated supervisor preissues the sole command ID.
+#[cfg(unix)]
+pub fn new_original_dispatch_event_shell_owner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+    peer_eof: oneshot::Receiver<()>,
+    approved: (CommandId, ModelSelection),
+) -> Stored<(
+    BoundAcpOwner,
+    impl Future<Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>>,
+)> {
+    let scope = OriginalDispatchScope::new(
+        approved.0,
+        binding.thread().clone(),
+        binding.instance(),
+        approved.1,
+    )?;
+    new_event_shell_reopen_owner_inner(owned, binding, adapter, live, peer_eof, Some(scope))
+}
+
+fn new_event_shell_reopen_owner_inner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+    peer_eof: oneshot::Receiver<()>,
+    original_dispatch: Option<OriginalDispatchScope>,
+) -> Stored<(
+    BoundAcpOwner,
+    impl Future<Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>>,
+)> {
     if owned.selected_enrollment().is_some()
         || owned.retention_enrolled()
         || Arc::strong_count(&live) != 1
@@ -629,7 +687,8 @@ pub(super) fn new_event_shell_reopen_owner(
         return Err(refused());
     }
     let genesis = owned.capture_event_shell_genesis(&binding)?;
-    let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
+    let (mut owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
+    owner.original_dispatch = original_dispatch;
     Ok((owner, async move {
         let (owned, saved, naturally_completed) =
             run(owned, &binding, &adapter, live.as_ref(), rx, None, true).await;
@@ -702,6 +761,7 @@ fn owner_channel(
             ordered_second_stop_command: None,
             selected_natural_only: false,
             selected_second_stoppable: false,
+            original_dispatch: None,
         },
         rx,
     ))
@@ -743,6 +803,52 @@ async fn run(
             _ = tick.tick(), if active.is_some() => continue,
         };
         match next {
+            Some(Request::OriginalDispatch(send, respond)) => {
+                if slots.is_some()
+                    || !keep_terminal_for_retirement
+                    || owned.selected_enrollment().is_some()
+                    || send.command.thread_id() != binding.thread()
+                {
+                    let _ = respond.send(Err(refused()));
+                    continue;
+                }
+                if let Some(previous) = &saved {
+                    let answer = if previous.command.body() == send.command.body() {
+                        original_dispatch_sequence(&owned, binding, previous)
+                    } else {
+                        Err(refused())
+                    };
+                    let _ = respond.send(answer);
+                    continue;
+                }
+
+                // Consume the one authorized attempt, even if the delivery
+                // outcome is uncertain. An RPC retry can read the receipt,
+                // never reenter delivery or claim an abandoned Start.
+                saved = Some(send);
+                let send = saved
+                    .as_deref()
+                    .expect("original dispatch admitted candidate");
+                if let Ok(pump) = dispatch_bound_acp_turn(
+                    owned.store(),
+                    owned.outbox(),
+                    binding,
+                    adapter,
+                    live,
+                    send.begin(),
+                    &mut ids,
+                )
+                .await
+                .and_then(BoundAcpFinalizer::new)
+                {
+                    active = Some(Active {
+                        pump,
+                        stopping: false,
+                        deadline: Instant::now() + RUN_LIMIT,
+                    });
+                }
+                let _ = respond.send(original_dispatch_sequence(&owned, binding, send));
+            }
             Some(Request::Send(send, respond)) => {
                 if send.command.thread_id() != binding.thread() {
                     let _ = respond.send(Err(refused()));
@@ -1438,6 +1544,9 @@ fn answer_second_in_progress(
         Request::Send(_, respond) | Request::Stop(_, respond) => {
             let _ = respond.send(Err(refused()));
         }
+        Request::OriginalDispatch(_, respond) => {
+            let _ = respond.send(Err(refused()));
+        }
         Request::OriginalHistory(respond) => {
             let _ = respond.send(Err(refused()));
         }
@@ -1515,6 +1624,27 @@ fn eligible(
     ).map_err(|_| refused())?;
     tx.commit().map_err(|_| refused())?;
     Ok(still_open)
+}
+
+fn original_dispatch_sequence(
+    owned: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    send: &BoundAcpOwnerSend,
+) -> Stored<u64> {
+    let store = owned.store();
+    let tx = store
+        .connection()
+        .unchecked_transaction()
+        .map_err(|_| refused())?;
+    let accepted = first_accepted_at(&tx, binding, send)?;
+    let sequence = read_exact_bound_send_receipt(
+        store,
+        binding,
+        &send.command,
+        send.status_request(binding, &accepted),
+    )?;
+    tx.commit().map_err(|_| refused())?;
+    Ok(sequence)
 }
 
 fn first_accepted_at(

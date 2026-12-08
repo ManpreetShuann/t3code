@@ -32,8 +32,9 @@ use crate::{
             command::ServerCommand,
             dormant_shell_owner::DormantShellOwner,
             dormant_shell_snapshot::{
-                DormantShellStream, read_dormant_event_thread_projection, read_dormant_shell,
-                read_dormant_shell_deltas, read_dormant_shell_stream,
+                DormantShellStream, read_dormant_event_thread_projection,
+                read_dormant_event_thread_snapshot, read_dormant_shell, read_dormant_shell_deltas,
+                read_dormant_shell_stream,
             },
             ids::ThreadId,
         },
@@ -150,7 +151,7 @@ impl Lane {
         self.access == Access::Operate
     }
 
-    pub(super) fn allowed_session(&self, session: &Session) -> bool {
+    pub(in crate::auth) fn allowed_session(&self, session: &Session) -> bool {
         let expected: &[&str] = match self.access {
             Access::ReadOnly => &["orchestration:read"],
             Access::Operate => &["orchestration:read", "orchestration:operate"],
@@ -248,6 +249,56 @@ impl Lane {
         }
     }
 
+    // This fixture offers an explicit open/reopen snapshot, not the
+    // production thread replay or live cursor tail. Fail resume rather
+    // than resetting the client cursor or inventing persisted events.
+    async fn thread_snapshot(
+        &self,
+        id: &Value,
+        input: ThreadSubscribe,
+        expiry: Instant,
+    ) -> Result<Value, Value> {
+        let failure = || projection_error(id, &ThreadId::new(input.thread_id.clone()));
+        if input.after_sequence.is_some() || Instant::now() >= expiry {
+            return Err(failure());
+        }
+        let Ok(slot) = self.slots.clone().try_acquire_owned() else {
+            return Err(failure());
+        };
+        let owner = self.owner.clone();
+        let thread_id = input.thread_id.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            if Instant::now() >= expiry {
+                return None;
+            }
+            read_dormant_event_thread_snapshot(&owner, &thread_id)
+                .ok()
+                .flatten()
+        })
+        .await;
+        let Ok(Some((sequence, projection))) = result else {
+            return Err(failure());
+        };
+        if !(1..=MAX_SAFE_SEQUENCE).contains(&sequence) || Instant::now() >= expiry {
+            return Err(failure());
+        }
+        let mut item =
+            json!({"kind":"snapshot", "snapshotSequence":sequence, "projection":projection});
+        if input.accept_bounded_snapshot == Some(true) {
+            // Verified dormant projections have no turns at all. Even
+            // compact/deferred preferences cannot hide records here.
+            item["historyCursor"] = Value::Null;
+            item["hasMoreHistory"] = json!(false);
+            item["latestLocalTurnOrdinal"] = Value::Null;
+        }
+        let mut items = vec![item];
+        if input.request_completion_marker == Some(true) {
+            items.push(json!({"kind":"synchronized"}));
+        }
+        bounded_chunk(id, items).ok().flatten().ok_or_else(failure)
+    }
+
     async fn initial(&self, input: Subscribe, expiry: Instant) -> Result<DormantShellStream, ()> {
         let slot = self.slots.clone().try_acquire_owned().map_err(|_| ())?;
         let owner = self.owner.clone();
@@ -295,6 +346,7 @@ impl Lane {
         session_can_operate: bool,
     ) -> Option<&'static str> {
         let mut stream: Option<Subscription> = None;
+        let mut thread_snapshot_id: Option<Value> = None;
         let mut tick = interval(POLL_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -328,7 +380,9 @@ impl Lane {
             let frame = match message {
                 Message::Text(raw) => match decode_message(raw.as_str()) {
                     Ok(WireMessage::Create(id, command) | WireMessage::Rename(id, command)) => {
-                        if stream.as_ref().is_some_and(|active| active.id == id) {
+                        if stream.as_ref().is_some_and(|active| active.id == id)
+                            || thread_snapshot_id.as_ref() == Some(&id)
+                        {
                             return Some("RPC request ID is already active");
                         }
                         Some(
@@ -337,13 +391,17 @@ impl Lane {
                         )
                     }
                     Ok(WireMessage::Projection(id, thread)) => {
-                        if stream.as_ref().is_some_and(|active| active.id == id) {
+                        if stream.as_ref().is_some_and(|active| active.id == id)
+                            || thread_snapshot_id.as_ref() == Some(&id)
+                        {
                             return Some("RPC request ID is already active");
                         }
                         Some(self.projection(id, thread, expiry).await)
                     }
                     Ok(WireMessage::Subscribe(id, input)) => {
-                        if stream.as_ref().is_some_and(|active| active.id == id) {
+                        if stream.as_ref().is_some_and(|active| active.id == id)
+                            || thread_snapshot_id.as_ref() == Some(&id)
+                        {
                             return Some("RPC request ID is already active");
                         }
                         if stream.is_some() {
@@ -362,7 +420,33 @@ impl Lane {
                             }
                         }
                     }
+                    Ok(WireMessage::SubscribeThread(id, input)) => {
+                        if stream.as_ref().is_some_and(|active| active.id == id)
+                            || thread_snapshot_id.as_ref() == Some(&id)
+                        {
+                            return Some("RPC request ID is already active");
+                        }
+                        if thread_snapshot_id.is_some() {
+                            Some(projection_error(&id, &ThreadId::new(input.thread_id)))
+                        } else {
+                            match self.thread_snapshot(&id, input, expiry).await {
+                                Ok(frame) => {
+                                    thread_snapshot_id = Some(id);
+                                    Some(frame)
+                                }
+                                Err(error) => Some(error),
+                            }
+                        }
+                    }
+                    Ok(WireMessage::Ack(id)) if thread_snapshot_id.as_ref() == Some(&id) => {
+                        thread_snapshot_id = None;
+                        Some(success(&id, Value::Null))
+                    }
                     Ok(WireMessage::Ack(id)) => accept_ack(&mut stream, &id),
+                    Ok(WireMessage::Interrupt(id)) if thread_snapshot_id.as_ref() == Some(&id) => {
+                        thread_snapshot_id = None;
+                        Some(interrupted(&id))
+                    }
                     Ok(WireMessage::Interrupt(id)) => interrupt(&mut stream, &id),
                     Err(()) => return Some("Unsupported or malformed RPC frame"),
                 },
@@ -467,10 +551,14 @@ fn interrupt(stream: &mut Option<Subscription>, id: &Value) -> Option<Value> {
         return None;
     }
     *stream = None;
-    Some(json!({
+    Some(interrupted(id))
+}
+
+fn interrupted(id: &Value) -> Value {
+    json!({
         "_tag":"Exit", "requestId":id,
         "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]},
-    }))
+    })
 }
 
 fn projection_error(id: &Value, thread: &ThreadId) -> Value {
@@ -508,7 +596,11 @@ pub(crate) async fn http_shell(
     {
         return no_store(StatusCode::FORBIDDEN);
     }
-    let Some(lane) = auth.project_rpc_event_shell.as_ref() else {
+    let Some(lane) = auth
+        .project_rpc_event_shell
+        .as_deref()
+        .and_then(super::super::EventShellLane::dormant)
+    else {
         return no_store(StatusCode::NOT_FOUND);
     };
     let session = || {
@@ -568,6 +660,7 @@ enum WireMessage {
     Rename(Value, ServerCommand),
     Projection(Value, ThreadId),
     Subscribe(Value, Subscribe),
+    SubscribeThread(Value, ThreadSubscribe),
     Ack(Value),
     Interrupt(Value),
 }
@@ -598,6 +691,12 @@ enum SubscribeMethod {
 }
 
 #[derive(Deserialize)]
+enum ThreadSubscribeMethod {
+    #[serde(rename = "orchestration.subscribeThread")]
+    Thread,
+}
+
+#[derive(Deserialize)]
 enum ProjectionMethod {
     #[serde(rename = "orchestration.getThreadProjection")]
     Projection,
@@ -620,6 +719,42 @@ struct Subscribe {
     known_project_identities: Option<String>,
     #[serde(default, deserialize_with = "optional_value")]
     request_completion_marker: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ThreadSubscribe {
+    thread_id: String,
+    #[serde(default, deserialize_with = "optional_value")]
+    after_sequence: Option<u64>,
+    #[serde(default, deserialize_with = "optional_value")]
+    request_completion_marker: Option<bool>,
+    #[serde(default, deserialize_with = "optional_value")]
+    accept_bounded_snapshot: Option<bool>,
+    #[serde(
+        default,
+        rename = "acceptDeferredWork",
+        deserialize_with = "optional_value"
+    )]
+    _accept_deferred_work: Option<bool>,
+    #[serde(
+        default,
+        rename = "acceptCompactTurnItems",
+        deserialize_with = "optional_value"
+    )]
+    _accept_compact_turn_items: Option<bool>,
+    #[serde(
+        default,
+        rename = "acceptDedupedBodies",
+        deserialize_with = "optional_value"
+    )]
+    _accept_deduped_bodies: Option<bool>,
+    #[serde(
+        default,
+        rename = "acceptCompactIds",
+        deserialize_with = "optional_value"
+    )]
+    _accept_compact_ids: Option<bool>,
 }
 
 fn optional_value<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
@@ -670,6 +805,20 @@ fn decode_message(raw: &str) -> Result<WireMessage, ()> {
             // This dormant store has no repository identity enrichment to
             // send or suppress. A digest never substitutes for proof of a cursor.
             Ok(WireMessage::Subscribe(frame.id, input))
+        }
+        Some("Request") if route["tag"] == "orchestration.subscribeThread" => {
+            let frame: RequestFrame<ThreadSubscribe, ThreadSubscribeMethod> =
+                serde_json::from_str(raw).map_err(|_| ())?;
+            let input = frame.payload;
+            if !valid_id(&frame.id)
+                || !canonical_uuid(&input.thread_id)
+                || input
+                    .after_sequence
+                    .is_some_and(|cursor| cursor > MAX_SAFE_SEQUENCE)
+            {
+                return Err(());
+            }
+            Ok(WireMessage::SubscribeThread(frame.id, input))
         }
         Some("Request") if route["tag"] == "orchestration.getThreadProjection" => {
             let frame: RequestFrame<Projection, ProjectionMethod> =
@@ -1195,6 +1344,36 @@ mod tests {
         assert!(decode(&title_renamed.to_string()).is_ok());
         title_renamed["payload"]["titleRenamed"] = json!(null);
         assert!(decode(&title_renamed.to_string()).is_err());
+    }
+
+    #[test]
+    fn thread_subscription_decoder_rejects_ambiguous_scope_and_cursor() {
+        let input = json!({"_tag":"Request", "id":"open", "tag":"orchestration.subscribeThread",
+            "payload":{"threadId":"70a793ff-3a72-4e91-93e9-4e558aa70fb3",
+                "acceptBoundedSnapshot":true,"requestCompletionMarker":true}});
+        assert!(matches!(
+            decode_message(&input.to_string()),
+            Ok(WireMessage::SubscribeThread(
+                _,
+                ThreadSubscribe {
+                    after_sequence: None,
+                    accept_bounded_snapshot: Some(true),
+                    request_completion_marker: Some(true),
+                    ..
+                }
+            ))
+        ));
+        for (field, value) in [
+            ("afterSequence", Value::Null),
+            ("afterSequence", json!(MAX_SAFE_SEQUENCE + 1)),
+            ("threadId", json!("another thread")),
+            ("acceptBoundedSnapshot", json!("true")),
+            ("projectId", json!("not an additional selector")),
+        ] {
+            let mut bad = input.clone();
+            bad["payload"][field] = value;
+            assert!(decode_message(&bad.to_string()).is_err());
+        }
     }
 
     #[test]

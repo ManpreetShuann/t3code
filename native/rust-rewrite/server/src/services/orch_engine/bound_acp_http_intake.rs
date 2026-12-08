@@ -81,7 +81,7 @@ impl BoundAcpHttpIntake {
         .map_err(|_| refused())
     }
 
-    fn internal_id(&self, kind: &str, command: &CommandId) -> String {
+    pub(super) fn internal_id(&self, kind: &str, command: &CommandId) -> String {
         let mut digest = Sha256::new();
         digest.update(b"t3-bound-acp-http-v1");
         for part in [kind, self.thread.as_str(), command.as_str()] {

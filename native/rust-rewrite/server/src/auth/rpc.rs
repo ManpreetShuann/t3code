@@ -6,6 +6,8 @@ pub(super) mod dormant_shell;
 pub(super) mod native_metadata;
 #[path = "rpc/native_shell.rs"]
 pub(super) mod native_shell;
+#[cfg(unix)]
+pub(super) mod original_bound_dispatch;
 #[path = "rpc/search_lane_fixture.rs"]
 mod search_lane_fixture;
 #[path = "rpc/search_lane_socket.rs"]
@@ -359,6 +361,7 @@ async fn upgrade(
         && std::env::var_os("T3_NATIVE_TEST_KEYBINDINGS").is_some_and(|value| value == "1");
     let (
         expiry,
+        session_parent,
         configuration,
         web_startup_environment,
         fixture_operate,
@@ -446,6 +449,7 @@ async fn upgrade(
             read_only_web_environment(&auth, ticket_digest.is_some(), can_read);
         (
             expiry,
+            parent,
             configuration,
             web_startup_environment,
             fixture_operate,
@@ -460,6 +464,10 @@ async fn upgrade(
         .and(auth.native_keybindings_scratch.clone());
     let event_shell = auth.project_rpc_event_shell;
     let test_thread = auth.test_thread;
+    #[cfg(unix)]
+    let shared = auth.shared;
+    #[cfg(not(unix))]
+    let _ = session_parent;
     let message_limit = if services.is_some() {
         MAX_SERVICE_MESSAGE_BYTES
     } else {
@@ -471,11 +479,33 @@ async fn upgrade(
             .max_message_size(message_limit)
             .on_upgrade(move |mut socket| async move {
                 let close = if let Some(lane) = event_shell {
-                    tokio::time::timeout_at(
-                        expiry.into(),
-                        lane.serve(&mut socket, expiry, fixture_operate),
-                    )
-                    .await
+                    match lane.as_ref() {
+                        super::EventShellLane::Dormant(lane) => {
+                            tokio::time::timeout_at(
+                                expiry.into(),
+                                lane.serve(&mut socket, expiry, fixture_operate),
+                            )
+                            .await
+                        }
+                        #[cfg(unix)]
+                        super::EventShellLane::BoundDispatch { lane: dispatch, .. } => {
+                            let is_live = || {
+                                shared.state.lock().is_ok_and(|state| {
+                                    state.session.as_ref().is_some_and(|session| {
+                                        session.id == session_parent
+                                            && session.deadline == expiry
+                                            && session.deadline > Instant::now()
+                                            && lane.allowed_session(session)
+                                    })
+                                })
+                            };
+                            tokio::time::timeout_at(
+                                expiry.into(),
+                                dispatch.serve(&mut socket, expiry, is_live),
+                            )
+                            .await
+                        }
+                    }
                 } else {
                     tokio::time::timeout_at(
                         expiry.into(),

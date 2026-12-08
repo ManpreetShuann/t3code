@@ -28,6 +28,9 @@ pub const MAX_ORDINARY_TEXT_BYTES: usize = 64 * 1024;
 /// the existing original-service WebSocket limit, not a new listener limit.
 pub const MAX_ORDINARY_WIRE_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
+/// The separately approved original-dispatch socket's much smaller bound.
+pub(crate) const MAX_SIGNED_DISPATCH_WIRE_FRAME_BYTES: usize = 4 * 1024;
+
 const OPERATE: &str = "orchestration:operate";
 const MANAGE: &str = "providers:manage";
 
@@ -208,12 +211,7 @@ pub fn preflight_ordinary_wire_text(
 ) -> Result<OrdinaryWirePreflight, OrdinaryWirePreflightError> {
     use OrdinaryWirePreflightError::{InvalidFrame, MissingScope, OutsideFixture};
 
-    if raw.len() > MAX_ORDINARY_WIRE_FRAME_BYTES || !raw.trim_start().starts_with('{') {
-        return Err(InvalidFrame);
-    }
-    let frame: StrictRequest = serde_json::from_str(raw).map_err(|_| InvalidFrame)?;
-    let request_id = frame.id.into_validated_value().ok_or(InvalidFrame)?;
-    let command = ServerCommand::decode_client(&frame.payload.0).map_err(|_| InvalidFrame)?;
+    let (request_id, command) = decode_original_request(raw, MAX_ORDINARY_WIRE_FRAME_BYTES)?;
     let logout_prompt = if command.type_tag() == "message.dispatch" {
         let body = command.body();
         let text = command.str_field("text").map_err(|_| InvalidFrame)?;
@@ -254,6 +252,33 @@ pub fn preflight_ordinary_wire_text(
         text: bound.text().to_owned(),
         source: bound.source(),
     })
+}
+
+fn decode_original_request(
+    raw: &str,
+    limit: usize,
+) -> Result<(Value, ServerCommand), OrdinaryWirePreflightError> {
+    use OrdinaryWirePreflightError::InvalidFrame;
+
+    if raw.len() > limit || !raw.trim_start().starts_with('{') {
+        return Err(InvalidFrame);
+    }
+    let frame: StrictRequest = serde_json::from_str(raw).map_err(|_| InvalidFrame)?;
+    let request_id = frame.id.into_validated_value().ok_or(InvalidFrame)?;
+    let command = ServerCommand::decode_client(&frame.payload.0).map_err(|_| InvalidFrame)?;
+    Ok((request_id, command))
+}
+
+/// Strict framing only. The caller must independently verify the live
+/// authorization, exact preissued scope, and supported command body.
+pub(crate) fn decode_original_message_request(
+    raw: &str,
+) -> Result<(Value, ServerCommand), OrdinaryWirePreflightError> {
+    let (id, command) = decode_original_request(raw, MAX_SIGNED_DISPATCH_WIRE_FRAME_BYTES)?;
+    if command.type_tag() != "message.dispatch" {
+        return Err(OrdinaryWirePreflightError::InvalidFrame);
+    }
+    Ok((id, command))
 }
 
 fn typed_dispatch_mode(value: &Value) -> bool {
