@@ -20,7 +20,10 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 #[cfg(unix)]
 use super::{
-    bound_acp_actor::{BoundAcpOwner, new_original_dispatch_event_shell_owner},
+    bound_acp_actor::{
+        BoundAcpOwner, new_original_dispatch_event_shell_owner,
+        new_original_dispatch_stoppable_event_shell_owner,
+    },
     bound_acp_http::bound_acp_generated_two_turn_history_router,
 };
 
@@ -672,6 +675,7 @@ pub struct OriginalDispatchScope {
     project: ProjectId,
     thread: ThreadId,
     command: CommandId,
+    stop_command: Option<CommandId>,
 }
 
 #[cfg(unix)]
@@ -691,6 +695,10 @@ impl OriginalDispatchScope {
     pub fn command(&self) -> &CommandId {
         &self.command
     }
+
+    pub fn stop_command(&self) -> Option<&CommandId> {
+        self.stop_command.as_ref()
+    }
 }
 
 /// Provision the single original Dispatch owner before any HTTP or socket
@@ -704,6 +712,28 @@ pub async fn provision_generated_original_dispatch(
     peer: tokio::io::DuplexStream,
     peer_eof: tokio::sync::oneshot::Receiver<()>,
 ) -> Stored<(BoundAcpOwner, OriginalDispatchScope, EventShellReopenTask)> {
+    provision_generated_original_dispatch_inner(bind, peer, peer_eof, false).await
+}
+
+/// Separate generated, exact one-Stop opt-in. A stopped result is not a
+/// completed reopen artifact, and a fresh site or production scope is not
+/// implied by the returned capability.
+#[cfg(unix)]
+pub async fn provision_generated_original_stoppable_dispatch(
+    bind: SocketAddr,
+    peer: tokio::io::DuplexStream,
+    peer_eof: tokio::sync::oneshot::Receiver<()>,
+) -> Stored<(BoundAcpOwner, OriginalDispatchScope, EventShellReopenTask)> {
+    provision_generated_original_dispatch_inner(bind, peer, peer_eof, true).await
+}
+
+#[cfg(unix)]
+async fn provision_generated_original_dispatch_inner(
+    bind: SocketAddr,
+    peer: tokio::io::DuplexStream,
+    peer_eof: tokio::sync::oneshot::Receiver<()>,
+    stoppable: bool,
+) -> Stored<(BoundAcpOwner, OriginalDispatchScope, EventShellReopenTask)> {
     // The helper consumes the original dormant writer into the exact event
     // store; no old owner, path, or writable handle leaves this function.
     let (host, owned) = generate_event_shell_thread(bind)?;
@@ -715,6 +745,7 @@ pub async fn provision_generated_original_dispatch(
         project: owned.project().clone(),
         thread: owned.thread().clone(),
         command: CommandId::new(uuid::Uuid::new_v4().to_string()),
+        stop_command: stoppable.then(|| CommandId::new(uuid::Uuid::new_v4().to_string())),
     };
     let binding = BoundAcpStart::capture(
         &scope.project,
@@ -725,15 +756,29 @@ pub async fn provision_generated_original_dispatch(
         live.provider_session(),
         &idle,
     )?;
-    let (owner, task) = new_original_dispatch_event_shell_owner(
-        owned,
-        binding,
-        adapter,
-        live,
-        peer_eof,
-        (scope.command.clone(), model),
-    )?;
-    Ok((owner, scope, Box::pin(task)))
+    let (owner, task): (BoundAcpOwner, EventShellReopenTask) =
+        if let Some(stop) = scope.stop_command.clone() {
+            let (owner, task) = new_original_dispatch_stoppable_event_shell_owner(
+                owned,
+                binding,
+                adapter,
+                live,
+                peer_eof,
+                (scope.command.clone(), stop, model),
+            )?;
+            (owner, Box::pin(task))
+        } else {
+            let (owner, task) = new_original_dispatch_event_shell_owner(
+                owned,
+                binding,
+                adapter,
+                live,
+                peer_eof,
+                (scope.command.clone(), model),
+            )?;
+            (owner, Box::pin(task))
+        };
+    Ok((owner, scope, task))
 }
 
 fn generate_event_shell_thread(bind: SocketAddr) -> Stored<(BoundAcpAppHost, BoundAcpOwnedStore)> {

@@ -5,8 +5,9 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use super::super::orchestration::db::{Store, StoreError, Stored};
 use super::{
     active_interrupt_claim_sqlite::{
-        BoundSecondInterruptScope, InterruptDeliveryClaim, require_claimed_active_interrupt,
-        require_claimed_bound_second_interrupt, require_claimed_generated_second_interrupt,
+        BoundSecondInterruptScope, FirstInterruptReceipt, InterruptDeliveryClaim,
+        require_claimed_bound_second_interrupt, require_claimed_first_interrupt,
+        require_claimed_generated_second_interrupt,
     },
     ids::{ProviderSessionId, RunAttemptId, Timestamp},
     ingest::TextBinding,
@@ -15,8 +16,8 @@ use super::{
 use super::active_interrupt_claim_sqlite::require_claimed_wire_second_interrupt;
 
 #[derive(Clone, Copy)]
-enum InterruptAckScope {
-    Ordinary,
+enum InterruptAckScope<'a> {
+    First(FirstInterruptReceipt<'a>),
     GeneratedSecond,
     WireSecond,
 }
@@ -39,18 +40,19 @@ pub fn acknowledge_claimed_active_interrupt(
         attempt,
         session,
         acknowledged_at,
-        InterruptAckScope::Ordinary,
+        InterruptAckScope::First(FirstInterruptReceipt::RunInterrupt),
     )
 }
 
 /// Caller has proved the ordinary cancellation belongs to this live route.
-pub(super) fn acknowledge_claimed_active_interrupt_in(
+pub(super) fn acknowledge_claimed_first_interrupt_in(
     tx: &Transaction<'_>,
     claim: &InterruptDeliveryClaim<'_>,
     binding: &TextBinding<'_>,
     attempt: &RunAttemptId,
     session: &ProviderSessionId,
     acknowledged_at: &Timestamp,
+    receipt: FirstInterruptReceipt<'_>,
 ) -> Stored<()> {
     acknowledge_interrupt_in(
         tx,
@@ -59,7 +61,7 @@ pub(super) fn acknowledge_claimed_active_interrupt_in(
         attempt,
         session,
         acknowledged_at,
-        InterruptAckScope::Ordinary,
+        InterruptAckScope::First(receipt),
     )
 }
 
@@ -141,7 +143,7 @@ fn acknowledge_interrupt(
     attempt: &RunAttemptId,
     session: &ProviderSessionId,
     acknowledged_at: &Timestamp,
-    scope: InterruptAckScope,
+    scope: InterruptAckScope<'_>,
 ) -> Stored<()> {
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
     acknowledge_interrupt_in(
@@ -164,12 +166,12 @@ fn acknowledge_interrupt_in(
     attempt: &RunAttemptId,
     session: &ProviderSessionId,
     acknowledged_at: &Timestamp,
-    scope: InterruptAckScope,
+    scope: InterruptAckScope<'_>,
 ) -> Stored<()> {
     let acknowledged = timestamp(acknowledged_at.as_str()).ok_or_else(conflict)?;
     match scope {
-        InterruptAckScope::Ordinary => {
-            require_claimed_active_interrupt(tx, claim, binding, attempt, session)?;
+        InterruptAckScope::First(receipt) => {
+            require_claimed_first_interrupt(tx, claim, binding, attempt, session, receipt)?;
         }
         InterruptAckScope::GeneratedSecond => {
             require_claimed_generated_second_interrupt(tx, claim, binding, attempt, session)?;

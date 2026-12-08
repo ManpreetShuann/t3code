@@ -1,4 +1,6 @@
 //! Explicit signed socket for exactly one preissued original message command.
+//! The same signed scope can read that thread's verified completed projection,
+//! and may accept one independently preissued bare Stop when explicitly enabled.
 //! This module neither mints authorization nor registers a route.
 
 use std::time::Instant;
@@ -11,6 +13,7 @@ use tokio::time::timeout_at;
 use super::{failure, success};
 use crate::services::orch_engine::{
     bound_acp_actor::BoundAcpOwner,
+    bound_acp_original_bounded::BoundAcpOriginalBounded,
     command::ServerCommand,
     ids::{CommandId, MessageId, ThreadId},
     ordinary_text_dispatch::{
@@ -27,6 +30,7 @@ pub(in crate::auth) struct Lane {
     owner: BoundAcpOwner,
     thread: ThreadId,
     command: CommandId,
+    stop_command: Option<CommandId>,
 }
 
 impl Lane {
@@ -35,7 +39,17 @@ impl Lane {
             owner,
             thread,
             command,
+            stop_command: None,
         }
+    }
+
+    /// Only trusted provisioning can bind a Stop to the exact scope. The
+    /// default constructor continues to serve Send and projection only.
+    pub(in crate::auth) fn with_stop_command(mut self, stop: CommandId) -> Self {
+        if self.command != stop && self.thread.as_str() != stop.as_str() {
+            self.stop_command = Some(stop);
+        }
+        self
     }
 
     /// A dedicated ticket upgrade supplies expiry and a callback proving the
@@ -89,6 +103,30 @@ impl Lane {
                     };
                     dispatch_reply(&id, &submitted, sequence)
                 }
+                Frame::Stop(id, command) => {
+                    let submitted = command.command_id().clone();
+                    let permitted = exact_stop(&command, &self.thread, self.stop_command.as_ref());
+                    if !active() {
+                        return None;
+                    }
+                    let sequence = if permitted {
+                        self.owner.stop_original_thread(command).await.ok()
+                    } else {
+                        None
+                    };
+                    command_reply(&id, &submitted, sequence, "thread.stop")
+                }
+                Frame::Projection(id, requested) => {
+                    if !active() {
+                        return None;
+                    }
+                    let snapshot = if requested == self.thread {
+                        self.owner.original_bounded().await.ok()
+                    } else {
+                        None
+                    };
+                    projection_reply(&id, &requested, snapshot)
+                }
             };
             if !active() {
                 return None;
@@ -105,6 +143,8 @@ impl Lane {
 enum Frame {
     Ping,
     Dispatch(Value, ServerCommand),
+    Stop(Value, ServerCommand),
+    Projection(Value, ThreadId),
 }
 
 #[derive(Deserialize)]
@@ -119,6 +159,78 @@ struct Ping {
     _kind: PingKind,
 }
 
+#[derive(Deserialize)]
+enum RequestKind {
+    Request,
+}
+
+#[derive(Deserialize)]
+enum ProjectionMethod {
+    #[serde(rename = "orchestration.getThreadProjection")]
+    GetThreadProjection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectionPayload {
+    thread_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestFrame<T, M> {
+    #[serde(rename = "_tag")]
+    _kind: RequestKind,
+    #[serde(rename = "tag")]
+    _method: M,
+    id: Value,
+    payload: T,
+    #[serde(default, rename = "headers")]
+    _headers: Vec<(String, String)>,
+    #[serde(rename = "traceId")]
+    _trace_id: Option<String>,
+    #[serde(rename = "spanId")]
+    _span_id: Option<String>,
+    #[serde(rename = "sampled")]
+    _sampled: Option<bool>,
+}
+
+#[derive(Deserialize)]
+enum StopMethod {
+    #[serde(rename = "orchestration.dispatchCommand")]
+    Dispatch,
+}
+
+#[derive(Deserialize)]
+enum StopKind {
+    #[serde(rename = "thread.stop")]
+    Stop,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StopPayload {
+    #[serde(rename = "type")]
+    _kind: StopKind,
+    command_id: String,
+    thread_id: String,
+}
+
+fn valid_scope_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && !value.chars().any(char::is_control)
+        && value.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}') == value
+}
+
+fn valid_request_id(id: &Value) -> bool {
+    id.as_str().is_some_and(|text| {
+        !text.is_empty() && text.len() <= 128 && !text.chars().any(char::is_control)
+    }) || id
+        .as_i64()
+        .is_some_and(|number| number.unsigned_abs() <= MAX_SEQUENCE)
+}
+
 fn decode(raw: &str) -> Result<Frame, ()> {
     if raw.len() > MAX_FRAME_BYTES || !raw.trim_start().starts_with('{') {
         return Err(());
@@ -126,20 +238,35 @@ fn decode(raw: &str) -> Result<Frame, ()> {
     if serde_json::from_str::<Ping>(raw).is_ok() {
         return Ok(Frame::Ping);
     }
-    let (id, command) = decode_original_message_request(raw).map_err(|_| ())?;
-    // The rest of the original runtime uses JSON-safe whole-number IDs.
-    if id.is_number()
-        && !id
-            .as_i64()
-            .is_some_and(|number| number.unsigned_abs() <= MAX_SEQUENCE)
+    if let Ok(frame) =
+        serde_json::from_str::<RequestFrame<ProjectionPayload, ProjectionMethod>>(raw)
     {
+        let thread = frame.payload.thread_id;
+        if !valid_request_id(&frame.id) || !valid_scope_id(&thread) {
+            return Err(());
+        }
+        return Ok(Frame::Projection(frame.id, ThreadId::new(thread)));
+    }
+    if let Ok(frame) = serde_json::from_str::<RequestFrame<StopPayload, StopMethod>>(raw) {
+        let input = frame.payload;
+        if !valid_request_id(&frame.id)
+            || !valid_scope_id(&input.command_id)
+            || !valid_scope_id(&input.thread_id)
+            || input.command_id == input.thread_id
+        {
+            return Err(());
+        }
+        let command = ServerCommand::decode_client(&json!({
+            "type":"thread.stop", "commandId":input.command_id, "threadId":input.thread_id,
+        }))
+        .map_err(|_| ())?;
+        return Ok(Frame::Stop(frame.id, command));
+    }
+    let (id, command) = decode_original_message_request(raw).map_err(|_| ())?;
+    if !valid_request_id(&id) {
         return Err(());
     }
-    let submitted = command.command_id().as_str();
-    if submitted.len() > 128
-        || submitted.chars().any(char::is_control)
-        || submitted.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}') != submitted
-    {
+    if !valid_scope_id(command.command_id().as_str()) {
         return Err(());
     }
     Ok(Frame::Dispatch(id, command))
@@ -153,7 +280,22 @@ fn exact_command(command: &ServerCommand, thread: &ThreadId, expected: &CommandI
         })
 }
 
+fn exact_stop(command: &ServerCommand, thread: &ThreadId, expected: Option<&CommandId>) -> bool {
+    command.type_tag() == "thread.stop"
+        && expected == Some(command.command_id())
+        && command.thread_id() == thread
+}
+
 fn dispatch_reply(id: &Value, submitted: &CommandId, sequence: Option<u64>) -> Value {
+    command_reply(id, submitted, sequence, "message.dispatch")
+}
+
+fn command_reply(
+    id: &Value,
+    submitted: &CommandId,
+    sequence: Option<u64>,
+    kind: &'static str,
+) -> Value {
     match sequence.filter(|sequence| (1..=MAX_SEQUENCE).contains(sequence)) {
         Some(sequence) => success(id, json!({"sequence":sequence})),
         None => failure(
@@ -161,11 +303,38 @@ fn dispatch_reply(id: &Value, submitted: &CommandId, sequence: Option<u64>) -> V
             json!({
                 "_tag":"OrchestrationV2DispatchCommandError",
                 "commandId":submitted.as_str(),
-                "commandType":"message.dispatch",
-                "message":"The original dispatch could not be confirmed.",
+                "commandType":kind,
+                "message":if kind == "thread.stop" {
+                    "The original Stop could not be confirmed."
+                } else {
+                    "The original dispatch could not be confirmed."
+                },
             }),
         ),
     }
+}
+
+fn projection_reply(
+    id: &Value,
+    thread: &ThreadId,
+    snapshot: Option<BoundAcpOriginalBounded>,
+) -> Value {
+    if let Some(BoundAcpOriginalBounded::Completed(mut snapshot)) = snapshot
+        && let Some(projection) = snapshot.get_mut("projection")
+        && projection["thread"]["id"].as_str() == Some(thread.as_str())
+    {
+        // Pinned getThreadProjection returns the bounded projection itself,
+        // not snapshotSequence, historyCursor, or a stream envelope.
+        return success(id, projection.take());
+    }
+    failure(
+        id,
+        json!({
+            "_tag":"OrchestrationV2GetThreadProjectionError",
+            "threadId":thread.as_str(),
+            "message":"The original thread projection is unavailable.",
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -185,6 +354,59 @@ mod tests {
             },
         })
         .to_string()
+    }
+
+    #[test]
+    fn stop_is_bare_and_correlates_only_the_preissued_command_and_thread() {
+        let raw = json!({"_tag":"Request","id":"stop-1","tag":"orchestration.dispatchCommand",
+            "payload":{"type":"thread.stop","commandId":CMD,"threadId":THREAD}})
+        .to_string();
+        let Frame::Stop(id, command) = decode(&raw).unwrap() else {
+            panic!("expected the bare Stop RPC");
+        };
+        let thread = ThreadId::new(THREAD);
+        let expected = CommandId::new(CMD);
+        assert!(exact_stop(&command, &thread, Some(&expected)));
+        assert!(!exact_stop(&command, &thread, None));
+        assert!(!exact_stop(
+            &command,
+            &thread,
+            Some(&CommandId::new("unissued"))
+        ));
+        assert!(!exact_stop(
+            &command,
+            &ThreadId::new("foreign"),
+            Some(&expected)
+        ));
+        assert_eq!(
+            command_reply(&id, &expected, Some(19), "thread.stop"),
+            success(&id, json!({"sequence":19}))
+        );
+        let error = command_reply(&id, &expected, None, "thread.stop");
+        let payload = &error["exit"]["cause"][0]["error"];
+        assert_eq!(payload["_tag"], "OrchestrationV2DispatchCommandError");
+        assert_eq!(payload["commandType"], "thread.stop");
+        assert_eq!(payload["commandId"], CMD);
+        for extra in [
+            r#""reason":"not admitted","#,
+            r#""stopDelegatedTasks":false,"#,
+            r#""expectedTurnId":null,"#,
+            r#""commandId":"duplicate","#,
+            r#""type":"thread.stop","#,
+        ] {
+            assert!(
+                decode(&raw.replace(r#""threadId":"#, &format!("{extra}\"threadId\":"))).is_err()
+            );
+        }
+        for bad in [
+            raw.replace(THREAD, CMD),
+            raw.replace(THREAD, " space"),
+            raw.replace("thread.stop", "run.interrupt"),
+            raw.replace(r#""id":"stop-1""#, r#""id":"first","id":"stop-1""#),
+            raw.replace(r#""id":"stop-1""#, r#""id":9007199254740992"#),
+        ] {
+            assert!(decode(&bad).is_err());
+        }
     }
 
     #[test]
@@ -229,6 +451,56 @@ mod tests {
         ] {
             assert!(decode(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn completed_thread_projection_uses_only_the_exact_pinned_unary_payload() {
+        let req = json!({"_tag":"Request","id":"opened",
+            "tag":"orchestration.getThreadProjection","headers":[],
+            "payload":{"threadId":THREAD}
+        });
+        let raw = req.to_string();
+        let Frame::Projection(id, thread) = decode(&raw).unwrap() else {
+            panic!("expected original projection");
+        };
+        assert_eq!(thread.as_str(), THREAD);
+        for bad in [
+            raw.replace(r#""threadId":"#, r#""afterSequence":1,"threadId":"#),
+            raw.replace(r#""threadId":"#, r#""threadId":"another","threadId":"#),
+            raw.replace("getThreadProjection", "subscribeThread"),
+            raw.replace(r#""id":"opened""#, r#""id":9007199254740992"#),
+        ] {
+            assert!(decode(&bad).is_err());
+        }
+        let projection = json!({"thread":{"id":THREAD}});
+        let snapshot = || {
+            BoundAcpOriginalBounded::Completed(Box::new(json!({
+                "snapshotSequence":17,"historyCursor":null,"projection":projection
+            })))
+        };
+        assert_eq!(
+            projection_reply(&id, &thread, Some(snapshot())),
+            success(&id, projection.clone())
+        );
+        let unavailable = json!({"_tag":"OrchestrationV2GetThreadProjectionError",
+            "threadId":THREAD, "message":"The original thread projection is unavailable."});
+        for state in [
+            None,
+            Some(BoundAcpOriginalBounded::Absent),
+            Some(BoundAcpOriginalBounded::Pending),
+            Some(BoundAcpOriginalBounded::Interrupted),
+        ] {
+            assert_eq!(
+                projection_reply(&id, &thread, state),
+                failure(&id, unavailable.clone())
+            );
+        }
+        let mut foreign = unavailable;
+        foreign["threadId"] = json!("other");
+        assert_eq!(
+            projection_reply(&id, &ThreadId::new("other"), Some(snapshot())),
+            failure(&id, foreign)
+        );
     }
 
     #[test]

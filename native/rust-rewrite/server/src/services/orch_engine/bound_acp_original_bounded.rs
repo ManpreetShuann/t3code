@@ -106,9 +106,6 @@ pub(super) fn read_bound_acp_original_bounded_in(
                     ("archivedAt", Value::Null),
                     ("deletedAt", Value::Null),
                     ("branch", Value::Null),
-                    ("createdBy", json!("system")),
-                    ("creationSource", json!("server")),
-                    ("historyOrigin", json!("native")),
                     ("runtimeMode", json!("approval-required")),
                     ("interactionMode", json!("default")),
                     (
@@ -258,8 +255,8 @@ pub(super) fn read_bound_acp_original_bounded_in(
                     return Err(conflict());
                 }
             }
-            if !keys(&app, APP_FIELDS)
-                || !keys(&run, RUN_FIELDS)
+            verify_app_origin(tx, binding, &app)?;
+            if !keys(&run, RUN_FIELDS)
                 || !keys(&attempt, ATTEMPT_FIELDS)
                 || !keys(&node, NODE_FIELDS)
                 || !keys(&peer, PEER_FIELDS)
@@ -394,6 +391,64 @@ impl ScopedReader<'_, '_> {
         if related { Err(conflict()) } else { Ok(()) }
     }
 }
+
+fn verify_app_origin(tx: &Transaction<'_>, binding: &BoundAcpStart, app: &Value) -> Stored<()> {
+    if exact(
+        app,
+        &[
+            ("createdBy", json!("system")),
+            ("creationSource", json!("server")),
+            ("historyOrigin", json!("native")),
+        ],
+    ) && keys(app, APP_FIELDS)
+    {
+        return Ok(());
+    }
+    // Generated original event-shell roots retain their authored birth.
+    // Accept only the known empty lifecycle fields plus exact proof that
+    // activation changed nothing except provider binding and updatedAt.
+    if app.get("historyOrigin").is_some()
+        || !exact(
+            app,
+            &[
+                ("createdBy", json!("user")),
+                ("creationSource", json!("web")),
+                ("pullRequests", json!([])),
+                ("settledOverride", Value::Null),
+                ("settledAt", Value::Null),
+                ("snoozedUntil", Value::Null),
+                ("snoozedAt", Value::Null),
+                ("lastVisitedAt", Value::Null),
+            ],
+        )
+        || !app.as_object().is_some_and(|fields| {
+            fields.keys().all(|key| {
+                APP_FIELDS.contains(&key.as_str()) || GENERATED_APP_FIELDS.contains(&key.as_str())
+            })
+        })
+    {
+        return Err(conflict());
+    }
+    #[cfg(unix)]
+    {
+        super::bound_acp_event_shell_reopen::verify_generated_original_projection(tx, binding, app)
+            .map_err(|_| conflict())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (tx, binding);
+        Err(conflict())
+    }
+}
+
+const GENERATED_APP_FIELDS: &[&str] = &[
+    "pullRequests",
+    "settledOverride",
+    "settledAt",
+    "snoozedUntil",
+    "snoozedAt",
+    "lastVisitedAt",
+];
 
 const APP_FIELDS: &[&str] = &[
     "id",

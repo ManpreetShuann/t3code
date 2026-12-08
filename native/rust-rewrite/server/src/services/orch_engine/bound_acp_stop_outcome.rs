@@ -8,7 +8,7 @@ use crate::services::orchestration::db::{Store, StoreError, Stored};
 
 use super::{
     active_interrupt_ack_sqlite::{
-        acknowledge_claimed_active_interrupt_in, acknowledge_claimed_bound_second_interrupt_in,
+        acknowledge_claimed_bound_second_interrupt_in, acknowledge_claimed_first_interrupt_in,
     },
     bound_acp_continuation_proof::BoundAcpContinuationInput,
     bound_acp_run_outcome::{require_bound_running, require_bound_snapshot},
@@ -175,13 +175,14 @@ pub fn settle_bound_acp_interruption(
     {
         return Err(conflict());
     }
-    acknowledge_claimed_active_interrupt_in(
+    acknowledge_claimed_first_interrupt_in(
         &tx,
         &claim,
         &binding(),
         scope.attempt,
         start.session(),
         acknowledged_at,
+        confirmed.receipt(),
     )?;
     let provider = persist_interrupted_provider_turn_in(&tx, &binding(), scope.attempt, &provider)?;
     let snapshot = load_ordinary_interrupted_snapshot(&tx, scope)?;

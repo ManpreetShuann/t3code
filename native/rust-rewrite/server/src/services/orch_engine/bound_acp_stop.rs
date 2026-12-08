@@ -9,7 +9,9 @@ use crate::acp_provider_adapter::AcpProviderAdapter;
 use crate::services::orchestration::db::{Store, StoreError, Stored};
 
 use super::{
-    active_interrupt_claim_sqlite::{InterruptDeliveryClaim, require_claimed_active_interrupt},
+    active_interrupt_claim_sqlite::{
+        FirstInterruptReceipt, InterruptDeliveryClaim, require_claimed_first_interrupt,
+    },
     ids::{
         NodeId, ProviderInstanceId, ProviderSessionId, ProviderThreadId, ProviderTurnId,
         RunAttemptId, RunId, ThreadId,
@@ -60,10 +62,28 @@ pub fn prepare_ordinary_bound_acp_stop<'a>(
     adapter: &AcpProviderAdapter,
     live: &'a dyn ProviderSession,
 ) -> Stored<CheckedAcpStop<'a>> {
+    prepare_bound_acp_first_stop(
+        store,
+        claim,
+        route,
+        adapter,
+        live,
+        FirstInterruptReceipt::RunInterrupt,
+    )
+}
+
+pub(super) fn prepare_bound_acp_first_stop<'a>(
+    store: &Store,
+    claim: &InterruptDeliveryClaim<'_>,
+    route: BoundAcpStopRoute<'_>,
+    adapter: &AcpProviderAdapter,
+    live: &'a dyn ProviderSession,
+    receipt: FirstInterruptReceipt<'_>,
+) -> Stored<CheckedAcpStop<'a>> {
     require_first_generation(claim)?;
     let db = store.connection();
     let tx = db.unchecked_transaction().map_err(|_| conflict())?;
-    require_claimed_active_interrupt(
+    require_claimed_first_interrupt(
         &tx,
         claim,
         &TextBinding {
@@ -77,6 +97,7 @@ pub fn prepare_ordinary_bound_acp_stop<'a>(
         },
         route.attempt,
         route.session,
+        receipt,
     )?;
 
     // These statements are fixed and run in the same snapshot as the lease

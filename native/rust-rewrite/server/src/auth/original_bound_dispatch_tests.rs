@@ -83,6 +83,18 @@ async fn exercise() {
     let (reused, _) = upgrade(address, &origin, Some(&ticket), None).await;
     assert!(matches!(reused, 401 | 403));
 
+    send_json(&mut socket, open_thread("before-send", &thread)).await;
+    assert_eq!(
+        frame_json(&mut socket).await,
+        unavailable_projection("before-send", &thread)
+    );
+    let other = Uuid::new_v4().to_string();
+    send_json(&mut socket, open_thread("wrong-thread", &other)).await;
+    assert_eq!(
+        frame_json(&mut socket).await,
+        unavailable_projection("wrong-thread", &other)
+    );
+
     let message = Uuid::new_v4().to_string();
     let exact = |id, text| dispatch(id, &thread, &command, &message, text);
     send_json(&mut socket, exact("signed-1", PROMPT)).await;
@@ -104,7 +116,53 @@ async fn exercise() {
         "OrchestrationV2DispatchCommandError"
     );
 
+    send_json(&mut socket, open_thread("pending", &thread)).await;
+    assert_eq!(
+        frame_json(&mut socket).await,
+        unavailable_projection("pending", &thread)
+    );
+
     finish.send(()).unwrap();
+    let projection = timeout(Duration::from_secs(3), async {
+        loop {
+            send_json(&mut socket, open_thread("open-completed", &thread)).await;
+            let frame = frame_json(&mut socket).await;
+            assert_eq!(frame["_tag"], "Exit");
+            assert_eq!(frame["requestId"], "open-completed");
+            if frame["exit"]["_tag"] == "Success" {
+                break frame["exit"]["value"].clone();
+            }
+            assert_eq!(frame, unavailable_projection("open-completed", &thread));
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("the verified projection of the completed signed Send");
+    assert_eq!(projection["thread"]["id"], thread);
+    assert_eq!(projection["thread"]["createdBy"], "user");
+    assert_eq!(projection["thread"]["creationSource"], "web");
+    assert!(projection["thread"].get("historyOrigin").is_none());
+    assert_eq!(
+        projection["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| (
+                message["role"].as_str().unwrap(),
+                message["text"].as_str().unwrap(),
+            ))
+            .collect::<Vec<_>>(),
+        [("user", PROMPT), ("assistant", REPLY)]
+    );
+    assert_eq!(projection["visibleTurnItems"].as_array().unwrap().len(), 2);
+    assert!(projection.get("snapshotSequence").is_none());
+    assert!(projection.get("historyCursor").is_none());
+
+    send_json(&mut socket, open_thread("reopen", &thread)).await;
+    assert_eq!(
+        frame_json(&mut socket).await,
+        json!({"_tag":"Exit","requestId":"reopen","exit":{"_tag":"Success","value":projection}})
+    );
     drop(socket);
     shutdown.send(()).unwrap();
     server.await.unwrap().unwrap();
@@ -126,6 +184,18 @@ fn dispatch(id: &str, thread: &str, command: &str, message: &str, text: &str) ->
             "threadId":thread,"messageId":message,"createdBy":"user","creationSource":"web",
             "text":text,"attachments":[],"dispatchMode":{"type":"start_immediately"}}
     })
+}
+
+fn open_thread(id: &str, thread: &str) -> Value {
+    json!({"_tag":"Request","id":id,"tag":"orchestration.getThreadProjection",
+        "headers":[],"payload":{"threadId":thread}})
+}
+
+fn unavailable_projection(id: &str, thread: &str) -> Value {
+    json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Failure","cause":[{
+        "_tag":"Fail","error":{"_tag":"OrchestrationV2GetThreadProjectionError",
+            "threadId":thread,"message":"The original thread projection is unavailable."}
+    }]}})
 }
 
 fn ack(id: &str, sequence: u64) -> Value {
@@ -350,7 +420,7 @@ async fn read_frame(socket: &mut BufReader<TcpStream>) -> (u8, Vec<u8>) {
         127 => panic!("unexpected large fixture frame"),
         length => usize::from(length),
     };
-    assert!(length <= 4096);
+    assert!(length <= HTTP_LIMIT as usize);
     let mut body = vec![0; length];
     socket.read_exact(&mut body).await.unwrap();
     (header[0] & 0x0f, body)

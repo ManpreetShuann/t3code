@@ -1,15 +1,16 @@
 //! Admit an explicitly owned ACP Stop without wire I/O.
 use rusqlite::{Transaction, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     active_interrupt_claim_sqlite::{
-        BOUND_SECOND_STOP_WORKER, BoundSecondInterruptScope, InterruptDeliveryClaim,
-        require_claimed_bound_second_interrupt,
+        BOUND_SECOND_STOP_WORKER, BoundSecondInterruptScope, FirstInterruptReceipt,
+        InterruptDeliveryClaim, require_claimed_bound_second_interrupt,
     },
     bound_acp_start::BoundAcpStart,
-    bound_acp_stop::{BoundAcpStopRoute, CheckedAcpStop, prepare_ordinary_bound_acp_stop},
-    command::ServerCommand,
+    bound_acp_stop::{BoundAcpStopRoute, CheckedAcpStop, prepare_bound_acp_first_stop},
+    command::{Origin, ServerCommand},
+    command_replay_sqlite::read_early_thread_replay,
     decide_run::stop::{ActiveInterrupt, plan_active_interrupt},
     decider::{DecideInput, RuntimePolicy},
     effect::EffectStatus,
@@ -91,6 +92,7 @@ pub struct ConfirmedBoundAcpStop<'a> {
     route: OwnedRoute,
     lease: EffectRow,
     worker_id: String,
+    original_command: Option<super::ids::CommandId>,
     live: &'a dyn ProviderSession,
 }
 
@@ -114,6 +116,12 @@ impl ConfirmedBoundAcpStop<'_> {
     pub fn live(&self) -> &dyn ProviderSession {
         self.live
     }
+    pub(super) fn receipt(&self) -> FirstInterruptReceipt<'_> {
+        self.original_command.as_ref().map_or(
+            FirstInterruptReceipt::RunInterrupt,
+            FirstInterruptReceipt::OriginalThreadStop,
+        )
+    }
 }
 
 /// The caller owns the paired Store/Outbox and serializes route replacement,
@@ -131,6 +139,45 @@ pub async fn begin_bound_acp_stop<'a>(
     worker_id: &str,
     event_ids: &mut IdAllocator,
 ) -> Stored<PreparedBoundAcpStop<'a>> {
+    begin_active_bound_stop(
+        store, outbox, binding, route, adapter, live, command, worker_id, event_ids, false,
+    )
+    .await
+}
+
+/// Only the original dispatch owner can call this exact-root subset.
+/// Persist the actual original command as thread.stop, never an alias.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn begin_original_thread_stop<'a>(
+    store: &Store,
+    outbox: &SqliteOutbox,
+    binding: &BoundAcpStart,
+    route: BoundAcpStopRoute<'_>,
+    adapter: &AcpProviderAdapter,
+    live: &'a dyn ProviderSession,
+    command: &ServerCommand,
+    worker_id: &str,
+    event_ids: &mut IdAllocator,
+) -> Stored<PreparedBoundAcpStop<'a>> {
+    begin_active_bound_stop(
+        store, outbox, binding, route, adapter, live, command, worker_id, event_ids, true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn begin_active_bound_stop<'a>(
+    store: &Store,
+    outbox: &SqliteOutbox,
+    binding: &BoundAcpStart,
+    route: BoundAcpStopRoute<'_>,
+    adapter: &AcpProviderAdapter,
+    live: &'a dyn ProviderSession,
+    command: &ServerCommand,
+    worker_id: &str,
+    event_ids: &mut IdAllocator,
+    original: bool,
+) -> Stored<PreparedBoundAcpStop<'a>> {
     if route.thread != binding.thread()
         || route.instance != binding.instance()
         || route.session != binding.session()
@@ -139,8 +186,12 @@ pub async fn begin_bound_acp_stop<'a>(
         || live.provider_session() != binding.ready()
         || adapter.instance_id() != route.instance
         || command.thread_id() != route.thread
-        || command.type_tag() != "run.interrupt"
-        || command.id_field::<RunId>("runId").as_ref().ok() != Some(route.run)
+        || if original {
+            !bare_original_thread_stop(command)
+        } else {
+            command.type_tag() != "run.interrupt"
+                || command.id_field::<RunId>("runId").as_ref().ok() != Some(route.run)
+        }
         || worker_id.is_empty()
         || worker_id.len() > 256
         || worker_id.trim() != worker_id
@@ -205,10 +256,25 @@ pub async fn begin_bound_acp_stop<'a>(
             .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
             .to_string(),
     );
+    // Only when all extra actions in pinned thread.stop are provably
+    // unnecessary may we reuse the active interrupt signal/effect planner.
+    // Its temporary input is not the persisted command or receipt.
+    let internal = if original {
+        original_empty_surface(&state)?;
+        Some(
+            ServerCommand::decode_client(&json!({
+                "type":"run.interrupt","commandId":command.command_id(),
+                "threadId":route.thread,"runId":route.run,
+            }))
+            .map_err(|_| refused())?,
+        )
+    } else {
+        None
+    };
     let plan = plan_active_interrupt(
         DecideInput {
             state: &state,
-            command,
+            command: internal.as_ref().unwrap_or(command),
             now: at.clone(),
             ids: event_ids,
             policy: &RuntimePolicy::default(),
@@ -239,6 +305,9 @@ pub async fn begin_bound_acp_stop<'a>(
                 || !has_project(tx, binding)?
             {
                 return Err(refused());
+            }
+            if original {
+                require_original_stop_indexed_empty(tx, binding, &route)?;
             }
             project_active_interrupt_request(
                 tx,
@@ -300,10 +369,17 @@ pub async fn begin_bound_acp_stop<'a>(
         route: owned,
         lease,
         worker_id: worker_id.to_owned(),
+        original_command: original.then(|| command.command_id().clone()),
         live,
     };
-    let checked =
-        prepare_ordinary_bound_acp_stop(store, &proof.claim(), proof.route(), adapter, live)?;
+    let checked = prepare_bound_acp_first_stop(
+        store,
+        &proof.claim(),
+        proof.route(),
+        adapter,
+        live,
+        proof.receipt(),
+    )?;
     Ok(PreparedBoundAcpStop { checked, proof })
 }
 
@@ -675,6 +751,178 @@ fn second_stop_records<'a>(
     Ok((native, turn))
 }
 
+/// The independently approved caller uses precisely the bare pinned command.
+pub(super) fn bare_original_thread_stop(command: &ServerCommand) -> bool {
+    command.origin() == Origin::Client
+        && command.type_tag() == "thread.stop"
+        // ServerCommand keeps the variant separately from the body.
+        && command.body().len() == 2
+        && ["commandId", "threadId"]
+            .iter()
+            .all(|key| command.body().contains_key(*key))
+}
+
+pub(super) fn require_original_thread_stop_surface(
+    store: &Store,
+    binding: &BoundAcpStart,
+    route: BoundAcpStopRoute<'_>,
+) -> Stored<()> {
+    let (state, _, _) = load_active(store, binding)?;
+    original_empty_surface(&state)?;
+    let tx = store.connection().unchecked_transaction()?;
+    require_original_stop_indexed_empty(&tx, binding, &route)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn original_empty_surface(state: &ThreadState) -> Stored<()> {
+    let app = state.thread.as_ref().ok_or_else(refused)?;
+    let one_run = state.runs.as_slice();
+    if !matches!(one_run, [run] if run["status"]=="running" && run["ordinal"]==1
+        && !run.get("delegatedCompletion").is_some_and(|v| !v.is_null())
+        && !run.get("restartContinuationOfRunId").is_some_and(|v| !v.is_null()))
+        || state.attempts.len() != 1
+        || state.nodes.len() != 1
+        || state.provider_threads.len() != 1
+        || state.provider_turns.len() != 1
+        || !state.subagents.is_empty()
+        || !state.runtime_requests.is_empty()
+        || !matches!(state.messages.as_slice(), [message] if message["role"]=="user"
+            && !message.get("delegatedCompletion").is_some_and(|v| !v.is_null()))
+        || !matches!(state.turn_items.as_slice(), [item] if item["type"]=="user_message")
+        || [
+            "limitRecovery",
+            "forkedFrom",
+            "delegatedFrom",
+            "activeWorktreeSetup",
+        ]
+        .iter()
+        .any(|key| app.get(*key).is_some_and(|v| !v.is_null()))
+        || app
+            .get("pullRequests")
+            .is_some_and(|v| v.as_array().is_none_or(|rows| !rows.is_empty()))
+        || state.provider_threads.iter().any(|row| {
+            row.get("pendingBackgroundTasks")
+                .is_some_and(|v| v.as_array().is_none_or(|rows| !rows.is_empty()))
+        })
+    {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+fn require_original_stop_indexed_empty(
+    tx: &Transaction<'_>,
+    binding: &BoundAcpStart,
+    route: &BoundAcpStopRoute<'_>,
+) -> Stored<()> {
+    if binding.thread() != route.thread || !has_project(tx, binding)? {
+        return Err(refused());
+    }
+    let safe: bool = tx.query_row(
+        "SELECT
+            (SELECT COUNT(*) FROM (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1 LIMIT 2))=1
+            AND EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND run_id=?2 AND status='running')
+            AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_subagents WHERE thread_id=?1)
+            AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE thread_id=?1)
+            AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND type<>'user_message')
+            AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_messages WHERE thread_id=?1 AND role<>'user')
+            AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_provider_threads p WHERE p.thread_id=?1
+                AND CASE WHEN json_valid(p.payload_json) AND octet_length(p.payload_json)<=?4 THEN
+                  json_type(p.payload_json,'$.pendingBackgroundTasks') IS NOT NULL
+                  AND COALESCE(json_array_length(p.payload_json,'$.pendingBackgroundTasks')=0
+                    AND json_type(p.payload_json,'$.pendingBackgroundTasks')='array',0)=0
+                ELSE 1 END)
+            AND EXISTS(SELECT 1 FROM orchestration_v2_projection_threads t
+               WHERE t.thread_id=?1 AND t.project_id=?3 AND CASE
+                 WHEN json_valid(t.payload_json) AND octet_length(t.payload_json)<=?4 THEN
+                    json_extract(t.payload_json,'$.limitRecovery') IS NULL
+                    AND json_extract(t.payload_json,'$.forkedFrom') IS NULL
+                    AND json_extract(t.payload_json,'$.delegatedFrom') IS NULL
+                    AND json_extract(t.payload_json,'$.activeWorktreeSetup') IS NULL
+                    AND (json_type(t.payload_json,'$.pullRequests') IS NULL OR
+                      (json_type(t.payload_json,'$.pullRequests')='array'
+                       AND json_array_length(t.payload_json,'$.pullRequests')=0))
+                 ELSE 0 END)",
+        params![route.thread.as_str(), route.run.as_str(), binding.project().as_str(), MAX_RECORD],
+        |row| row.get(0),
+    )?;
+    if !safe {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+/// Prove the original receipt and the exact accepted Stop signal/effect
+/// together. An accepted receipt is not proof the peer honoured the Stop.
+pub(super) fn read_original_thread_stop_sequence(
+    store: &Store,
+    binding: &BoundAcpStart,
+    command: &ServerCommand,
+    run: &RunId,
+    attempt: &RunAttemptId,
+    root: &NodeId,
+) -> Stored<u64> {
+    if !bare_original_thread_stop(command) || command.thread_id() != binding.thread() {
+        return Err(refused());
+    }
+    let tx = store.connection().unchecked_transaction()?;
+    if !has_project(&tx, binding)? {
+        return Err(refused());
+    }
+    let prior = read_early_thread_replay(store, command)
+        .map_err(|_| refused())?
+        .ok_or_else(refused)?;
+    let [signal] = prior.stored_events.as_slice() else {
+        return Err(refused());
+    };
+    let turn = format!("acp-text-turn:{attempt}:1");
+    let event = &signal.event;
+    if !(1..=MAX_ORDINAL).contains(&prior.sequence)
+        || signal.sequence != prior.sequence
+        || signal.command_id.as_ref() != Some(command.command_id())
+        || event.kind.as_str() != "turn-item.updated"
+        || event.thread_id() != binding.thread()
+        || event.base.run_id.as_ref() != Some(run)
+        || event.base.node_id.as_ref() != Some(root)
+        || event.base.provider_instance_id.as_ref() != Some(binding.instance())
+        || event.payload["type"] != "run_interrupt_request"
+        || event.payload["status"] != "completed"
+        || event.payload["message"] != "Stopped by user"
+        || event.payload["threadId"] != binding.thread().as_str()
+        || event.payload["runId"] != run.as_str()
+        || event.payload["nodeId"] != root.as_str()
+        || event.payload["providerThreadId"] != binding.provider_thread().as_str()
+        || event.payload["providerTurnId"] != turn
+    {
+        return Err(refused());
+    }
+    let effect = format!(
+        "effect:{}:provider-turn.interrupt:{turn}",
+        command.command_id()
+    );
+    let request = json!({"type":"provider-turn.interrupt","providerSessionId":binding.session(),
+                       "providerThreadId":binding.provider_thread(),"providerTurnId":turn})
+    .to_string();
+    let exact: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox stop
+          JOIN orchestration_command_receipts receipt ON receipt.command_id=stop.command_id
+          WHERE stop.effect_id=?1 AND stop.command_id=?2 AND stop.thread_id=?3
+            AND stop.payload_json=?4 AND stop.created_at=?5
+            AND receipt.aggregate_kind='thread' AND receipt.aggregate_id=?3
+            AND receipt.command_type='thread.stop' AND receipt.status='accepted' AND receipt.error IS NULL
+            AND receipt.accepted_at=?5 AND receipt.result_sequence=?6)",
+        params![effect, command.command_id().as_str(), binding.thread().as_str(), request,
+                event.base.occurred_at.as_str(), prior.sequence],
+        |row| row.get(0),
+    )?;
+    if !exact {
+        return Err(refused());
+    }
+    tx.commit()?;
+    Ok(prior.sequence)
+}
+
 fn has_project(tx: &Transaction<'_>, binding: &BoundAcpStart) -> Stored<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads
@@ -763,4 +1011,123 @@ fn next_ordinal(tx: &Transaction<'_>, thread: &ThreadId) -> Stored<u64> {
 
 fn refused() -> StoreError {
     StoreError("bound ACP Stop preparation conflict".into())
+}
+
+#[cfg(test)]
+mod original_stop_tests {
+    use super::*;
+
+    fn active() -> ThreadState {
+        ThreadState {
+            thread: Some(json!({"id":"generated-thread","forkedFrom":null,"pullRequests":[]})),
+            runs: vec![json!({"id":"generated-run","ordinal":1,"status":"running"})],
+            attempts: vec![json!({"id":"one-attempt"})],
+            nodes: vec![json!({"id":"one-node"})],
+            provider_threads: vec![json!({"id":"one-native-thread","pendingBackgroundTasks":[]})],
+            provider_turns: vec![json!({"id":"one-turn"})],
+            messages: vec![json!({"id":"one-message","role":"user"})],
+            turn_items: vec![json!({"id":"one-item","type":"user_message"})],
+            ..ThreadState::default()
+        }
+    }
+
+    #[test]
+    fn indexed_original_stop_guard_detects_a_queued_run_in_the_same_projection_store() {
+        let project = ProjectId::new("fixture-project");
+        let thread = ThreadId::new("fixture-thread");
+        let instance = ProviderInstanceId::new("fixture-instance");
+        let session = ProviderSessionId::new("fixture-session");
+        let provider_thread = ProviderThreadId::new("fixture-provider-thread");
+        let turn = ProviderTurnId::new("fixture-turn");
+        let run = RunId::new("fixture-running");
+        let attempt = RunAttemptId::new("fixture-attempt");
+        let root = NodeId::new("fixture-root");
+        let at = "2026-05-01T10:00:00.000Z";
+        let ready = json!({"id":session,"driver":"acp","status":"ready","providerInstanceId":instance,
+            "cwd":"/generated-fixture","lastError":null,"capabilities":{},"createdAt":at,"updatedAt":at});
+        let idle = json!({"id":provider_thread,"driver":"acp","status":"idle","appThreadId":thread,
+            "providerInstanceId":instance,"providerSessionId":session,"ownerNodeId":null,
+            "firstRunOrdinal":null,"lastRunOrdinal":null,"nativeConversationHeadRef":null,
+            "nativeThreadRef":{"driver":"acp","nativeId":"generated-peer","strength":"strong"},
+            "forkedFrom":null,"contextUsage":null,"handoffIds":[],"createdAt":at,"updatedAt":at});
+        let bound = BoundAcpStart::capture(
+            &project,
+            &thread,
+            &session,
+            &instance,
+            std::path::Path::new("/generated-fixture"),
+            &ready,
+            &idle,
+        )
+        .unwrap();
+        let route = BoundAcpStopRoute {
+            thread: &thread,
+            run: &run,
+            attempt: &attempt,
+            root: &root,
+            instance: &instance,
+            session: &session,
+            provider_thread: &provider_thread,
+            provider_turn: &turn,
+            native_session: "generated-peer",
+        };
+        let store = Store::open_memory().unwrap();
+        store.connection().execute(
+            "INSERT INTO orchestration_v2_projection_threads
+                (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+             VALUES(?1,?2,'Generated','fixture','approval-required','default',?3,?3,'{}')",
+            params![thread.as_str(),project.as_str(),at],
+        ).unwrap();
+        let add_run = |id: &str, status: &str, ordinal: i64| {
+            store
+                .connection()
+                .execute(
+                    "INSERT INTO orchestration_v2_projection_runs
+                    (run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+                 VALUES(?1,?2,?3,'fixture',?4,?5,'{}')",
+                    params![id, thread.as_str(), ordinal, status, at],
+                )
+                .unwrap()
+        };
+        add_run(run.as_str(), "running", 1);
+        let tx = store.connection().unchecked_transaction().unwrap();
+        assert!(require_original_stop_indexed_empty(&tx, &bound, &route).is_ok());
+        tx.commit().unwrap();
+        add_run("fixture-queued", "queued", 2);
+        let tx = store.connection().unchecked_transaction().unwrap();
+        assert!(require_original_stop_indexed_empty(&tx, &bound, &route).is_err());
+    }
+
+    #[test]
+    fn original_stop_requires_the_bare_command_and_provably_empty_queue_and_background() {
+        let input =
+            json!({"type":"thread.stop","commandId":"approved-stop","threadId":"generated-thread"});
+        assert!(bare_original_thread_stop(
+            &ServerCommand::decode_client(&input).unwrap()
+        ));
+        for (key, value) in [
+            ("reason", json!("optional reasons are not implemented")),
+            ("stopDelegatedTasks", json!(false)),
+            ("runId", json!("a-client-cannot-select-the-run")),
+        ] {
+            let mut input = input.clone();
+            input[key] = value;
+            if let Ok(decoded) = ServerCommand::decode_client(&input) {
+                assert!(!bare_original_thread_stop(&decoded));
+            }
+        }
+        let clean = active();
+        assert!(original_empty_surface(&clean).is_ok());
+        let mut queued = clean.clone();
+        queued
+            .runs
+            .push(json!({"id":"should-be-held","status":"queued"}));
+        assert!(original_empty_surface(&queued).is_err());
+        let mut background = clean.clone();
+        background.provider_threads[0]["pendingBackgroundTasks"] = json!([{"id":"unsupported"}]);
+        assert!(original_empty_surface(&background).is_err());
+        let mut recovery = clean;
+        recovery.thread.as_mut().unwrap()["limitRecovery"] = json!({"autoResume":true});
+        assert!(original_empty_surface(&recovery).is_err());
+    }
 }

@@ -34,7 +34,10 @@ use super::{
     bound_acp_second_owner::{BoundAcpSecondRunning, SecondGenesis, start_bound_acp_second_send},
     bound_acp_selected_retained_snapshot::SelectedRetiredProof,
     bound_acp_start::BoundAcpStart,
-    bound_acp_stop_begin::begin_bound_acp_stop,
+    bound_acp_stop_begin::{
+        bare_original_thread_stop, begin_bound_acp_stop, begin_original_thread_stop,
+        read_original_thread_stop_sequence, require_original_thread_stop_surface,
+    },
     bound_acp_two_turn_history::{
         BoundAcpTwoTurnHistory, read_bound_acp_two_turn_history,
         read_bound_acp_two_turn_original_history,
@@ -126,6 +129,7 @@ enum Request {
     Send(Box<BoundAcpOwnerSend>, Reply),
     OriginalDispatch(Box<BoundAcpOwnerSend>, oneshot::Sender<Stored<u64>>),
     Stop(ServerCommand, Reply),
+    OriginalStop(ServerCommand, oneshot::Sender<Stored<u64>>),
     Status(CommandId, Reply),
     History(CommandId, oneshot::Sender<Stored<BoundAcpNativeHistory>>),
     OriginalHistory(oneshot::Sender<Stored<BoundAcpOriginalHistoryRead>>),
@@ -145,6 +149,7 @@ pub struct BoundAcpOwner {
     selected_natural_only: bool,
     selected_second_stoppable: bool,
     original_dispatch: Option<OriginalDispatchScope>,
+    original_stop: Option<CommandId>,
 }
 
 impl BoundAcpOwner {
@@ -206,8 +211,27 @@ impl BoundAcpOwner {
         response.await.map_err(|_| unresolved())?
     }
 
+    /// Accept the exact preissued original thread Stop while this generated
+    /// owner has one interruptible active root and no remaining work to hold.
+    /// The returned cursor proves accepted intent, not provider settlement.
+    pub async fn stop_original_thread(&self, command: ServerCommand) -> Stored<u64> {
+        if self.original_stop.as_ref() != Some(command.command_id())
+            || command.thread_id() != &self.thread
+            || !bare_original_thread_stop(&command)
+            || !bounded(command.body())
+        {
+            return Err(refused());
+        }
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalStop(command, respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
     pub async fn stop(&self, command: ServerCommand) -> Stored<BoundAcpRouteStatus> {
-        if self.selected_natural_only
+        if self.original_stop.is_some()
+            || self.selected_natural_only
             || (self.selected_second_stoppable
                 && self.ordered_second_stop_command.as_ref() != Some(command.command_id()))
             || !bounded(command.body())
@@ -641,7 +665,7 @@ pub(super) fn new_event_shell_reopen_owner(
     BoundAcpOwner,
     impl Future<Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>>,
 )> {
-    new_event_shell_reopen_owner_inner(owned, binding, adapter, live, peer_eof, None)
+    new_event_shell_reopen_owner_inner(owned, binding, adapter, live, peer_eof, (None, None))
 }
 
 /// Opt in to the original dispatch intake on a verified generated dormant
@@ -665,7 +689,44 @@ pub fn new_original_dispatch_event_shell_owner(
         binding.instance(),
         approved.1,
     )?;
-    new_event_shell_reopen_owner_inner(owned, binding, adapter, live, peer_eof, Some(scope))
+    new_event_shell_reopen_owner_inner(owned, binding, adapter, live, peer_eof, (Some(scope), None))
+}
+
+/// Opt in to exactly one bare original thread.stop in addition to the one
+/// original Send. No default or HTTP capability is enabled here. A stopped
+/// owner does not yet produce a natural-completion retirement artifact.
+#[cfg(unix)]
+pub fn new_original_dispatch_stoppable_event_shell_owner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+    peer_eof: oneshot::Receiver<()>,
+    approved: (CommandId, CommandId, ModelSelection),
+) -> Stored<(
+    BoundAcpOwner,
+    impl Future<Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>>,
+)> {
+    let (send, stop, model) = approved;
+    let stop_id = stop.as_str();
+    if send == stop
+        || stop_id.is_empty()
+        || stop_id.len() > 128
+        || stop_id.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}') != stop_id
+        || stop_id.chars().any(char::is_control)
+    {
+        return Err(refused());
+    }
+    let scope =
+        OriginalDispatchScope::new(send, binding.thread().clone(), binding.instance(), model)?;
+    new_event_shell_reopen_owner_inner(
+        owned,
+        binding,
+        adapter,
+        live,
+        peer_eof,
+        (Some(scope), Some(stop)),
+    )
 }
 
 fn new_event_shell_reopen_owner_inner(
@@ -674,7 +735,7 @@ fn new_event_shell_reopen_owner_inner(
     adapter: AcpProviderAdapter,
     live: Arc<dyn ProviderSession>,
     peer_eof: oneshot::Receiver<()>,
-    original_dispatch: Option<OriginalDispatchScope>,
+    original: (Option<OriginalDispatchScope>, Option<CommandId>),
 ) -> Stored<(
     BoundAcpOwner,
     impl Future<Output = Stored<super::bound_acp_event_shell_reopen::EventShellReopenedTranscript>>,
@@ -688,7 +749,7 @@ fn new_event_shell_reopen_owner_inner(
     }
     let genesis = owned.capture_event_shell_genesis(&binding)?;
     let (mut owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
-    owner.original_dispatch = original_dispatch;
+    (owner.original_dispatch, owner.original_stop) = original;
     Ok((owner, async move {
         let (owned, saved, naturally_completed) =
             run(owned, &binding, &adapter, live.as_ref(), rx, None, true).await;
@@ -762,6 +823,7 @@ fn owner_channel(
             selected_natural_only: false,
             selected_second_stoppable: false,
             original_dispatch: None,
+            original_stop: None,
         },
         rx,
     ))
@@ -783,6 +845,7 @@ async fn run(
     keep_terminal_for_retirement: bool,
 ) -> (BoundAcpOwnedStore, Option<Box<BoundAcpOwnerSend>>, bool) {
     let mut saved: Option<Box<BoundAcpOwnerSend>> = None;
+    let mut saved_stop: Option<ServerCommand> = None;
     let mut second: Option<SecondSlot> = None;
     let mut active: Option<Active<'_>> = None;
     let mut naturally_completed = None;
@@ -948,6 +1011,98 @@ async fn run(
                         let _ = respond.send(Err(error));
                     }
                 }
+            }
+            Some(Request::OriginalStop(command, respond)) => {
+                let Some(send) = saved
+                    .as_ref()
+                    .filter(|_| slots.is_none() && keep_terminal_for_retirement)
+                else {
+                    let _ = respond.send(Err(refused()));
+                    continue;
+                };
+                if let Some(previous) = &saved_stop {
+                    let sequence = if previous.body() == command.body() {
+                        read_original_thread_stop_sequence(
+                            owned.store(),
+                            binding,
+                            previous,
+                            &send.run,
+                            &send.attempt,
+                            &send.root,
+                        )
+                    } else {
+                        Err(refused())
+                    };
+                    let _ = respond.send(sequence);
+                    continue;
+                }
+                // If the natural terminal or any other loss of the active
+                // root won, this constrained subset cannot issue Stop.
+                poll_first(
+                    &owned,
+                    &mut active,
+                    &mut naturally_completed,
+                    true,
+                    &mut ids,
+                );
+                let Some(current) = active.as_mut() else {
+                    let _ = respond.send(Err(refused()));
+                    continue;
+                };
+                if current.stopping
+                    || require_original_thread_stop_surface(
+                        owned.store(),
+                        binding,
+                        current.pump.running().stop_route(),
+                    )
+                    .is_err()
+                    || current.pump.mark_stopping().is_err()
+                {
+                    let _ = respond.send(Err(refused()));
+                    continue;
+                }
+                current.stopping = true;
+                saved_stop = Some(command);
+                let stop = saved_stop.as_ref().expect("exact original Stop intent");
+                let result = timeout(STOP_LIMIT, async {
+                    begin_original_thread_stop(
+                        owned.store(),
+                        owned.outbox(),
+                        binding,
+                        current.pump.running().stop_route(),
+                        adapter,
+                        live,
+                        stop,
+                        STOP_WORKER,
+                        &mut ids,
+                    )
+                    .await?
+                    .dispatch()
+                    .await
+                    .map_err(|_| unresolved())
+                })
+                .await;
+                let confirmed = match result {
+                    Ok(Ok(proof)) => current.pump.confirm_stop(proof, canonical_now()).is_ok(),
+                    _ => false,
+                };
+                if confirmed {
+                    current.deadline = Instant::now() + STOP_LIMIT;
+                } else {
+                    current.pump.abandon();
+                    active = None;
+                }
+                // Return original durable intent even if the independently
+                // checked wire ACK/terminal is absent. A failed proof never
+                // invokes another cancel, even on a caller retry.
+                let _ = respond.send(read_original_thread_stop_sequence(
+                    owned.store(),
+                    binding,
+                    stop,
+                    &send.run,
+                    &send.attempt,
+                    &send.root,
+                ));
             }
             Some(Request::Stop(command, respond)) => {
                 if slots.as_ref().is_some_and(TwoSlots::selected) {
@@ -1545,6 +1700,9 @@ fn answer_second_in_progress(
             let _ = respond.send(Err(refused()));
         }
         Request::OriginalDispatch(_, respond) => {
+            let _ = respond.send(Err(refused()));
+        }
+        Request::OriginalStop(_, respond) => {
             let _ = respond.send(Err(refused()));
         }
         Request::OriginalHistory(respond) => {

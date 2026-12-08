@@ -49,6 +49,30 @@ struct InterruptRequest<'a> {
     provider_turn_id: std::borrow::Cow<'a, str>,
 }
 
+/// Original first-root Stop preserves its pinned receipt tag and exact
+/// preissued command ID through both wire preparation and durable ACK.
+#[derive(Clone, Copy)]
+pub(super) enum FirstInterruptReceipt<'a> {
+    RunInterrupt,
+    OriginalThreadStop(&'a CommandId),
+}
+
+impl FirstInterruptReceipt<'_> {
+    fn command_type(self) -> &'static str {
+        match self {
+            Self::RunInterrupt => "run.interrupt",
+            Self::OriginalThreadStop(_) => "thread.stop",
+        }
+    }
+
+    fn matches(self, command: &str, generation: u32) -> bool {
+        match self {
+            Self::RunInterrupt => true,
+            Self::OriginalThreadStop(expected) => generation == 1 && command == expected.as_str(),
+        }
+    }
+}
+
 pub fn require_claimed_active_interrupt(
     tx: &Transaction<'_>,
     claim: &InterruptDeliveryClaim<'_>,
@@ -56,13 +80,31 @@ pub fn require_claimed_active_interrupt(
     attempt: &RunAttemptId,
     session: &ProviderSessionId,
 ) -> Stored<()> {
+    require_claimed_first_interrupt(
+        tx,
+        claim,
+        binding,
+        attempt,
+        session,
+        FirstInterruptReceipt::RunInterrupt,
+    )
+}
+
+pub(super) fn require_claimed_first_interrupt(
+    tx: &Transaction<'_>,
+    claim: &InterruptDeliveryClaim<'_>,
+    binding: &TextBinding<'_>,
+    attempt: &RunAttemptId,
+    session: &ProviderSessionId,
+    receipt: FirstInterruptReceipt<'_>,
+) -> Stored<()> {
     require_claimed_interrupt(
         tx,
         claim,
         binding,
         attempt,
         session,
-        InterruptScope::Ordinary,
+        InterruptScope::First(receipt),
     )
 }
 
@@ -516,7 +558,7 @@ fn exact_bound_second_interrupt_claim(
 
 #[derive(Clone, Copy)]
 enum InterruptScope<'a> {
-    Ordinary,
+    First(FirstInterruptReceipt<'a>),
     GeneratedSecond,
     WireSecond,
     BoundSecond(&'a BoundSecondInterruptScope<'a>),
@@ -525,9 +567,16 @@ enum InterruptScope<'a> {
 impl InterruptScope<'_> {
     fn ordinal(self) -> u64 {
         match self {
-            Self::Ordinary => 1,
+            Self::First(_) => 1,
             Self::GeneratedSecond => 2,
             Self::WireSecond | Self::BoundSecond(_) => 2,
+        }
+    }
+
+    fn command_type(self) -> &'static str {
+        match self {
+            Self::First(receipt) => receipt.command_type(),
+            _ => "run.interrupt",
         }
     }
 
@@ -822,7 +871,12 @@ fn require_claimed_interrupt(
     }
 
     let second = match scope {
-        InterruptScope::Ordinary => None,
+        InterruptScope::First(receipt) => {
+            if !receipt.matches(&command_id, claim.claim_attempt_count) {
+                return Err(conflict());
+            }
+            None
+        }
         InterruptScope::BoundSecond(owned) => {
             if command_id != owned.stop.as_str() {
                 return Err(conflict());
@@ -900,7 +954,7 @@ fn require_claimed_interrupt(
                AND turn.run_attempt_id=?4 AND turn.status='running' AND turn.completed_at IS NULL
                AND turn.ordinal=?11
                AND receipt.aggregate_kind='thread' AND receipt.aggregate_id=?1
-               AND receipt.command_type='run.interrupt' AND receipt.status='accepted'
+               AND receipt.command_type=?13 AND receipt.status='accepted'
                AND receipt.error IS NULL AND receipt.result_sequence>0
                AND event.command_id=?9 AND event.aggregate_kind='thread' AND event.stream_id=?1
                AND event.actor_kind='server' AND event.event_type='turn-item.updated'
@@ -1032,6 +1086,7 @@ fn require_claimed_interrupt(
                 MAX_RECORD_BYTES,
                 ordinal,
                 wire_native_thread,
+                scope.command_type(),
             ],
             |row| row.get(0),
         )
@@ -1053,6 +1108,31 @@ fn conflict() -> StoreError {
 #[cfg(test)]
 mod bound_second_start_tests {
     use super::*;
+
+    #[test]
+    fn original_first_stop_requires_its_exact_receipt_and_single_delivery_generation() {
+        let allowed = CommandId::new("explicit-original-stop");
+        let original = FirstInterruptReceipt::OriginalThreadStop(&allowed);
+        let ordinary = FirstInterruptReceipt::RunInterrupt;
+        assert_eq!(InterruptScope::First(original).ordinal(), 1);
+        assert_eq!(
+            InterruptScope::First(original).command_type(),
+            "thread.stop"
+        );
+        assert_eq!(
+            InterruptScope::First(ordinary).command_type(),
+            "run.interrupt"
+        );
+        assert_eq!(InterruptScope::WireSecond.command_type(), "run.interrupt");
+        assert_eq!(
+            InterruptScope::GeneratedSecond.command_type(),
+            "run.interrupt"
+        );
+        assert!(original.matches("explicit-original-stop", 1));
+        assert!(!original.matches("explicit-original-stop", 2));
+        assert!(!original.matches("foreign-original-stop", 1));
+    }
+
     use crate::services::orch_engine::ids::{
         NodeId, ProviderInstanceId, ProviderThreadId, RunId, ThreadId,
     };

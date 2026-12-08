@@ -202,26 +202,7 @@ impl EventShellGenesis {
     }
 
     fn activated_projection(&self, binding: &BoundAcpStart, updated_at: &str) -> Stored<Value> {
-        let mut birth: Value =
-            serde_json::from_str(&self.rows[1].payload).map_err(|_| refused())?;
-        if birth.get("historyOrigin").is_some()
-            || birth["createdBy"] != "user"
-            || birth["creationSource"] != "web"
-            || birth["id"] != binding.thread().as_str()
-            || birth["activeProviderThreadId"] != Value::Null
-            || !updated_at.parse::<jiff::Timestamp>().is_ok_and(|new| {
-                self.rows[1]
-                    .at
-                    .parse::<jiff::Timestamp>()
-                    .is_ok_and(|created| new >= created)
-                    && new.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string() == updated_at
-            })
-        {
-            return Err(refused());
-        }
-        birth["activeProviderThreadId"] = serde_json::json!(binding.provider_thread());
-        birth["updatedAt"] = serde_json::json!(updated_at);
-        Ok(birth)
+        activated_projection_from_birth(&self.rows[1], binding, updated_at)
     }
 
     pub(super) fn verify_activated_before_continuation(
@@ -505,6 +486,48 @@ struct Birth {
     metadata: String,
 }
 
+/// Prove a currently active projection against the same persisted generated
+/// births inside the terminal reader's transaction. This read mints no
+/// continuation/retirement authority and does not read another database.
+pub(super) fn verify_generated_original_projection(
+    tx: &Transaction<'_>,
+    binding: &BoundAcpStart,
+    app: &Value,
+) -> Stored<()> {
+    let [_, thread] = genesis_rows(tx, binding)?;
+    let updated_at = app["updatedAt"].as_str().ok_or_else(refused)?;
+    let activated = activated_projection_from_birth(&thread, binding, updated_at)?;
+    if *app != activated {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+fn activated_projection_from_birth(
+    row: &Birth,
+    binding: &BoundAcpStart,
+    updated_at: &str,
+) -> Stored<Value> {
+    let mut birth: Value = serde_json::from_str(&row.payload).map_err(|_| refused())?;
+    if birth.get("historyOrigin").is_some()
+        || birth["createdBy"] != "user"
+        || birth["creationSource"] != "web"
+        || birth["id"] != binding.thread().as_str()
+        || birth["activeProviderThreadId"] != Value::Null
+        || !updated_at.parse::<jiff::Timestamp>().is_ok_and(|new| {
+            row.at
+                .parse::<jiff::Timestamp>()
+                .is_ok_and(|created| new >= created)
+                && new.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string() == updated_at
+        })
+    {
+        return Err(refused());
+    }
+    birth["activeProviderThreadId"] = serde_json::json!(binding.provider_thread());
+    birth["updatedAt"] = serde_json::json!(updated_at);
+    Ok(birth)
+}
+
 fn genesis_rows(tx: &Transaction<'_>, binding: &BoundAcpStart) -> Stored<[Birth; 2]> {
     let project = birth(
         tx,
@@ -672,6 +695,7 @@ mod tests {
                 )?;
                 witness.verify_activated_before_continuation(store, &binding)?;
                 let tx = store.connection().unchecked_transaction()?;
+                verify_generated_original_projection(&tx, &binding, &exact)?;
                 for (key, value) in [
                     ("title", json!("Copied title")),
                     ("creationSource", json!("server")),
@@ -680,6 +704,9 @@ mod tests {
                 ] {
                     let mut modified = exact.clone();
                     modified[key] = value;
+                    assert!(
+                        verify_generated_original_projection(&tx, &binding, &modified).is_err()
+                    );
                     assert!(
                         witness
                             .verify_continuation_genesis(&tx, &binding, &modified)
@@ -696,6 +723,7 @@ mod tests {
                         .verify_continuation_genesis(&tx, &binding, &exact)
                         .is_err()
                 );
+                assert!(verify_generated_original_projection(&tx, &binding, &exact).is_err());
                 tx.rollback()?;
                 Ok(())
             })

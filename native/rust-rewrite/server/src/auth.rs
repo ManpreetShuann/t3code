@@ -1,8 +1,10 @@
 mod acp_chat;
 mod acp_fixture;
-mod original_projects;
 #[cfg(all(test, unix))]
 mod original_bound_dispatch_tests;
+#[cfg(all(test, unix))]
+mod original_bound_stop_tests;
+mod original_projects;
 #[cfg(all(test, target_os = "linux"))]
 mod persisted_project_navigation_fixture;
 mod project_acp_drafts;
@@ -223,7 +225,7 @@ enum EventShellLane {
     #[cfg(unix)]
     BoundDispatch {
         project: crate::services::orch_engine::ids::ProjectId,
-        lane: rpc::original_bound_dispatch::Lane,
+        lane: Box<rpc::original_bound_dispatch::Lane>,
     },
 }
 
@@ -664,13 +666,18 @@ impl BrowserAuth {
         if scope.bind().to_string() != self.shared.authority || owner.thread() != scope.thread() {
             return Err(Self::event_shell_refused());
         }
+        let lane = rpc::original_bound_dispatch::Lane::new(
+            owner,
+            scope.thread().clone(),
+            scope.command().clone(),
+        );
+        let lane = match scope.stop_command() {
+            Some(stop) => lane.with_stop_command(stop.clone()),
+            None => lane,
+        };
         self.project_rpc_event_shell = Some(Arc::new(EventShellLane::BoundDispatch {
             project: scope.project().clone(),
-            lane: rpc::original_bound_dispatch::Lane::new(
-                owner,
-                scope.thread().clone(),
-                scope.command().clone(),
-            ),
+            lane: Box::new(lane),
         }));
         Ok(self)
     }
