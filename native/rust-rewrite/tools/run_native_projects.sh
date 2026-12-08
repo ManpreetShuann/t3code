@@ -6,7 +6,7 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_native_projects.sh [--headless] [--catalog-lifecycle | --draft-lifecycle] [--synthetic-chat | --generated-composer | --wire-composer | --wire-two-composer | --wire-stream-composer | --wire-plan-composer] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-pin-compat] [--rpc-shell-compat] [--git-index] [--git-head] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
+Usage: bash tools/run_native_projects.sh [--headless] [--catalog-lifecycle | --draft-lifecycle] [--synthetic-chat | --generated-composer | --wire-composer | --wire-two-composer | --wire-two-with-approved-files | --wire-stream-composer | --wire-plan-composer] [--acp-drafts] [--rpc-title-compat] [--rpc-archive-compat] [--rpc-pin-compat] [--rpc-shell-compat] [--git-index] [--git-head] [--no-build] [--offline] [--appearance=dark|light|system] [--state-dir /absolute/private/directory] [--approved-files-project PROJECT_UUID] [--approved-files-git-compare] [--approved-files /absolute/project relative/source [relative/source ...]]
 Without --state-dir, metadata is disposable. Use a dedicated existing
 private directory to keep it. Do not point this at existing T3 data.
 Metadata never opens project directories or providers. --synthetic-chat
@@ -18,6 +18,11 @@ This mode never opens a real provider or caller state.
 thread. It never starts a provider executable or accesses caller state.
 --wire-two-composer uses the same isolated ACP preview for up to two text
 turns per seeded thread. A stopped turn consumes a slot.
+--wire-two-with-approved-files is a separate Linux mode for the disposable
+two-turn composer beside one explicitly approved read-only text file.
+It requires --approved-files /absolute/project relative/file, last.
+The file is not attached to chat. No persisted state, Git, or other modes.
+Use --headless to verify both services without printing names or contents.
 --wire-stream-composer explicitly stages a visible reply prefix before
 settlement in the same disposable, two-turn ACP fixture.
 --wire-plan-composer stages reply text and two typed plan revisions in the
@@ -75,6 +80,8 @@ draft_lifecycle=0
 generated_composer=0
 wire_composer=0
 wire_two_composer=0
+wire_two_with_approved_files=0
+wire_two_files_desktop_args=()
 wire_stream_composer=0
 wire_plan_composer=0
 acp_drafts=0
@@ -103,6 +110,9 @@ while (($#)); do
         --generated-composer) generated_composer=1 ;;
         --wire-composer) wire_composer=1 ;;
         --wire-two-composer) wire_two_composer=1 ;;
+        --wire-two-with-approved-files)
+            if ((wire_two_with_approved_files)); then usage >&2; exit 2; fi
+            wire_two_with_approved_files=1 ;;
         --wire-stream-composer) wire_stream_composer=1 ;;
         --wire-plan-composer) wire_plan_composer=1 ;;
         --acp-drafts) acp_drafts=1 ;;
@@ -146,6 +156,22 @@ while (($#)); do
     esac
     shift
 done
+
+if ((wire_two_with_approved_files)); then
+    if [[ -n $state || -n $workspace_binding || -z $project ]] ||
+        (( ${#manifest[@]} != 1 || catalog_lifecycle || draft_lifecycle || synthetic_chat ||
+           generated_composer || wire_composer || wire_two_composer || wire_stream_composer ||
+           wire_plan_composer || acp_drafts || rpc_title_compat || rpc_archive_compat ||
+           rpc_pin_compat || rpc_shell_compat || git_index || git_head || workspace_git_compare )); then
+        echo 'The combined preview requires exactly one explicitly approved file and no other mode, state, or Git options.' >&2
+        exit 2
+    fi
+    server_args+=(--enable-wire-two-project-composer)
+    wire_two_files_desktop_args=(--private-native-wire-two-approved-files)
+    if [[ $mode == --check-native-projects ]]; then
+        mode=--check-native-project-wire-two-approved-files
+    fi
+fi
 
 if ((catalog_lifecycle || draft_lifecycle)); then
     if [[ $mode != --check-native-projects || -n $state || -n $project || -n $workspace_binding ]] ||
@@ -321,7 +347,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-if ((! generated_composer && ! wire_composer && ! wire_two_composer && ! wire_stream_composer && ! wire_plan_composer)); then
+if ((! generated_composer && ! wire_composer && ! wire_two_composer &&
+      ! wire_two_with_approved_files && ! wire_stream_composer && ! wire_plan_composer)); then
     if [[ -z "$state" ]]; then
         state="$scratch/state"
         mkdir -- "$state"
@@ -358,7 +385,7 @@ workspace_addr=
 startup_label='Rust preview'
 if ((generated_composer)); then startup_label='generated project composer'; fi
 if ((wire_composer)); then startup_label='ACP wire project composer'; fi
-if ((wire_two_composer)); then startup_label='ACP wire two-turn project composer'; fi
+if ((wire_two_composer || wire_two_with_approved_files)); then startup_label='ACP wire two-turn project composer'; fi
 if ((wire_stream_composer)); then startup_label='ACP wire streaming project composer'; fi
 if ((wire_plan_composer)); then startup_label='ACP wire plan project composer'; fi
 for ((i=0; i<100; i++)); do
@@ -379,7 +406,7 @@ if [[ -n $workspace_pid ]] && {
     exit 1
 fi
 if [[ ! "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]] || ! kill -0 "$server_pid" 2>/dev/null; then
-    if ((wire_composer || wire_two_composer || wire_stream_composer || wire_plan_composer)); then
+    if ((wire_composer || wire_two_composer || wire_two_with_approved_files || wire_stream_composer || wire_plan_composer)); then
         echo 'The ACP wire project preview did not start.' >&2
     elif ((generated_composer)); then
         echo 'The generated Rust project preview did not start.' >&2
@@ -395,7 +422,8 @@ if [[ -n $workspace_pid ]]; then
     TMPDIR="$scratch/desktop-tmp" T3_NATIVE_DESKTOP_BOOTSTRAP="$nonce" \
     T3_NATIVE_WORKSPACE_TOKEN="$workspace_bearer" \
         "$desktop" --server "$addr" --approved-files-server "http://$workspace_addr" \
-        "$mode" ${workspace_binding_args[@]+"${workspace_binding_args[@]}"} \
+        "$mode" ${wire_two_files_desktop_args[@]+"${wire_two_files_desktop_args[@]}"} \
+        ${workspace_binding_args[@]+"${workspace_binding_args[@]}"} \
         ${workspace_git_desktop_args[@]+"${workspace_git_desktop_args[@]}"} \
         ${git_index_args[@]+"${git_index_args[@]}"} \
         ${appearance_args[@]+"${appearance_args[@]}"} >"$scratch/desktop.log" 2>&1 &
@@ -423,6 +451,15 @@ desktop_pid=
 if [[ -n $workspace_pid ]]; then
     if ((status)); then
         echo 'The native projects preview with approved Files did not finish successfully.' >&2
+    elif [[ $mode == --check-native-project-wire-two-approved-files ]]; then
+        # A zero exit without exactly one receipt is not a verified launch.
+        receipt='Native combined composer and approved Files verified.'
+        if [[ $(grep -aFxc -- "$receipt" "$scratch/desktop.log" || true) == 1 ]]; then
+            printf '%s\n' "$receipt"
+        else
+            echo 'The combined preview did not confirm both checks.' >&2
+            status=1
+        fi
     elif [[ $mode != --native-projects ]]; then
         grep -aFx \
             -e 'Loaded native project and thread metadata.' \

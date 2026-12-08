@@ -102,6 +102,16 @@ struct Args {
     /// Exercise two-turn Send, Stop and history against the separately enabled ACP wire peer.
     #[arg(long, conflicts_with_all = ["native_projects", "check_native_projects", "check_native_project_run", "check_native_project_wire_run", "app", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_project_wire_two_run: bool,
+    /// Explicit opt-in to the generated wire-two composer and separately approved Files.
+    #[arg(long, hide = true, requires = "approved_files_server", conflicts_with_all = ["check_native_project_wire_two_run", "private_bound_acp_handoff_stdin", "approved_files_project", "approved_files_git_compare", "project_git_index", "project_git_head"])]
+    private_native_wire_two_approved_files: bool,
+    /// Check both isolated services without showing a window or printing file data.
+    #[arg(
+        long,
+        requires = "private_native_wire_two_approved_files",
+        conflicts_with = "native_projects"
+    )]
+    check_native_project_wire_two_approved_files: bool,
     /// Verify provisional text and exact Stop against the disposable ACP streaming composer.
     #[arg(long, conflicts_with_all = ["check_native_project_wire_two_run", "native_projects", "check_native_projects", "check_native_project_run", "check_native_project_wire_run", "app", "check_appearance", "local_workspace", "check_local_workspace", "approved_files_server", "check_approved_files_chat", "test_thread", "print_test_thread", "watch_test_message", "check_test_history", "print_test_sidebar", "print_test_providers", "search_test_registry", "check_test_acp_drafts", "check_test_files", "check_test_thread_find", "check_test_thread_find_history", "check_test_acp_chat", "send_test_message"])]
     check_native_project_wire_stream: bool,
@@ -3337,6 +3347,39 @@ fn project_wire_mode(
     }
 }
 
+fn combined_native_launch_allowed(
+    args: &Args,
+    command: &clap::Command,
+    matches: &clap::ArgMatches,
+) -> bool {
+    args.native_projects != args.check_native_project_wire_two_approved_files
+        && args
+            .approved_files_server
+            .is_some_and(|files| files != args.server)
+        && matches.value_source("server") == Some(ValueSource::CommandLine)
+        && command.get_arguments().all(|argument| {
+            let id = argument.get_id().as_str();
+            matches!(
+                id,
+                "private_native_wire_two_approved_files"
+                    | "check_native_project_wire_two_approved_files"
+                    | "native_projects"
+                    | "server"
+                    | "approved_files_server"
+                    | "appearance"
+            ) || matches.value_source(id) != Some(ValueSource::CommandLine)
+        })
+}
+
+fn combined_wire_two_scope(
+    generated: bool,
+    editable: bool,
+    drafts: bool,
+    label: Option<&str>,
+) -> bool {
+    generated && !editable && !drafts && label == Some(WIRE_TWO_PROJECT_COMPOSER_LABEL)
+}
+
 fn read_environment(server: SocketAddr) -> Result<EnvironmentDescriptor, ureq::Error> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(None)
@@ -4194,6 +4237,24 @@ fn verify_approved_files(client: &thread::LocalWorkspace) -> Result<(), &'static
     Ok(())
 }
 
+fn verify_combined_approved_file(
+    client: &thread::LocalWorkspace,
+    verify_content: bool,
+) -> Result<(), &'static str> {
+    let rows = client.workspace_entries()?;
+    let mut files = rows
+        .iter()
+        .filter(|row| row.kind == thread::WorkspaceEntryKind::File);
+    let file = files
+        .next()
+        .filter(|_| files.next().is_none())
+        .ok_or("The combined preview requires exactly one approved file.")?;
+    if verify_content {
+        client.workspace_preview(&file.path)?;
+    }
+    Ok(())
+}
+
 fn headless_approved_files_chat(
     server: SocketAddr,
     client: thread::LocalWorkspace,
@@ -4423,6 +4484,14 @@ fn main() {
         .try_get_matches_from_mut(args)
         .unwrap_or_else(|error| error.exit());
     let args = Args::from_arg_matches(&arg_matches).unwrap_or_else(|error| error.exit());
+    if args.private_native_wire_two_approved_files
+        && !combined_native_launch_allowed(&args, &command, &arg_matches)
+    {
+        eprintln!(
+            "Use the combined native preview with one explicit mode and two separate loopback listeners."
+        );
+        std::process::exit(2);
+    }
     if args.check_sample_attachments {
         if command.get_arguments().any(|argument| {
             let id = argument.get_id().as_str();
@@ -4694,6 +4763,7 @@ fn main() {
         || args.check_native_project_run
         || args.check_native_project_wire_run
         || args.check_native_project_wire_two_run
+        || args.check_native_project_wire_two_approved_files
         || args.check_native_project_wire_stream
         || args.check_native_project_wire_plan
         || args.check_native_project_lifecycle
@@ -4746,8 +4816,22 @@ fn main() {
             if !session.can_read_projects() {
                 return Err("The server did not enable native project metadata.");
             }
+            if args.private_native_wire_two_approved_files
+                && !combined_wire_two_scope(
+                    session.is_generated_project_composer(),
+                    session.can_edit_projects(),
+                    session.can_manage_project_drafts(),
+                    read_environment(args.server)
+                        .ok()
+                        .as_ref()
+                        .map(|d| d.label.as_str()),
+                )
+            {
+                return Err("The combined preview requires the isolated two-turn ACP composer.");
+            }
             if session.is_generated_project_composer()
-                && (args.approved_files_server.is_some()
+                && ((args.approved_files_server.is_some()
+                    && !args.private_native_wire_two_approved_files)
                     || args.project_git_index
                     || args.project_git_head)
             {
@@ -4767,6 +4851,17 @@ fn main() {
                     })
                 })
                 .transpose()?;
+            if args.private_native_wire_two_approved_files
+                && !args.check_native_project_wire_two_approved_files
+            {
+                // Authenticate the independent read-only manifest without reading its files.
+                verify_combined_approved_file(
+                    approved_files
+                        .as_ref()
+                        .ok_or("The approved Files listener is required.")?,
+                    false,
+                )?;
+            }
             if let Some(project) = &args.approved_files_project
                 && !session
                     .project_snapshot()?
@@ -4789,12 +4884,27 @@ fn main() {
                 return Ok(());
             }
             let isolated_mode = || {
+                if args.private_native_wire_two_approved_files {
+                    // The authenticated admission above already required the exact label.
+                    return Ok(project_app::WirePreview::TwoTurn);
+                }
                 let isolated = session.is_generated_project_composer();
                 let descriptor = isolated
                     .then(|| read_environment(args.server).ok())
                     .flatten();
                 project_wire_mode(isolated, descriptor.as_ref().map(|d| d.label.as_str()))
             };
+            if args.check_native_project_wire_two_approved_files {
+                let client = approved_files
+                    .as_ref()
+                    .ok_or("The approved Files listener is required.")?;
+                // Admit Files before any generated writes; never return its data to chat.
+                verify_combined_approved_file(client, true)?;
+                project_run_check::check_wire_two(&session)?;
+                println!("Read launch-approved Files alongside native projects.");
+                println!("Native combined composer and approved Files verified.");
+                return Ok(());
+            }
             if args.check_native_project_draft_lifecycle {
                 project_draft_lifecycle_check::check(&session)?;
             } else if args.check_native_project_lifecycle {
@@ -5572,6 +5682,74 @@ mod project_wire_mode_tests {
             Some("T3 ACP wire plan preview"),
         ] {
             assert!(project_wire_mode(true, label).is_err());
+        }
+    }
+
+    #[test]
+    fn combined_admission_is_exact_and_never_reuses_an_old_mode() {
+        fn allowed(extra: &[&str]) -> bool {
+            let command = Args::command();
+            let Ok(parsed) = command.clone().try_get_matches_from(
+                ["app", "--private-native-wire-two-approved-files"]
+                    .into_iter()
+                    .chain(extra.iter().copied()),
+            ) else {
+                return false;
+            };
+            let args = Args::from_arg_matches(&parsed).unwrap();
+            combined_native_launch_allowed(&args, &command, &parsed)
+        }
+        let window = "--native-projects";
+        let headless = "--check-native-project-wire-two-approved-files";
+        let separate = [
+            "--server=127.0.0.1:43831",
+            "--approved-files-server=http://127.0.0.1:43832",
+        ];
+        for option in [window, headless] {
+            let valid = [separate[0], separate[1], option];
+            assert!(allowed(&valid));
+            for extra in [
+                "--project-git-index",
+                "--approved-files-git-compare",
+                "--check-native-project-wire-two-run",
+                "--check-sample-terminal",
+            ] {
+                assert!(!allowed(&[valid[0], valid[1], valid[2], extra]));
+            }
+            assert!(!allowed(&[separate[1], option]));
+            assert!(!allowed(&[separate[0], option]));
+            assert!(!allowed(&[
+                separate[0],
+                "--approved-files-server=http://127.0.0.1:43831",
+                option,
+            ]));
+        }
+        assert!(!allowed(&separate));
+        assert!(Args::try_parse_from(["app", separate[0], separate[1], headless]).is_err());
+        assert!(
+            Args::try_parse_from([
+                "app",
+                separate[0],
+                separate[1],
+                "--check-native-project-wire-two-run",
+            ])
+            .is_err()
+        );
+        assert!(combined_wire_two_scope(
+            true,
+            false,
+            false,
+            Some(WIRE_TWO_PROJECT_COMPOSER_LABEL)
+        ));
+        for state in [
+            (true, false, false, Some(WIRE_STREAM_PROJECT_COMPOSER_LABEL)),
+            (true, false, false, Some(WIRE_PLAN_PROJECT_COMPOSER_LABEL)),
+            (false, false, false, Some(WIRE_TWO_PROJECT_COMPOSER_LABEL)),
+            (true, true, false, Some(WIRE_TWO_PROJECT_COMPOSER_LABEL)),
+            (true, false, true, Some(WIRE_TWO_PROJECT_COMPOSER_LABEL)),
+            (true, false, false, None),
+        ] {
+            assert!(!combined_wire_two_scope(state.0, state.1, state.2, state.3));
         }
     }
 

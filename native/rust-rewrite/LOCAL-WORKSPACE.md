@@ -137,6 +137,27 @@ in other projects, even when their titles are identical. The path and
 binding are never saved in the catalog. Reapplying the option is necessary
 on a later launch, and access is still only to the explicitly listed files.
 
+## Preview the native two-turn composer beside one approved file
+
+On Linux, use a disposable directory containing one text file. This mode
+keeps the two-turn composer and the read-only Files panel in the same native
+project window without sharing their listeners or credentials:
+
+```sh
+bash tools/run_native_projects.sh --wire-two-with-approved-files \
+  --approved-files /absolute/disposable/project README.md
+```
+
+Put the manifest last. Open **Approved Files** to inspect the single listed
+file. Its contents are not attached to prompts, stored in chat history, or
+sent to the in-memory ACP peer. This preview does not connect to a real
+provider or accept persisted state, Git, or other composer modes.
+
+Add `--headless` before `--approved-files` to verify both services without
+displaying file names or contents. A successful headless run prints
+`Native combined composer and approved Files verified.`. This is not a
+verification of the rendered window.
+
 ## Store workspace identity without granting Files access
 
 Select a project and use **Copy project ID**. Close the running preview
