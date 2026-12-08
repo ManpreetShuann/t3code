@@ -93,10 +93,12 @@ see [the approved local workspace preview](LOCAL-WORKSPACE.md#try-the-separate-l
 bash tools/run_preview.sh --app
 bash tools/run_preview.sh --app-screen=settings-appearance --appearance=system
 bash tools/run_preview.sh --app --headless
+bash tools/run_preview.sh --app-screen=settings-worktrees
 ```
 
 This opens the registered **Home**, **General Settings**, and **Appearance**
-screens in the newer GPUI shell. **Open sample thread** in the sidebar shows
+screens in the newer GPUI shell. **Worktrees** shows read-only environment
+defaults for the base branch, submodule policy, and branch naming. **Open sample thread** in the sidebar shows
 the fixed disposable transcript and never enables a composer. You can also
 open it directly with `--app-screen=sample-thread`. It always uses the disposable read-only
 server. Local controls can change the window's state, but this mode does not
@@ -105,6 +107,25 @@ persistence. Use the default launcher above for the older synthetic chat and
 Stop demo. Add `--headless` to check the same native client's read-only
 connection and sample snapshot without rendering. Visual parity has not been
 verified.
+
+## Try the original-protocol chat in one command (Linux)
+
+```sh
+bash tools/run_preview.sh --original-chat
+bash tools/run_preview.sh --original-reopen
+```
+
+**Original chat** asks for a thread title in a native dialog. In that thread,
+send a message and wait for the reply, then send again. Click **Stop** on either
+turn; stopping the second leaves the first reply visible. **Original reopen**
+opens a separate one-message demo. Let the reply finish, then close the chat
+window to open the same saved reply in a read-only window.
+
+Add `--headless` to check two completed sends on the same thread or the
+read-only saved reply, respectively, without a Linux display. The chat launcher
+uses a new local SQLite database and a simulated ACP peer. It deletes the demo
+data on exit and never opens your existing projects, provider account, or T3
+database. These commands do not ship a production app or claim visual parity.
 
 ## Check the scripted Rust backend
 
@@ -225,6 +246,8 @@ The picker highlights matching text in the result and its project name.
 Quick Switch accepts search words in any order within a title, or a
 quoted phrase for adjacent whole words.
 Use Ctrl/Cmd+B or **Toggle Sidebar** to hide or show the project list.
+Drag the divider to resize the sidebar, or focus it and use Left/Right
+or Home/End. The width is kept for the open window only.
 Each project's disclosure arrow folds its thread rows without closing the
 open chat. Archived threads are excluded unless you check **Include archived**.
 Use Ctrl/Cmd+Shift+[ or Ctrl/Cmd+Shift+] to move to the previous or next

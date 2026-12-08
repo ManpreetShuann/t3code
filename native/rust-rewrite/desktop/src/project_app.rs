@@ -1,5 +1,6 @@
 //! Native workspace-free catalog of app-owned project and thread metadata.
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
     time::{Duration, Instant},
@@ -1113,6 +1114,9 @@ struct ProjectView {
     collapsed_projects: BTreeSet<String>,
     full_project_previews: BTreeSet<String>,
     sidebar_visible: bool,
+    sidebar_width: f32,
+    sidebar_resize_focus: FocusHandle,
+    sidebar_resize_epoch: u64,
     sidebar_focus: FocusHandle,
     sidebar_toggle_focus: FocusHandle,
     sidebar_scroll: ScrollHandle,
@@ -4998,6 +5002,38 @@ fn control(
         }))
 }
 
+const SIDEBAR_RAIL: f32 = 7.;
+const SIDEBAR_DEFAULT_WIDTH: f32 = 256.;
+
+fn native_sidebar_width_limits(viewport: f32) -> (f32, f32) {
+    let minimum = (viewport * 0.28).clamp(120., 208.);
+    let maximum = (viewport.floor() - SIDEBAR_RAIL - 640.).max(minimum);
+    (minimum, maximum)
+}
+
+struct SidebarResizeDrag {
+    owner: gpui::EntityId,
+    epoch: u64,
+    offset: Cell<Option<f32>>,
+}
+
+struct SidebarResizeHint(bool);
+
+impl Render for SidebarResizeHint {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = appearance::current(cx);
+        div().when(self.0, |tip| {
+            tip.rounded_md()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .bg(rgb(palette.composer_surface))
+                .text_color(rgb(palette.foreground))
+                .child("Resize sidebar (Left/Right, Home/End)")
+        })
+    }
+}
+
 impl ProjectView {
     fn focus_catalog_selection(&self, visible_fallback: &FocusHandle, window: &mut Window) {
         let focus = if self.sidebar_visible {
@@ -5037,10 +5073,12 @@ impl ProjectView {
         }
         let focus = sidebar_focus_transition(
             self.sidebar_visible,
-            self.sidebar_focus.contains_focused(window, cx),
+            self.sidebar_focus.contains_focused(window, cx)
+                || self.sidebar_resize_focus.is_focused(window),
             self.sidebar_toggle_focus.is_focused(window),
         );
         self.sidebar_visible = !self.sidebar_visible;
+        self.sidebar_resize_epoch = self.sidebar_resize_epoch.wrapping_add(1);
         match focus {
             SidebarFocusTransition::Keep => {}
             SidebarFocusTransition::ToToggle => self.sidebar_toggle_focus.focus(window),
@@ -5050,6 +5088,88 @@ impl ProjectView {
         }
         cx.notify();
         true
+    }
+
+    fn render_sidebar_resize(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let palette = appearance::current(cx);
+        div()
+            .id("native-catalog-sidebar-resize")
+            .track_focus(&self.sidebar_resize_focus)
+            .tab_stop(true)
+            .w(px(SIDEBAR_RAIL))
+            .h_full()
+            .flex_shrink_0()
+            .cursor_ew_resize()
+            .border_l_1()
+            .border_color(rgba(palette.border_rgba))
+            .when(self.sidebar_resize_focus.is_focused(window), |rail| {
+                rail.bg(rgba(palette.selection_rgba))
+            })
+            .hover(|rail| rail.bg(rgba(palette.selection_rgba)))
+            .tooltip(|_, cx| cx.new(|_| SidebarResizeHint(true)).into())
+            .on_click(cx.listener(|view, _, window, _| view.sidebar_resize_focus.focus(window)))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if !view.sidebar_visible
+                    || !view.sidebar_resize_focus.is_focused(window)
+                    || !view.can_toggle_sidebar(cx)
+                    || event.keystroke.modifiers.number_of_modifiers() != 0
+                {
+                    return;
+                }
+                let (min, max) =
+                    native_sidebar_width_limits(f32::from(window.viewport_size().width));
+                let current = view.sidebar_width.clamp(min, max);
+                let width = match event.keystroke.key.as_str() {
+                    "left" => (current - 16.).max(min),
+                    "right" => (current + 16.).min(max),
+                    "home" => min,
+                    "end" => max,
+                    _ => return,
+                };
+                if width != current {
+                    view.sidebar_width = width;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }))
+            .on_drag(
+                SidebarResizeDrag {
+                    owner: cx.entity_id(),
+                    epoch: self.sidebar_resize_epoch,
+                    offset: Cell::new(None),
+                },
+                |drag, offset, _, cx| {
+                    drag.offset.set(Some(f32::from(offset.x)));
+                    cx.new(|_| SidebarResizeHint(false))
+                },
+            )
+            .on_drag_move(cx.listener(
+                |view, event: &gpui::DragMoveEvent<SidebarResizeDrag>, window, cx| {
+                    let drag = event.drag(cx);
+                    if !view.sidebar_visible
+                        || !view.can_toggle_sidebar(cx)
+                        || drag.owner != cx.entity_id()
+                        || drag.epoch != view.sidebar_resize_epoch
+                    {
+                        return;
+                    }
+                    let Some(offset) = drag.offset.get() else {
+                        return;
+                    };
+                    let (min, max) =
+                        native_sidebar_width_limits(f32::from(window.viewport_size().width));
+                    let proposed = f32::from(event.event.position.x) - offset;
+                    if !proposed.is_finite() {
+                        return;
+                    }
+                    let width = proposed.clamp(min, max);
+                    if width != view.sidebar_width.clamp(min, max) {
+                        view.sidebar_width = width;
+                        cx.notify();
+                    }
+                },
+            ))
+            .into_any_element()
     }
 
     fn can_open_providers(&self, cx: &App) -> bool {
@@ -5673,13 +5793,16 @@ impl ProjectView {
                         }),
                     ),
             );
+        let (sidebar_min, sidebar_max) =
+            native_sidebar_width_limits(f32::from(window.viewport_size().width));
+        let sidebar_resize = self
+            .sidebar_visible
+            .then(|| self.render_sidebar_resize(window, cx));
         let sidebar = self.sidebar_visible.then(|| {
             div()
                 .id("native-catalog-sidebar")
                 .track_focus(&self.sidebar_focus)
-                .w(px(
-                    (f32::from(window.viewport_size().width) * 0.34).clamp(120., 280.)
-                ))
+                .w(px(self.sidebar_width.clamp(sidebar_min, sidebar_max)))
                 .flex_shrink_0()
                 .h_full()
                 .flex()
@@ -5923,6 +6046,7 @@ impl ProjectView {
                     .min_h_0()
                     .min_w_0()
                     .children(sidebar)
+                    .children(sidebar_resize)
                     .child(details),
             )
     }
@@ -6404,6 +6528,9 @@ pub fn run(
                         collapsed_projects: BTreeSet::new(),
                         full_project_previews: BTreeSet::new(),
                         sidebar_visible: true,
+                        sidebar_width: SIDEBAR_DEFAULT_WIDTH,
+                        sidebar_resize_focus: cx.focus_handle(),
+                        sidebar_resize_epoch: 0,
                         sidebar_focus: cx.focus_handle(),
                         sidebar_toggle_focus: cx.focus_handle(),
                         sidebar_scroll: ScrollHandle::new(),

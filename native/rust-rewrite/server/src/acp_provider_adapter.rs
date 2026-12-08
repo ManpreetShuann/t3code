@@ -44,6 +44,8 @@ pub struct AcpProviderAdapter {
     model: String,
     generation: ProtocolGeneration,
     bound_cwd: Option<PathBuf>,
+    #[cfg(all(test, unix))]
+    simulated_peer_cwd: Option<&'static str>,
     transport: Arc<TransportFactory>,
     fixture_progress: Option<Mutex<Option<Progress>>>,
 }
@@ -70,6 +72,8 @@ impl AcpProviderAdapter {
             model: model.to_owned(),
             generation,
             bound_cwd: None,
+            #[cfg(all(test, unix))]
+            simulated_peer_cwd: None,
             fixture_progress: None,
             transport: Arc::new(move || {
                 factory()
@@ -98,6 +102,44 @@ impl AcpProviderAdapter {
     {
         let mut adapter = Self::new(instance, model, generation, factory)?;
         adapter.bound_cwd = Some(private_directory(cwd).ok_or_else(invalid)?);
+        Ok(adapter)
+    }
+
+    /// Prove the split namespace contract with a single in-memory stream.
+    /// Production cannot call this or supply a peer cwd override.
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_simulated_prepared_namespace(
+        instance: ProviderInstanceId,
+        model: &str,
+        directories: crate::services::orch_engine::bound_acp_app_handoff::PreparedAcpDirectories<
+            '_,
+        >,
+        open: impl FnOnce() -> tokio::io::DuplexStream + Send + 'static,
+    ) -> Adapted<Self> {
+        let peer_cwd = directories.peer_session_cwd();
+        if peer_cwd != crate::acp_launch_contract::GENERATED_ACP_WORKDIR
+            || directories.host_record_cwd() == Path::new(peer_cwd)
+            || private_directory(directories.host_record_cwd()).as_deref()
+                != Some(directories.host_record_cwd())
+        {
+            return Err(invalid());
+        }
+        let stream = Mutex::new(Some(open));
+        let mut adapter = Self::with_bound_transport(
+            instance,
+            model,
+            ProtocolGeneration::V2,
+            directories.host_record_cwd(),
+            move || {
+                let open = stream
+                    .lock()
+                    .map_err(|_| invalid())?
+                    .take()
+                    .ok_or_else(invalid)?;
+                Ok(open())
+            },
+        )?;
+        adapter.simulated_peer_cwd = Some(peer_cwd);
         Ok(adapter)
     }
 
@@ -219,7 +261,10 @@ impl AcpProviderAdapter {
         };
         // An injected stream has no independently attested peer filesystem.
         // There is no override: both roles use this same canonical scope.
+        #[cfg(not(all(test, unix)))]
         let peer_session_cwd = local_record_cwd;
+        #[cfg(all(test, unix))]
+        let peer_session_cwd = self.simulated_peer_cwd.unwrap_or(local_record_cwd);
         let (read, write) = split((self.transport)()?);
         let progress = match &self.fixture_progress {
             Some(progress) => Some(

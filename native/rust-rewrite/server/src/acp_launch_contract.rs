@@ -539,8 +539,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn prepared_scopes_with_equal_catalog_ids_do_not_share_launch_evidence() {
+    #[tokio::test]
+    async fn prepared_scopes_with_equal_catalog_ids_do_not_share_launch_evidence() {
         use crate::{
             native_project_store::{Command, SupervisorDisposableCatalog},
             services::orch_engine::{
@@ -580,8 +580,8 @@ mod tests {
             )
             .unwrap()
         };
-        let a = prepare();
-        let b = prepare();
+        let mut a = prepare();
+        let mut b = prepare();
         let assets = ArtifactDigests {
             provider: [1; 32],
             runtime: [2; 32],
@@ -621,5 +621,170 @@ mod tests {
             assess_current_host(&rb).unwrap_err(),
             LaunchRefusal::UnsupportedHost
         );
+        use crate::{
+            acp_transport::{AcpTransport, Frame},
+            services::orch_engine::{
+                bound_acp_session_sqlite::register_bound_acp_ready_session,
+                bound_acp_start::BoundAcpStart,
+                ids::ProviderSessionId,
+                provider::{EnsureThreadInput, OpenSessionInput, ProviderAdapter},
+            },
+        };
+        use serde_json::{Map, json};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::io::{AsyncReadExt, BufReader, duplex, split};
+
+        let wrong_witness = b.activation_witness().unwrap();
+        let (rejected, mut rejected_peer) = duplex(4096);
+        let opens = Arc::new(AtomicUsize::new(0));
+        let attempted = Arc::clone(&opens);
+        assert!(
+            b.into_simulated_prepared_namespace(wrong_witness, &plan, move || {
+                attempted.fetch_add(1, Ordering::Relaxed);
+                rejected
+            })
+            .is_err()
+        );
+        assert_eq!(opens.load(Ordering::Relaxed), 0);
+        let mut byte = [0; 1];
+        assert_eq!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                rejected_peer.read(&mut byte)
+            )
+            .await
+            .unwrap()
+            .unwrap(),
+            0
+        );
+
+        let host_record = a.cwd().to_owned();
+        let witness = a.activation_witness().unwrap();
+        assert!(a.activation_witness().is_err());
+        let (wire, peer) = duplex(4096);
+        let opened = Arc::clone(&opens);
+        let (adapter, owned) = a
+            .into_simulated_prepared_namespace(witness, &plan, move || {
+                opened.fetch_add(1, Ordering::Relaxed);
+                wire
+            })
+            .unwrap();
+        assert_eq!(opens.load(Ordering::Relaxed), 0);
+        let fake = tokio::spawn(async move {
+            let (read, write) = split(peer);
+            let mut wire = AcpTransport::new(BufReader::new(read), write);
+            let Some(Frame::Request {
+                id,
+                method,
+                params: Some(params),
+            }) = wire.read_frame().await.unwrap()
+            else {
+                panic!("missing ACP initialization")
+            };
+            assert_eq!(method, "initialize");
+            assert_eq!(params["protocolVersion"], 2);
+            // A version number of 2 alone also describes legacy V1 peers.
+            wire.write_frame(&Frame::Success {
+                id,
+                result: json!({"protocolVersion":2,"info":{"name":"namespace-mock","version":"1"}}),
+            })
+            .await
+            .unwrap();
+            let Some(Frame::Request {
+                id,
+                method,
+                params: Some(params),
+            }) = wire.read_frame().await.unwrap()
+            else {
+                panic!("missing ACP session request")
+            };
+            assert_eq!(method, "session/new");
+            assert_eq!(params["cwd"], "/work");
+            assert_eq!(params["mcpServers"], json!([]));
+            wire.write_frame(&Frame::Success {
+                id,
+                result: json!({"sessionId":"namespace-mock","configOptions":[{
+                    "configId":"model","name":"Namespace mock model","category":"model",
+                    "type":"select","currentValue":"probe-model",
+                    "options":[{"value":"probe-model","name":"Namespace mock model"}]
+                }]}),
+            })
+            .await
+            .unwrap();
+            assert!(wire.read_frame().await.unwrap().is_none());
+        });
+        let model = Map::from_iter([
+            ("instanceId".to_owned(), json!(owned.instance())),
+            ("model".to_owned(), json!("probe-model")),
+        ]);
+        let session_id = ProviderSessionId::new(id());
+        let live = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            adapter.open_session(OpenSessionInput {
+                thread_id: owned.thread().clone(),
+                provider_session_id: session_id.clone(),
+                model_selection: model.clone(),
+                runtime_policy: Map::new(),
+                rest: Map::new(),
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(live.confirmed_startup_model(), Some("probe-model"));
+        let idle = live
+            .ensure_thread(EnsureThreadInput {
+                thread_id: owned.thread().clone(),
+                model_selection: model,
+                runtime_policy: Map::new(),
+                rest: Map::new(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            live.provider_session()["cwd"].as_str(),
+            host_record.to_str()
+        );
+        let bound = BoundAcpStart::capture(
+            owned.project(),
+            owned.thread(),
+            &session_id,
+            owned.instance(),
+            &host_record,
+            live.provider_session(),
+            &idle,
+        )
+        .unwrap();
+        assert_eq!(bound.native_session(), "namespace-mock");
+        assert!(register_bound_acp_ready_session(owned.store(), &bound).unwrap());
+        let recorded: String = owned.store().connection().query_row(
+            "SELECT json_extract(payload_json,'$.cwd') FROM orchestration_v2_projection_provider_sessions
+             WHERE provider_session_id=?1", [session_id.as_str()], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(Some(recorded.as_str()), host_record.to_str());
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
+        let repeated = adapter
+            .open_session(OpenSessionInput {
+                thread_id: owned.thread().clone(),
+                provider_session_id: ProviderSessionId::new(id()),
+                model_selection: Map::from_iter([
+                    ("instanceId".to_owned(), json!(owned.instance())),
+                    ("model".to_owned(), json!("probe-model")),
+                ]),
+                runtime_policy: Map::new(),
+                rest: Map::new(),
+            })
+            .await;
+        assert!(repeated.is_err());
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
+        drop(live);
+        drop(adapter);
+        tokio::time::timeout(std::time::Duration::from_secs(2), fake)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

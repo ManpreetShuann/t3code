@@ -94,8 +94,33 @@ class PreviewLauncherTest(unittest.TestCase):
         self.stub("server/debug/t3-native-server", SERVER)
         self.stub("desktop/debug/t3-native-desktop", DESKTOP)
         self.stub("bin/openssl", f"#!/bin/sh\nprintf '%s\\n' '{NONCE}'\n")
-        self.stub("bin/uname", "#!/bin/sh\necho Linux\n")
+        self.stub("bin/uname", '#!/bin/sh\ncase "$1" in -m) echo x86_64;; *) echo Linux;; esac\n')
+        (self.root / "server/debug/examples").mkdir()
+        self.stub("server/debug/examples/two_slot_stoppable_bound_acp_desktop",
+                  '#!/bin/sh\nprintf "%s\\n" "$1" "$2"\n')
         self.command = ["bash", str(LAUNCHER), "--headless", "--no-build"]
+
+    def test_original_modes_use_supervisor_directly(self):
+        expected_desktop = self.root / "desktop/debug/t3-native-desktop"
+        for options, expected in (
+            (["--original-chat"], "--headless-original-thread-two"),
+            (["--original-reopen"], "--headless-original-thread-history"),
+        ):
+            result = subprocess.run(
+                self.command + options, env=self.env, capture_output=True, text=True,
+                check=True, timeout=3,
+            )
+            self.assertEqual(result.stdout.splitlines()[1:], [expected, str(expected_desktop)])
+            self.assertFalse((self.root / "server.pid").exists())
+
+    def test_original_modes_refuse_conflicting_modes(self):
+        for conflicting in ("--app", "--read-only", "--appearance=light", "--original-reopen"):
+            result = subprocess.run(
+                self.command + ["--original-chat", conflicting],
+                env=self.env, capture_output=True, timeout=3,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse((self.root / "server.pid").exists())
 
     def stub(self, name, text):
         path = self.root / name

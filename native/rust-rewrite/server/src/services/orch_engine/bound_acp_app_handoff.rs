@@ -191,6 +191,32 @@ impl PreparedSelectedAcp {
         Ok(SelectedAcpActivationWitness(Arc::clone(&self.generation)))
     }
 
+    /// Test-only activation: a matching inert plan and the one-use owned
+    /// witness must describe exactly this generated scope before consuming
+    /// the in-memory peer. There is no process, live provider, or router.
+    #[cfg(all(test, unix))]
+    pub(crate) fn into_simulated_prepared_namespace(
+        self,
+        witness: SelectedAcpActivationWitness,
+        plan: &InertLaunchPlan,
+        open: impl FnOnce() -> tokio::io::DuplexStream + Send + 'static,
+    ) -> Stored<(AcpProviderAdapter, Box<BoundAcpOwnedStore>)> {
+        let peer_session_cwd = self.checked_directories(plan)?.peer_session_cwd();
+        let (host, owned) = self.into_parts(witness)?;
+        let instance = host.instance;
+        let adapter = AcpProviderAdapter::with_simulated_prepared_namespace(
+            instance,
+            &host.model,
+            PreparedAcpDirectories {
+                host_record_cwd: owned.cwd(),
+                peer_session_cwd,
+            },
+            open,
+        )
+        .map_err(|_| refused())?;
+        Ok((adapter, owned))
+    }
+
     fn into_parts(
         self,
         witness: SelectedAcpActivationWitness,

@@ -31,6 +31,7 @@ pub(crate) const DEFAULT_SCREEN: &str = "home";
 pub(crate) const SAMPLE_THREAD_SCREEN: &str = "sample-thread";
 pub(crate) const SAMPLE_TERMINAL_SCREEN: &str = "sample-terminal";
 pub(crate) const SAMPLE_ATTACHMENTS_SCREEN: &str = "sample-attachments";
+pub(crate) const WORKTREES_SCREEN: &str = "settings-worktrees";
 pub(crate) const KEYBINDINGS_SCREEN: &str = "settings-keybindings";
 
 /// Every screen id the registry holds, for `--app-screen` and its error.
@@ -45,6 +46,7 @@ pub(crate) fn check_read_only_fixture(
     credential: &str,
     verify_sample: bool,
     verify_keybindings: bool,
+    verify_worktrees: bool,
 ) -> Result<(), &'static str> {
     use serde_json::json;
     use std::time::{Duration, Instant};
@@ -67,8 +69,12 @@ pub(crate) fn check_read_only_fixture(
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    if read(titles)? != json!({}) || !read(settings)?.is_object() {
+    let settings = read(settings)?;
+    if read(titles)? != json!({}) || !settings.is_object() {
         return Err("The app shell fixture returned an unexpected response.");
+    }
+    if verify_worktrees {
+        screens::settings_worktrees::check_defaults(&settings)?;
     }
     if verify_sample {
         use crate::rpc::StreamEvent;

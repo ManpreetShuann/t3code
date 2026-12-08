@@ -21,6 +21,23 @@ them over additional demo polish, while independent workspace, Git and
 platform work proceeds. [Progress](PROGRESS.md) records verified slices
 and their limitations, not completion scores.
 
+## Next real-provider gate
+
+The current disposable ACP contract deliberately denies all network
+egress. A worker with isolation utilities installed is not sufficient:
+the current cloud development host does not expose delegated cgroup-v2
+controls for observing and tearing down a whole provider process tree.
+Keep real providers disabled here.
+
+The next acceptance run belongs on a designated disposable Linux host.
+First verify the sandbox with a generated canary and independently observe
+whole-tree resource limits and cleanup, the separate `/work` view, and
+denied access to host services. Only then, with separate authorization,
+run the verified native workflow against one named provider. An offline
+provider can use the no-egress contract. A cloud-backed provider needs a
+separate explicit credential and egress policy; do not relax the existing
+disposable contract to make a cloud login work.
+
 The bound ACP first-turn path now has an isolated application adapter:
 a private scratch project and thread, one already-bound peer, scoped Send
 and Stop, and receipt-backed status and history. Its separately constructed

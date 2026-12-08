@@ -26,6 +26,7 @@ enum SettingsPage {
     General,
     Appearance,
     Keybindings,
+    Worktrees,
     Maintenance,
 }
 
@@ -35,6 +36,7 @@ impl SettingsPage {
             Self::General,
             Self::Appearance,
             Self::Keybindings,
+            Self::Worktrees,
             Self::Maintenance,
         ]
         .into_iter()
@@ -46,6 +48,7 @@ impl SettingsPage {
             Self::General => screens::settings_general::View::ID,
             Self::Appearance => screens::settings_appearance::View::ID,
             Self::Keybindings => screens::settings_keybindings::View::ID,
+            Self::Worktrees => screens::settings_worktrees::View::ID,
             Self::Maintenance => screens::settings_maintenance::View::ID,
         }
     }
@@ -55,6 +58,7 @@ impl SettingsPage {
             Self::General => "General Settings",
             Self::Appearance => "Appearance",
             Self::Keybindings => "Keybindings",
+            Self::Worktrees => "Worktrees",
             Self::Maintenance => "Maintenance",
         }
     }
@@ -64,6 +68,7 @@ impl SettingsPage {
             Self::General => "sidebar-general-settings",
             Self::Appearance => "sidebar-appearance",
             Self::Keybindings => "sidebar-keybindings",
+            Self::Worktrees => "sidebar-worktrees",
             Self::Maintenance => "sidebar-maintenance",
         }
     }
@@ -104,11 +109,13 @@ pub(crate) struct Shell {
     appearance_screen: Option<OpenScreen>,
     general_screen: Option<OpenScreen>,
     keybindings_screen: Option<OpenScreen>,
+    worktrees_screen: Option<OpenScreen>,
     maintenance_screen: Option<OpenScreen>,
     sample_screen: Option<OpenScreen>,
     appearance_focus: FocusHandle,
     general_focus: FocusHandle,
     keybindings_focus: FocusHandle,
+    worktrees_focus: FocusHandle,
     maintenance_focus: FocusHandle,
     sample_focus: FocusHandle,
     _appearance_observer: Subscription,
@@ -139,6 +146,7 @@ impl Shell {
         let mut appearance_screen = None;
         let mut general_screen = None;
         let mut keybindings_screen = None;
+        let mut worktrees_screen = None;
         let mut maintenance_screen = None;
         if let Some(page) = navigation.settings {
             let entry = screens::open(page.screen_id(), app, window, cx);
@@ -146,6 +154,7 @@ impl Shell {
                 SettingsPage::Appearance => appearance_screen = entry,
                 SettingsPage::General => general_screen = entry,
                 SettingsPage::Keybindings => keybindings_screen = entry,
+                SettingsPage::Worktrees => worktrees_screen = entry,
                 SettingsPage::Maintenance => maintenance_screen = entry,
             }
         }
@@ -159,12 +168,14 @@ impl Shell {
         let appearance_focus = cx.focus_handle();
         let general_focus = cx.focus_handle();
         let keybindings_focus = cx.focus_handle();
+        let worktrees_focus = cx.focus_handle();
         let maintenance_focus = cx.focus_handle();
         let sample_focus = cx.focus_handle();
         window.focus(match navigation.settings {
             Some(SettingsPage::General) => &general_focus,
             Some(SettingsPage::Appearance) => &appearance_focus,
             Some(SettingsPage::Keybindings) => &keybindings_focus,
+            Some(SettingsPage::Worktrees) => &worktrees_focus,
             Some(SettingsPage::Maintenance) => &maintenance_focus,
             None if navigation.sample => &sample_focus,
             None => &appearance_focus,
@@ -178,11 +189,13 @@ impl Shell {
             appearance_screen,
             general_screen,
             keybindings_screen,
+            worktrees_screen,
             maintenance_screen,
             sample_screen,
             appearance_focus,
             general_focus,
             keybindings_focus,
+            worktrees_focus,
             maintenance_focus,
             sample_focus,
             _appearance_observer: observer,
@@ -203,6 +216,7 @@ impl Shell {
             Some(SettingsPage::Appearance) => self.appearance_screen.as_ref(),
             Some(SettingsPage::General) => self.general_screen.as_ref(),
             Some(SettingsPage::Keybindings) => self.keybindings_screen.as_ref(),
+            Some(SettingsPage::Worktrees) => self.worktrees_screen.as_ref(),
             Some(SettingsPage::Maintenance) => self.maintenance_screen.as_ref(),
             None => self.base(),
         }
@@ -213,6 +227,7 @@ impl Shell {
             SettingsPage::Appearance => &self.appearance_focus,
             SettingsPage::General => &self.general_focus,
             SettingsPage::Keybindings => &self.keybindings_focus,
+            SettingsPage::Worktrees => &self.worktrees_focus,
             SettingsPage::Maintenance => &self.maintenance_focus,
         }
     }
@@ -234,6 +249,7 @@ impl Shell {
             SettingsPage::Appearance => &mut self.appearance_screen,
             SettingsPage::General => &mut self.general_screen,
             SettingsPage::Keybindings => &mut self.keybindings_screen,
+            SettingsPage::Worktrees => &mut self.worktrees_screen,
             SettingsPage::Maintenance => &mut self.maintenance_screen,
         };
         if entry.is_none() {
@@ -406,6 +422,7 @@ impl Shell {
                     .child(self.settings_button(SettingsPage::General, theme, window, cx))
                     .child(self.settings_button(SettingsPage::Appearance, theme, window, cx))
                     .child(self.settings_button(SettingsPage::Keybindings, theme, window, cx))
+                    .child(self.settings_button(SettingsPage::Worktrees, theme, window, cx))
                     .child(self.settings_button(SettingsPage::Maintenance, theme, window, cx)),
             )
     }
@@ -523,6 +540,7 @@ mod tests {
         for page in [
             SettingsPage::General,
             SettingsPage::Appearance,
+            SettingsPage::Worktrees,
             SettingsPage::Maintenance,
         ] {
             let (primary, mut nav) = Navigation::initial(page.screen_id(), false);

@@ -4585,12 +4585,15 @@ fn main() {
                 &credential,
                 args.app_fixture,
                 verify_keybindings,
+                screen == app::WORKTREES_SCREEN,
             ) {
                 eprintln!("{error}");
                 std::process::exit(1);
             }
             if verify_keybindings {
                 println!("Native app shell verified all 93 pinned keybinding defaults.");
+            } else if screen == app::WORKTREES_SCREEN {
+                println!("Native Worktrees settings decoded the live read-only server response.");
             } else if args.app_fixture {
                 println!(
                     "Native app shell fixture passed: read-only settings, empty titles, and sample transcript."

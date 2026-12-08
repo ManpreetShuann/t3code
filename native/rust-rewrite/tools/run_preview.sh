@@ -5,9 +5,11 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: bash tools/run_preview.sh [--headless] [--app [--app-screen=ID]] [--read-only] [--appearance=dark|light|system] [--offline] [--no-build]
+Usage: bash tools/run_preview.sh [--headless] [--app [--app-screen=ID] | --original-chat | --original-reopen] [--read-only] [--appearance=dark|light|system] [--offline] [--no-build]
   --headless  Check the desktop client (or --app read probes) without a window.
   --app       Open the native app shell on a read-only disposable fixture.
+  --original-chat Choose a title and start the original-event Rust chat (Linux, simulated ACP).
+  --original-reopen Send once and reopen its saved reply in a separate window (Linux, simulated ACP).
   --app-screen=ID Start on a registered shell screen (implies --app).
   --read-only Browse the sample thread and Providers without test writes.
   --appearance=dark|light|system Select the native theme (default: dark).
@@ -25,12 +27,19 @@ headless=0
 read_only=0
 app=0
 app_screen=
+original_mode=
 appearance_args=()
 for arg in "$@"; do
     case "$arg" in
         --headless) headless=1 ;;
         --read-only) read_only=1 ;;
         --app) app=1 ;;
+        --original-chat|--original-reopen)
+            if [[ -n "$original_mode" && "$original_mode" != "$arg" ]]; then
+                printf '%s\n' 'Choose one original chat preview mode.' >&2
+                exit 2
+            fi
+            original_mode="$arg" ;;
         --app-screen=*)
             app=1
             app_screen="${arg#*=}"
@@ -50,13 +59,22 @@ for arg in "$@"; do
     esac
 done
 
+if [[ -n "$original_mode" ]] && { (( app || read_only )) || (( ${#appearance_args[@]} )); }; then
+    printf '%s\n' 'Original chat preview modes cannot be combined with --app, --read-only or --appearance.' >&2
+    exit 2
+fi
+
 case "$(uname -s)" in
     Linux)
         if (( ! headless )) && [[ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
             printf '%s\n' 'No Linux desktop session found. Open a desktop terminal or pass --headless.' >&2
             exit 2
         fi ;;
-    Darwin) ;;
+    Darwin)
+        if [[ -n "$original_mode" ]]; then
+            printf '%s\n' 'The original chat preview modes are Linux only.' >&2
+            exit 2
+        fi ;;
     *) printf '%s\n' 'The preview launcher supports Linux and macOS only.' >&2; exit 2 ;;
 esac
 
@@ -66,6 +84,34 @@ if [[ "$server_target" != /* || "$desktop_target" != /* ]]; then
     printf '%s\n' 'If set, CARGO_TARGET_DIR and T3_DESKTOP_TARGET_DIR must be absolute paths.' >&2
     exit 2
 fi
+if [[ -n "$original_mode" ]]; then
+    case "$(uname -m)" in
+        x86_64|aarch64) ;;
+        *) printf '%s\n' 'The original chat preview requires Linux x86_64 or aarch64.' >&2; exit 2 ;;
+    esac
+    example=two_slot_stoppable_bound_acp_desktop
+    if (( build )); then
+        CARGO_TARGET_DIR="$server_target" cargo build --locked -p t3-native-server --example "$example" ${cargo_extra[@]+"${cargo_extra[@]}"}
+        CARGO_TARGET_DIR="$desktop_target" cargo build --locked --manifest-path desktop/Cargo.toml ${cargo_extra[@]+"${cargo_extra[@]}"}
+    fi
+    desktop="$desktop_target/debug/t3-native-desktop"
+    supervisor="$server_target/debug/examples/$example"
+    if [[ ! -x "$desktop" || ! -x "$supervisor" ]]; then
+        printf '%s\n' 'Original preview binaries were not found. Try starting without --no-build.' >&2
+        exit 1
+    fi
+    if [[ "$original_mode" == --original-reopen ]]; then
+        mode=--original-thread-reopen
+        if (( headless )); then mode=--headless-original-thread-history; fi
+    else
+        mode=--pick-new-thread
+        if (( headless )); then mode=--headless-original-thread-two; fi
+    fi
+    printf '%s\n' 'T3 original chat preview: simulated ACP only. No login or existing workspaces.'
+    desktop="$(realpath -- "$desktop")"
+    exec "$supervisor" "$mode" "$desktop"
+fi
+
 if (( build )); then
     CARGO_TARGET_DIR="$server_target" cargo build --locked -p t3-native-server ${cargo_extra[@]+"${cargo_extra[@]}"}
     CARGO_TARGET_DIR="$desktop_target" cargo build --locked --manifest-path desktop/Cargo.toml ${cargo_extra[@]+"${cargo_extra[@]}"}
