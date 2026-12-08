@@ -324,6 +324,9 @@ struct Args {
     /// Record scoped browser OTLP traces locally; never forwards to a collector.
     #[arg(long, requires = "workspace_services", conflicts_with = "enable_search_stream_fixture")]
     local_trace_ingest: bool,
+    /// Serve an explicitly supplied prebuilt renderer dist on this loopback server.
+    #[arg(long, value_name = "ABSOLUTE_DIST", requires = "workspace_services", conflicts_with = "enable_search_stream_fixture")]
+    renderer_dist: Option<PathBuf>,
     /// Enable inactive scratch editing in an existing absolute Linux state directory.
     #[arg(long, requires = "workspace_services", conflicts_with_all = [
         "enable_search_stream_fixture", "enable_generated_project_composer",
@@ -360,6 +363,16 @@ fn parse_loopback(input: &str) -> Result<SocketAddr, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
+    #[cfg(target_os = "linux")]
+    let renderer_dist = args
+        .renderer_dist
+        .as_deref()
+        .map(t3_native_server::renderer_static::RendererDist::open)
+        .transpose()?;
+    #[cfg(not(target_os = "linux"))]
+    if args.renderer_dist.is_some() {
+        return Err("--renderer-dist requires the Linux descriptor-confined renderer lane.".into());
+    }
     if args.enable_project_rpc_event_shell {
         return serve_project_rpc_event_shell(args.listen).await;
     }
@@ -641,6 +654,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         app.merge(t3_native_server::http_routes::routes(state_dir.clone()))
     } else {
         app
+    };
+    #[cfg(target_os = "linux")]
+    let app = match renderer_dist {
+        Some(dist) => dist.mount_for_origin(app, listener.local_addr()?),
+        None => app,
     };
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())

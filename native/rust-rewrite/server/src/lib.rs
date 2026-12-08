@@ -46,6 +46,9 @@ pub mod native_project_store;
 mod preview_wire_peer;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
+pub mod renderer_static;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
 pub mod retained_preview_transcript;
 pub mod services;
 pub mod settings_client_patch;
