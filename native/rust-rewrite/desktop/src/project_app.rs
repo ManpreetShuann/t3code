@@ -96,6 +96,9 @@ mod project_draft_ui;
 mod project_files;
 #[path = "project_git_view.rs"]
 mod project_git_view;
+#[path = "project_navigation_history.rs"]
+mod project_navigation_history;
+use project_navigation_history::{Direction as HistoryDirection, Entry as HistoryEntry, History};
 #[path = "project_plan_ui.rs"]
 mod project_plan_ui;
 #[path = "project_providers.rs"]
@@ -109,6 +112,38 @@ mod project_transcript_search_ui;
 enum Selection {
     Project(String),
     Thread(String),
+}
+
+fn history_entry(snapshot: &Snapshot, selection: &Selection) -> Option<HistoryEntry> {
+    match selection {
+        Selection::Project(id) => snapshot
+            .projects
+            .iter()
+            .any(|project| &project.id == id)
+            .then(|| HistoryEntry::Project(id.clone())),
+        Selection::Thread(id) => {
+            let thread = snapshot.threads.iter().find(|thread| &thread.id == id)?;
+            Some(HistoryEntry::Thread {
+                project: thread.project_id.clone(),
+                id: id.clone(),
+            })
+        }
+    }
+}
+
+fn history_selection(snapshot: &Snapshot, entry: &HistoryEntry) -> Option<Selection> {
+    match entry {
+        HistoryEntry::Project(id) => snapshot
+            .projects
+            .iter()
+            .any(|project| &project.id == id)
+            .then(|| Selection::Project(id.clone())),
+        HistoryEntry::Thread { project, id } => snapshot
+            .threads
+            .iter()
+            .any(|thread| &thread.id == id && &thread.project_id == project)
+            .then(|| Selection::Thread(id.clone())),
+    }
 }
 
 fn selected_thread_clipboard_id<'a>(
@@ -1046,6 +1081,9 @@ struct ProjectView {
     snapshot: Option<Snapshot>,
     min_sequence: u64,
     selection: Option<Selection>,
+    navigation_history: History,
+    history_back_focus: FocusHandle,
+    history_forward_focus: FocusHandle,
     row_focus: BTreeMap<Selection, FocusHandle>,
     project_disclosure_focus: BTreeMap<String, FocusHandle>,
     project_preview_focus: BTreeMap<String, FocusHandle>,
@@ -1708,6 +1746,7 @@ impl ProjectView {
                         view.save_focus.focus(window);
                     }
                     Ok((receipt, snapshot)) => {
+                        let previous_history = view.current_history_entry();
                         view.min_sequence = view.min_sequence.max(receipt.sequence);
                         view.pending = None;
                         view.edit = None;
@@ -1720,6 +1759,8 @@ impl ProjectView {
                         if view.error.is_some() {
                             view.stale = true;
                             view.chat.saved_message_target = None;
+                        } else {
+                            view.record_history_visit(previous_history);
                         }
                         view.reveal_and_scroll_selected_project();
                         view.focus_catalog_selection(&view.reload_focus, window);
@@ -4499,13 +4540,16 @@ impl ProjectView {
     }
 
     fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        if self.git_index.target().is_some() || self.transcript_search_open {
-            return;
+        let previous = self.current_history_entry();
+        if self.set_selection(selection, cx) {
+            self.record_history_visit(previous);
         }
-        if self.selection.as_ref() != Some(&selection) {
-            self.copied_project_id = None;
-        }
-        if !self.busy
+    }
+
+    fn set_selection(&mut self, selection: Selection, cx: &mut Context<Self>) -> bool {
+        if self.git_index.target().is_none()
+            && !self.transcript_search_open
+            && !self.busy
             && self.edit.is_none()
             && self.pending.is_none()
             && !self.chat.writing
@@ -4516,9 +4560,130 @@ impl ProjectView {
             && !self.picker.open
             && self.row_focus.contains_key(&selection)
         {
+            if self.selection.as_ref() != Some(&selection) {
+                self.copied_project_id = None;
+            }
             self.selection = Some(selection);
             self.sync_chat(cx);
             cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn history_enabled(&self) -> bool {
+        self.bound_handoff.is_none() && !self.session.is_generated_project_composer()
+    }
+
+    fn current_history_entry(&self) -> Option<HistoryEntry> {
+        if !self.history_enabled() || self.stale {
+            return None;
+        }
+        history_entry(self.snapshot.as_ref()?, self.selection.as_ref()?)
+    }
+
+    fn record_history_visit(&mut self, previous: Option<HistoryEntry>) {
+        if let Some(current) = self.current_history_entry() {
+            self.navigation_history.visit(previous, current);
+        }
+    }
+
+    fn history_destination(
+        &self,
+        direction: HistoryDirection,
+        cx: &App,
+    ) -> Option<(usize, &HistoryEntry)> {
+        if !self.history_enabled()
+            || !self.can_open_picker(cx)
+            || !self.can_toggle_sidebar(cx)
+            || self.chat.saved_draft.open
+        {
+            return None;
+        }
+        let snapshot = self.snapshot.as_ref()?;
+        self.navigation_history.target(direction, |entry| {
+            history_selection(snapshot, entry).is_some_and(|selection| {
+                self.selection.as_ref() != Some(&selection)
+                    && self.row_focus.contains_key(&selection)
+            })
+        })
+    }
+
+    fn navigate_history(
+        &mut self,
+        direction: HistoryDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((position, entry)) = self.history_destination(direction, cx) else {
+            return false;
+        };
+        let entry = entry.clone();
+        let Some(selection) = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| history_selection(snapshot, &entry))
+        else {
+            return false;
+        };
+        if !self.set_selection(selection, cx) {
+            return false;
+        }
+        self.navigation_history.confirm(position, &entry);
+        if let HistoryEntry::Project(id) = &entry {
+            if self.sidebar_visible
+                && let Some(index) = self.catalog_rows(true).iter().position(
+                    |row| matches!(row, CatalogRow::Project(project) if &project.id == id),
+                )
+            {
+                self.sidebar_scroll.scroll_to_item(index);
+            }
+        } else {
+            self.reveal_and_scroll_selected_project();
+        }
+        self.focus_catalog_selection(&self.picker_open_focus, window);
+        true
+    }
+
+    fn history_control(
+        &self,
+        direction: HistoryDirection,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let palette = appearance::current(cx);
+        let (id, label, focus) = match direction {
+            HistoryDirection::Back => ("catalog-history-back", "← Back", &self.history_back_focus),
+            HistoryDirection::Forward => (
+                "catalog-history-forward",
+                "Forward →",
+                &self.history_forward_focus,
+            ),
+        };
+        if self.history_destination(direction, cx).is_some() {
+            control(
+                palette,
+                id,
+                label.into(),
+                focus,
+                window,
+                cx,
+                move |view, window, cx| {
+                    view.navigate_history(direction, window, cx);
+                },
+            )
+            .into_any_element()
+        } else {
+            div()
+                .border_1()
+                .border_color(rgba(0))
+                .px_2()
+                .py_1()
+                .text_sm()
+                .text_color(rgb(palette.muted))
+                .child(label)
+                .into_any_element()
         }
     }
 
@@ -5357,6 +5522,14 @@ impl ProjectView {
                             && !self.session.is_generated_project_composer())
                         .then(|| self.render_appearance(window, cx)),
                     )
+                    .children(
+                        self.history_enabled()
+                            .then(|| self.history_control(HistoryDirection::Back, window, cx)),
+                    )
+                    .children(
+                        self.history_enabled()
+                            .then(|| self.history_control(HistoryDirection::Forward, window, cx)),
+                    )
                     .child(
                         control(
                             palette,
@@ -5778,6 +5951,13 @@ impl Render for ProjectView {
                 }
                 if view.find_keydown(event, window, cx)
                     || (project_sidebar_chord(event) && view.toggle_sidebar(window, cx))
+                    || HistoryDirection::from_bracket(
+                        event.keystroke.key.as_str(),
+                        event.keystroke.modifiers.secondary(),
+                        event.keystroke.modifiers.number_of_modifiers(),
+                        event.is_held,
+                    )
+                    .is_some_and(|direction| view.navigate_history(direction, window, cx))
                     || view.step_thread(event, window, cx)
                 {
                     cx.stop_propagation();
@@ -6172,6 +6352,9 @@ pub fn run(
                         snapshot: None,
                         min_sequence: 0,
                         selection: approved_files_project.clone().map(Selection::Project),
+                        navigation_history: History::default(),
+                        history_back_focus: cx.focus_handle(),
+                        history_forward_focus: cx.focus_handle(),
                         row_focus: BTreeMap::new(),
                         project_disclosure_focus: BTreeMap::new(),
                         project_preview_focus: BTreeMap::new(),
@@ -6436,6 +6619,35 @@ mod tests {
         assert_eq!(sidebar_focus_transition(true, false, true), Keep);
         assert_eq!(sidebar_focus_transition(true, false, false), Keep);
         assert_eq!(sidebar_focus_transition(false, false, false), Keep);
+    }
+
+    #[test]
+    fn navigation_validates_the_thread_owner_against_the_current_catalog() {
+        let mut snapshot = Snapshot {
+            sequence: 1,
+            projects: vec![
+                project_data::Project {
+                    id: "first".into(),
+                    title: "First".into(),
+                },
+                project_data::Project {
+                    id: "second".into(),
+                    title: "Second".into(),
+                },
+            ],
+            threads: vec![project_data::Thread {
+                id: "thread".into(),
+                title: "Thread".into(),
+                project_id: "first".into(),
+                archived_sequence: None,
+            }],
+        };
+        let selection = Selection::Thread("thread".into());
+        let entry = history_entry(&snapshot, &selection).unwrap();
+        assert!(history_selection(&snapshot, &entry) == Some(selection));
+        snapshot.threads[0].project_id = "second".into();
+        assert!(history_selection(&snapshot, &entry).is_none());
+        assert!(history_selection(&snapshot, &HistoryEntry::Project("absent".into())).is_none());
     }
 
     #[test]

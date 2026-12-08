@@ -146,11 +146,32 @@ async fn exercise_two_slots() {
         json!({"eligible":true})
     );
 
-    client.send(second, SECOND).await.assert_code(200);
+    assert_eq!(
+        client.send(second, SECOND).await.json(200),
+        json!({"phase":"unconfirmed","text":"","turn":null})
+    );
     timeout(Duration::from_secs(2), second_seen)
         .await
         .expect("second prompt on the held peer")
         .unwrap();
+    let running = timeout(Duration::from_secs(3), async {
+        loop {
+            let reply = client.get(&second_status).await.json(200);
+            if reply["phase"] == "running" {
+                break reply;
+            }
+            assert_eq!(reply, json!({"phase":"unconfirmed","text":"","turn":null}));
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("held ordinal-two turn becomes Running");
+    assert_eq!(running, json!({"phase":"running","text":"","turn":null}));
+    assert_eq!(client.get(&first_status).await.json(200), first);
+    assert_eq!(
+        client.get(&second_history).await.json(200),
+        json!({"phase":"unconfirmed","turns":[],"before":null})
+    );
     assert_eq!(
         client.get(&eligibility_path).await.json(200),
         json!({"eligible":false})

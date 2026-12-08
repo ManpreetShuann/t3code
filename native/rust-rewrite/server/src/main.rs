@@ -283,6 +283,9 @@ struct Args {
         ]
     )]
     workspace_services: Option<PathBuf>,
+    /// Enable inactive scratch editing in an existing absolute Linux state directory.
+    #[arg(long, requires = "workspace_services")]
+    native_keybindings_scratch: bool,
     /// Approve one relative source file. Repeat for each allowed file.
     #[arg(long, value_name = "RELATIVE_SOURCE_FILE", requires = "workspace_root")]
     workspace_file: Vec<String>,
@@ -478,6 +481,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let state_dir = args
         .state_dir
         .unwrap_or_else(|| PathBuf::from(".t3-native-state"));
+    if args.native_keybindings_scratch && (!cfg!(target_os = "linux") || !state_dir.is_absolute()) {
+        return Err(
+            "Scratch keybindings require Linux and an explicit absolute state directory.".into(),
+        );
+    }
+    // With scratch opted in, reject a missing, redirected or unsuitable
+    // state directory before the generic initializer could touch that path.
+    let scratch_admission = args
+        .native_keybindings_scratch
+        .then(|| {
+            t3_native_server::auth::NativeKeybindingsScratchAdmission::pin_existing(&state_dir)
+        })
+        .transpose()?;
     let id = load_or_create_identity(&state_dir)?;
     let state = AppState {
         descriptor: EnvironmentDescriptor {
@@ -546,6 +562,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         Some(_) => return Err("--workspace-services needs an absolute existing directory.".into()),
         None => auth,
+    };
+    let auth = if let Some(admission) = scratch_admission {
+        auth.with_native_keybindings_scratch(admission)?
+    } else {
+        auth
     };
     eprintln!(
         "Listening on http://{} (Rust preview, loopback only)",

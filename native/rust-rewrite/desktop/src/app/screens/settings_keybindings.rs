@@ -1,4 +1,8 @@
-//! Search original pinned defaults. This screen cannot edit or run a shortcut.
+//! Search pinned defaults. Explicit scratch-owner sessions may edit inert
+//! scratch overrides without involving the original config or key dispatcher.
+
+mod scratch;
+
 use crate::{
     app::{
         AppState, Screen,
@@ -7,8 +11,15 @@ use crate::{
     },
     composer::Composer,
     fixture_keybindings_data,
+    rpc::Client,
 };
-use gpui::{AnyElement, Context, Entity, IntoElement, Render, Window, div, prelude::*, px, rgba};
+use gpui::{
+    AnyElement, Context, ElementId, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, Window,
+    div, prelude::*, px, rgba,
+};
+use scratch::{Catalog, Intent, Rule};
+use serde_json::{Value, json};
+use std::rc::Rc;
 
 const GROUPS: [(&str, &[&str]); 8] = [
     (
@@ -196,11 +207,22 @@ pub(crate) struct View {
     input: Entity<Composer>,
     rows: Result<Vec<Row>, &'static str>,
     query: String,
+    scratch_client: Option<Client>,
+    scratch: Catalog,
+    command: Entity<Composer>,
+    chord_edit: Entity<Composer>,
+    when_edit: Entity<Composer>,
+    editing: Option<Rule>,
+    row_focus: Vec<FocusHandle>,
+    reload_focus: FocusHandle,
+    save_focus: FocusHandle,
+    cancel_focus: FocusHandle,
+    remove_focus: FocusHandle,
 }
 impl Screen for View {
     const ID: &'static str = "settings-keybindings";
     const TITLE: &'static str = "Keybindings";
-    fn open(_: &AppState, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn open(app: &AppState, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| Composer::with_placeholder("Search keybindings", true, cx));
         cx.observe(&input, |view, field, cx| {
             let input = field.read(cx);
@@ -210,19 +232,335 @@ impl Screen for View {
             }
         })
         .detach();
-        Self {
+        let scratch_client = app
+            .client
+            .as_ref()
+            .filter(|client| {
+                app.native_keybindings_scratch
+                    && !app.fixture_preview
+                    && client.scopes().holds("orchestration:read")
+                    && client.scopes().holds("settings:write")
+            })
+            .cloned();
+        let mut view = Self {
             input,
             rows: rows(),
             query: String::new(),
-        }
+            scratch_client,
+            scratch: Catalog::default(),
+            command: cx
+                .new(|cx| Composer::with_placeholder("Command ID, e.g. sidebar.toggle", true, cx)),
+            chord_edit: cx.new(|cx| Composer::with_placeholder("Chord, e.g. mod+k", true, cx)),
+            when_edit: cx.new(|cx| Composer::with_placeholder("Optional when-clause", true, cx)),
+            editing: None,
+            row_focus: Vec::new(),
+            reload_focus: cx.focus_handle(),
+            save_focus: cx.focus_handle(),
+            cancel_focus: cx.focus_handle(),
+            remove_focus: cx.focus_handle(),
+        };
+        view.request(Intent::Read, json!({}), cx);
+        view
     }
 }
+
+impl View {
+    fn request(&mut self, intent: Intent, payload: Value, cx: &mut Context<Self>) {
+        let Some(client) = self.scratch_client.as_ref() else {
+            return;
+        };
+        let Some(generation) = self.scratch.begin(intent) else {
+            return;
+        };
+        let call = client.request(intent.tag(), payload);
+        cx.spawn(async move |view, cx| {
+            let reply = call.recv().await.ok().and_then(scratch::decode);
+            let _ = view.update(cx, |view, cx| {
+                if view.scratch.finish(generation, reply) {
+                    view.clear_editor(cx);
+                }
+                if let Some(rules) = &view.scratch.rules {
+                    view.row_focus = (0..rules.len()).map(|_| cx.focus_handle()).collect();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn clear_editor(&mut self, cx: &mut Context<Self>) {
+        self.editing = None;
+        for field in [&self.command, &self.chord_edit, &self.when_edit] {
+            field.update(cx, |field, cx| field.set_draft("", cx));
+        }
+    }
+
+    fn select_rule(&mut self, rule: &Rule, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scratch.active.is_some()
+            || !self
+                .scratch
+                .rules
+                .as_ref()
+                .is_some_and(|rows| rows.contains(rule))
+        {
+            return;
+        }
+        self.editing = Some(rule.clone());
+        self.command
+            .update(cx, |field, cx| field.set_draft(&rule.command, cx));
+        self.chord_edit
+            .update(cx, |field, cx| field.set_draft(&rule.key, cx));
+        self.when_edit.update(cx, |field, cx| {
+            field.set_draft(rule.when.as_deref().unwrap_or_default(), cx)
+        });
+        self.chord_edit.read(cx).focus(window);
+        self.scratch.notice = None;
+        self.scratch.error = false;
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let command = self.command.read(cx);
+        let key = self.chord_edit.read(cx);
+        let when = self.when_edit.read(cx);
+        let idle = !command.is_composing() && !key.is_composing() && !when.is_composing();
+        let payload = idle
+            .then(|| {
+                Rule::from_editor(command.draft(), key.draft(), when.draft()).and_then(|rule| {
+                    let known = self.editing.is_some()
+                        || self.rows.as_ref().is_ok_and(|defaults| {
+                            defaults.iter().any(|entry| entry.command == rule.command)
+                        });
+                    known.then(|| rule.upsert(self.editing.as_ref())).flatten()
+                })
+            })
+            .flatten();
+        if let Some(payload) = payload {
+            self.request(Intent::Save, payload, cx);
+        } else if idle {
+            self.scratch.notice =
+                Some("Enter a command ID from the default list and a valid chord.");
+            self.scratch.error = true;
+            cx.notify();
+        }
+    }
+
+    fn remove(&mut self, cx: &mut Context<Self>) {
+        if let Some(rule) = &self.editing
+            && self
+                .scratch
+                .rules
+                .as_ref()
+                .is_some_and(|rows| rows.contains(rule))
+        {
+            self.request(Intent::Remove, json!(rule), cx);
+        }
+    }
+
+    fn scratch_editor(&self, theme: Theme, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let idle = self.scratch.active.is_none();
+        let mut pieces = Vec::new();
+        let description = match self.scratch.active.map(|(_, intent)| intent) {
+            Some(Intent::Read) => "Reading scratch keybindings…",
+            Some(Intent::Save) => "Saving the scratch chord…",
+            Some(Intent::Remove) => "Removing the scratch chord…",
+            None => "These saved chords are inactive and never change the normal keybindings file.",
+        };
+        let reload = idle.then(|| {
+            action(
+                "scratch-keybindings-reload",
+                "Reload",
+                &self.reload_focus,
+                theme,
+                window,
+                cx,
+                |view, _, cx| view.request(Intent::Read, json!({}), cx),
+            )
+        });
+        pieces.push(widgets::settings_row(
+            theme,
+            "Scratch overrides",
+            description,
+            div().children(reload),
+        ));
+        if let Some(message) = self.scratch.notice {
+            let color = if self.scratch.error {
+                theme.error_foreground
+            } else {
+                theme.success_foreground
+            };
+            pieces.push(
+                div()
+                    .px_4()
+                    .py_2()
+                    .text_size(px(METRICS.text_sm))
+                    .text_color(rgba(color))
+                    .child(message)
+                    .into_any_element(),
+            );
+        }
+        if let Some(rules) = &self.scratch.rules {
+            let editor_title = self
+                .editing
+                .as_ref()
+                .map(|row| format!("Edit {}", title(&row.command)))
+                .unwrap_or_else(|| "Add a scratch chord".to_owned());
+            let save = idle.then(|| {
+                action(
+                    "scratch-keybindings-save",
+                    "Save chord",
+                    &self.save_focus,
+                    theme,
+                    window,
+                    cx,
+                    |view, _, cx| view.save(cx),
+                )
+            });
+            let remove = (idle
+                && self
+                    .editing
+                    .as_ref()
+                    .is_some_and(|rule| rules.contains(rule)))
+            .then(|| {
+                action(
+                    "scratch-keybindings-remove",
+                    "Remove saved chord",
+                    &self.remove_focus,
+                    theme,
+                    window,
+                    cx,
+                    |view, _, cx| view.remove(cx),
+                )
+            });
+            let cancel = (idle && self.editing.is_some()).then(|| {
+                action(
+                    "scratch-keybindings-cancel",
+                    "Cancel edit",
+                    &self.cancel_focus,
+                    theme,
+                    window,
+                    cx,
+                    |view, window, cx| {
+                        view.clear_editor(cx);
+                        view.command.read(cx).focus(window);
+                        cx.notify();
+                    },
+                )
+            });
+            pieces.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .px_4()
+                    .py_3()
+                    .child(div().text_size(px(METRICS.text_sm)).child(editor_title))
+                    .children(self.editing.is_none().then(|| self.command.clone()))
+                    .child(self.chord_edit.clone())
+                    .child(self.when_edit.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(save)
+                            .children(remove)
+                            .children(cancel),
+                    )
+                    .into_any_element(),
+            );
+            for (index, (rule, focus)) in rules.iter().zip(&self.row_focus).enumerate() {
+                let summary = match rule.when.as_deref() {
+                    Some(when) => format!("{} · When {when} · Inactive", rule.key),
+                    None => format!("{} · Inactive", rule.key),
+                };
+                let rule = rule.clone();
+                let edit = idle.then(|| {
+                    action(
+                        ("scratch-keybindings-edit", index),
+                        "Edit",
+                        focus,
+                        theme,
+                        window,
+                        cx,
+                        move |view, window, cx| view.select_rule(&rule, window, cx),
+                    )
+                });
+                pieces.push(widgets::settings_row(
+                    theme,
+                    &title(&rules[index].command),
+                    &summary,
+                    div().children(edit),
+                ));
+            }
+            if rules.is_empty() {
+                pieces.push(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .text_size(px(METRICS.text_sm))
+                        .text_color(rgba(theme.muted_foreground))
+                        .child("No scratch chords saved. Bundled defaults are listed below.")
+                        .into_any_element(),
+                );
+            }
+        }
+        widgets::settings_section(theme, "Scratch keybindings", pieces).into_any_element()
+    }
+}
+
+fn action(
+    id: impl Into<ElementId>,
+    label: &str,
+    focus: &FocusHandle,
+    theme: Theme,
+    window: &Window,
+    cx: &Context<View>,
+    activate: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
+) -> AnyElement {
+    let activate = Rc::new(activate);
+    let click = activate.clone();
+    let click_focus = focus.clone();
+    div()
+        .id(id)
+        .track_focus(focus)
+        .tab_stop(true)
+        .px_2()
+        .py_1()
+        .rounded(px(METRICS.radius_md))
+        .border_1()
+        .border_color(rgba(if focus.is_focused(window) {
+            theme.ring
+        } else {
+            theme.border
+        }))
+        .text_size(px(METRICS.text_sm))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgba(theme.accent)))
+        .child(label.to_owned())
+        .on_click(cx.listener(move |view, _, window, cx| {
+            click_focus.focus(window);
+            click(view, window, cx);
+        }))
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+            if !event.is_held
+                && event.keystroke.modifiers.number_of_modifiers() == 0
+                && matches!(event.keystroke.key.as_str(), "space" | "enter")
+            {
+                activate(view, window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .into_any_element()
+}
+
 impl Render for View {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::current(cx);
         let toolbar = div().flex().flex_col().gap_2().px_4().py_3()
             .child(self.input.clone())
-            .child(div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground)).child("Read-only original defaults. The shortcuts shown may not be active in this preview."))
+            .child(div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground)).child("Bundled original defaults for reference. These shortcuts may not be active in this preview."))
             .into_any_element();
         let mut sections =
             vec![widgets::settings_section(theme, "Keybindings", vec![toolbar]).into_any_element()];
@@ -254,6 +592,9 @@ impl Render for View {
                     .child(message)
                     .into_any_element(),
             );
+        }
+        if self.scratch_client.is_some() {
+            sections.insert(0, self.scratch_editor(theme, window, cx));
         }
         widgets::settings_page(theme, sections)
     }

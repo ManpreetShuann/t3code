@@ -78,6 +78,18 @@ const FIXTURE_BOTH_SCOPES: &[&str] = &[
     FIXTURE_ACP_WRITE_SCOPE,
 ];
 
+/// An opaque, already-admitted directory capability for scratch keybindings.
+/// Construct it before any startup code opens or creates state by path.
+pub struct NativeKeybindingsScratchAdmission(Arc<crate::services::settings::ScratchStore>);
+
+impl NativeKeybindingsScratchAdmission {
+    pub fn pin_existing(root: &Path) -> io::Result<Self> {
+        Ok(Self(Arc::new(
+            crate::services::settings::ScratchStore::open(root)?,
+        )))
+    }
+}
+
 #[derive(Clone)]
 pub struct BrowserAuth {
     shared: Arc<Shared>,
@@ -102,6 +114,7 @@ pub struct BrowserAuth {
     synthetic_project_chat: bool,
     test_acp_chat: Option<Arc<acp_chat::Turns>>,
     workspace_services: Option<Arc<crate::services::Lane>>,
+    native_keybindings_scratch: Option<Arc<crate::services::settings::ScratchStore>>,
 }
 
 struct GeneratedProjectComposer {
@@ -242,6 +255,7 @@ impl BrowserAuth {
             synthetic_project_chat: false,
             test_acp_chat: None,
             workspace_services: None,
+            native_keybindings_scratch: None,
             shared: Arc::new(Shared {
                 authority: address.to_string(),
                 origin: format!("http://{address}"),
@@ -774,6 +788,20 @@ impl BrowserAuth {
             ));
         }
         self.workspace_services = Some(Arc::new(lane));
+        Ok(self)
+    }
+
+    pub fn with_native_keybindings_scratch(
+        mut self,
+        admission: NativeKeybindingsScratchAdmission,
+    ) -> io::Result<Self> {
+        if self.workspace_services.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Scratch keybindings need an explicit workspace-services owner lane.",
+            ));
+        }
+        self.native_keybindings_scratch = Some(admission.0);
         Ok(self)
     }
 

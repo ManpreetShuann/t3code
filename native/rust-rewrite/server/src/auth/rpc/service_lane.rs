@@ -12,7 +12,7 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{chunk, failure, success};
-use crate::services::{Dispatch, ServiceContext, route};
+use crate::services::{Dispatch, ServiceContext, route, settings::ScratchStore};
 
 /// Methods the existing connection code answers on every lane.
 fn answered_elsewhere(tag: &str) -> bool {
@@ -41,6 +41,7 @@ struct Active {
 
 pub(super) struct Calls {
     ctx: Option<Arc<ServiceContext>>,
+    native_keybindings_scratch: Option<Arc<ScratchStore>>,
     viewer: String,
     replies_tx: mpsc::UnboundedSender<Value>,
     replies_rx: mpsc::UnboundedReceiver<Value>,
@@ -48,10 +49,14 @@ pub(super) struct Calls {
 }
 
 impl Calls {
-    pub(super) fn new(ctx: Option<Arc<ServiceContext>>) -> Self {
+    pub(super) fn new(
+        ctx: Option<Arc<ServiceContext>>,
+        native_keybindings_scratch: Option<Arc<ScratchStore>>,
+    ) -> Self {
         let (replies_tx, replies_rx) = mpsc::unbounded_channel();
         Self {
             ctx,
+            native_keybindings_scratch,
             viewer: Uuid::new_v4().to_string(),
             replies_tx,
             replies_rx,
@@ -118,10 +123,22 @@ impl Calls {
         let ack = Arc::new(Notify::new());
         let replies = self.replies_tx.clone();
         let viewer = self.viewer.clone();
+        let native_keybindings_scratch = self.native_keybindings_scratch.clone();
         let task = tokio::spawn({
             let ack = ack.clone();
             async move {
-                let reply = route(&ctx, &viewer, &tag, &payload).await;
+                use crate::services::settings::{
+                    owns_scratch_keybindings, scratch_keybindings_dispatch,
+                };
+                let reply = if owns_scratch_keybindings(&tag) {
+                    if let Some(store) = native_keybindings_scratch {
+                        Some(scratch_keybindings_dispatch(&ctx, &store, &tag, &payload).await)
+                    } else {
+                        None
+                    }
+                } else {
+                    route(&ctx, &viewer, &tag, &payload).await
+                };
                 deliver(&id, &tag, reply, &replies, &ack).await;
             }
         });

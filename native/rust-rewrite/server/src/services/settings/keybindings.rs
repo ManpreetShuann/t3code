@@ -13,6 +13,9 @@ use std::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
+mod scratch_fs;
+pub(crate) use scratch_fs::ScratchStore;
+
 use super::store;
 use crate::keybinding_config::{ResolvedRule, Shortcut, WhenNode, resolve_keybindings};
 
@@ -196,23 +199,22 @@ fn load_writable(path: &Path) -> Result<Vec<Entry>, ConfigError> {
     let Some(Value::Array(entries)) = store::lenient_json(&text) else {
         return Err(ConfigError::new("expected JSON array", None));
     };
-    Ok(entries
-        .into_iter()
-        .map(
-            |value| match decode_rule(&value).filter(|rule| compile_rule(rule).is_some()) {
-                Some(rule) => Entry {
-                    value: serde_json::to_value(&rule).unwrap_or_default(),
-                    identity: Some(identity(&rule)),
-                    rule: Some(rule),
-                },
-                None => Entry {
-                    value,
-                    rule: None,
-                    identity: None,
-                },
-            },
-        )
-        .collect())
+    Ok(entries.into_iter().map(decode_entry).collect())
+}
+
+fn decode_entry(value: Value) -> Entry {
+    match decode_rule(&value).filter(|rule| compile_rule(rule).is_some()) {
+        Some(rule) => Entry {
+            value: serde_json::to_value(&rule).unwrap_or_default(),
+            identity: Some(identity(&rule)),
+            rule: Some(rule),
+        },
+        None => Entry {
+            value,
+            rule: None,
+            identity: None,
+        },
+    }
 }
 
 fn write(path: &Path, entries: &[Value]) -> Result<(), ConfigError> {
@@ -393,6 +395,195 @@ pub async fn remove(state_dir: &Path, target: &Rule) -> Result<Value, ConfigErro
     reload(&path)
 }
 
+fn safe_scratch_text(raw: &str) -> bool {
+    !raw.chars().any(|ch| {
+        ch.is_control()
+            || matches!(
+                ch,
+                '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}' | '\u{feff}'
+            )
+    })
+}
+
+fn native_rule(rule: &Rule) -> bool {
+    safe_scratch_text(&rule.key)
+        && rule.when.as_deref().is_none_or(safe_scratch_text)
+        && compile_rule(rule).is_some()
+}
+
+fn scratch_error() -> ConfigError {
+    ConfigError::new("Native scratch keybindings are unavailable.", None)
+}
+
+fn load_scratch(store: &ScratchStore) -> Result<Vec<Entry>, ConfigError> {
+    let Some(raw) = store.read().map_err(|_| scratch_error())? else {
+        return Ok(Vec::new());
+    };
+    let entries: Vec<Value> = serde_json::from_str(&raw).map_err(|_| scratch_error())?;
+    if entries.len() > MAX_KEYBINDINGS_COUNT {
+        return Err(scratch_error());
+    }
+    let mut identities = std::collections::HashSet::new();
+    entries
+        .into_iter()
+        .map(|value| {
+            if !value.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "command" | "key" | "when"))
+            }) {
+                return Err(scratch_error());
+            }
+            let entry = decode_entry(value);
+            if entry.rule.as_ref().is_none_or(|rule| !native_rule(rule))
+                || entry
+                    .identity
+                    .as_ref()
+                    .is_none_or(|id| !identities.insert(id.clone()))
+            {
+                return Err(scratch_error());
+            }
+            Ok(entry)
+        })
+        .collect()
+}
+
+pub const NATIVE_LIST: &str = "native.settings.listScratchKeybindings";
+pub const NATIVE_UPSERT: &str = "native.settings.upsertScratchKeybinding";
+pub const NATIVE_REMOVE: &str = "native.settings.removeScratchKeybinding";
+
+pub fn owns_native(tag: &str) -> bool {
+    matches!(tag, NATIVE_LIST | NATIVE_UPSERT | NATIVE_REMOVE)
+}
+
+pub async fn native_dispatch(
+    ctx: &crate::services::ServiceContext,
+    store: &ScratchStore,
+    tag: &str,
+    payload: &Value,
+) -> crate::services::Dispatch {
+    use crate::services::{Dispatch, missing_scope};
+
+    const SCOPE: &str = "settings:write";
+    if !ctx.has_scope(SCOPE) {
+        return missing_scope(SCOPE);
+    }
+    if !ctx.has_scope("orchestration:read") {
+        return missing_scope("orchestration:read");
+    }
+    let invalid = || super::invalid_payload(tag, "Invalid scratch keybinding request.");
+    let Some(fields) = payload.as_object() else {
+        return invalid();
+    };
+    enum Change {
+        Read,
+        Set(UpsertInput),
+        Remove(Rule),
+    }
+    let change = match tag {
+        NATIVE_LIST if fields.is_empty() => Change::Read,
+        NATIVE_REMOVE
+            if fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "command" | "key" | "when")) =>
+        {
+            match decode_remove(payload) {
+                Ok(rule) if native_rule(&rule) => Change::Remove(rule),
+                _ => return invalid(),
+            }
+        }
+        NATIVE_UPSERT
+            if fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "command" | "key" | "when" | "replace"))
+                && fields.get("replace").is_none_or(|replace| {
+                    replace.as_object().is_some_and(|r| {
+                        r.keys()
+                            .all(|key| matches!(key.as_str(), "command" | "key" | "when"))
+                    })
+                }) =>
+        {
+            match decode_upsert(payload) {
+                Ok(input)
+                    if native_rule(&input.rule)
+                        && input.replace.as_ref().is_none_or(|target| {
+                            target.command == input.rule.command && native_rule(target)
+                        }) =>
+                {
+                    Change::Set(input)
+                }
+                _ => return invalid(),
+            }
+        }
+        _ => return invalid(),
+    };
+    let _guard = store.lock.lock().await;
+    let failure = |reason| {
+        Dispatch::Failure(json!({
+            "_tag": "NativeScratchKeybindingsError",
+            "message": reason,
+        }))
+    };
+    let Ok(entries) = load_scratch(store) else {
+        return failure("Native scratch keybindings are unavailable.");
+    };
+    // Mutations require the literal saved row identity. Normalization
+    // only determines duplicate triggers, never what a request may remove.
+    let owns = |rule: &Rule| {
+        entries
+            .iter()
+            .any(|entry| entry.rule.as_ref() == Some(rule))
+    };
+    let next = match change {
+        Change::Read => {
+            return Dispatch::Success(json!({
+                "rules": entries.into_iter().filter_map(|entry| entry.rule).collect::<Vec<_>>()
+            }));
+        }
+        Change::Set(input) => {
+            if input.replace.as_ref().is_some_and(|target| !owns(target)) {
+                return failure("This saved shortcut changed. Reload and try again.");
+            }
+            // Never inherit or evict hidden rules in the scratch editor. The
+            // original server RPC keeps its original whole-config semantics.
+            let new_id = identity(&input.rule);
+            let old_id = input.replace.as_ref().map(identity);
+            if old_id.as_ref() != Some(&new_id)
+                && entries
+                    .iter()
+                    .any(|entry| entry.identity.as_ref() == Some(&new_id))
+            {
+                return failure("This scratch shortcut is already saved.");
+            }
+            let mut values = entries
+                .into_iter()
+                .filter_map(|entry| {
+                    (entry.rule.as_ref() != input.replace.as_ref()).then_some(entry.value)
+                })
+                .collect::<Vec<_>>();
+            if values.len() == MAX_KEYBINDINGS_COUNT {
+                return failure("The scratch keybinding list is full.");
+            }
+            values.push(serde_json::to_value(input.rule).expect("Rule serializes"));
+            values
+        }
+        Change::Remove(rule) => {
+            if !owns(&rule) {
+                return failure("This saved shortcut changed. Reload and try again.");
+            }
+            entries
+                .into_iter()
+                .filter_map(|entry| (entry.rule.as_ref() != Some(&rule)).then_some(entry.value))
+                .collect()
+        }
+    };
+    match store.write(serialize_entries(&next).as_bytes()) {
+        Ok(()) => Dispatch::Success(json!({"rules": next})),
+        Err(_) => failure("The shortcut change could not be saved."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,6 +594,116 @@ mod tests {
             command: command.into(),
             when: when.map(Into::into),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn scratch_keybindings_require_both_scopes_before_observing_state() {
+        use crate::services::{Dispatch, ServiceContext};
+        let root = tempfile::tempdir().unwrap();
+        let store = ScratchStore::open(root.path()).unwrap();
+        let target = json!({"command":"sidebar.toggle","key":"mod+k"});
+        for (granted, missing) in [
+            (vec!["orchestration:read"], "settings:write"),
+            (vec!["settings:write"], "orchestration:read"),
+        ] {
+            let ctx = ServiceContext {
+                state_dir: root.path().to_path_buf(),
+                workspace_root: root.path().to_path_buf(),
+                granted_scopes: granted.into_iter().map(str::to_owned).collect(),
+            };
+            for (tag, body) in [
+                (NATIVE_LIST, json!({})),
+                (NATIVE_UPSERT, target.clone()),
+                (NATIVE_REMOVE, target.clone()),
+            ] {
+                let Dispatch::Failure(error) = native_dispatch(&ctx, &store, tag, &body).await
+                else {
+                    panic!("Unscoped scratch operation was accepted");
+                };
+                assert_eq!(error["requiredPermission"], missing);
+            }
+        }
+        assert!(!root.path().join("native-keybindings-scratch.json").exists());
+        assert!(!config_path(root.path()).exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn scratch_keybindings_refuse_linked_config_and_keep_normal_bytes() {
+        use crate::services::{Dispatch, ServiceContext};
+        let root = tempfile::tempdir().unwrap();
+        let ordinary = config_path(root.path());
+        let store = ScratchStore::open(root.path()).unwrap();
+        let scratch = root.path().join("native-keybindings-scratch.json");
+        let body = br#"[{"command":"sidebar.toggle","key":"mod+y"}]"#;
+        fs::write(&ordinary, body).unwrap();
+        let ctx = ServiceContext {
+            state_dir: root.path().to_path_buf(),
+            workspace_root: root.path().to_path_buf(),
+            granted_scopes: vec!["orchestration:read".into(), "settings:write".into()],
+        };
+        type CreateLink = fn(&Path, &Path) -> io::Result<()>;
+        let links: [CreateLink; 2] = [
+            |ordinary, scratch| std::os::unix::fs::symlink(ordinary, scratch),
+            |ordinary, scratch| fs::hard_link(ordinary, scratch),
+        ];
+        for create_link in links {
+            create_link(&ordinary, &scratch).unwrap();
+            let target = json!({"command":"sidebar.toggle","key":"mod+k"});
+            assert!(matches!(
+                native_dispatch(&ctx, &store, NATIVE_LIST, &json!({})).await,
+                Dispatch::Failure(_)
+            ));
+            assert!(matches!(
+                native_dispatch(&ctx, &store, NATIVE_UPSERT, &target).await,
+                Dispatch::Failure(_)
+            ));
+            assert_eq!(fs::read(&ordinary).unwrap(), body);
+            fs::remove_file(&scratch).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn scratch_keybindings_reject_equivalent_but_stale_literal_mutation_targets() {
+        use crate::services::{Dispatch, ServiceContext};
+        let root = tempfile::tempdir().unwrap();
+        let store = ScratchStore::open(root.path()).unwrap();
+        let ctx = ServiceContext {
+            state_dir: root.path().to_path_buf(),
+            workspace_root: root.path().to_path_buf(),
+            granted_scopes: vec!["orchestration:read".into(), "settings:write".into()],
+        };
+        let current = json!({"command":"sidebar.toggle","key":"cmd+K","when":"a&&!b"});
+        let stale = json!({"command":"sidebar.toggle","key":"meta+k","when":"a && !b"});
+        let change = json!({"command":"sidebar.toggle","key":"mod+q","replace":stale});
+        assert!(matches!(
+            native_dispatch(&ctx, &store, NATIVE_UPSERT, &current).await,
+            Dispatch::Success(_)
+        ));
+        for (tag, body) in [
+            (NATIVE_UPSERT, stale.clone()),
+            (NATIVE_UPSERT, change),
+            (NATIVE_REMOVE, stale),
+        ] {
+            assert!(matches!(
+                native_dispatch(&ctx, &store, tag, &body).await,
+                Dispatch::Failure(_)
+            ));
+        }
+        let Dispatch::Success(still_saved) =
+            native_dispatch(&ctx, &store, NATIVE_LIST, &json!({})).await
+        else {
+            panic!("Could not reload scratch state");
+        };
+        assert_eq!(still_saved, json!({"rules":[current]}));
+        let Dispatch::Success(removed) =
+            native_dispatch(&ctx, &store, NATIVE_REMOVE, &current).await
+        else {
+            panic!("The literal saved row was not removable");
+        };
+        assert_eq!(removed, json!({"rules":[]}));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use tokio::{
-    sync::broadcast::error::TryRecvError,
+    sync::broadcast::{Receiver, error::TryRecvError},
     time::{Instant, timeout_at},
 };
 
@@ -21,13 +21,12 @@ use super::{
     bound_acp_progress_view::{BoundAcpProgressScope, BoundAcpProgressView},
     bound_acp_run_outcome::BoundAcpCompletionFrames,
     bound_acp_start::BoundAcpStart,
-    event::StoredEvent,
     first_send_sqlite::FirstSendRequest,
-    ids::{EffectId, IdAllocator, Timestamp},
+    ids::{EffectId, IdAllocator, ProviderTurnId, Timestamp},
     ingest::ProviderTurnEventStamp,
-    outbox::ClaimRequest,
+    outbox::{ClaimRequest, EffectRow},
     outbox_sqlite::SqliteOutbox,
-    provider::AdapterEventKind,
+    provider::{AdapterEvent, AdapterEventKind},
     run_start_sqlite::RunStartTarget,
     start_ack_sqlite::acknowledge_claimed_start,
 };
@@ -44,15 +43,15 @@ const SECOND_WORKER: &str = "bound-local-second-start";
 /// The caller exclusively owns this slot, Store/outbox pair and retained
 /// transport. An error after durable intake is unresolved, not permission
 /// to retry, alter the lease, cancel the peer, or reassign the second slot.
-pub(crate) async fn run_bound_acp_second_send(
+pub(super) async fn start_bound_acp_second_send<'a>(
     store: &Store,
     outbox: &SqliteOutbox,
     adapter: &AcpProviderAdapter,
-    predecessor: &BoundAcpRunning<'_>,
-    input: &BoundAcpContinuationInput<'_>,
+    predecessor: &'a BoundAcpRunning<'a>,
+    input: &'a BoundAcpContinuationInput<'a>,
     ids: &mut IdAllocator,
     admitted: impl FnOnce(),
-) -> Stored<Vec<StoredEvent>> {
+) -> Stored<BoundAcpSecondRunning<'a>> {
     let deadline = Instant::now() + SECOND_LIMIT;
     let old = predecessor.scope();
     let bound = predecessor.binding();
@@ -106,23 +105,8 @@ pub(crate) async fn run_bound_acp_second_send(
             .ok_or_else(unresolved)?;
         prepare_bound_acp_continuation_start(store, input, &lease, &Timestamp::now(), ids)
             .map_err(|_| unresolved())?;
-        let preparation = || BoundAcpContinuationPreparation {
-            predecessor,
-            first_command: input.first_command,
-            first: FirstSendRequest {
-                thread: first.thread,
-                message: first.message,
-                target: first.target,
-                provider_template: first.provider_template,
-                model: first.model,
-                accepted_at: first.accepted_at,
-            },
-            command,
-            request: next,
-            lease: &lease,
-        };
         let (peer, turn, provider_turn) =
-            prepare_bound_acp_continuation(store, adapter, preparation())
+            prepare_bound_acp_continuation(store, adapter, prepare(predecessor, input, &lease))
                 .map_err(|_| unresolved())?
                 .into_parts();
         if !std::ptr::eq(peer, live) || Instant::now() >= deadline {
@@ -142,7 +126,7 @@ pub(crate) async fn run_bound_acp_second_send(
         persist_bound_acp_continuation_running(
             store,
             adapter,
-            &preparation(),
+            &prepare(predecessor, input, &lease),
             &running,
             ProviderTurnEventStamp {
                 event_id: ids.next_event_id(),
@@ -169,51 +153,137 @@ pub(crate) async fn run_bound_acp_second_send(
         )
         .map_err(|_| unresolved())?;
 
-        // The native bound adapter may emit exactly one volatile prefix
-        // before its final suffix. Validate ownership and discard it; it is
-        // never a durable assistant fact or permission to skip other frames.
-        let mut reply = frames.recv().await.map_err(|_| unresolved())?;
-        if reply.kind == AdapterEventKind::BOUND_ACP_PREVIEW_PREFIX {
-            let scope = BoundAcpProgressScope {
-                provider_turn: &provider_turn,
-                ordinal: 2,
-            };
-            let mut view = BoundAcpProgressView::new(scope).ok_or_else(unresolved)?;
-            if !view.observe(Some(scope), &reply) {
-                return Err(unresolved());
-            }
-            reply = frames.recv().await.map_err(|_| unresolved())?;
-        }
-        if reply.kind.as_str() != "message.updated" {
+        if Instant::now() >= deadline {
             return Err(unresolved());
         }
-        let provider = frames.recv().await.map_err(|_| unresolved())?;
-        if provider.kind.as_str() != "provider_turn.updated" {
-            return Err(unresolved());
-        }
-        let terminal = frames.recv().await.map_err(|_| unresolved())?;
-        if terminal.kind.as_str() != "turn.terminal"
-            || !matches!(frames.try_recv(), Err(TryRecvError::Empty))
-            || Instant::now() >= deadline
-        {
-            return Err(unresolved());
-        }
-
-        settle_bound_acp_continuation_completion(
-            store,
-            &preparation(),
-            BoundAcpCompletionFrames {
-                running: &running,
-                reply: &reply,
-                provider: &provider,
-                terminal: &terminal,
-            },
-            ids,
-        )
-        .map_err(|_| unresolved())
+        Ok(BoundAcpSecondRunning {
+            predecessor,
+            input,
+            lease,
+            provider_turn,
+            running,
+            frames,
+            deadline,
+            progress_seen: false,
+            suffix: Vec::with_capacity(3),
+        })
     })
     .await
     .map_err(|_| unresolved())?
+}
+
+/// The serialized owner receives this exact original subscription only
+/// after the matching ordinal-two Running frame and start ACK are durable.
+/// It is local runtime evidence, not a remote acceptance receipt or a way
+/// to reconstruct the turn from a persisted row.
+#[must_use]
+pub(super) struct BoundAcpSecondRunning<'a> {
+    predecessor: &'a BoundAcpRunning<'a>,
+    input: &'a BoundAcpContinuationInput<'a>,
+    lease: EffectRow,
+    provider_turn: ProviderTurnId,
+    running: AdapterEvent,
+    frames: Receiver<AdapterEvent>,
+    deadline: Instant,
+    progress_seen: bool,
+    suffix: Vec<AdapterEvent>,
+}
+
+impl BoundAcpSecondRunning<'_> {
+    pub(super) fn is_running(&self) -> bool {
+        self.suffix.is_empty() && Instant::now() < self.deadline
+    }
+
+    /// Check at most one volatile prefix, the exact three-frame natural
+    /// suffix and the final emptiness check. A partial suffix stays private:
+    /// it is neither still Running nor an authoritative completed reply.
+    pub(super) fn poll(&mut self, store: &Store, ids: &mut IdAllocator) -> Stored<bool> {
+        if Instant::now() >= self.deadline {
+            return Err(unresolved());
+        }
+        for _ in 0..5 {
+            match self.frames.try_recv() {
+                Ok(frame) => self.accept(frame)?,
+                Err(TryRecvError::Empty) => return self.finish_if_ready(store, ids),
+                Err(TryRecvError::Closed | TryRecvError::Lagged(_)) => return Err(unresolved()),
+            }
+        }
+        Err(unresolved())
+    }
+
+    fn accept(&mut self, frame: AdapterEvent) -> Stored<()> {
+        if frame.kind == AdapterEventKind::BOUND_ACP_PREVIEW_PREFIX {
+            if self.progress_seen || !self.suffix.is_empty() {
+                return Err(unresolved());
+            }
+            let scope = BoundAcpProgressScope {
+                provider_turn: &self.provider_turn,
+                ordinal: 2,
+            };
+            let mut view = BoundAcpProgressView::new(scope).ok_or_else(unresolved)?;
+            if !view.observe(Some(scope), &frame) {
+                return Err(unresolved());
+            }
+            self.progress_seen = true;
+            return Ok(());
+        }
+        let expected = match self.suffix.len() {
+            0 => "message.updated",
+            1 => "provider_turn.updated",
+            2 => "turn.terminal",
+            _ => return Err(unresolved()),
+        };
+        if frame.kind.as_str() != expected {
+            return Err(unresolved());
+        }
+        self.suffix.push(frame);
+        Ok(())
+    }
+
+    fn finish_if_ready(&mut self, store: &Store, ids: &mut IdAllocator) -> Stored<bool> {
+        let [reply, provider, terminal] = self.suffix.as_slice() else {
+            return Ok(false);
+        };
+        if Instant::now() >= self.deadline {
+            return Err(unresolved());
+        }
+        settle_bound_acp_continuation_completion(
+            store,
+            &prepare(self.predecessor, self.input, &self.lease),
+            BoundAcpCompletionFrames {
+                running: &self.running,
+                reply,
+                provider,
+                terminal,
+            },
+            ids,
+        )
+        .map_err(|_| unresolved())?;
+        Ok(true)
+    }
+}
+
+fn prepare<'a>(
+    predecessor: &'a BoundAcpRunning<'a>,
+    input: &'a BoundAcpContinuationInput<'a>,
+    lease: &'a EffectRow,
+) -> BoundAcpContinuationPreparation<'a> {
+    let first = &input.first;
+    BoundAcpContinuationPreparation {
+        predecessor,
+        first_command: input.first_command,
+        first: FirstSendRequest {
+            thread: first.thread,
+            message: first.message,
+            target: first.target,
+            provider_template: first.provider_template,
+            model: first.model,
+            accepted_at: first.accepted_at,
+        },
+        command: input.second_command,
+        request: &input.second,
+        lease,
+    }
 }
 
 fn same_binding(left: &BoundAcpStart, right: &BoundAcpStart) -> bool {

@@ -105,6 +105,7 @@ pub(crate) fn run(
     appearance: Appearance,
     screen: String,
     fixture_mode: bool,
+    native_keybindings_scratch: bool,
 ) {
     let client = if matches!(
         screen.as_str(),
@@ -130,6 +131,7 @@ pub(crate) fn run(
     let state = AppState {
         client,
         fixture_preview,
+        native_keybindings_scratch,
     };
     Application::new().run(move |cx| {
         crate::appearance::install(cx, appearance);

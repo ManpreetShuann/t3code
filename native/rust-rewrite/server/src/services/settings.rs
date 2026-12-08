@@ -10,6 +10,10 @@ mod background;
 mod host;
 mod json_schema;
 mod keybindings;
+pub(crate) use keybindings::{
+    ScratchStore, native_dispatch as scratch_keybindings_dispatch,
+    owns_native as owns_scratch_keybindings,
+};
 mod patch;
 mod processes;
 mod runtime_limits;

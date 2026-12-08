@@ -16,6 +16,8 @@ pub(crate) struct AppState {
     pub(crate) client: Option<Client>,
     /// Only set by the explicit launcher mode after exact read-only login.
     pub(crate) fixture_preview: bool,
+    /// Only the explicit shell launcher can request the opt-in scratch editor.
+    pub(crate) native_keybindings_scratch: bool,
 }
 
 /// One screen of the original web app.

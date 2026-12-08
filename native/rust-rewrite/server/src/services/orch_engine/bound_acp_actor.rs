@@ -28,7 +28,7 @@ use super::{
     bound_acp_route_status::{
         BoundAcpRouteStatus, OwnedBoundAcpRouteStatus, read_bound_acp_route_status,
     },
-    bound_acp_second_owner::run_bound_acp_second_send,
+    bound_acp_second_owner::start_bound_acp_second_send,
     bound_acp_selected_retained_snapshot::SelectedRetiredProof,
     bound_acp_start::BoundAcpStart,
     bound_acp_stop_begin::begin_bound_acp_stop,
@@ -874,8 +874,8 @@ async fn drive_second(
     };
     let input = launch.input(binding, &first_at);
     let mut admission_reply = Some(respond);
-    let settled = {
-        let operation = run_bound_acp_second_send(
+    let start = {
+        let operation = start_bound_acp_second_send(
             owned.store(),
             owned.outbox(),
             adapter,
@@ -892,44 +892,12 @@ async fn drive_second(
         loop {
             tokio::select! {
                 biased;
-                result = &mut operation => break result.is_ok(),
+                result = &mut operation => break result,
                 request = inbox.recv() => match request {
-                    Some(Request::Status(id, respond)) => {
-                        let result = if &id == command {
-                            Ok(BoundAcpRouteStatus::Unconfirmed)
-                        } else if &id == first.command.command_id() {
-                            status(owned, binding, first, None)
-                        } else {
-                            Ok(BoundAcpRouteStatus::Unknown)
-                        };
-                        let _ = respond.send(result);
+                    Some(request) => {
+                        answer_second_in_progress(owned, binding, first, command, false, request);
                     }
-                    Some(Request::History(id, respond)) => {
-                        let result = if &id == command {
-                            Ok(BoundAcpNativeHistory::Pending)
-                        } else if &id == first.command.command_id() {
-                            first_history(owned, binding, first)
-                        } else {
-                            Ok(BoundAcpNativeHistory::Absent)
-                        };
-                        let _ = respond.send(result);
-                    }
-                    Some(Request::TwoTurnHistory(respond)) => {
-                        let _ = respond.send(Ok(BoundAcpTwoTurnRead::Unavailable));
-                    }
-                    Some(Request::SecondEligible(respond)) => {
-                        let _ = respond.send(Ok(false));
-                    }
-                    Some(Request::Send(_, respond) | Request::Stop(_, respond)) => {
-                        let _ = respond.send(Err(refused()));
-                    }
-                    Some(Request::OriginalHistory(respond)) => {
-                        let _ = respond.send(Err(refused()));
-                    }
-                    Some(Request::OriginalBounded(respond)) => {
-                        let _ = respond.send(Err(refused()));
-                    }
-                    None => break operation.await.is_ok(),
+                    None => break operation.await,
                 },
             }
         }
@@ -938,7 +906,88 @@ async fn drive_second(
     if let Some(respond) = admission_reply {
         let _ = respond.send(Err(unresolved()));
     }
-    (admitted, settled)
+    let Ok(mut running) = start else {
+        return (admitted, false);
+    };
+
+    // Keep the real ordinal-two receiver under the exclusive owner. Pending
+    // startup remains unconfirmed; only this durable local Running witness
+    // can supply active status, and Stop is still unsupported for this slot.
+    let mut tick = interval(POLL_PERIOD);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut receive = true;
+    loop {
+        match running.poll(owned.store(), ids) {
+            Ok(true) => return (admitted, true),
+            Ok(false) => {}
+            Err(_) => return (admitted, false),
+        }
+        tokio::select! {
+            biased;
+            _ = tick.tick() => {}
+            request = inbox.recv(), if receive => match request {
+                Some(request) => {
+                    answer_second_in_progress(
+                        owned, binding, first, command, running.is_running(), request,
+                    );
+                }
+                // No new callers remain, but already admitted work still
+                // drains through its own exact terminal or existing deadline.
+                None => receive = false,
+            },
+        }
+    }
+}
+
+fn answer_second_in_progress(
+    owned: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    first: &BoundAcpOwnerSend,
+    command: &CommandId,
+    running: bool,
+    request: Request,
+) {
+    match request {
+        Request::Status(id, respond) => {
+            let result = if &id == command {
+                Ok(if running {
+                    BoundAcpRouteStatus::Running { prefix: None }
+                } else {
+                    BoundAcpRouteStatus::Unconfirmed
+                })
+            } else if &id == first.command.command_id() {
+                status(owned, binding, first, None)
+            } else {
+                Ok(BoundAcpRouteStatus::Unknown)
+            };
+            let _ = respond.send(result);
+        }
+        Request::History(id, respond) => {
+            let result = if &id == command {
+                Ok(BoundAcpNativeHistory::Pending)
+            } else if &id == first.command.command_id() {
+                first_history(owned, binding, first)
+            } else {
+                Ok(BoundAcpNativeHistory::Absent)
+            };
+            let _ = respond.send(result);
+        }
+        Request::TwoTurnHistory(respond) => {
+            let _ = respond.send(Ok(BoundAcpTwoTurnRead::Unavailable));
+        }
+        Request::SecondEligible(respond) => {
+            let _ = respond.send(Ok(false));
+        }
+        Request::Send(_, respond) | Request::Stop(_, respond) => {
+            let _ = respond.send(Err(refused()));
+        }
+        Request::OriginalHistory(respond) => {
+            let _ = respond.send(Err(refused()));
+        }
+        Request::OriginalBounded(respond) => {
+            let _ = respond.send(Err(refused()));
+        }
+    }
 }
 
 fn eligible(

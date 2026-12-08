@@ -434,6 +434,9 @@ async fn upgrade(
             services,
         )
     };
+    let native_keybindings_scratch = services
+        .as_ref()
+        .and(auth.native_keybindings_scratch.clone());
     let test_thread = auth.test_thread;
     let message_limit = if services.is_some() {
         MAX_SERVICE_MESSAGE_BYTES
@@ -459,6 +462,7 @@ async fn upgrade(
                             metadata_compat,
                             dormant_projection,
                             services,
+                            native_keybindings_scratch,
                             ..Default::default()
                         },
                     ),
@@ -610,6 +614,7 @@ struct Connection {
     metadata_compat: Option<native_metadata::ConnectionLane>,
     dormant_projection: Option<Arc<dormant_projection::DormantLane>>,
     services: Option<Arc<crate::services::ServiceContext>>,
+    native_keybindings_scratch: Option<Arc<crate::services::settings::ScratchStore>>,
 }
 
 struct Subscription {
@@ -629,7 +634,10 @@ async fn serve(socket: &mut WebSocket, mut connection: Connection) -> Option<&'s
         .test_thread
         .as_ref()
         .map(|store| store.watch_updates());
-    let mut service_calls = service_lane::Calls::new(connection.services.clone());
+    let mut service_calls = service_lane::Calls::new(
+        connection.services.clone(),
+        connection.native_keybindings_scratch.clone(),
+    );
     loop {
         let poll_live = connection
             .thread_subscription

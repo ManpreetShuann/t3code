@@ -237,6 +237,9 @@ struct Args {
     /// Enable the disposable sample-thread screen on a read-only fixture.
     #[arg(long, requires = "app")]
     app_fixture: bool,
+    /// Edit inactive keybindings only on an explicitly enabled scratch owner server.
+    #[arg(long, requires = "app", conflicts_with_all = ["app_fixture", "check_app"])]
+    app_keybindings_scratch: bool,
     /// Check the read-only shell fixture without opening a window.
     #[arg(long, requires = "app", conflicts_with_all = ["check_appearance", "check_native_projects", "check_native_project_run", "check_local_workspace", "check_approved_files_chat", "check_test_acp_chat"])]
     check_app: bool,
@@ -4529,6 +4532,7 @@ fn main() {
             legacy_appearance,
             screen,
             args.app_fixture,
+            args.app_keybindings_scratch,
         );
         return;
     }
