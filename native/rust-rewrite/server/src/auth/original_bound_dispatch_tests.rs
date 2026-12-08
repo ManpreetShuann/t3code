@@ -228,6 +228,169 @@ async fn signed_first_message_launch_prepares_and_reopens_on_real_loopback() {
 }
 
 #[tokio::test]
+async fn phased_original_project_delete_replays_exact_tombstone_after_denied_activation() {
+    timeout(
+        Duration::from_secs(12),
+        LocalSet::new().run_until(exercise_phased_project_delete()),
+    )
+    .await
+    .expect("bounded original project delete");
+}
+
+async fn exercise_phased_project_delete() {
+    use super::phased_bound_reads::wire_test::get;
+    use super::phased_project_reads::wire_test::assert_snapshot;
+
+    const PROJECTS: &str = "/api/projects";
+    const SHELL: &str = "/api/orchestration/shell";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let origin = format!("http://{address}");
+    let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let environment = Uuid::new_v4();
+    let (auth, supervisor, create_task) = BrowserAuth::new(address, environment, Some(&nonce))
+        .unwrap()
+        .with_private_discoverable_phased_client_thread_create(environment)
+        .unwrap();
+    let scope = supervisor.scope().clone();
+    let actor = spawn_local(create_task.run());
+    let router = routes(auth);
+    let (shutdown, server) = serve(listener, router.clone());
+    let cookie = sign_in(&router, address, &origin, &nonce).await;
+    let project = assert_snapshot(&router, address, &cookie, scope.project.as_str()).await;
+    let (status, bytes) = get(address, SHELL, Some(&cookie), false).await;
+    assert_eq!(status, 200);
+    let before: Value = serde_json::from_slice(&bytes).unwrap();
+    let prior_sequence = before["snapshotSequence"].as_u64().unwrap();
+    assert_eq!(before["threads"], json!([]));
+
+    let command_id = Uuid::new_v4().to_string();
+    let delete = json!({
+        "type": "project.delete", "projectId": scope.project, "commandId": command_id,
+    });
+    assert_eq!(
+        delete_project_http(address, &origin, None, &delete).await.0,
+        401
+    );
+    assert_eq!(
+        delete_project_http(address, "http://foreign.invalid", Some(&cookie), &delete)
+            .await
+            .0,
+        403
+    );
+    let mut foreign = delete.clone();
+    foreign["projectId"] = json!(Uuid::new_v4().to_string());
+    assert_eq!(
+        delete_project_http(address, &origin, Some(&cookie), &foreign)
+            .await
+            .0,
+        400
+    );
+
+    let (status, tombstone) = delete_project_http(address, &origin, Some(&cookie), &delete).await;
+    assert_eq!(status, 200);
+    let deleted: Value = serde_json::from_slice(&tombstone).unwrap();
+    let date = deleted["deletedAt"].as_str().unwrap();
+    assert!(date.parse::<jiff::Timestamp>().is_ok());
+    let mut expected = project;
+    expected["repositoryIdentity"] = Value::Null;
+    expected["faviconPath"] = Value::Null;
+    expected["projectIcon"] = Value::Null;
+    expected["deletedAt"] = json!(date);
+    expected["updatedAt"] = json!(date);
+    assert_eq!(deleted, expected);
+    assert_eq!(
+        delete_project_http(address, &origin, Some(&cookie), &delete).await,
+        (200, tombstone.clone())
+    );
+
+    // With no accepted thread the exact durable owner must remain on the
+    // authoring phase; activation must not exchange bytes with the inert peer.
+    let (stream, mut inert_peer) = duplex(4096);
+    let (_eof, closed) = oneshot::channel();
+    assert!(
+        timeout(
+            Duration::from_secs(2),
+            supervisor.activate(stream, closed, false)
+        )
+        .await
+        .expect("refuse activation before starting provider")
+        .is_err()
+    );
+    let mut peer_bytes = Vec::new();
+    inert_peer.read_to_end(&mut peer_bytes).await.unwrap();
+    assert!(peer_bytes.is_empty());
+    assert_eq!(
+        delete_project_http(address, &origin, Some(&cookie), &delete).await,
+        (200, tombstone)
+    );
+    let mut new_command = delete;
+    new_command["commandId"] = json!(Uuid::new_v4().to_string());
+    assert_eq!(
+        delete_project_http(address, &origin, Some(&cookie), &new_command)
+            .await
+            .0,
+        400
+    );
+
+    let (status, bytes) = get(address, PROJECTS, Some(&cookie), false).await;
+    assert_eq!(status, 200);
+    let projects: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(projects["projects"], json!([]));
+    let (status, bytes) = get(address, SHELL, Some(&cookie), false).await;
+    assert_eq!(status, 200);
+    let shell: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(shell["snapshotSequence"], prior_sequence + 1);
+    assert_eq!(shell["projects"], json!([]));
+    assert_eq!(shell["threads"], json!([]));
+
+    drop(router);
+    shutdown.send(()).unwrap();
+    server.await.unwrap().unwrap();
+    actor.await.unwrap();
+}
+
+async fn delete_project_http(
+    address: SocketAddr,
+    origin: &str,
+    cookie: Option<&str>,
+    payload: &Value,
+) -> (u16, Vec<u8>) {
+    let cookie = cookie.map_or_else(String::new, |cookie| format!("Cookie: {cookie}\r\n"));
+    let payload = payload.to_string();
+    let mut socket = TcpStream::connect(address).await.unwrap();
+    let request = format!(
+        "POST /api/projects/mutate HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{cookie}\r\n{payload}",
+        payload.len(),
+    );
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut wire = Vec::new();
+    socket
+        .take(HTTP_LIMIT)
+        .read_to_end(&mut wire)
+        .await
+        .unwrap();
+    let body = wire
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    let headers = std::str::from_utf8(&wire[..body]).unwrap();
+    let status = headers
+        .split_ascii_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        headers
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case("cache-control: private, no-store"))
+    );
+    (status, wire[body..].to_vec())
+}
+
+#[tokio::test]
 async fn phased_signed_dispatch_creates_then_sends_on_one_listener_after_reconnect() {
     timeout(
         Duration::from_secs(12),

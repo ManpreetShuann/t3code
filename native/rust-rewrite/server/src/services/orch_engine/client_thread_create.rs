@@ -14,7 +14,10 @@ use super::{
     bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
     bound_acp_owned_store::BoundAcpOwnedStore,
     command::{Origin, ServerCommand},
-    dormant_shell_owner::DormantShellOwner,
+    dormant_shell_owner::{
+        DormantShellOwner,
+        dormant_project_delete::{EmptyProjectDelete, EmptyProjectDeleteError},
+    },
     dormant_shell_snapshot::{read_dormant_event_thread_projection, read_dormant_shell},
     ids::{CommandId, ProjectId, ProviderInstanceId, ThreadId},
 };
@@ -169,6 +172,18 @@ impl PendingClientThreadCreate {
             "projection": projection,
             "resumed": resumed,
         }))
+    }
+
+    /// Calls the same ledger owner as Create/Launch, not the actor cache.
+    pub(super) fn delete_project(
+        &self,
+        project: &ProjectId,
+        command: &CommandId,
+    ) -> Result<EmptyProjectDelete, EmptyProjectDeleteError> {
+        if command == &self.create_command || command == &self.launch_command {
+            return Err(EmptyProjectDeleteError::Refused);
+        }
+        self.owner.dispatch_empty_project_delete(project, command)
     }
 
     pub(super) fn is_accepted(&self) -> bool {

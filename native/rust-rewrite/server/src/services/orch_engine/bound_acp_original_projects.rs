@@ -1,19 +1,26 @@
 //! Read-only subset of the pinned original ProjectSnapshot contract for one
 //! explicitly owned scratch project. No scanning, enrichment or mutation.
 
-#[cfg(unix)]
-use rusqlite::Connection;
 use rusqlite::params;
+#[cfg(unix)]
+use rusqlite::{Connection, Transaction};
 use serde::Serialize;
 
 use super::{bound_acp_owned_store::BoundAcpOwnedStore, ids::Timestamp};
+#[cfg(unix)]
+use super::{
+    dormant_shell_owner::DormantShellOwner, dormant_shell_snapshot::read_verified_dormant_shell,
+};
 use crate::services::orchestration::db::{StoreError, Stored};
 
 #[derive(Clone, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoundAcpOriginalProjectSnapshot {
-    projects: [OriginalProject; 1],
+    projects: Vec<OriginalProject>,
     updated_at: Timestamp,
+    #[cfg(unix)]
+    #[serde(skip)]
+    owner_project_id: String,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize)]
@@ -100,10 +107,27 @@ pub(super) fn read_dormant_original_project(
     project_snapshot(project, title, workspace_root, created_at, updated_at)
 }
 
+/// No array element establishes authority: only the exact already-owned
+/// transaction can prove the disconnected empty snapshot.
+#[cfg(unix)]
+pub(super) fn read_dormant_deleted_project(
+    db: &Transaction<'_>,
+    owner: &DormantShellOwner,
+) -> Stored<BoundAcpOriginalProjectSnapshot> {
+    if !read_verified_dormant_shell(db, owner)?.has_removed_project() {
+        return Err(unavailable());
+    }
+    Ok(BoundAcpOriginalProjectSnapshot {
+        projects: Vec::new(),
+        updated_at: Timestamp::now(),
+        owner_project_id: owner.project_id().as_str().to_owned(),
+    })
+}
+
 #[cfg(unix)]
 impl BoundAcpOriginalProjectSnapshot {
     pub(crate) fn project_id(&self) -> &str {
-        &self.projects[0].id
+        &self.owner_project_id
     }
 }
 
@@ -120,7 +144,7 @@ fn project_snapshot(
         return Err(unavailable());
     }
     Ok(BoundAcpOriginalProjectSnapshot {
-        projects: [OriginalProject {
+        projects: vec![OriginalProject {
             id: project.to_owned(),
             title,
             workspace_root,
@@ -136,6 +160,8 @@ fn project_snapshot(
             deleted_at: None,
         }],
         updated_at: Timestamp::now(),
+        #[cfg(unix)]
+        owner_project_id: project.to_owned(),
     })
 }
 
@@ -153,6 +179,31 @@ mod tests {
     use super::*;
     use crate::services::orch_engine::ids::ProviderInstanceId;
     use serde_json::json;
+
+    #[test]
+    fn a_real_tombstone_yields_an_empty_project_snapshot_for_the_same_owner() {
+        use crate::services::orch_engine::ids::CommandId;
+
+        let owner = DormantShellOwner::new().unwrap();
+        let id = owner.project_id();
+        let read = || {
+            owner.with_store(|store| {
+                let tx = store.connection().unchecked_transaction()?;
+                let snapshot = read_dormant_deleted_project(&tx, &owner)?;
+                tx.commit()?;
+                Ok(snapshot)
+            })
+        };
+        assert!(read().is_err());
+        let command = CommandId::new(uuid::Uuid::new_v4().to_string());
+        owner.dispatch_empty_project_delete(id, &command).unwrap();
+        let projects = read().unwrap();
+        assert_eq!(projects.project_id(), id.as_str());
+        let wire = serde_json::to_value(projects).unwrap();
+        assert_eq!(wire["projects"], json!([]));
+        assert!(wire["updatedAt"].is_string());
+        assert!(wire.get("ownerProjectId").is_none());
+    }
 
     #[test]
     fn exact_private_project_only_and_no_fabricated_metadata() {

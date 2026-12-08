@@ -26,6 +26,8 @@ use super::{
 use crate::services::orch_engine::{
     client_thread_create_intake::{ClientThreadCreateIntake, ClientThreadCreateScope},
     command::ServerCommand,
+    dormant_shell_owner::dormant_project_delete::{EmptyProjectDelete, EmptyProjectDeleteError},
+    ids::{CommandId, ProjectId},
 };
 
 const MAX_FRAME: usize = 4 * 1024;
@@ -67,6 +69,19 @@ impl Lane {
         self.intake.original_projects(expiry).await
     }
 
+    /// The HTTP caller must first establish live owner and operate scope.
+    pub(in crate::auth) async fn delete_project(
+        &self,
+        project: ProjectId,
+        command: CommandId,
+        expiry: Instant,
+    ) -> Result<EmptyProjectDelete, EmptyProjectDeleteError> {
+        if project != self.scope().project {
+            return Err(EmptyProjectDeleteError::Refused);
+        }
+        self.intake.delete_project(project, command, expiry).await
+    }
+
     /// Called only after validating the original HTTP protocol and session.
     /// This is the actual HTTP shell shape, including its identity digest.
     pub(in crate::auth) async fn snapshot(
@@ -88,10 +103,19 @@ impl Lane {
         let scope = self.scope();
         let projects = snapshot["projects"].as_array()?;
         let threads = snapshot["threads"].as_array()?;
-        if !(matches!(projects.as_slice(), [project] if project["id"] == scope.project.as_str())
-            && (threads.is_empty()
-                || matches!(threads.as_slice(), [thread] if thread["id"] == scope.thread.as_str()
-                    && thread["projectId"] == scope.project.as_str()))
+        let scoped = match projects.as_slice() {
+            [project] if project["id"] == scope.project.as_str() => {
+                threads.is_empty()
+                    || matches!(threads.as_slice(), [thread]
+                        if thread["id"] == scope.thread.as_str()
+                            && thread["projectId"] == scope.project.as_str())
+            }
+            // Only this same actor's SQLite projector produces an empty
+            // project array after proving the exact owner tombstone.
+            [] => threads.is_empty(),
+            _ => false,
+        };
+        if !(scoped
             && snapshot["archivedThreads"]
                 .as_array()
                 .is_some_and(Vec::is_empty)
@@ -354,7 +378,11 @@ enum Frame {
     Create(Value, ServerCommand),
     Launch(Value, Box<LaunchPayload>),
     Snapshot(Value, bool),
-    Labels(Value, crate::services::orch_engine::original_thread_labels::ThreadLabels, Vec<String>),
+    Labels(
+        Value,
+        crate::services::orch_engine::original_thread_labels::ThreadLabels,
+        Vec<String>,
+    ),
     Ack(Value),
     Interrupt(Value),
 }

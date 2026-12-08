@@ -13,6 +13,7 @@ use super::{
     bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
     client_thread_create::PendingClientThreadCreate,
     command::ServerCommand,
+    dormant_shell_owner::dormant_project_delete::{EmptyProjectDelete, EmptyProjectDeleteError},
     ids::{CommandId, ProjectId, ProviderInstanceId, ThreadId},
     original_thread_labels::ThreadLabels,
 };
@@ -57,8 +58,22 @@ impl ClientThreadCreateSupervisor {
     }
 
     pub async fn handoff(self, expiry: Instant) -> Stored<ClientThreadHandoff> {
-        self.0.handoff(expiry).await
+        self.handoff_claim(expiry).await.map_err(|_| refused())
     }
+
+    /// An early NoAcceptedThread leaves this exact owner in the actor.
+    pub async fn handoff_claim(
+        self,
+        expiry: Instant,
+    ) -> Result<ClientThreadHandoff, ClientHandoffError> {
+        self.0.handoff_claim(expiry).await
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClientHandoffError {
+    NoAcceptedThread,
+    Refused,
 }
 
 pub struct ClientThreadCreateTask {
@@ -67,7 +82,7 @@ pub struct ClientThreadCreateTask {
     mailbox: mpsc::Receiver<Request>,
 }
 
-type Reply<T> = oneshot::Sender<Stored<T>>;
+type Reply<T, E = StoreError> = oneshot::Sender<Result<T, E>>;
 
 enum Request {
     Snapshot(Instant, Reply<Value>),
@@ -75,7 +90,13 @@ enum Request {
     OriginalLabels(Instant, ThreadLabels, Vec<String>, Reply<Value>),
     Admit(Instant, Box<ServerCommand>, Reply<u64>),
     Launch(Instant, Box<ServerCommand>, Reply<Value>),
-    Handoff(Instant, Reply<ClientThreadHandoff>),
+    DeleteProject(
+        Instant,
+        ProjectId,
+        CommandId,
+        Reply<EmptyProjectDelete, EmptyProjectDeleteError>,
+    ),
+    Handoff(Instant, Reply<ClientThreadHandoff, ClientHandoffError>),
 }
 
 impl ClientThreadCreateIntake {
@@ -123,10 +144,15 @@ impl ClientThreadCreateIntake {
     }
 
     pub(crate) async fn original_labels(
-        &self, kind: ThreadLabels, ids: Vec<String>, expiry: Instant,
+        &self,
+        kind: ThreadLabels,
+        ids: Vec<String>,
+        expiry: Instant,
     ) -> Stored<Value> {
-        self.call(expiry, |reply| Request::OriginalLabels(expiry, kind, ids, reply))
-            .await
+        self.call(expiry, |reply| {
+            Request::OriginalLabels(expiry, kind, ids, reply)
+        })
+        .await
     }
 
     /// Requires the live operate capability, established by the caller. The
@@ -145,10 +171,32 @@ impl ClientThreadCreateIntake {
         .await
     }
 
+    /// Transport must prove live operate permission before entering the actor.
+    pub(crate) async fn delete_project(
+        &self,
+        project: ProjectId,
+        command: CommandId,
+        expiry: Instant,
+    ) -> Result<EmptyProjectDelete, EmptyProjectDeleteError> {
+        self.call_result(
+            expiry,
+            || EmptyProjectDeleteError::Refused,
+            |reply| Request::DeleteProject(expiry, project, command, reply),
+        )
+        .await
+    }
+
     /// Only an in-process engine supervisor can take the actual owner.
-    pub(super) async fn handoff(&self, expiry: Instant) -> Stored<ClientThreadHandoff> {
-        self.call(expiry, |reply| Request::Handoff(expiry, reply))
-            .await
+    async fn handoff_claim(
+        &self,
+        expiry: Instant,
+    ) -> Result<ClientThreadHandoff, ClientHandoffError> {
+        self.call_result(
+            expiry,
+            || ClientHandoffError::Refused,
+            |reply| Request::Handoff(expiry, reply),
+        )
+        .await
     }
 
     async fn call<T>(
@@ -156,17 +204,24 @@ impl ClientThreadCreateIntake {
         expiry: Instant,
         request: impl FnOnce(Reply<T>) -> Request,
     ) -> Stored<T> {
+        self.call_result(expiry, refused, request).await
+    }
+
+    async fn call_result<T, E>(
+        &self,
+        expiry: Instant,
+        error: impl Fn() -> E,
+        request: impl FnOnce(Reply<T, E>) -> Request,
+    ) -> Result<T, E> {
         if Instant::now() >= expiry {
-            return Err(refused());
+            return Err(error());
         }
         let (send, receive) = oneshot::channel();
-        self.mailbox
-            .try_send(request(send))
-            .map_err(|_| refused())?;
+        self.mailbox.try_send(request(send)).map_err(|_| error())?;
         timeout_at(expiry.into(), receive)
             .await
-            .map_err(|_| refused())?
-            .map_err(|_| refused())?
+            .map_err(|_| error())?
+            .map_err(|_| error())?
     }
 }
 
@@ -191,7 +246,10 @@ impl ClientThreadCreateTask {
                 }
                 Request::OriginalLabels(expiry, kind, ids, reply) => {
                     answer(expiry, reply, || {
-                        self.pending.as_ref().ok_or_else(refused)?.original_labels(kind, &ids)
+                        self.pending
+                            .as_ref()
+                            .ok_or_else(refused)?
+                            .original_labels(kind, &ids)
                     });
                 }
                 Request::Admit(expiry, command, reply) => {
@@ -202,31 +260,43 @@ impl ClientThreadCreateTask {
                         self.pending.as_mut().ok_or_else(refused)?.launch(&command)
                     });
                 }
+                Request::DeleteProject(expiry, project, command, reply) => {
+                    answer_result(expiry, reply, EmptyProjectDeleteError::Refused, || {
+                        self.pending
+                            .as_ref()
+                            .ok_or(EmptyProjectDeleteError::Refused)?
+                            .delete_project(&project, &command)
+                    });
+                }
                 Request::Handoff(expiry, reply) => self.handoff(expiry, reply),
             }
         }
     }
 
-    fn handoff(&mut self, expiry: Instant, reply: Reply<ClientThreadHandoff>) {
+    fn handoff(&mut self, expiry: Instant, reply: Reply<ClientThreadHandoff, ClientHandoffError>) {
+        use ClientHandoffError::{NoAcceptedThread, Refused};
         if Instant::now() >= expiry || reply.is_closed() {
-            let _ = reply.send(Err(refused()));
+            let _ = reply.send(Err(Refused));
             return;
         }
-        if !self
-            .pending
-            .as_ref()
-            .is_some_and(PendingClientThreadCreate::is_accepted)
-        {
-            let _ = reply.send(Err(refused()));
-            return;
+        match self.pending.as_ref() {
+            Some(pending) if pending.is_accepted() => {}
+            Some(_) => {
+                let _ = reply.send(Err(NoAcceptedThread));
+                return;
+            }
+            None => {
+                let _ = reply.send(Err(Refused));
+                return;
+            }
         }
         let Some(pending) = self.pending.take() else {
-            let _ = reply.send(Err(refused()));
+            let _ = reply.send(Err(Refused));
             return;
         };
-        let result = pending.handoff();
+        let result = pending.handoff().map_err(|_| Refused);
         let retained = Instant::now() < expiry && result.is_ok();
-        let delivered = reply.send(if retained { result } else { Err(refused()) });
+        let delivered = reply.send(if retained { result } else { Err(Refused) });
         if !retained || delivered.is_err() {
             // The sole writer cannot be recovered after a failed or abandoned
             // transfer. Do not keep issuing success for a dropped ledger.
@@ -259,13 +329,22 @@ impl ClientThreadCreateTask {
 }
 
 fn answer<T>(expiry: Instant, reply: Reply<T>, work: impl FnOnce() -> Stored<T>) {
+    answer_result(expiry, reply, refused(), work);
+}
+
+fn answer_result<T, E>(
+    expiry: Instant,
+    reply: Reply<T, E>,
+    error: E,
+    work: impl FnOnce() -> Result<T, E>,
+) {
     if Instant::now() >= expiry || reply.is_closed() {
-        let _ = reply.send(Err(refused()));
+        let _ = reply.send(Err(error));
         return;
     }
     let result = work();
     if Instant::now() >= expiry {
-        let _ = reply.send(Err(refused()));
+        let _ = reply.send(Err(error));
     } else {
         let _ = reply.send(result);
     }
@@ -303,7 +382,7 @@ mod tests {
             let exact = || ServerCommand::decode_client(&body).unwrap();
             let mut foreign = body.clone();
             foreign["commandId"] = json!(Uuid::new_v4().to_string());
-            assert!(intake.handoff(expiry).await.is_err());
+            assert!(intake.handoff_claim(expiry).await.is_err());
             assert!(intake.admit(exact(), Instant::now()).await.is_err());
             let pristine = intake.snapshot(expiry).await.unwrap();
             assert_eq!(pristine["threads"], json!([]));
@@ -320,7 +399,7 @@ mod tests {
             let accepted = intake.snapshot(expiry).await.unwrap();
             assert_eq!(accepted["snapshotSequence"], sequence);
             assert_eq!(accepted["threads"][0]["id"], intake.scope().thread.as_str());
-            let (a, b) = tokio::join!(intake.handoff(expiry), intake.handoff(expiry));
+            let (a, b) = tokio::join!(intake.handoff_claim(expiry), intake.handoff_claim(expiry));
             let handoff = match (a, b) {
                 (Ok(only), Err(_)) | (Err(_), Ok(only)) => only,
                 _ => panic!("expected exactly one transfer"),
@@ -330,6 +409,71 @@ mod tests {
             assert_eq!(handoff.owned.thread(), &intake.scope().thread);
             assert_eq!(intake.admit(exact(), expiry).await.unwrap(), sequence);
             assert!(intake.snapshot(expiry).await.is_err());
+        });
+    }
+    #[tokio::test]
+    async fn deleted_project_preserves_exact_retry_after_denied_handoff() {
+        let (intake, actor) = ClientThreadCreateIntake::new().unwrap();
+        tokio::join!(actor.run(), async move {
+            let expiry = Instant::now() + Duration::from_secs(2);
+            let project = intake.scope().project.clone();
+            let delete_id = CommandId::new(Uuid::new_v4().to_string());
+            assert!(matches!(
+                intake
+                    .delete_project(ProjectId::new("foreign"), delete_id.clone(), expiry)
+                    .await,
+                Err(EmptyProjectDeleteError::Refused)
+            ));
+            let deleted = intake
+                .delete_project(project.clone(), delete_id.clone(), expiry)
+                .await
+                .unwrap();
+            assert!(matches!(
+                intake.handoff_claim(expiry).await,
+                Err(ClientHandoffError::NoAcceptedThread)
+            ));
+            let retried = intake
+                .delete_project(project, delete_id, expiry)
+                .await
+                .unwrap();
+            assert_eq!(retried.sequence, deleted.sequence);
+            assert_eq!(retried.deleted_at, deleted.deleted_at);
+            let body = command(intake.scope());
+            assert!(
+                intake
+                    .admit(ServerCommand::decode_client(&body).unwrap(), expiry)
+                    .await
+                    .is_err()
+            );
+            let snapshot = intake.snapshot(expiry).await.unwrap();
+            assert_eq!(snapshot["snapshotSequence"], deleted.sequence);
+            assert_eq!(snapshot["projects"], json!([]));
+            assert_eq!(snapshot["threads"], json!([]));
+        });
+    }
+
+    #[tokio::test]
+    async fn create_winner_prevents_delete_and_handoff_leaves_no_mutation_owner() {
+        let (intake, actor) = ClientThreadCreateIntake::new().unwrap();
+        tokio::join!(actor.run(), async move {
+            let expiry = Instant::now() + Duration::from_secs(2);
+            let body = command(intake.scope());
+            let exact = || ServerCommand::decode_client(&body).unwrap();
+            let delete_id = CommandId::new(Uuid::new_v4().to_string());
+            let project = intake.scope().project.clone();
+            let seq = intake.admit(exact(), expiry).await.unwrap();
+            assert!(matches!(
+                intake
+                    .delete_project(project.clone(), delete_id.clone(), expiry)
+                    .await,
+                Err(EmptyProjectDeleteError::NotEmpty)
+            ));
+            let handoff = intake.handoff_claim(expiry).await.unwrap();
+            assert_eq!(handoff.create_sequence, seq);
+            assert!(matches!(
+                intake.delete_project(project, delete_id, expiry).await,
+                Err(EmptyProjectDeleteError::Refused)
+            ));
         });
     }
 }

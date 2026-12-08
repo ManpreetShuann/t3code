@@ -28,9 +28,12 @@ const MAX_SAFE_SEQUENCE: i64 = 9_007_199_254_740_991;
 
 pub(crate) fn read_dormant_shell(owner: &DormantShellOwner) -> Stored<Value> {
     with_verified_shell(owner, |_, shell| {
+        let project_identities = match &shell.project {
+            VerifiedProject::Active(_) => project_identity_digest(owner.project_id().as_str())?,
+            VerifiedProject::Removed { .. } => URL_SAFE_NO_PAD.encode(Sha256::digest([])),
+        };
         let mut snapshot = shell.into_snapshot();
-        snapshot["projectIdentities"] =
-            json!(project_identity_digest(owner.project_id().as_str())?);
+        snapshot["projectIdentities"] = json!(project_identities);
         Ok(snapshot)
     })
 }
@@ -187,7 +190,19 @@ pub(super) fn read_verified_dormant_shell(
         instance: owner.provider_instance().as_str(),
         project_command: owner.project_command_id().as_str(),
     };
-    let shell = read_projection(tx, &scope)?;
+    let shell = match owner.verified_empty_project_tombstone(tx)? {
+        Some((created_sequence, deletion)) => VerifiedShell {
+            project: VerifiedProject::Removed {
+                created_sequence,
+                sequence: deletion.sequence,
+                id: scope.project.to_owned(),
+            },
+            history: Vec::new(),
+            latest: BTreeMap::new(),
+            renames: 0,
+        },
+        None => read_projection(tx, &scope)?,
+    };
     // Match the EventStore application head in the exact caller transaction.
     let head = read_shell_replay(tx, None, false)
         .map_err(|_| refused())?
@@ -213,14 +228,28 @@ struct SequencedThread {
     stream_version: i64,
 }
 
+enum VerifiedProject {
+    Active(SequencedShellRow),
+    Removed {
+        created_sequence: u64,
+        sequence: u64,
+        id: String,
+    },
+}
+
 pub(super) struct VerifiedShell {
-    project: SequencedShellRow,
+    project: VerifiedProject,
     history: Vec<SequencedThread>,
     latest: BTreeMap<String, usize>,
     renames: usize,
 }
 
 impl VerifiedShell {
+    #[cfg(unix)]
+    pub(super) fn has_removed_project(&self) -> bool {
+        matches!(self.project, VerifiedProject::Removed { .. })
+    }
+
     pub(super) fn current_app_thread(&self, id: &str) -> Option<&Value> {
         self.latest
             .get(id)
@@ -252,13 +281,21 @@ impl VerifiedShell {
     }
 
     fn event_head(&self) -> u64 {
-        self.history
-            .last()
-            .map_or(self.project.sequence, |row| row.sequence)
+        match &self.project {
+            VerifiedProject::Active(project) => self
+                .history
+                .last()
+                .map_or(project.sequence, |row| row.sequence),
+            VerifiedProject::Removed { sequence, .. } => *sequence,
+        }
     }
 
     fn into_snapshot(self) -> Value {
         let head = self.event_head();
+        let projects = match &self.project {
+            VerifiedProject::Active(project) => vec![&project.shell],
+            VerifiedProject::Removed { .. } => Vec::new(),
+        };
         // Historical events are never returned as duplicate snapshot rows.
         let mut threads = self
             .latest
@@ -272,7 +309,7 @@ impl VerifiedShell {
         json!({
             "schemaVersion":2,
             "snapshotSequence":head,
-            "projects":[self.project.shell],
+            "projects":projects,
             "threads":threads,
             "archivedThreads":[],
         })
@@ -288,7 +325,15 @@ impl VerifiedShell {
         // A number in a legal AUTOINCREMENT hole is not evidence a client
         // holds this scratch store's rows. Neither is a future sequence or
         // zero: the real startup snapshot always includes ProjectCreated.
-        if after != self.project.sequence && !self.history.iter().any(|row| row.sequence == after) {
+        let known_project_sequence = match &self.project {
+            VerifiedProject::Active(project) => after == project.sequence,
+            VerifiedProject::Removed {
+                created_sequence,
+                sequence,
+                ..
+            } => after == *created_sequence || after == *sequence,
+        };
+        if !known_project_sequence && !self.history.iter().any(|row| row.sequence == after) {
             return Ok(None);
         }
         let admission =
@@ -305,14 +350,21 @@ impl VerifiedShell {
             ShellResumePlan::Snapshot | ShellResumePlan::SnapshotRequired => return Ok(None),
         }
         let rows = self.history.iter().filter(|row| row.sequence > after);
-        let count = u64::try_from(rows.clone().count()).map_err(|_| refused())?;
+        let removal = match &self.project {
+            VerifiedProject::Removed { sequence, id, .. } if *sequence > after => {
+                Some(json!({"kind":"project.removed", "sequence":sequence, "projectId":id}))
+            }
+            _ => None,
+        };
+        let count = u64::try_from(rows.clone().count() + usize::from(removal.is_some()))
+            .map_err(|_| refused())?;
         match admission.evidence {
             None if after == head && count == 0 => {}
             Some(evidence) if after < head && count > 0 && evidence.event_count == count => {}
             _ => return Err(refused()),
         }
-        // The only project already existed at every admitted snapshot.
         // Each delta retains its own proved historical state, not the latest row.
+        // A project tombstone only occurs on the empty owner (no thread deltas).
         Ok(Some(
             rows.map(|row| {
                 json!({
@@ -320,6 +372,7 @@ impl VerifiedShell {
                     "location":"active", "thread":row.shell
                 })
             })
+            .chain(removal)
             .collect(),
         ))
     }
@@ -452,7 +505,7 @@ fn read_projection(tx: &Transaction<'_>, scope: &ShellScope<'_>) -> Stored<Verif
         verify_latest_thread(tx, scope, id, &history[index].app_thread)?;
     }
     Ok(VerifiedShell {
-        project: project.ok_or_else(refused)?,
+        project: VerifiedProject::Active(project.ok_or_else(refused)?),
         history,
         latest,
         renames,
@@ -736,6 +789,57 @@ mod tests {
         .unwrap();
         let sequence = owner.dispatch_thread_create(&command).unwrap();
         (thread, sequence)
+    }
+
+    #[test]
+    fn deleted_empty_project_yields_a_verified_cold_snapshot_and_removal_delta() {
+        use crate::services::orch_engine::ids::CommandId;
+
+        let owner = DormantShellOwner::new().unwrap();
+        let project = owner.project_id();
+        let before = read_dormant_shell(&owner).unwrap()["snapshotSequence"]
+            .as_u64()
+            .unwrap();
+        let command = CommandId::new(Uuid::new_v4().to_string());
+        let deleted = owner
+            .dispatch_empty_project_delete(project, &command)
+            .unwrap();
+
+        let snapshot = read_dormant_shell(&owner).unwrap();
+        assert_eq!(snapshot["snapshotSequence"], deleted.sequence);
+        assert_eq!(snapshot["projects"], json!([]));
+        assert_eq!(snapshot["threads"], json!([]));
+        assert_eq!(snapshot["archivedThreads"], json!([]));
+        assert_eq!(
+            snapshot["projectIdentities"],
+            "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+        );
+        let replay = read_dormant_shell_deltas(&owner, before).unwrap();
+        assert_eq!(replay.head, deleted.sequence);
+        assert_eq!(
+            replay.items,
+            vec![json!({
+                "kind":"project.removed", "sequence":deleted.sequence, "projectId":project
+            })]
+        );
+        assert!(
+            read_dormant_shell_deltas(&owner, deleted.sequence)
+                .unwrap()
+                .items
+                .is_empty()
+        );
+
+        owner
+            .with_store(|store| {
+                store.connection().execute(
+                    "UPDATE projection_projects SET deleted_at=created_at,updated_at=created_at,
+                 has_custom_title=1 WHERE project_id=?1",
+                    [project.as_str()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(read_dormant_shell(&owner).is_err());
     }
 
     #[test]

@@ -16,6 +16,8 @@ mod persisted_project_navigation_fixture;
 #[cfg(unix)]
 mod phased_bound_reads;
 #[cfg(unix)]
+mod phased_project_mutation;
+#[cfg(unix)]
 mod phased_project_reads;
 mod project_acp_drafts;
 mod project_metadata;
@@ -382,9 +384,11 @@ impl PhasedClientCreateSupervisor {
     )> {
         use crate::services::orch_engine::bound_acp_app_handoff::activate_generated_client_thread_dispatch;
 
+        use crate::services::orch_engine::client_thread_create_intake::ClientHandoffError;
+
         let expected = self.inner.scope().clone();
-        let (parent, expiry) = {
-            let mut state = self
+        let (phase, parent, expiry) = {
+            let state = self
                 .shared
                 .state
                 .lock()
@@ -406,19 +410,45 @@ impl PhasedClientCreateSupervisor {
                 .as_ref()
                 .filter(|s| s.deadline > Instant::now() && phase.allowed_session(s))
                 .ok_or_else(BrowserAuth::event_shell_refused)?;
-            let session = (session.id, session.deadline);
-            // Old tickets and any future phase promotion are serialized with
-            // upgrade. Absence of the phase is intentionally fail-closed.
-            state.phased_lane = None;
-            state.tickets.clear();
-            session
+            (Arc::clone(phase), session.id, session.deadline)
         };
 
-        let handoff = self
-            .inner
-            .handoff(expiry)
-            .await
-            .map_err(|_| BrowserAuth::event_shell_refused())?;
+        // Claim on the same mailbox as create/delete. Only a typed refusal
+        // before the actor takes ownership preserves the authoring phase.
+        let claimed = match self.inner.handoff_claim(expiry).await {
+            Ok(handoff) => Some(handoff),
+            Err(ClientHandoffError::NoAcceptedThread) => {
+                return Err(BrowserAuth::event_shell_refused());
+            }
+            Err(ClientHandoffError::Refused) => None,
+        };
+        {
+            let mut state = self
+                .shared
+                .state
+                .lock()
+                .map_err(|_| BrowserAuth::event_shell_refused())?;
+            if !state
+                .phased_lane
+                .as_ref()
+                .is_some_and(|lane| Arc::ptr_eq(lane, &phase))
+            {
+                return Err(BrowserAuth::event_shell_refused());
+            }
+            // Ownership was taken or its outcome is ambiguous. Do not leave
+            // an authoritative-looking phase behind, including on expiry.
+            state.phased_lane = None;
+            state.tickets.clear();
+            if !state.session.as_ref().is_some_and(|s| {
+                s.id == parent
+                    && s.deadline == expiry
+                    && expiry > Instant::now()
+                    && phase.allowed_session(s)
+            }) {
+                return Err(BrowserAuth::event_shell_refused());
+            }
+        }
+        let handoff = claimed.ok_or_else(BrowserAuth::event_shell_refused)?;
         let (owner, scope, task) = activate_generated_client_thread_dispatch(
             self.bind, handoff, peer, peer_eof, stoppable,
         )
@@ -1616,6 +1646,7 @@ pub fn routes(state: BrowserAuth) -> Router {
                     router
                         .merge(phased_bound_reads::routes())
                         .merge(phased_project_reads::routes())
+                        .merge(phased_project_mutation::routes())
                 } else {
                     router
                 };

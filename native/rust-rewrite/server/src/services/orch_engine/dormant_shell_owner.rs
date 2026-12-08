@@ -12,7 +12,7 @@ use uuid::{Uuid, Variant, Version};
 
 #[cfg(unix)]
 use super::bound_acp_original_projects::{
-    BoundAcpOriginalProjectSnapshot, read_dormant_original_project,
+    BoundAcpOriginalProjectSnapshot, read_dormant_deleted_project, read_dormant_original_project,
 };
 use super::{
     command::ServerCommand,
@@ -21,6 +21,8 @@ use super::{
     ids::{CommandId, IdAllocator, ProjectId, ProviderInstanceId, ThreadId, Timestamp},
     store_sqlite::agent_event,
 };
+#[path = "dormant_project_delete.rs"]
+pub(crate) mod dormant_project_delete;
 #[path = "root_launch_admission.rs"]
 #[allow(dead_code)] // Opt-in launch admission; no transport invokes it yet.
 pub(super) mod root_launch_admission;
@@ -387,14 +389,15 @@ impl DormantShellOwner {
     pub(super) fn original_project_snapshot(&self) -> Stored<BoundAcpOriginalProjectSnapshot> {
         let store = self.store.lock().map_err(|_| refused())?;
         let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Deferred)?;
-        if !self.project_is_active(&tx)? {
-            return Err(refused());
-        }
-        let snapshot = read_dormant_original_project(
-            &tx,
-            self.project.as_str(),
-            self.workspace.to_str().ok_or_else(refused)?,
-        )?;
+        let snapshot = if self.project_is_active(&tx)? {
+            read_dormant_original_project(
+                &tx,
+                self.project.as_str(),
+                self.workspace.to_str().ok_or_else(refused)?,
+            )?
+        } else {
+            read_dormant_deleted_project(&tx, self)?
+        };
         tx.commit()?;
         Ok(snapshot)
     }
