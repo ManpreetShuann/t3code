@@ -52,6 +52,17 @@ The passive Linux host check is available with
 A candidate result is a prerequisite only. It does not validate the mount,
 process, storage, network, or cleanup isolation of a provider run.
 
+Use a disposable Linux VM or runner for the next gate, not an existing
+project machine. The trusted supervisor needs an empty delegated cgroup-v2
+domain with CPU, memory, and PID controls available and the supervisor itself
+outside the test leaf. A generated canary must enroll atomically, verify
+configured memory and PID limits, account for cumulative CPU separately from
+CPU rate, and verify whole-tree teardown. This still does not qualify provider
+egress, runtime closure, the workspace mount, or credential handling. A
+descriptor-bound helper now prepares an empty generated leaf and reads back
+the memory and PID values; the VM canary still needs an independently tested
+atomic enrollment and cleanup lifecycle.
+
 The bound ACP first-turn path now has an isolated application adapter:
 a private scratch project and thread, one already-bound peer, scoped Send
 and Stop, and receipt-backed status and history. Its separately constructed

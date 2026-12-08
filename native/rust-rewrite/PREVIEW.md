@@ -129,33 +129,27 @@ database. These commands do not ship a production app or claim visual parity.
 
 ### Save a synthetic preview and open it later
 
-From the Rust rewrite directory on Linux, build the desktop and archive
-one completed preview:
+From the Rust rewrite directory on Linux:
 
 ```sh
-cargo build --locked --manifest-path desktop/Cargo.toml
-desktop="$(realpath desktop/target/debug/t3-native-desktop)"
-cargo run --locked -p t3-native-server --example two_slot_stoppable_bound_acp_desktop -- \
-  --save-original-transcript "$HOME/t3-preview-archive" "$desktop"
+bash tools/run_preview.sh --archive-save="$HOME/t3-preview-archive"
+bash tools/run_preview.sh --archive-open="$HOME/t3-preview-archive"
 ```
 
-Send one test message, wait for the simulated reply, and close the window.
-The archive uses a new, private directory: it will not overwrite anything.
-Choose an unused path under your own home directory. If you close before
-the reply is saved, nothing is archived. Later, open the saved preview:
+In the first window, send one test message, wait for the simulated reply,
+and close the window. Choose an unused path under your own home directory:
+the launcher creates a private archive and will not overwrite anything.
+An unsent or unfinished reply is not archived.
 
-```sh
-cargo run --locked -p t3-native-server --example two_slot_stoppable_bound_acp_desktop -- \
-  --open-original-transcript "$HOME/t3-preview-archive" "$desktop"
-```
+The second command opens the saved transcript offline without starting a
+server or provider. The archive holds the title, prompt, reply, and completion
+time as plain text in a private JSON file. It stores no database, tokens,
+project path, or provider session, and cannot resume the chat. Use **Find**
+or Ctrl+F to search the displayed prompt and reply without any online lookup.
 
-The archived preview is display-only. It stores the title, prompt, reply,
-and completion time as plain text in a private JSON file, not the database,
-tokens, project path, or provider session. You cannot resume the chat from the
-archive. It opens without starting a server or provider. Substitute
-`--headless-save-original-transcript` and
-`--headless-open-original-transcript` to verify both steps without
-drawing a window; the headless save uses generated test text.
+Add `--headless` to either command to check it without drawing a window.
+Headless save uses generated test text. Both commands accept `--no-build`
+to reuse binaries built from this checkout.
 
 ## Check the scripted Rust backend
 

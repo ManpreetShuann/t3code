@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod acp_canary_leaf;
 pub mod acp_catalog;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]

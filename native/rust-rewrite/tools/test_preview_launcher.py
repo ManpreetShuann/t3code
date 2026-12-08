@@ -97,7 +97,7 @@ class PreviewLauncherTest(unittest.TestCase):
         self.stub("bin/uname", '#!/bin/sh\ncase "$1" in -m) echo x86_64;; *) echo Linux;; esac\n')
         (self.root / "server/debug/examples").mkdir()
         self.stub("server/debug/examples/two_slot_stoppable_bound_acp_desktop",
-                  '#!/bin/sh\nprintf "%s\\n" "$1" "$2"\n')
+                  '#!/bin/sh\nprintf "%s\\n" "$@"\n')
         self.command = ["bash", str(LAUNCHER), "--headless", "--no-build"]
 
     def test_original_modes_use_supervisor_directly(self):
@@ -111,6 +111,33 @@ class PreviewLauncherTest(unittest.TestCase):
                 check=True, timeout=3,
             )
             self.assertEqual(result.stdout.splitlines()[1:], [expected, str(expected_desktop)])
+            self.assertFalse((self.root / "server.pid").exists())
+
+    def test_archive_modes_pass_one_literal_absolute_path(self):
+        expected_desktop = self.root / "desktop/debug/t3-native-desktop"
+        archive = self.root / "preview = one"
+        for option, expected in (
+            ("--archive-save", "--headless-save-original-transcript"),
+            ("--archive-open", "--headless-open-original-transcript"),
+        ):
+            result = subprocess.run(
+                self.command + [f"{option}={archive}"], env=self.env,
+                capture_output=True, text=True, check=True, timeout=3,
+            )
+            self.assertEqual(result.stdout.splitlines()[1:],
+                             [expected, str(archive), str(expected_desktop)])
+            self.assertFalse((self.root / "server.pid").exists())
+
+    def test_archive_modes_refuse_relative_paths_and_mixed_modes(self):
+        for options in (
+            ["--archive-save=relative"], ["--archive-open="],
+            [f"--archive-save={self.root}", f"--archive-open={self.root}"],
+            ["--original-reopen", f"--archive-open={self.root}"],
+        ):
+            result = subprocess.run(
+                self.command + options, env=self.env, capture_output=True, timeout=3,
+            )
+            self.assertEqual(result.returncode, 2)
             self.assertFalse((self.root / "server.pid").exists())
 
     def test_original_modes_refuse_conflicting_modes(self):
