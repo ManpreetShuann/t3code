@@ -20,10 +20,13 @@ use rustix::{
     process::geteuid,
 };
 
+use crate::acp_cgroup_counters::CgroupCounters;
+
 const MAX_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 const MIN_MEMORY_BYTES: u64 = 4096;
 const MAX_PIDS: u16 = 16;
 const MAX_CONTROL_BYTES: usize = 512;
+const MAX_COUNTER_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CanaryLeafError {
@@ -36,6 +39,20 @@ pub enum CanaryLeafError {
     CleanupUnconfirmed,
 }
 
+/// One passive observation of an empty, descriptor-bound canary leaf.
+/// The reads are not atomic; this is not a resource enforcement, cleanup,
+/// launch, or readiness proof. It carries no authority or descriptor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EmptyLeafObservation {
+    counters: CgroupCounters,
+}
+
+impl EmptyLeafObservation {
+    pub const fn counters(self) -> CgroupCounters {
+        self.counters
+    }
+}
+
 /// The exact fresh directory, held by descriptor along with its parent.
 /// No caller-supplied path, leaf name, FD accessor or launch authority.
 #[must_use = "Remove the empty leaf explicitly to confirm cleanup"]
@@ -43,6 +60,8 @@ pub struct CanaryLeaf {
     parent: OwnedFd,
     leaf: OwnedFd,
     name: String,
+    memory_limit: u64,
+    process_limit: u64,
     removed: bool,
 }
 
@@ -77,6 +96,8 @@ impl CanaryLeaf {
             parent,
             leaf,
             name,
+            memory_limit: memory,
+            process_limit: processes,
             removed: false,
         };
         let setup = (|| {
@@ -117,6 +138,32 @@ impl CanaryLeaf {
             return Err(E::LeafNotEmpty);
         }
         Ok(())
+    }
+
+    /// Read the known CPU, PID, memory and population counters relative to
+    /// this exact leaf without admitting tasks or mutating any controls.
+    /// Require matching samples between identity/emptiness/limit checks.
+    /// An empty cgroup may still have accounting charges; this view does
+    /// not claim zero historical CPU or zero memory. Because the kernel
+    /// exposes separate files, matching samples cannot rule out a transient
+    /// change. The caller still has to exclude other writers.
+    pub fn observe_empty(&self) -> Result<EmptyLeafObservation, CanaryLeafError> {
+        self.confirm_observation_scope()?;
+        let read = |name| control_bytes(&self.leaf, name, MAX_COUNTER_BYTES);
+        let before = read_counters(read)?;
+        self.confirm_empty()?;
+        let after = read_counters(read)?;
+        self.confirm_observation_scope()?;
+        consistent_empty_sample(before, after, self.memory_limit)
+    }
+
+    fn confirm_observation_scope(&self) -> Result<(), CanaryLeafError> {
+        if !owned_directory(&self.parent) {
+            return Err(CanaryLeafError::ObservationsUnavailable);
+        }
+        self.confirm_empty()?;
+        self.confirm_limit("memory.max", self.memory_limit)?;
+        self.confirm_limit("pids.max", self.process_limit)
     }
 
     /// Remove only the exact original empty leaf. There is no recursive
@@ -237,20 +284,49 @@ fn control_file(dir: &OwnedFd, control: &str, flags: OFlags) -> Option<File> {
     .then(|| File::from(fd))
 }
 
-fn control_text(dir: &OwnedFd, control: &str) -> Option<String> {
+fn control_bytes(dir: &OwnedFd, control: &str, limit: usize) -> Option<Vec<u8>> {
     let file = control_file(dir, control, OFlags::RDONLY)?;
     let mut bytes = Vec::new();
-    file.take((MAX_CONTROL_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > MAX_CONTROL_BYTES
-        || !bytes
-            .iter()
-            .all(|b| matches!(b, b'\n' | b' ' | b'\t') || b.is_ascii_graphic())
+    file.take((limit + 1) as u64).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= limit).then_some(bytes)
+}
+
+fn control_text(dir: &OwnedFd, control: &str) -> Option<String> {
+    let bytes = control_bytes(dir, control, MAX_CONTROL_BYTES)?;
+    if !bytes
+        .iter()
+        .all(|b| matches!(b, b'\n' | b' ' | b'\t') || b.is_ascii_graphic())
     {
         return None;
     }
     String::from_utf8(bytes).ok()
+}
+
+fn read_counters(
+    mut read: impl FnMut(&'static str) -> Option<Vec<u8>>,
+) -> Result<CgroupCounters, CanaryLeafError> {
+    use CanaryLeafError::ObservationsUnavailable as Unavailable;
+    let cpu = read("cpu.stat").ok_or(Unavailable)?;
+    let pids = read("pids.current").ok_or(Unavailable)?;
+    let memory = read("memory.current").ok_or(Unavailable)?;
+    let events = read("cgroup.events").ok_or(Unavailable)?;
+    CgroupCounters::parse(&cpu, &pids, &memory, &events).map_err(|_| Unavailable)
+}
+
+fn consistent_empty_sample(
+    before: CgroupCounters,
+    after: CgroupCounters,
+    memory_limit: u64,
+) -> Result<EmptyLeafObservation, CanaryLeafError> {
+    for sample in [before, after] {
+        if sample.populated() || sample.processes_current() != 0 {
+            return Err(CanaryLeafError::LeafNotEmpty);
+        }
+    }
+    if before != after || after.memory_current_bytes() > memory_limit {
+        return Err(CanaryLeafError::ObservationsUnavailable);
+    }
+    Ok(EmptyLeafObservation { counters: after })
 }
 
 fn decimal_line(value: &str) -> Option<u64> {
@@ -306,6 +382,100 @@ mod tests {
         }
         let name = generated_name(uuid::Uuid::from_u128(23));
         assert_eq!(name, "t3-acp-canary-00000000000000000000000000000017");
+    }
+
+    fn counter_sample(cpu: u64, pids: u64, memory: u64, populated: bool) -> CgroupCounters {
+        read_counters(|name| {
+            Some(
+                match name {
+                    "cpu.stat" => format!("usage_usec {cpu}\nuser_usec 0\nsystem_usec 0\n"),
+                    "pids.current" => format!("{pids}\n"),
+                    "memory.current" => format!("{memory}\n"),
+                    "cgroup.events" => format!("populated {}\nfrozen 0\n", u8::from(populated)),
+                    _ => return None,
+                }
+                .into_bytes(),
+            )
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn canary_leaf_observes_only_consistent_empty_bounded_counters() {
+        use CanaryLeafError as E;
+        let empty = counter_sample(12, 0, 128, false);
+        assert_eq!(
+            consistent_empty_sample(empty, empty, 4096)
+                .unwrap()
+                .counters(),
+            empty
+        );
+        for nonempty in [
+            counter_sample(12, 1, 128, false),
+            counter_sample(12, 0, 128, true),
+        ] {
+            assert_eq!(
+                consistent_empty_sample(empty, nonempty, 4096),
+                Err(E::LeafNotEmpty)
+            );
+            assert_eq!(
+                consistent_empty_sample(nonempty, empty, 4096),
+                Err(E::LeafNotEmpty)
+            );
+        }
+        for changed in [
+            counter_sample(11, 0, 128, false),
+            counter_sample(13, 0, 128, false),
+            counter_sample(12, 0, 129, false),
+        ] {
+            assert_eq!(
+                consistent_empty_sample(empty, changed, 4096),
+                Err(E::ObservationsUnavailable)
+            );
+        }
+        assert_eq!(
+            consistent_empty_sample(empty, empty, 127),
+            Err(E::ObservationsUnavailable)
+        );
+    }
+
+    #[test]
+    fn canary_leaf_rejects_missing_or_malformed_accounting_inputs() {
+        use CanaryLeafError::ObservationsUnavailable;
+        for broken in [
+            "cpu.stat",
+            "pids.current",
+            "memory.current",
+            "cgroup.events",
+        ] {
+            let good = |name| match name {
+                "cpu.stat" => Some(b"usage_usec 12\n".to_vec()),
+                "pids.current" | "memory.current" => Some(b"0\n".to_vec()),
+                "cgroup.events" => Some(b"populated 0\n".to_vec()),
+                _ => None,
+            };
+            assert!(read_counters(good).is_ok());
+            assert_eq!(
+                read_counters(|name| if name == broken { None } else { good(name) }),
+                Err(ObservationsUnavailable)
+            );
+            assert_eq!(
+                read_counters(|name| if name == broken {
+                    Some(b"not valid".to_vec())
+                } else {
+                    good(name)
+                }),
+                Err(ObservationsUnavailable)
+            );
+            assert_eq!(
+                read_counters(|name| if name == broken {
+                    Some(vec![b' '; MAX_COUNTER_BYTES + 1])
+                } else {
+                    good(name)
+                }),
+                Err(ObservationsUnavailable)
+            );
+        }
     }
 
     #[test]

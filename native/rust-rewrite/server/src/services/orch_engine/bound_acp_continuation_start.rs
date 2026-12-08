@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::{
     bound_acp_continuation_checkpoint::CANCELLED_BOUND_ACP_CHECKPOINT_REASON,
     bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
-    bound_acp_selected_enrollment::SelectedEnrollmentProof,
+    bound_acp_selected_enrollment::{SelectedEnrollmentProof, SelectedLocalStart},
     bound_acp_start::BoundAcpStart,
     command_replay_sqlite::read_early_thread_replay,
     continuation_plan::{ContinuationPredecessor, plan_continuation_in_cwd},
@@ -430,7 +430,14 @@ fn prepare_continuation_start(
         }
         // Start advances only the app clock; checking the predecessor's
         // old time here would reject the exact valid post-write birth row.
-        genesis.verify(&tx, b, &actual, at)?;
+        if let StartGenesis::Selected(enrollment) = genesis {
+            // Bind the exact app snapshot to the local transaction's five
+            // newly committed Start facts, not to the later peer clock.
+            let local_start = SelectedLocalStart::from_committed_start(&committed)?;
+            enrollment.verify_local_start_scope_in(&tx, b, &local_start)?;
+        } else {
+            genesis.verify(&tx, b, &actual, at)?;
+        }
     }
     tx.commit()?;
     Ok(committed)

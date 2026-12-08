@@ -2,14 +2,14 @@
 //! checked owner carries it to both writer transactions; it is not a route
 //! token, model switch, provider host proof or permission to reuse a peer.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, params};
 use serde_json::{Value, json};
 
 use super::{
     bound_acp_start::BoundAcpStart,
     command::ServerCommand,
     event::StoredEvent,
-    ids::{CommandId, ProjectId, ProviderInstanceId, ThreadId},
+    ids::{CommandId, ProjectId, ProviderInstanceId, ThreadId, Timestamp},
     provider::ProviderSession,
     store::Committed,
     store_sqlite::agent_event,
@@ -28,6 +28,88 @@ pub(super) struct SelectedEnrollmentProof {
     model: String,
     creation: StoredEvent,
     confirmed: Option<(Value, Value)>,
+}
+
+/// App-clock provenance for the selected second turn. Construct only from
+/// the committed facts returned by local selected Start, never from a raw
+/// timestamp or a provider Running/ACK frame. Not delivery authority.
+pub(super) struct SelectedLocalStart {
+    thread: ThreadId,
+    instance: ProviderInstanceId,
+    provider_thread: String,
+    clock: Timestamp,
+}
+
+impl SelectedLocalStart {
+    pub(super) fn from_committed_start(facts: &[StoredEvent]) -> Stored<Self> {
+        let [ready, active, running, attempt, node] = facts else {
+            return Err(refuse());
+        };
+        let origin = &ready.event.base;
+        let clock = origin.occurred_at.as_str();
+        let parsed = instant(clock)?;
+        if parsed.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string() != clock {
+            return Err(refuse());
+        }
+        let instance = origin.provider_instance_id.as_ref().ok_or_else(refuse)?;
+        let run = running.event.base.run_id.as_ref().ok_or_else(refuse)?;
+        let root = running.event.base.node_id.as_ref().ok_or_else(refuse)?;
+        let active_payload = &active.event.payload;
+        let provider_thread = s(active_payload, "id")
+            .filter(|id| !id.is_empty())
+            .ok_or_else(refuse)?;
+        let mut prior = 0;
+        for (index, (fact, kind)) in [ready, active, running, attempt, node]
+            .into_iter()
+            .zip([
+                "provider-session.updated",
+                "provider-thread.updated",
+                "run.updated",
+                "run-attempt.updated",
+                "node.updated",
+            ])
+            .enumerate()
+        {
+            let base = &fact.event.base;
+            let metadata_matches = if index < 2 {
+                base.driver.as_deref() == Some("acp")
+                    && base.run_id.is_none()
+                    && base.node_id.is_none()
+            } else {
+                base.driver.is_none()
+                    && base.run_id.as_ref() == Some(run)
+                    && base.node_id.as_ref() == Some(root)
+                    && s(&fact.event.payload, "status") == Some("running")
+                    && s(&fact.event.payload, "startedAt") == Some(clock)
+            };
+            if fact.command_id.is_some()
+                || fact.sequence <= prior
+                || fact.event.kind.as_str() != kind
+                || base.thread_id != origin.thread_id
+                || base.provider_instance_id.as_ref() != Some(instance)
+                || base.raw_event_id.is_some()
+                || base.occurred_at.as_str() != clock
+                || !metadata_matches
+            {
+                return Err(refuse());
+            }
+            prior = fact.sequence;
+        }
+        if s(active_payload, "appThreadId") != Some(origin.thread_id.as_str())
+            || s(active_payload, "status") != Some("active")
+            || s(active_payload, "updatedAt") != Some(clock)
+            || active_payload.get("lastRunOrdinal").and_then(Value::as_u64) != Some(2)
+            || running.event.payload.get("ordinal").and_then(Value::as_u64) != Some(2)
+        {
+            return Err(refuse());
+        }
+        Ok(Self {
+            thread: origin.thread_id.clone(),
+            instance: instance.clone(),
+            provider_thread: provider_thread.into(),
+            clock: origin.occurred_at.clone(),
+        })
+    }
 }
 
 impl SelectedEnrollmentProof {
@@ -172,10 +254,37 @@ impl SelectedEnrollmentProof {
         binding: &BoundAcpStart,
         completed_at: &str,
     ) -> Stored<()> {
+        self.verify_enrolled_app_at(tx, binding, completed_at)
+    }
+
+    /// Verify the selected app against the exact local Start clock while
+    /// the caller holds the Stop transaction. The caller must independently
+    /// prove the current running attempt and its exact interrupt fence.
+    pub(super) fn verify_local_start_scope_in(
+        &self,
+        tx: &Transaction<'_>,
+        binding: &BoundAcpStart,
+        start: &SelectedLocalStart,
+    ) -> Stored<()> {
+        if &start.thread != binding.thread()
+            || &start.instance != binding.instance()
+            || start.provider_thread != binding.provider_thread().as_str()
+        {
+            return Err(refuse());
+        }
+        self.verify_enrolled_app_at(tx, binding, start.clock.as_str())
+    }
+
+    fn verify_enrolled_app_at(
+        &self,
+        tx: &Connection,
+        binding: &BoundAcpStart,
+        exact_app_time: &str,
+    ) -> Stored<()> {
         let Some((ready, idle)) = &self.confirmed else {
             return Err(refuse());
         };
-        let at = instant(completed_at)?;
+        let at = instant(exact_app_time)?;
         if !self.scope(binding)
             || ready != binding.ready()
             || idle != binding.idle()
@@ -204,7 +313,7 @@ impl SelectedEnrollmentProof {
                 self.title,
                 self.instance.as_str(),
                 self.creation.event.base.occurred_at.as_str(),
-                completed_at,
+                exact_app_time,
                 binding.provider_thread().as_str(),
                 binding.cwd(),
                 self.creation.event.payload.to_string()
@@ -435,8 +544,92 @@ mod tests {
     use super::*;
     use crate::{
         native_project_store::{Command, SupervisorDisposableCatalog},
-        services::orch_engine::{bound_acp_owned_store::BoundAcpOwnedStore, ids::Timestamp},
+        services::orch_engine::bound_acp_owned_store::BoundAcpOwnedStore,
     };
+
+    #[test]
+    fn selected_local_start_rejects_provider_clock_and_wrong_scope() {
+        use crate::services::orch_engine::{
+            event::{DomainEvent, EventBase, EventKind},
+            ids::{EventId, NodeId, RawEventId, RunId},
+        };
+
+        const CLOCK: &str = "2026-12-08T07:06:00.010Z";
+        const PROVIDER: &str = "2026-12-08T07:06:00.011Z";
+        let make = |index: u64, kind, payload| {
+            let base = EventBase::server(
+                EventId::new(format!("start-{index}")),
+                ThreadId::new("selected"),
+                Timestamp::new(CLOCK),
+            );
+            let acp = ProviderInstanceId::new("acp-fixture");
+            let mut base = if index < 2 {
+                base.with_provider("acp", acp.clone())
+            } else {
+                base.with_run(RunId::new("second"))
+                    .with_node(NodeId::new("root"))
+            };
+            base.provider_instance_id = Some(acp);
+            StoredEvent {
+                sequence: index + 1,
+                command_id: None,
+                event: DomainEvent::new(base, EventKind::parse(kind).unwrap(), payload),
+            }
+        };
+        let facts = [
+            make(0, "provider-session.updated", json!({})),
+            make(
+                1,
+                "provider-thread.updated",
+                json!({
+                    "id":"native","appThreadId":"selected","status":"active",
+                    "updatedAt":CLOCK,"lastRunOrdinal":2
+                }),
+            ),
+            make(
+                2,
+                "run.updated",
+                json!({
+                    "status":"running","startedAt":CLOCK,"ordinal":2
+                }),
+            ),
+            make(
+                3,
+                "run-attempt.updated",
+                json!({"status":"running","startedAt":CLOCK}),
+            ),
+            make(
+                4,
+                "node.updated",
+                json!({"status":"running","startedAt":CLOCK}),
+            ),
+        ];
+        let start = SelectedLocalStart::from_committed_start(&facts).unwrap();
+        assert_eq!(start.clock.as_str(), CLOCK);
+        assert_eq!(start.thread.as_str(), "selected");
+        assert_eq!(start.provider_thread, "native");
+
+        let mut foreign = facts.clone();
+        foreign[3].event.base.thread_id = ThreadId::new("another");
+        assert!(SelectedLocalStart::from_committed_start(&foreign).is_err());
+
+        let mut provider = facts.clone();
+        provider[3].event.base.raw_event_id = Some(RawEventId::new("provider-running"));
+        provider[3].event.base.occurred_at = Timestamp::new(PROVIDER);
+        provider[3].event.payload["startedAt"] = json!(PROVIDER);
+        assert!(SelectedLocalStart::from_committed_start(&provider).is_err());
+
+        let mut wrong_app_clock = facts.clone();
+        wrong_app_clock[1].event.payload["updatedAt"] = json!(PROVIDER);
+        assert!(SelectedLocalStart::from_committed_start(&wrong_app_clock).is_err());
+
+        let mut noncanonical = facts.clone();
+        for fact in &mut noncanonical {
+            fact.event.base.occurred_at = Timestamp::new("2026-12-08T07:06:00.01Z");
+        }
+        assert!(SelectedLocalStart::from_committed_start(&noncanonical).is_err());
+        assert!(SelectedLocalStart::from_committed_start(&facts[..4]).is_err());
+    }
 
     #[test]
     fn immutable_evidence_rejects_creation_event_and_receipt_tampering() {
