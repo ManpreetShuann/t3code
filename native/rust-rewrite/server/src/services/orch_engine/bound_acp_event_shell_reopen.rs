@@ -122,6 +122,90 @@ impl EventShellGenesis {
         Ok(result)
     }
 
+    /// Admit a continuation only for the exact original authored root already
+    /// activated by this same provider thread. The calling transaction owns
+    /// the same SQLite file and checks every mutable run fact separately.
+    pub(super) fn verify_continuation_genesis(
+        &self,
+        tx: &Transaction<'_>,
+        binding: &BoundAcpStart,
+        app: &Value,
+    ) -> Stored<()> {
+        self.require_identity()?;
+        if tx
+            .path()
+            .and_then(|path| Path::new(path).canonicalize().ok())
+            .as_deref()
+            != Some(self.database.as_path())
+            || self.root.join("workspace").to_str() != Some(binding.cwd())
+            || genesis_rows(tx, binding)? != self.rows
+        {
+            return Err(refused());
+        }
+        let expected =
+            self.activated_projection(binding, app["updatedAt"].as_str().ok_or_else(refused)?)?;
+        if *app != expected {
+            return Err(refused());
+        }
+        Ok(())
+    }
+
+    fn activated_projection(&self, binding: &BoundAcpStart, updated_at: &str) -> Stored<Value> {
+        let mut birth: Value =
+            serde_json::from_str(&self.rows[1].payload).map_err(|_| refused())?;
+        if birth.get("historyOrigin").is_some()
+            || birth["createdBy"] != "user"
+            || birth["creationSource"] != "web"
+            || birth["id"] != binding.thread().as_str()
+            || birth["activeProviderThreadId"] != Value::Null
+            || !updated_at.parse::<jiff::Timestamp>().is_ok_and(|new| {
+                self.rows[1]
+                    .at
+                    .parse::<jiff::Timestamp>()
+                    .is_ok_and(|created| new >= created)
+                    && new.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string() == updated_at
+            })
+        {
+            return Err(refused());
+        }
+        birth["activeProviderThreadId"] = serde_json::json!(binding.provider_thread());
+        birth["updatedAt"] = serde_json::json!(updated_at);
+        Ok(birth)
+    }
+
+    pub(super) fn verify_activated_before_continuation(
+        &self,
+        store: &Store,
+        binding: &BoundAcpStart,
+    ) -> Stored<()> {
+        let tx = store.connection().unchecked_transaction()?;
+        self.verify_activated_in_transaction(&tx, binding)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn verify_activated_in_transaction(
+        &self,
+        tx: &Transaction<'_>,
+        binding: &BoundAcpStart,
+    ) -> Stored<()> {
+        let raw: String = tx.query_row(
+            "SELECT payload_json FROM orchestration_v2_projection_threads
+             WHERE thread_id=?1 AND project_id=?2 AND provider_instance_id=?3
+               AND active_provider_thread_id=?4 AND archived_at IS NULL AND deleted_at IS NULL
+               AND typeof(payload_json)='text' AND octet_length(payload_json)<=8192",
+            params![
+                binding.thread().as_str(),
+                binding.project().as_str(),
+                binding.instance().as_str(),
+                binding.provider_thread().as_str()
+            ],
+            |row| row.get(0),
+        )?;
+        let app: Value = serde_json::from_str(&raw).map_err(|_| refused())?;
+        self.verify_continuation_genesis(tx, binding, &app)
+    }
+
     /// The actor supplies this only after its natural completion branch has
     /// dropped the original live peer and no mutable handles can escape.
     /// Recheck before/after close; switched modes are on this file only.
@@ -492,6 +576,62 @@ mod tests {
             assert!(EventShellGenesis::capture(store, root, &binding).is_err());
             Ok(())
         }).unwrap();
+    }
+
+    #[test]
+    fn continuation_requires_the_exact_activation_projection_and_original_receipt() {
+        let (owner, binding) = generated();
+        let root = owner.workspace().parent().unwrap();
+        owner
+            .with_store(|store| {
+                let witness = EventShellGenesis::capture(store, root, &binding)?;
+                assert!(
+                    witness
+                        .verify_activated_before_continuation(store, &binding)
+                        .is_err()
+                );
+                let at = &witness.rows[1].at;
+                let exact = witness.activated_projection(&binding, at)?;
+                store.connection().execute(
+                    "UPDATE orchestration_v2_projection_threads SET active_provider_thread_id=?1,
+                   updated_at=?2, payload_json=?3 WHERE thread_id=?4",
+                    params![
+                        binding.provider_thread().as_str(),
+                        at,
+                        exact.to_string(),
+                        binding.thread().as_str()
+                    ],
+                )?;
+                witness.verify_activated_before_continuation(store, &binding)?;
+                let tx = store.connection().unchecked_transaction()?;
+                for (key, value) in [
+                    ("title", json!("Copied title")),
+                    ("creationSource", json!("server")),
+                    ("modelSelection", json!({"model":"other"})),
+                    ("historyOrigin", json!("native")),
+                ] {
+                    let mut modified = exact.clone();
+                    modified[key] = value;
+                    assert!(
+                        witness
+                            .verify_continuation_genesis(&tx, &binding, &modified)
+                            .is_err()
+                    );
+                }
+                tx.execute(
+                    "UPDATE orchestration_command_receipts SET result_sequence=1
+                WHERE aggregate_kind='thread'",
+                    [],
+                )?;
+                assert!(
+                    witness
+                        .verify_continuation_genesis(&tx, &binding, &exact)
+                        .is_err()
+                );
+                tx.rollback()?;
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

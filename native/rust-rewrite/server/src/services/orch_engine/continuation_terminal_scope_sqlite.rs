@@ -7,6 +7,7 @@ use uuid::{Uuid, Variant, Version};
 use super::{
     bound_acp_continuation_checkpoint::CANCELLED_BOUND_ACP_CHECKPOINT_REASON,
     bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
+    bound_acp_second_owner::SecondGenesis,
     command::ServerCommand,
     command_replay_sqlite::read_early_thread_replay,
     continuation_outcome_sqlite::read_second_send_outcome,
@@ -84,8 +85,16 @@ pub(super) fn prove_bound_second_terminal(
     tx: &Transaction<'_>,
     input: &BoundAcpContinuationInput<'_>,
     terminal: &RootCompletionScope<'_>,
+    genesis: SecondGenesis<'_>,
 ) -> Stored<ProvedHistory> {
-    prove_bound_second_terminal_for(store, tx, input, terminal, BoundTerminalStatus::Completed)
+    prove_bound_second_terminal_for(
+        store,
+        tx,
+        input,
+        terminal,
+        BoundTerminalStatus::Completed,
+        genesis,
+    )
 }
 
 /// Prove the exact second interrupted projection and immutable first history.
@@ -96,7 +105,14 @@ pub(super) fn prove_bound_second_interrupted_terminal(
     input: &BoundAcpContinuationInput<'_>,
     terminal: &RootCompletionScope<'_>,
 ) -> Stored<ProvedHistory> {
-    prove_bound_second_terminal_for(store, tx, input, terminal, BoundTerminalStatus::Interrupted)
+    prove_bound_second_terminal_for(
+        store,
+        tx,
+        input,
+        terminal,
+        BoundTerminalStatus::Interrupted,
+        SecondGenesis::native(),
+    )
 }
 
 enum BoundTerminalStatus {
@@ -119,6 +135,7 @@ fn prove_bound_second_terminal_for(
     input: &BoundAcpContinuationInput<'_>,
     terminal: &RootCompletionScope<'_>,
     status: BoundTerminalStatus,
+    genesis: SecondGenesis<'_>,
 ) -> Stored<ProvedHistory> {
     let bound = input.binding;
     let first = &input.first;
@@ -159,11 +176,22 @@ fn prove_bound_second_terminal_for(
         return Err(refused());
     }
 
+    // The native scratch stream starts with its first Send. The only
+    // alternate stream is the exact generated event-shell birth at version 0.
+    let first_offset = match genesis {
+        SecondGenesis::Native(_) => 0,
+        #[cfg(unix)]
+        SecondGenesis::EventShell(witness) => {
+            witness.verify_activated_in_transaction(tx, bound)?;
+            1
+        }
+    };
     bound_batch_limited(
         tx,
         first_command.command_id().as_str(),
         thread,
         true,
+        first_offset,
         BOUND_MAX,
     )?;
     let completed =
@@ -275,7 +303,14 @@ fn prove_bound_second_terminal_for(
         .items
         .extend([prior_item.to_owned(), prior_reply_item]);
 
-    bound_batch_limited(tx, command.command_id().as_str(), thread, false, BOUND_MAX)?;
+    bound_batch_limited(
+        tx,
+        command.command_id().as_str(),
+        thread,
+        false,
+        first_offset,
+        BOUND_MAX,
+    )?;
     let receipt = read_early_thread_replay(store, command)
         .map_err(|_| refused())?
         .ok_or_else(refused)?;
@@ -1099,7 +1134,7 @@ fn signal_prefix(run: &str) -> String {
 }
 
 fn bound_batch(tx: &Transaction<'_>, command: &str, thread: &str, first: bool) -> Stored<()> {
-    bound_batch_limited(tx, command, thread, first, MAX)
+    bound_batch_limited(tx, command, thread, first, 0, MAX)
 }
 
 fn bound_batch_limited(
@@ -1107,14 +1142,16 @@ fn bound_batch_limited(
     command: &str,
     thread: &str,
     first: bool,
+    first_offset: i64,
     cap: i64,
 ) -> Stored<()> {
     let exact:bool=tx.query_row("SELECT COUNT(*)=7 AND SUM(CASE WHEN aggregate_kind='thread'
-            AND stream_id=?2 AND application_event_version=2 AND CASE WHEN ?3 THEN stream_version BETWEEN 0 AND 6 ELSE stream_version>6 END
+            AND stream_id=?2 AND application_event_version=2
+            AND CASE WHEN ?3 THEN stream_version BETWEEN ?5 AND (?5+6) ELSE stream_version>(?5+6) END
             AND typeof(payload_json)='text' AND octet_length(payload_json)<=?4
             AND typeof(metadata_json)='text' AND octet_length(metadata_json)<=?4 THEN 1 ELSE 0 END)=7
           FROM (SELECT * FROM orchestration_events WHERE command_id=?1 LIMIT 8)",
-        params![command,thread,first,cap],|r|r.get(0))?;
+        params![command,thread,first,cap,first_offset],|r|r.get(0))?;
     if exact { Ok(()) } else { Err(refused()) }
 }
 

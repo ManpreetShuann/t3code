@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::continuation_terminal_scope_sqlite::prove_wire_second_terminal;
 use super::{
     bound_acp_continuation_proof::BoundAcpContinuationInput,
+    bound_acp_second_owner::SecondGenesis,
     bound_acp_start::BoundAcpStart,
     continuation_start_snapshot_sqlite::ContinuationStartScope,
     continuation_terminal_scope_sqlite::{
@@ -126,8 +127,9 @@ pub(super) fn load_bound_second_completion_snapshot(
     tx: &Transaction<'_>,
     input: &BoundAcpContinuationInput<'_>,
     scope: &RootCompletionScope<'_>,
+    genesis: SecondGenesis<'_>,
 ) -> Stored<ThreadState> {
-    let history = prove_bound_second_terminal(store, tx, input, scope)?;
+    let history = prove_bound_second_terminal(store, tx, input, scope, genesis)?;
     let state = load_ordinary_terminal_snapshot(
         tx,
         scope,

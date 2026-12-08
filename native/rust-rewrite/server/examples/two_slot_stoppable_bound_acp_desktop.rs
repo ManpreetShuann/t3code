@@ -32,6 +32,9 @@ async fn main() -> std::process::ExitCode {
         (Some(flag), Some(path), None) if flag == "--headless-original-thread-history" => {
             (path, demo::Mode::OriginalHistory)
         }
+        (Some(flag), Some(path), None) if flag == "--headless-original-thread-two" => {
+            (path, demo::Mode::OriginalTwo)
+        }
         _ => {
             usage();
             return ExitCode::FAILURE;
@@ -56,7 +59,7 @@ async fn main() -> std::process::ExitCode {
 ))]
 fn usage() {
     eprintln!(
-        "Usage: two_slot_stoppable_bound_acp_desktop [--headless | --headless-original-thread-stop | --headless-original-thread-history] <absolute canonical freshly built t3-native-desktop executable>"
+        "Usage: two_slot_stoppable_bound_acp_desktop [--headless | --headless-original-thread-stop | --headless-original-thread-history | --headless-original-thread-two] <absolute canonical freshly built t3-native-desktop executable>"
     );
     eprintln!(
         "Send one message and wait for the canned reply. Send a second, click Stop, then close the window."
@@ -90,6 +93,7 @@ mod demo {
             bound_acp_app_handoff::{
                 BoundAcpAppHost, provision_generated_event_shell_bound_acp_app,
                 provision_generated_event_shell_reopen_app,
+                provision_generated_event_shell_two_slot_app,
                 provision_two_slot_stoppable_bound_acp_app,
             },
             bound_acp_native_history::BoundAcpNativeTurn,
@@ -120,18 +124,22 @@ mod demo {
         Headless,
         OriginalStop,
         OriginalHistory,
+        OriginalTwo,
     }
 
     impl Mode {
         fn original(self) -> bool {
-            matches!(self, Self::OriginalStop | Self::OriginalHistory)
+            matches!(
+                self,
+                Self::OriginalStop | Self::OriginalHistory | Self::OriginalTwo
+            )
         }
 
         pub(super) fn receipt(self) -> Option<&'static str> {
             match self {
                 Self::Manual => None,
                 Self::Headless => Some(HEADLESS_RECEIPT),
-                Self::OriginalStop | Self::OriginalHistory => {
+                Self::OriginalStop | Self::OriginalHistory | Self::OriginalTwo => {
                     Some("Native client verified the original Rust thread.\n")
                 }
             }
@@ -183,7 +191,10 @@ mod demo {
                         (router, owner)
                     })
             } else {
-                let (router, task) = if mode.original() {
+                let (router, task) = if matches!(mode, Mode::OriginalTwo) {
+                    provision_generated_event_shell_two_slot_app(address, transport, deliver)
+                        .await?
+                } else if mode.original() {
                     provision_generated_event_shell_bound_acp_app(address, transport, deliver)
                         .await?
                 } else {
@@ -243,7 +254,7 @@ mod demo {
                 })
                 .ok_or("desktop capability invalid")?;
             let second = access.second_command.as_ref().map(|id| id.as_str());
-            if second.is_some() == mode.original() {
+            if second.is_some() == matches!(mode, Mode::OriginalStop | Mode::OriginalHistory) {
                 return Err("desktop slot scope");
             }
             let mut ids = vec![
@@ -281,7 +292,7 @@ mod demo {
                 thread_id: ids[1],
                 command_id: ids[2],
                 second_command_id: second,
-                allow_second_stop: second.map(|_| true),
+                allow_second_stop: matches!(mode, Mode::Manual | Mode::Headless).then_some(true),
             })
             .map_err(|_| "desktop handoff encoding")?;
             drop(access);
@@ -393,6 +404,7 @@ mod demo {
                         Mode::OriginalHistory => {
                             "--private-bound-acp-original-thread-history-check-stdin"
                         }
+                        Mode::OriginalTwo => "--private-bound-acp-original-thread-two-check-stdin",
                         Mode::Manual => unreachable!("manual handled above"),
                     })
                     .stdout(Stdio::piped());
@@ -513,7 +525,7 @@ mod demo {
         acknowledge_prompt(&mut output, first_id.clone()).await?;
         update(&mut output, json!({
             "sessionUpdate":"agent_message_chunk","messageId":"synthetic-first-reply",
-            "content":{"type":"text","text":match mode { Mode::OriginalStop => "The original thread replied with a preview before Stop.", Mode::OriginalHistory => "The original thread replied.", _ => "Synthetic reply saved. Send one more message, then click Stop." }}
+            "content":{"type":"text","text":match mode { Mode::OriginalStop => "The original thread replied with a preview before Stop.", Mode::OriginalHistory | Mode::OriginalTwo => "The original thread replied.", _ => "Synthetic reply saved. Send one more message, then click Stop." }}
         })).await?;
         if matches!(mode, Mode::OriginalStop) {
             match input
@@ -538,7 +550,7 @@ mod demo {
             )
             .await?;
         }
-        if mode.original() {
+        if matches!(mode, Mode::OriginalStop | Mode::OriginalHistory) {
             return if input
                 .read_frame()
                 .await
@@ -557,11 +569,43 @@ mod demo {
                 _ => Err("headless second prompt missing"),
             };
         };
-        check_prompt(&second, matches!(mode, Mode::Headless).then_some(SECOND))?;
+        check_prompt(
+            &second,
+            match mode {
+                Mode::Headless => Some(SECOND),
+                Mode::OriginalTwo => Some("Continue the original thread."),
+                _ => None,
+            },
+        )?;
         if second_id == first_id {
             return Err("synthetic prompt IDs must be distinct");
         }
         acknowledge_prompt(&mut output, second_id).await?;
+        if matches!(mode, Mode::OriginalTwo) {
+            // This disposable peer models a reply that starts on a later
+            // clock tick than Start. The production projection continues to
+            // reject a terminal event that cannot advance its app clock.
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            update(&mut output, json!({
+                "sessionUpdate":"agent_message_chunk", "messageId":"synthetic-original-second-reply",
+                "content":{"type":"text","text":"The same original thread replied again."}
+            })).await?;
+            update(
+                &mut output,
+                json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+            )
+            .await?;
+            return if input
+                .read_frame()
+                .await
+                .map_err(|_| "original two-turn shutdown")?
+                .is_none()
+            {
+                Ok(())
+            } else {
+                Err("unexpected third original-thread prompt")
+            };
+        }
         match input.read_frame().await.map_err(|_| "synthetic Stop")? {
             // Do not manufacture a stopped result if the window simply closed.
             None => {

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::{
     bound_acp_continuation_checkpoint::CANCELLED_BOUND_ACP_CHECKPOINT_REASON,
     bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
+    bound_acp_start::BoundAcpStart,
     command_replay_sqlite::read_early_thread_replay,
     continuation_plan::{ContinuationPredecessor, plan_continuation_in_cwd},
     effect::EffectStatus,
@@ -34,12 +35,43 @@ struct Replayed {
     first_completed: String,
 }
 
+type VerifyGeneratedGenesis<'a> =
+    dyn Fn(&Transaction<'_>, &BoundAcpStart, &Value) -> Stored<()> + 'a;
+
 pub fn prepare_bound_acp_continuation_start(
     store: &Store,
     input: &BoundAcpContinuationInput<'_>,
     lease: &EffectRow,
     started_at: &Timestamp,
     ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
+    prepare_continuation_start(store, input, lease, started_at, ids, None)
+}
+
+/// Only the privately captured generated Event Shell birth may authorize
+/// the original-source application row in this Start transaction.
+#[cfg(unix)]
+pub(super) fn prepare_generated_event_shell_continuation_start(
+    store: &Store,
+    input: &BoundAcpContinuationInput<'_>,
+    lease: &EffectRow,
+    started_at: &Timestamp,
+    ids: &mut IdAllocator,
+    genesis: &super::bound_acp_event_shell_reopen::EventShellGenesis,
+) -> Stored<Vec<StoredEvent>> {
+    let verify = |tx: &Transaction<'_>, binding: &BoundAcpStart, app: &Value| {
+        genesis.verify_continuation_genesis(tx, binding, app)
+    };
+    prepare_continuation_start(store, input, lease, started_at, ids, Some(&verify))
+}
+
+fn prepare_continuation_start(
+    store: &Store,
+    input: &BoundAcpContinuationInput<'_>,
+    lease: &EffectRow,
+    started_at: &Timestamp,
+    ids: &mut IdAllocator,
+    verify_genesis: Option<&VerifyGeneratedGenesis<'_>>,
 ) -> Stored<Vec<StoredEvent>> {
     let tx = Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
     let b = input.binding;
@@ -78,6 +110,15 @@ pub fn prepare_bound_acp_continuation_start(
         .map_err(|_| refused())?;
     let app: Value = serde_json::from_str(&app_raw).map_err(|_| refused())?;
     let app_at = checked_time(&app_updated)?;
+    let history_matches = match verify_genesis {
+        None => app["historyOrigin"] == "native",
+        Some(_) => {
+            app.get("historyOrigin").is_none()
+                && app["createdBy"] == "user"
+                && app["creationSource"] == "web"
+                && app.get("modelSelection") == Some(&json!(s.model))
+        }
+    };
     if app["id"] != thread
         || app["projectId"] != b.project().as_str()
         || app["providerInstanceId"] != b.instance().as_str()
@@ -85,7 +126,7 @@ pub fn prepare_bound_acp_continuation_start(
         || app["updatedAt"] != app_updated
         || app["runtimeMode"] != "approval-required"
         || app["interactionMode"] != "default"
-        || app["historyOrigin"] != "native"
+        || !history_matches
         || app
             .get("modelSelection")
             .is_some_and(|model| model != &json!(s.model))
@@ -97,6 +138,10 @@ pub fn prepare_bound_acp_continuation_start(
         || app_at > checked_time(&replay.first_completed)?
     {
         return Err(refused());
+    }
+
+    if let Some(verify) = verify_genesis {
+        verify(&tx, b, &app)?;
     }
 
     // Each indexed row must be the exact canonical payload proved by the
@@ -277,6 +322,33 @@ pub fn prepare_bound_acp_continuation_start(
     // receipt, predecessor, checkpoint disposition, or still-current lease.
     if replay_claimed_intake(store, &tx, input, lease)? != replay {
         return Err(refused());
+    }
+    if let Some(verify) = verify_genesis {
+        let raw: String = tx
+            .query_row(
+                "SELECT payload_json FROM orchestration_v2_projection_threads
+             WHERE thread_id=?1 AND project_id=?2 AND provider_instance_id=?3
+               AND active_provider_thread_id=?4 AND updated_at=?5
+               AND archived_at IS NULL AND deleted_at IS NULL
+               AND typeof(payload_json)='text' AND octet_length(payload_json)<=?6",
+                params![
+                    thread,
+                    b.project().as_str(),
+                    b.instance().as_str(),
+                    b.provider_thread().as_str(),
+                    at,
+                    MAX_ROW_BYTES
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|_| refused())?;
+        let actual: Value = serde_json::from_str(&raw).map_err(|_| refused())?;
+        let mut expected = app;
+        expected["updatedAt"] = json!(at);
+        if actual != expected {
+            return Err(refused());
+        }
+        verify(&tx, b, &actual)?;
     }
     tx.commit()?;
     Ok(committed)

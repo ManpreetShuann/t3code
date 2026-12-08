@@ -14,7 +14,7 @@ use super::{
         authorize_bound_second_interrupt, require_bound_second_active_start,
     },
     bound_acp_continuation_intake::{BoundAcpContinuationInput, admit_bound_acp_second_send},
-    bound_acp_continuation_outcome::settle_bound_acp_continuation_completion,
+    bound_acp_continuation_outcome::settle_bound_continuation_with_genesis,
     bound_acp_continuation_prepare::{
         BoundAcpContinuationPreparation, prepare_bound_acp_continuation,
     },
@@ -50,15 +50,29 @@ const SECOND_WORKER: &str = "bound-local-second-start";
 /// The caller exclusively owns this slot, Store/outbox pair and retained
 /// transport. An error after durable intake is unresolved, not permission
 /// to retry, alter the lease, cancel the peer, or reassign the second slot.
+#[derive(Clone, Copy)]
+pub(super) enum SecondGenesis<'a> {
+    Native(std::marker::PhantomData<&'a ()>),
+    #[cfg(unix)]
+    EventShell(&'a super::bound_acp_event_shell_reopen::EventShellGenesis),
+}
+
+impl SecondGenesis<'_> {
+    pub(super) fn native() -> Self {
+        Self::Native(std::marker::PhantomData)
+    }
+}
+
 pub(super) async fn start_bound_acp_second_send<'a>(
     store: &Store,
     outbox: &SqliteOutbox,
     adapter: &AcpProviderAdapter,
     predecessor: &'a BoundAcpRunning<'a>,
-    input: &'a BoundAcpContinuationInput<'a>,
+    intake: (&'a BoundAcpContinuationInput<'a>, SecondGenesis<'a>),
     ids: &mut IdAllocator,
     admitted: impl FnOnce(),
 ) -> Stored<BoundAcpSecondRunning<'a>> {
+    let (input, genesis) = intake;
     let deadline = Instant::now() + SECOND_LIMIT;
     let old = predecessor.scope();
     let bound = predecessor.binding();
@@ -84,6 +98,11 @@ pub(super) async fn start_bound_acp_second_send<'a>(
         // Start uses a new ordinal-two subscription to this same held peer,
         // installed before any new claim or peer call. Do not scan for a
         // second Running when the first received frame is not the expected one.
+        #[cfg(unix)]
+        if let SecondGenesis::EventShell(witness) = &genesis {
+            witness.verify_activated_before_continuation(store, bound)
+                .map_err(|_| unresolved())?;
+        }
         let mut frames = live.subscribe();
         admit_bound_acp_second_send(store, input, ids).map_err(|_| unresolved())?;
         // An admission observer can acknowledge durable intake immediately;
@@ -110,8 +129,18 @@ pub(super) async fn start_bound_acp_second_send<'a>(
             .await
             .map_err(|_| unresolved())?
             .ok_or_else(unresolved)?;
-        prepare_bound_acp_continuation_start(store, input, &lease, &Timestamp::now(), ids)
-            .map_err(|_| unresolved())?;
+        let started_at = Timestamp::now();
+        match genesis {
+            SecondGenesis::Native(_) => {
+                prepare_bound_acp_continuation_start(store, input, &lease, &started_at, ids)
+            }
+            #[cfg(unix)]
+            SecondGenesis::EventShell(witness) => {
+                super::bound_acp_continuation_start::prepare_generated_event_shell_continuation_start(
+                    store, input, &lease, &started_at, ids, witness,
+                )
+            }
+        }.map_err(|_| unresolved())?;
         let (peer, turn, provider_turn) =
             prepare_bound_acp_continuation(store, adapter, prepare(predecessor, input, &lease))
                 .map_err(|_| unresolved())?
@@ -185,6 +214,7 @@ pub(super) async fn start_bound_acp_second_send<'a>(
             deadline,
             progress_seen: false,
             suffix: Vec::with_capacity(3),
+            genesis,
         })
     })
     .await
@@ -208,6 +238,7 @@ pub(super) struct BoundAcpSecondRunning<'a> {
     deadline: Instant,
     progress_seen: bool,
     suffix: Vec<AdapterEvent>,
+    genesis: SecondGenesis<'a>,
 }
 
 impl BoundAcpSecondRunning<'_> {
@@ -334,7 +365,7 @@ impl BoundAcpSecondRunning<'_> {
         if Instant::now() >= self.deadline {
             return Err(unresolved());
         }
-        settle_bound_acp_continuation_completion(
+        settle_bound_continuation_with_genesis(
             store,
             &prepare(self.predecessor, self.input, &self.lease),
             BoundAcpCompletionFrames {
@@ -344,6 +375,7 @@ impl BoundAcpSecondRunning<'_> {
                 terminal,
             },
             ids,
+            self.genesis,
         )
         .map_err(|_| unresolved())?;
         Ok(true)

@@ -12,6 +12,7 @@ use super::{
     bound_acp_continuation_prepare::BoundAcpContinuationPreparation,
     bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
     bound_acp_run_outcome::BoundAcpCompletionFrames,
+    bound_acp_second_owner::SecondGenesis,
     completion_snapshot_sqlite::load_bound_second_completion_snapshot,
     event::StoredEvent,
     ids::{IdAllocator, ProviderTurnId, Timestamp},
@@ -32,6 +33,16 @@ pub fn settle_bound_acp_continuation_completion(
     preparation: &BoundAcpContinuationPreparation<'_>,
     frames: BoundAcpCompletionFrames<'_>,
     ids: &mut IdAllocator,
+) -> Stored<Vec<StoredEvent>> {
+    settle_bound_continuation_with_genesis(store, preparation, frames, ids, SecondGenesis::native())
+}
+
+pub(super) fn settle_bound_continuation_with_genesis(
+    store: &Store,
+    preparation: &BoundAcpContinuationPreparation<'_>,
+    frames: BoundAcpCompletionFrames<'_>,
+    ids: &mut IdAllocator,
+    genesis: SecondGenesis<'_>,
 ) -> Stored<Vec<StoredEvent>> {
     let predecessor = preparation.predecessor;
     let bound = predecessor.binding();
@@ -223,7 +234,7 @@ pub fn settle_bound_acp_continuation_completion(
         scope.attempt,
         &provider,
     )?);
-    let snapshot = load_bound_second_completion_snapshot(store, &tx, &intake, &scope)?;
+    let snapshot = load_bound_second_completion_snapshot(store, &tx, &intake, &scope, genesis)?;
     if snapshot.messages.len() != 2
         || !snapshot
             .messages

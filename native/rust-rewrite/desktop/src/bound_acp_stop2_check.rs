@@ -17,6 +17,7 @@ pub(crate) const SUCCESS: &str = "Bound ACP desktop client verified synthetic se
 pub(crate) const FAILED: &str = "The private synthetic second Stop check failed.";
 const SAME_STORE_STOP: &str = "--private-bound-acp-original-thread-stop-check-stdin";
 const SAME_STORE_COMPLETE: &str = "--private-bound-acp-original-thread-history-check-stdin";
+const SAME_STORE_TWO: &str = "--private-bound-acp-original-thread-two-check-stdin";
 pub(crate) const SAME_STORE_SUCCESS: &str = "Native client verified the original Rust thread.";
 pub(crate) const SAME_STORE_FAILED: &str = "The private original-thread check failed.";
 const SAME_STORE_TEXT: &str = "Check the original thread.";
@@ -28,25 +29,29 @@ const SAME_STORE_TITLE: &str = "Original Rust thread";
 pub(crate) enum SameStoreCheck {
     Stop,
     History,
+    Two,
 }
 
 pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreCheck>> {
     if !args
         .iter()
-        .any(|arg| arg == SAME_STORE_STOP || arg == SAME_STORE_COMPLETE)
+        .any(|arg| arg == SAME_STORE_STOP || arg == SAME_STORE_COMPLETE || arg == SAME_STORE_TWO)
     {
         return Ok(None);
     }
     match args {
         [only] if only == SAME_STORE_STOP => Ok(Some(SameStoreCheck::Stop)),
         [only] if only == SAME_STORE_COMPLETE => Ok(Some(SameStoreCheck::History)),
+        [only] if only == SAME_STORE_TWO => Ok(Some(SameStoreCheck::Two)),
         _ => Err(()),
     }
 }
 
 pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
     let handoff = BoundAcpProjectHandoff::load_stdin().map_err(|_| ())?;
-    if handoff.second_command.is_some() || handoff.allow_second_stop {
+    if handoff.second_command.is_some() != matches!(mode, SameStoreCheck::Two)
+        || handoff.allow_second_stop
+    {
         return Err(());
     }
     let client = &handoff.client;
@@ -72,7 +77,7 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
                 _ => return Err(()),
             }
         }
-        SameStoreCheck::History => {
+        SameStoreCheck::History | SameStoreCheck::Two => {
             let completed = match sent {
                 BoundRun::Completed(_) => sent,
                 BoundRun::Running { .. } | BoundRun::Unconfirmed => {
@@ -91,6 +96,29 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<()> {
     };
     if step(by, || client.history_slot(first, Some(SAME_STORE_TEXT), 1))? != expected {
         return Err(());
+    }
+    if let Some(second) = handoff.second_command.as_deref() {
+        let text = "Continue the original thread.";
+        if second == first || !step(by, || client.second_eligible(second))? {
+            return Err(());
+        }
+        let sent = step(by, || client.send_slot(second, text, 2))?;
+        let result = match sent {
+            BoundRun::Completed(_) => sent,
+            BoundRun::Running { .. } | BoundRun::Unconfirmed => {
+                wait(by, client, second, text, Goal::SecondCompleted)?
+            }
+            _ => return Err(()),
+        };
+        if !matches!(&result, BoundRun::Completed(turn) if
+            turn.ordinal == 2 && turn.command_id == second && turn.text == text
+            && turn.reply == "The same original thread replied again.")
+            || step(by, || client.history_slot(second, Some(text), 2))? != result
+            || step(by, || client.history_slot(first, Some(SAME_STORE_TEXT), 1))? != expected
+            || step(by, || client.second_eligible(second))?
+        {
+            return Err(());
+        }
     }
     Ok(())
 }
@@ -186,6 +214,7 @@ enum Goal {
     FirstPrefix,
     FirstStopped,
     SecondRunning,
+    SecondCompleted,
     SecondStopped,
 }
 
@@ -193,13 +222,13 @@ impl Goal {
     fn ordinal(self) -> u64 {
         match self {
             Self::FirstCompleted | Self::FirstPrefix | Self::FirstStopped => 1,
-            Self::SecondRunning | Self::SecondStopped => 2,
+            Self::SecondRunning | Self::SecondStopped | Self::SecondCompleted => 2,
         }
     }
 
     fn reached(self, status: &BoundRun) -> Result<bool> {
         match (self, status) {
-            (Self::FirstCompleted, BoundRun::Completed(_)) => Ok(true),
+            (Self::FirstCompleted | Self::SecondCompleted, BoundRun::Completed(_)) => Ok(true),
             (Self::FirstPrefix, BoundRun::Running { prefix }) if prefix == SAME_STORE_PREVIEW => {
                 Ok(true)
             }
@@ -209,8 +238,8 @@ impl Goal {
             | (Self::FirstStopped, BoundRun::Stopping) => Ok(false),
             (Self::SecondRunning, BoundRun::Running { prefix }) if prefix.is_empty() => Ok(true),
             (Self::SecondStopped, BoundRun::Stopped) => Ok(true),
-            (Self::FirstCompleted, BoundRun::Running { .. }) => Ok(false),
-            (Self::SecondRunning, BoundRun::Unconfirmed)
+            (Self::FirstCompleted | Self::SecondCompleted, BoundRun::Running { .. }) => Ok(false),
+            (Self::SecondRunning | Self::SecondCompleted, BoundRun::Unconfirmed)
             | (Self::SecondStopped, BoundRun::Stopping) => Ok(false),
             _ => Err(()),
         }

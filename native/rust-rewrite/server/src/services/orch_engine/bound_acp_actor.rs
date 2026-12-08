@@ -28,7 +28,7 @@ use super::{
     bound_acp_route_status::{
         BoundAcpRouteStatus, OwnedBoundAcpRouteStatus, read_bound_acp_route_status,
     },
-    bound_acp_second_owner::{BoundAcpSecondRunning, start_bound_acp_second_send},
+    bound_acp_second_owner::{BoundAcpSecondRunning, SecondGenesis, start_bound_acp_second_send},
     bound_acp_selected_retained_snapshot::SelectedRetiredProof,
     bound_acp_start::BoundAcpStart,
     bound_acp_stop_begin::begin_bound_acp_stop,
@@ -260,6 +260,18 @@ struct TwoSlots {
     first: CommandId,
     second: CommandId,
     second_stop: Option<CommandId>,
+    #[cfg(unix)]
+    event_shell: Option<super::bound_acp_event_shell_reopen::EventShellGenesis>,
+}
+
+impl TwoSlots {
+    fn genesis(&self) -> SecondGenesis<'_> {
+        #[cfg(unix)]
+        if let Some(witness) = &self.event_shell {
+            return SecondGenesis::EventShell(witness);
+        }
+        SecondGenesis::native()
+    }
 }
 
 /// Explicit private two-slot owner with immutable ordered command IDs and
@@ -277,9 +289,13 @@ pub fn new_two_slot_bound_acp_owner(
         binding,
         adapter,
         live,
-        first_command,
-        second_command,
-        None,
+        TwoSlots {
+            first: first_command,
+            second: second_command,
+            second_stop: None,
+            #[cfg(unix)]
+            event_shell: None,
+        },
     )
 }
 
@@ -300,9 +316,37 @@ pub(super) fn new_two_slot_stoppable_bound_acp_owner(
         binding,
         adapter,
         live,
-        first_command,
-        second_command,
-        Some(second_stop_command),
+        TwoSlots {
+            first: first_command,
+            second: second_command,
+            second_stop: Some(second_stop_command),
+            #[cfg(unix)]
+            event_shell: None,
+        },
+    )
+}
+
+#[cfg(unix)]
+pub(super) fn new_generated_event_shell_two_slot_owner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+    first: CommandId,
+    second: CommandId,
+) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
+    let witness = owned.capture_event_shell_genesis(&binding)?;
+    new_two_slot_bound_acp_owner_inner(
+        owned,
+        binding,
+        adapter,
+        live,
+        TwoSlots {
+            first,
+            second,
+            second_stop: None,
+            event_shell: Some(witness),
+        },
     )
 }
 
@@ -311,31 +355,24 @@ fn new_two_slot_bound_acp_owner_inner(
     binding: BoundAcpStart,
     adapter: AcpProviderAdapter,
     live: Arc<dyn ProviderSession>,
-    first_command: CommandId,
-    second_command: CommandId,
-    second_stop_command: Option<CommandId>,
+    slots: TwoSlots,
 ) -> Stored<(BoundAcpOwner, impl Future<Output = ()>)> {
     if owned.retention_enrolled()
         || owned.selected_enrollment().is_some()
-        || first_command == second_command
-        || bound_project_command_id(first_command.as_str()).is_err()
-        || bound_project_command_id(second_command.as_str()).is_err()
-        || second_stop_command.as_ref().is_some_and(|stop| {
-            stop == &first_command
-                || stop == &second_command
+        || slots.first == slots.second
+        || bound_project_command_id(slots.first.as_str()).is_err()
+        || bound_project_command_id(slots.second.as_str()).is_err()
+        || slots.second_stop.as_ref().is_some_and(|stop| {
+            stop == &slots.first
+                || stop == &slots.second
                 || bound_project_command_id(stop.as_str()).is_err()
         })
     {
         return Err(refused());
     }
     let (mut owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
-    owner.ordered_commands = Some((first_command.clone(), second_command.clone()));
-    owner.ordered_second_stop_command = second_stop_command.clone();
-    let slots = TwoSlots {
-        first: first_command,
-        second: second_command,
-        second_stop: second_stop_command,
-    };
+    owner.ordered_commands = Some((slots.first.clone(), slots.second.clone()));
+    owner.ordered_second_stop_command = slots.second_stop.clone();
     Ok((owner, async move {
         let (owned, _, _) = run(
             owned,
@@ -620,6 +657,7 @@ async fn run(
                             completed,
                             first,
                             held: &held,
+                            genesis: slots.genesis(),
                         },
                         slots.second_stop.as_ref(),
                         &mut rx,
@@ -941,6 +979,7 @@ struct SecondAdmission<'a> {
     first: &'a BoundAcpOwnerSend,
     completed: &'a BoundAcpFinalizer<'a>,
     held: &'a SecondSlot,
+    genesis: SecondGenesis<'a>,
 }
 
 impl<'a> SecondAdmission<'a> {
@@ -1031,7 +1070,7 @@ async fn drive_second(
             owned.outbox(),
             adapter,
             predecessor,
-            &input,
+            (&input, launch.genesis),
             ids,
             || {
                 if let Some(respond) = admission_reply.take() {
@@ -1383,6 +1422,7 @@ fn pair(
         first,
         completed,
         held,
+        genesis: SecondGenesis::native(),
     };
     let first_at = first_accepted_at(owned.store().connection(), binding, first)?;
     read_bound_acp_two_turn_history(owned.store(), &launch.input(binding, &first_at))
