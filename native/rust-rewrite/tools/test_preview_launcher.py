@@ -98,6 +98,8 @@ class PreviewLauncherTest(unittest.TestCase):
         (self.root / "server/debug/examples").mkdir()
         self.stub("server/debug/examples/two_slot_stoppable_bound_acp_desktop",
                   '#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        self.stub("server/debug/examples/selected_bound_acp_desktop",
+                  '#!/bin/sh\nprintf "%s\\n" "$@"\n')
         self.command = ["bash", str(LAUNCHER), "--headless", "--no-build"]
 
     def test_original_modes_use_supervisor_directly(self):
@@ -112,6 +114,23 @@ class PreviewLauncherTest(unittest.TestCase):
             )
             self.assertEqual(result.stdout.splitlines()[1:], [expected, str(expected_desktop)])
             self.assertFalse((self.root / "server.pid").exists())
+
+    def test_selected_two_has_a_dedicated_headless_path(self):
+        result = subprocess.run(
+            self.command + ["--selected-two"], env=self.env,
+            capture_output=True, text=True, check=True, timeout=3,
+        )
+        self.assertEqual(
+            result.stdout.splitlines()[1:],
+            ["--headless-two", str(self.root / "desktop/debug/t3-native-desktop")],
+        )
+        result = subprocess.run(
+            [arg for arg in self.command if arg != "--headless"] + ["--selected-two"],
+            env={**self.env, "DISPLAY": ":999"}, capture_output=True, text=True, timeout=3,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("requires --headless", result.stderr)
+        self.assertFalse((self.root / "server.pid").exists())
 
     def test_archive_modes_pass_one_literal_absolute_path(self):
         expected_desktop = self.root / "desktop/debug/t3-native-desktop"

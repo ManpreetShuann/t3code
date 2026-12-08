@@ -127,6 +127,18 @@ uses a new local SQLite database and a simulated ACP peer. It deletes the demo
 data on exit and never opens your existing projects, provider account, or T3
 database. These commands do not ship a production app or claim visual parity.
 
+### Check two turns on the selected preview thread
+
+```sh
+bash tools/run_preview.sh --headless --selected-two
+```
+
+This Linux check selects one thread from a fresh disposable catalog, sends
+two generated prompts to the same simulated session, and verifies both
+completed replies. It does not use an existing workspace or sign in to a
+provider. Stop is unavailable in this check; the separate Stop previews
+are unchanged.
+
 ### Save a synthetic preview and open it later
 
 From the Rust rewrite directory on Linux:

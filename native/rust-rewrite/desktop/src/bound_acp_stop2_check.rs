@@ -22,6 +22,10 @@ const SAME_STORE_STOP: &str = "--private-bound-acp-original-thread-stop-check-st
 const SAME_STORE_COMPLETE: &str = "--private-bound-acp-original-thread-history-check-stdin";
 const SAME_STORE_TWO: &str = "--private-bound-acp-original-thread-two-check-stdin";
 const SAME_STORE_TWO_ARCHIVE: &str = "--private-bound-acp-original-thread-two-archive-stdin";
+const SELECTED_TWO: &str = "--private-selected-two-check-stdin";
+pub(crate) const SELECTED_TWO_SUCCESS: &str =
+    "Native client verified the selected Rust thread twice.";
+pub(crate) const SELECTED_TWO_FAILED: &str = "The private selected-thread check failed.";
 const SAME_STORE_TWO_STOP: &str = "--private-bound-acp-original-thread-two-stop-check-stdin";
 const SAME_STORE_TITLE_CHECK: &str = "--private-original-created-title-check-stdin";
 pub(crate) const SAME_STORE_SUCCESS: &str = "Native client verified the original Rust thread.";
@@ -37,6 +41,7 @@ pub(crate) enum SameStoreCheck {
     History,
     Two,
     TwoArchive,
+    SelectedTwo,
     TwoStop,
     CreatedTitle,
 }
@@ -47,6 +52,7 @@ pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreC
             || arg == SAME_STORE_COMPLETE
             || arg == SAME_STORE_TWO
             || arg == SAME_STORE_TWO_ARCHIVE
+            || arg == SELECTED_TWO
             || arg == SAME_STORE_TWO_STOP
             || arg == SAME_STORE_TITLE_CHECK
     }) {
@@ -57,6 +63,7 @@ pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreC
         [only] if only == SAME_STORE_COMPLETE => Ok(Some(SameStoreCheck::History)),
         [only] if only == SAME_STORE_TWO => Ok(Some(SameStoreCheck::Two)),
         [only] if only == SAME_STORE_TWO_ARCHIVE => Ok(Some(SameStoreCheck::TwoArchive)),
+        [only] if only == SELECTED_TWO => Ok(Some(SameStoreCheck::SelectedTwo)),
         [only] if only == SAME_STORE_TWO_STOP => Ok(Some(SameStoreCheck::TwoStop)),
         [only] if only == SAME_STORE_TITLE_CHECK => Ok(Some(SameStoreCheck::CreatedTitle)),
         _ => Err(()),
@@ -66,7 +73,10 @@ pub(crate) fn same_store_selected(args: &[OsString]) -> Result<Option<SameStoreC
 pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<Option<RetainedPreviewTranscriptV2>> {
     let handoff = BoundAcpProjectHandoff::load_stdin().map_err(|_| ())?;
     let stopping_second = matches!(mode, SameStoreCheck::TwoStop);
-    let completes_second = matches!(mode, SameStoreCheck::Two | SameStoreCheck::TwoArchive);
+    let completes_second = matches!(
+        mode,
+        SameStoreCheck::Two | SameStoreCheck::TwoArchive | SameStoreCheck::SelectedTwo
+    );
     if handoff.second_command.is_some() != (completes_second || stopping_second)
         || handoff.allow_second_stop != stopping_second
     {
@@ -76,10 +86,10 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<Option<RetainedPrev
     let first = handoff.command.as_str();
     let by = Instant::now() + BUDGET;
     let catalog = step(by, || client.catalog(&handoff.project, &handoff.thread))?;
-    let expected_title = if matches!(mode, SameStoreCheck::CreatedTitle) {
-        "A new native preview thread"
-    } else {
-        SAME_STORE_TITLE
+    let expected_title = match mode {
+        SameStoreCheck::CreatedTitle => "A new native preview thread",
+        SameStoreCheck::SelectedTwo => "Selected demo thread",
+        _ => SAME_STORE_TITLE,
     };
     if catalog.projects.len() != 1
         || catalog.threads.len() != 1
@@ -103,6 +113,7 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<Option<RetainedPrev
         SameStoreCheck::History
         | SameStoreCheck::Two
         | SameStoreCheck::TwoArchive
+        | SameStoreCheck::SelectedTwo
         | SameStoreCheck::TwoStop
         | SameStoreCheck::CreatedTitle => {
             let completed = match sent {
@@ -170,6 +181,16 @@ pub(crate) fn run_same_store(mode: SameStoreCheck) -> Result<Option<RetainedPrev
             else {
                 return Err(());
             };
+            if matches!(mode, SameStoreCheck::SelectedTwo) {
+                step(by, || {
+                    client.verify_selected_two_turn_history(
+                        by,
+                        &handoff.thread,
+                        [first_turn, second_turn],
+                    )
+                })?;
+                return Ok(None);
+            }
             if matches!(mode, SameStoreCheck::TwoArchive) {
                 return step(by, || {
                     client.capture_original_two_turn_history(
@@ -391,6 +412,13 @@ mod tests {
             parse(&[SAME_STORE_TWO_ARCHIVE]),
             Ok(Some(SameStoreCheck::TwoArchive))
         ));
+        assert!(matches!(
+            parse(&[SELECTED_TWO]),
+            Ok(Some(SameStoreCheck::SelectedTwo))
+        ));
+        assert!(parse(&[SELECTED_TWO, SAME_STORE_TWO]).is_err());
+        assert!(parse(&[SELECTED_TWO, "--app"]).is_err());
+        assert!(parse(&[SELECTED_TWO, SELECTED_TWO]).is_err());
         assert!(parse(&[SAME_STORE_TWO_ARCHIVE, SAME_STORE_TWO]).is_err());
         assert!(parse(&[SAME_STORE_TWO_ARCHIVE, "--app"]).is_err());
         assert!(parse(&[SAME_STORE_STOP, SAME_STORE_COMPLETE]).is_err());

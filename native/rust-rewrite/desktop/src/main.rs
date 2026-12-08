@@ -4371,9 +4371,15 @@ fn main() {
     }
     match bound_acp_stop2_check::same_store_selected(args.get(1..).unwrap_or_default()) {
         Ok(Some(mode)) => {
+            let selected_two = matches!(mode, bound_acp_stop2_check::SameStoreCheck::SelectedTwo);
             match bound_acp_stop2_check::run_same_store(mode) {
                 Ok(None) => {
-                    println!("{}", bound_acp_stop2_check::SAME_STORE_SUCCESS);
+                    let receipt = if selected_two {
+                        bound_acp_stop2_check::SELECTED_TWO_SUCCESS
+                    } else {
+                        bound_acp_stop2_check::SAME_STORE_SUCCESS
+                    };
+                    println!("{receipt}");
                     return;
                 }
                 Ok(Some(archive)) => {
@@ -4383,7 +4389,12 @@ fn main() {
                 }
                 Err(()) => {}
             }
-            eprintln!("{}", bound_acp_stop2_check::SAME_STORE_FAILED);
+            let error = if selected_two {
+                bound_acp_stop2_check::SELECTED_TWO_FAILED
+            } else {
+                bound_acp_stop2_check::SAME_STORE_FAILED
+            };
+            eprintln!("{error}");
             std::process::exit(1);
         }
         Err(()) => {

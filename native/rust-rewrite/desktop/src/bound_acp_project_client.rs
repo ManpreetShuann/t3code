@@ -304,25 +304,9 @@ impl BoundAcpProjectClient {
         thread: &str,
         expected: [&BoundTurn; 2],
     ) -> Result<OriginalTwoTurnPage, &'static str> {
-        let [first, second] = expected;
-        if ![thread, &first.command_id, &second.command_id]
-            .into_iter()
-            .all(valid_command_id)
-            || first.command_id == second.command_id
-            || self.second_stop_command.is_some()
-            || Instant::now() >= by
-        {
-            return Err(ORIGINAL_HISTORY_FAILED);
-        }
-        let pair: NativePair = self
-            .get(&format!(
-                "/bound-acp/{}/two-turn-history",
-                second.command_id
-            ))
-            .and_then(|body| serde_json::from_slice(&body).ok())
-            .filter(|pair: &NativePair| pair.matches(expected))
-            .filter(|_| Instant::now() < by)
-            .ok_or(ORIGINAL_HISTORY_FAILED)?;
+        let pair = self
+            .read_native_two_turn_history(by, thread, expected)
+            .map_err(|_| ORIGINAL_HISTORY_FAILED)?;
         let page: OriginalTwoTurnPage = self
             .get(&pair.original_path(thread))
             .and_then(|body| serde_json::from_slice(&body).ok())
@@ -331,6 +315,43 @@ impl BoundAcpProjectClient {
             return Err(ORIGINAL_HISTORY_FAILED);
         }
         Ok(page)
+    }
+
+    /// The selected preview deliberately has only native history.
+    pub(crate) fn verify_selected_two_turn_history(
+        &self,
+        by: Instant,
+        thread: &str,
+        expected: [&BoundTurn; 2],
+    ) -> Result<(), &'static str> {
+        self.read_native_two_turn_history(by, thread, expected)
+            .map(|_| ())
+    }
+
+    fn read_native_two_turn_history(
+        &self,
+        by: Instant,
+        thread: &str,
+        expected: [&BoundTurn; 2],
+    ) -> Result<NativePair, &'static str> {
+        let [first, second] = expected;
+        if ![thread, &first.command_id, &second.command_id]
+            .into_iter()
+            .all(valid_command_id)
+            || first.command_id == second.command_id
+            || self.second_stop_command.is_some()
+            || Instant::now() >= by
+        {
+            return Err(NATIVE_HISTORY_FAILED);
+        }
+        self.get(&format!(
+            "/bound-acp/{}/two-turn-history",
+            second.command_id
+        ))
+        .and_then(|body| serde_json::from_slice(&body).ok())
+        .filter(|pair: &NativePair| pair.matches(expected))
+        .filter(|_| Instant::now() < by)
+        .ok_or(NATIVE_HISTORY_FAILED)
     }
 
     fn read(
@@ -383,6 +404,7 @@ impl BoundAcpProjectClient {
     }
 }
 
+const NATIVE_HISTORY_FAILED: &str = "The scoped native two-turn history was not verified.";
 const ORIGINAL_HISTORY_FAILED: &str = "The scoped original two-turn history was not verified.";
 
 #[derive(Deserialize)]

@@ -19,13 +19,16 @@ async fn main() -> std::process::ExitCode {
     use std::{path::PathBuf, process::ExitCode};
 
     let mut args = std::env::args_os().skip(1);
-    let (path, reopen) = match (args.next(), args.next(), args.next()) {
+    let (path, mode) = match (args.next(), args.next(), args.next()) {
         (Some(flag), None, None) if flag == "--help" => {
             print_usage();
             return ExitCode::SUCCESS;
         }
-        (Some(path), None, None) => (path, false),
-        (Some(flag), Some(path), None) if flag == "--reopen" => (path, true),
+        (Some(path), None, None) => (path, demo::Mode::Window),
+        (Some(flag), Some(path), None) if flag == "--reopen" => (path, demo::Mode::Reopen),
+        (Some(flag), Some(path), None) if flag == "--headless-two" => {
+            (path, demo::Mode::HeadlessTwo)
+        }
         _ => {
             print_usage();
             return ExitCode::FAILURE;
@@ -36,7 +39,7 @@ async fn main() -> std::process::ExitCode {
         return ExitCode::FAILURE;
     };
     if let Err(stage) = tokio::task::LocalSet::new()
-        .run_until(demo::run(binary, reopen))
+        .run_until(demo::run(binary, mode))
         .await
     {
         eprintln!("Selected-thread synthetic desktop demo stopped: {stage}.");
@@ -51,13 +54,16 @@ async fn main() -> std::process::ExitCode {
 ))]
 fn print_usage() {
     eprintln!(
-        "Usage: selected_bound_acp_desktop [--reopen] <absolute canonical trusted t3-native-desktop executable>"
+        "Usage: selected_bound_acp_desktop [--reopen | --headless-two] <absolute canonical trusted t3-native-desktop executable>"
     );
     eprintln!(
         "Opens one disposable thread with a synthetic reply and optional Stop. No real provider or workspace."
     );
     eprintln!(
         "With --reopen, let a reply finish before closing the first window to view it read-only."
+    );
+    eprintln!(
+        "With --headless-two, verify two simulated replies on one selected thread without a window."
     );
 }
 
@@ -83,7 +89,8 @@ mod demo {
         native_project_store::{Command as CatalogCommand, SupervisorDisposableCatalog},
         services::orch_engine::{
             bound_acp_app_handoff::{
-                BoundAcpAppHost, provision_selected_bound_acp_app,
+                BoundAcpAppHost, activate_selected_natural_two_slot_bound_acp_app,
+                prepare_selected_bound_acp_app, provision_selected_bound_acp_app,
                 provision_selected_retained_bound_acp_app,
             },
             bound_acp_owned_store::SelectedRetiredArtifact,
@@ -93,8 +100,8 @@ mod demo {
     };
     use tokio::{
         io::{
-            AsyncWriteExt, BufReader, DuplexStream, Empty, ReadHalf, Sink, WriteHalf, duplex,
-            empty, sink, split,
+            AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, Empty, ReadHalf, Sink, WriteHalf,
+            duplex, empty, sink, split,
         },
         net::TcpListener,
         process::Command,
@@ -110,7 +117,16 @@ mod demo {
     const MODEL: &str = "selected-demo-model";
     const PEER_SESSION: &str = "selected-demo-peer";
     const CHILD_LIMIT: Duration = Duration::from_secs(120);
+    const HEADLESS_LIMIT: Duration = Duration::from_secs(20);
     const CLEANUP: Duration = Duration::from_secs(3);
+    const TWO_RECEIPT: &str = "Native client verified the selected Rust thread twice.\n";
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Mode {
+        Window,
+        Reopen,
+        HeadlessTwo,
+    }
 
     pub(super) fn trusted_binary(path: &Path) -> Result<PathBuf> {
         if !path.is_absolute()
@@ -137,7 +153,7 @@ mod demo {
         Ok(canonical)
     }
 
-    pub(super) async fn run(binary: PathBuf, reopen: bool) -> Result<()> {
+    pub(super) async fn run(binary: PathBuf, mode: Mode) -> Result<()> {
         let catalog = SupervisorDisposableCatalog::new().map_err(|_| "disposable catalog")?;
         let id = || uuid::Uuid::new_v4().to_string();
         let project_id = id();
@@ -167,7 +183,8 @@ mod demo {
         let address = listener.local_addr().map_err(|_| "loopback address")?;
         let cwd = tempfile::tempdir().map_err(|_| "disposable desktop directory")?;
         let (transport, fake) = duplex(4096);
-        let peer = tokio::spawn(fake_peer(fake));
+        let headless_two = mode == Mode::HeadlessTwo;
+        let peer = tokio::spawn(fake_peer(fake, headless_two));
         let mut access = None;
         let host = BoundAcpAppHost {
             bind: address,
@@ -178,7 +195,24 @@ mod demo {
             access = Some(granted);
             Ok(())
         };
-        let provisioned = if reopen {
+        let provisioned = if headless_two {
+            async {
+                let mut prepared = prepare_selected_bound_acp_app(host, catalog, selected)?;
+                let witness = prepared.activation_witness()?;
+                activate_selected_natural_two_slot_bound_acp_app(
+                    prepared, witness, transport, deliver,
+                )
+                .await
+            }
+            .await
+            .map(|(router, owner)| {
+                let owner: DemoOwner = Box::pin(async move {
+                    owner.await;
+                    Ok(None)
+                });
+                (router, owner)
+            })
+        } else if mode == Mode::Reopen {
             provision_selected_retained_bound_acp_app(host, catalog, selected, transport, deliver)
                 .await
                 .map(|(router, owner)| {
@@ -224,10 +258,23 @@ mod demo {
                 .and_then(|value| value.strip_prefix("Bearer "))
                 .filter(|token| token.len() == 64 && access.authorization().is_sensitive())
                 .ok_or("desktop capability invalid")?;
+            let second = access.second_command.as_ref().map(|id| id.as_str());
+            let command = access.command.as_str();
             if access.origin != format!("http://{address}")
                 || access.project.as_str() != project_id
                 || access.thread.as_str() != thread_id
-                || access.second_command.is_some()
+                || second.is_some() != headless_two
+                || second.is_some_and(|second| {
+                    let exact_id = |value: &str| {
+                        uuid::Uuid::parse_str(value).is_ok_and(|parsed| {
+                            parsed.get_version_num() == 4 && parsed.to_string() == value
+                        })
+                    };
+                    second == command
+                        || [command, second].into_iter().any(|value| {
+                            value == project_id || value == thread_id || !exact_id(value)
+                        })
+                })
             {
                 return Err("desktop capability scope");
             }
@@ -239,6 +286,8 @@ mod demo {
                 project_id: &'a str,
                 thread_id: &'a str,
                 command_id: &'a str,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                second_command_id: Option<&'a str>,
             }
             let mut bytes = serde_json::to_vec(&Handoff {
                 address: &address.to_string(),
@@ -246,11 +295,17 @@ mod demo {
                 project_id: &project_id,
                 thread_id: &thread_id,
                 command_id: access.command.as_str(),
+                second_command_id: second,
             })
             .map_err(|_| "desktop handoff encoding")?;
             let expected = access.command.clone();
             drop(access);
-            let result = run_desktop(&binary, cwd.path(), ComposerWindow::Live, &bytes).await;
+            let window = if headless_two {
+                ComposerWindow::HeadlessTwo
+            } else {
+                ComposerWindow::Live
+            };
+            let result = run_desktop(&binary, cwd.path(), window, &bytes).await;
             bytes.fill(0);
             result.map(|()| expected)
         }
@@ -279,9 +334,14 @@ mod demo {
         let artifact = retired
             .map_err(|_| "isolated owner shutdown deadline")?
             .map_err(|_| "isolated owner shutdown")??;
-        if reopen {
+        if mode == Mode::Reopen {
             let artifact = artifact.ok_or("no completed saved reply was available to reopen")?;
             run_reopened(&binary, artifact, expected, &project_id, &thread_id).await?;
+        } else if headless_two {
+            if artifact.is_some() {
+                return Err("unexpected retired artifact for two-turn demo");
+            }
+            print!("{TWO_RECEIPT}");
         }
         Ok(())
     }
@@ -289,6 +349,7 @@ mod demo {
     enum ComposerWindow {
         Live,
         Saved,
+        HeadlessTwo,
     }
 
     async fn run_reopened(
@@ -379,40 +440,72 @@ mod demo {
         let arguments: &[&str] = match window {
             ComposerWindow::Live => &["--native-projects", "--private-bound-acp-handoff-stdin"],
             ComposerWindow::Saved => &["--retained-bound-acp-stdin"],
+            ComposerWindow::HeadlessTwo => &["--private-selected-two-check-stdin"],
         };
+        let headless_two = matches!(window, ComposerWindow::HeadlessTwo);
         command
             .args(arguments)
             .current_dir(cwd)
             .env_clear()
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(if headless_two {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        for key in [
-            "DISPLAY",
-            "WAYLAND_DISPLAY",
-            "XDG_RUNTIME_DIR",
-            "XAUTHORITY",
-        ] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
+        if !headless_two {
+            for key in [
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "XDG_RUNTIME_DIR",
+                "XAUTHORITY",
+            ] {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
             }
         }
         let mut child = command.spawn().map_err(|_| "native desktop launch")?;
-        let result = timeout(CHILD_LIMIT, async {
+        let limit = if headless_two {
+            HEADLESS_LIMIT
+        } else {
+            CHILD_LIMIT
+        };
+        let result = timeout(limit, async {
             let mut input = child.stdin.take().ok_or("desktop stdin pipe")?;
             input
                 .write_all(bytes)
                 .await
                 .map_err(|_| "desktop handoff write")?;
             drop(input);
+            let completed = async {
+                if headless_two {
+                    let mut receipt = Vec::with_capacity(TWO_RECEIPT.len() + 1);
+                    child
+                        .stdout
+                        .take()
+                        .ok_or("desktop receipt pipe")?
+                        .take((TWO_RECEIPT.len() + 1) as u64)
+                        .read_to_end(&mut receipt)
+                        .await
+                        .map_err(|_| "desktop receipt read")?;
+                    if receipt != TWO_RECEIPT.as_bytes() {
+                        return Err("desktop receipt mismatch");
+                    }
+                }
+                child.wait().await.map_err(|_| "desktop wait")
+            };
             let status = tokio::select! {
-                status = child.wait() => status.map_err(|_| "desktop wait")?,
+                status = completed => status?,
                 _ = interrupt.recv() => return Err("demo interrupted"),
                 _ = terminate.recv() => return Err("demo interrupted"),
             };
             if status.success() {
                 Ok(())
+            } else if headless_two {
+                Err("selected two-turn desktop check failed")
             } else {
                 Err("desktop exit; a working Linux display is required")
             }
@@ -438,7 +531,7 @@ mod demo {
         }
     }
 
-    async fn fake_peer(stream: DuplexStream) -> Result<()> {
+    async fn fake_peer(stream: DuplexStream, headless_two: bool) -> Result<()> {
         let (read, write) = split(stream);
         let mut input = AcpTransport::new(BufReader::new(read), sink());
         let mut output = AcpTransport::new(BufReader::new(empty()), write);
@@ -469,6 +562,10 @@ mod demo {
             })
             .await
             .map_err(|_| "synthetic session")?;
+
+        if headless_two {
+            return complete_two(&mut input, &mut output).await;
+        }
 
         let Some(frame) = input.read_frame().await.map_err(|_| "synthetic prompt")? else {
             // Closing the desktop without sending is a valid demo exit.
@@ -540,6 +637,62 @@ mod demo {
         match input.read_frame().await.map_err(|_| "synthetic shutdown")? {
             None => Ok(()),
             _ => Err("unexpected second synthetic prompt"),
+        }
+    }
+
+    async fn complete_two(input: &mut PeerIn, output: &mut PeerOut) -> Result<()> {
+        let mut first_id = None;
+        for (text, message, reply) in [
+            (
+                "Check the original thread.",
+                "selected-demo-first-reply",
+                "The original thread replied.",
+            ),
+            (
+                "Continue the original thread.",
+                "selected-demo-second-reply",
+                "The same original thread replied again.",
+            ),
+        ] {
+            let (id, prompt) = receive(input, "session/prompt").await?;
+            if first_id.as_ref() == Some(&id)
+                || prompt
+                    != json!({"sessionId":PEER_SESSION,"prompt":[{"type":"text","text":text}]})
+            {
+                return Err("unexpected exact selected turn scope");
+            }
+            if first_id.is_none() {
+                first_id = Some(id.clone());
+            }
+            output
+                .write_frame(&Frame::Success {
+                    id,
+                    result: json!({}),
+                })
+                .await
+                .map_err(|_| "synthetic acknowledgement")?;
+            // Advance the app clock before emitting terminal facts.
+            sleep(Duration::from_millis(25)).await;
+            update(
+                output,
+                json!({
+                    "sessionUpdate":"agent_message_chunk",
+                    "messageId":message,
+                    "content":{"type":"text","text":reply}
+                }),
+            )
+            .await?;
+            update(
+                output,
+                json!({
+                    "sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"
+                }),
+            )
+            .await?;
+        }
+        match input.read_frame().await.map_err(|_| "synthetic shutdown")? {
+            None => Ok(()),
+            _ => Err("unexpected third selected turn or Stop"),
         }
     }
 
