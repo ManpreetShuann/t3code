@@ -1,0 +1,255 @@
+//! Explicit opt-in view of one already-approved, display-only JSON frame.
+//! No path interpretation, provider or network. The ordinary desktop is untouched.
+use std::io;
+
+use clap::Parser;
+use gpui::{
+    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, SharedString, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+};
+use t3_native_desktop::persisted_navigation::Navigation;
+
+#[derive(Parser)]
+#[command(about = "Browse titles in one verified read-only original project catalog from stdin")]
+struct Args {
+    /// Independently approved original project ID.
+    #[arg(long)]
+    project_id: String,
+    /// Do not open a window; verify navigation with two saved rows.
+    #[arg(long)]
+    headless: bool,
+}
+
+fn main() -> Result<(), &'static str> {
+    let args = Args::parse();
+    let reader = io::stdin();
+    if io::IsTerminal::is_terminal(&reader) {
+        return Err("Provide one approved catalog frame through stdin.");
+    }
+    let mut model = Navigation::read_frame(reader.lock(), &args.project_id)?;
+    if args.headless {
+        headless(&mut model)?;
+        println!("Native copied project catalog verified exact saved-thread navigation.");
+        return Ok(());
+    }
+    Application::new().run(move |cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(940.), px(620.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        };
+        if cx
+            .open_window(options, move |window, cx| {
+                cx.new(|cx| {
+                    let focus = cx.focus_handle();
+                    focus.focus(window);
+                    CatalogView { model, focus }
+                })
+            })
+            .is_err()
+        {
+            eprintln!("Could not open the read-only navigation window.");
+            cx.quit();
+        } else {
+            cx.activate(true);
+        }
+    });
+    Ok(())
+}
+
+fn headless(model: &mut Navigation) -> Result<(), &'static str> {
+    let rows = model.threads();
+    if rows.len() < 2 {
+        return Err("The headless navigation check needs two saved threads.");
+    }
+    let first = rows[0].id().to_owned();
+    let second = rows[1].id().to_owned();
+    let exact = |m: &Navigation, id: &str| m.selected_thread().is_some_and(|row| row.id() == id);
+    if !model.select_thread(&first)
+        || !exact(model, &first)
+        || !model.select_thread(&second)
+        || !exact(model, &second)
+        || !model.back()
+        || !exact(model, &first)
+        || !model.forward()
+        || !exact(model, &second)
+        || !model.select_project()
+        || model.selected_thread().is_some()
+    {
+        return Err("The read-only saved-thread navigation check did not settle.");
+    }
+    Ok(())
+}
+
+struct CatalogView {
+    model: Navigation,
+    focus: FocusHandle,
+}
+
+impl Render for CatalogView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.model.selected_thread().map(|thread| thread.id());
+        let title = self.model.selected_title().to_owned();
+        let project = self.model.project_title().to_owned();
+        let rows = self
+            .model
+            .threads()
+            .iter()
+            .enumerate()
+            .map(|(index, thread)| {
+                let id = thread.id().to_owned();
+                let title = thread.title().to_owned();
+                let active = selected == Some(id.as_str());
+                let focus = self.focus.clone();
+                div()
+                    .id(("copied-thread-row", index))
+                    .cursor_pointer()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .min_w_0()
+                    .bg(rgb(if active { 0x244159 } else { 0x141c28 }))
+                    .hover(|style| style.bg(rgb(0x294058)))
+                    .child(div().truncate().child(title))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if view.model.select_thread(&id) {
+                            cx.notify();
+                        }
+                        focus.focus(window);
+                    }))
+            })
+            .collect::<Vec<_>>();
+        let message = if selected.is_some() {
+            "This view contains the saved thread title only. It does not load messages or start a provider."
+        } else {
+            "Select a saved thread to inspect its title. This catalog opens without chat or write access."
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x101723))
+            .text_color(rgb(0xecf2f8))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                let m = event.keystroke.modifiers;
+                if view.model.history_shortcut(
+                    &event.keystroke.key,
+                    m.secondary(),
+                    m.number_of_modifiers(),
+                    event.is_held,
+                ) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .h_12()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_5()
+                    .bg(rgb(0x192432))
+                    .child("Original project snapshot")
+                    .child(div().text_sm().text_color(rgb(0x9eafc3)).child("Read only")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .w(px(320.))
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .p_3()
+                            .gap_2()
+                            .bg(rgb(0x141c28))
+                            .child(
+                                div()
+                                    .id("copied-project-root")
+                                    .cursor_pointer()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(rgb(if selected.is_none() {
+                                        0x244159
+                                    } else {
+                                        0x141c28
+                                    }))
+                                    .child(div().truncate().child(project))
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        if view.model.select_project() {
+                                            cx.notify();
+                                        }
+                                        view.focus.focus(window);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .px_3()
+                                    .text_sm()
+                                    .text_color(rgb(0x9eafc3))
+                                    .child(format!("Saved threads · {}", rows.len())),
+                            )
+                            .child(
+                                div()
+                                    .id("copied-project-rows")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .children(rows),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .p_6()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(nav_button("copied-back", "Back", false, cx))
+                                    .child(nav_button("copied-forward", "Forward", true, cx)),
+                            )
+                            .child(div().text_2xl().truncate().child(title))
+                            .child(div().text_sm().text_color(rgb(0xa7bad0)).child(message)),
+                    ),
+            )
+    }
+}
+
+fn nav_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    forward: bool,
+    cx: &mut Context<CatalogView>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(rgb(0x243346))
+        .hover(|style| style.bg(rgb(0x305071)))
+        .child(label.into())
+        .on_click(cx.listener(move |view, _, window, cx| {
+            let changed = if forward {
+                view.model.forward()
+            } else {
+                view.model.back()
+            };
+            if changed {
+                cx.notify();
+            }
+            view.focus.focus(window);
+        }))
+}

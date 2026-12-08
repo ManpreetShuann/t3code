@@ -422,3 +422,27 @@ bootstrap and a loopback address only, serves a fixed synthetic thread from
 in-memory SQLite, and does not open the ordinary WebSocket, saved catalogs,
 or mutation routes. Its integration test exercises the provisional and final
 frames, exact acknowledgments, cancellation, and single-use fixture tickets.
+
+### Read-only titles from a copied original project (Linux, opt-in)
+
+The original-format reader and native view are separate example binaries. The
+reader requires an independently chosen project ID and an absolute path to a
+closed, private **copy** of the SQLite snapshot in rollback-journal format.
+Do not point it at a live original T3 state directory or database. The view
+receives only that project's title and saved thread IDs/titles, with no chat,
+paths, scripts, provider session, writes, or default application changes.
+
+From the Rust rewrite directory, build these examples separately:
+
+```sh
+cargo build --locked -p t3-native-server --example read_copied_project_catalog
+cargo build --locked --manifest-path desktop/Cargo.toml --example copied_project_navigation
+```
+
+Pass their absolute binary paths to
+`bash tools/check_copied_project_navigation.sh SERVER_READER NATIVE_VIEW`
+to run the disposable headless smoke. For an approved copy, run the reader
+with `--copied-snapshot /absolute/private/copy.sqlite --project PROJECT_ID`
+and pipe its stdout into the native example with `--project-id PROJECT_ID`.
+Back and Forward navigate titles only. The graphical window still needs
+visual verification; this is not an original-client or provider migration.
