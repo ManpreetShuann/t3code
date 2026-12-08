@@ -80,6 +80,15 @@ pub(super) fn ticket_routes() -> Router<BrowserAuth> {
         .route("/ws", get(upgrade))
 }
 
+/// The discoverable phase uses the same strict original handler for both
+/// RPC ticket URLs, and keeps upgrade on the one-use ticket path.
+#[cfg(unix)]
+pub(super) fn discoverable_phased_ticket_routes() -> Router<BrowserAuth> {
+    original_ticket_compat_routes()
+        .route("/api/auth/websocket-ticket/rpc", post(original_rpc_ticket))
+        .route("/ws", get(upgrade))
+}
+
 /// Original HTTP entry points for the generated signed local browser.
 /// Issue only a local RPC ticket. Media and remote credentials do not
 /// pass through to the ordinary cookie-backed mint.
@@ -100,6 +109,8 @@ async fn original_rpc_ticket(
     uri: Uri,
 ) -> Response {
     if uri.query().is_some()
+        || (auth.phased_discovery.is_some()
+            && (uri.scheme().is_some() || uri.authority().is_some()))
         || headers.contains_key(header::AUTHORIZATION)
         || headers.contains_key("dpop")
     {
@@ -122,6 +133,8 @@ async fn original_ticket_for(
                 return no_store(StatusCode::FORBIDDEN);
             }
             if uri.query().is_some()
+                || (auth.phased_discovery.is_some()
+                    && (uri.scheme().is_some() || uri.authority().is_some()))
                 || headers.contains_key(header::AUTHORIZATION)
                 || headers.contains_key("dpop")
             {
@@ -138,6 +151,7 @@ async fn original_ticket_for(
             if !auth
                 .project_rpc_event_shell
                 .as_ref()
+                .and_then(|lane| super::resolve_event_lane(lane, &state))
                 .is_some_and(|lane| lane.allowed_session(session))
             {
                 return no_store(StatusCode::FORBIDDEN);
@@ -426,6 +440,10 @@ async fn upgrade(
     }
     if let Some(lane) = auth.project_rpc_event_shell.as_deref() {
         let query_allowed = match lane {
+            #[cfg(unix)]
+            super::EventShellLane::Phased(_) if auth.phased_discovery.is_some() => {
+                original_bound_startup::allowed_configured_upgrade_query(&uri)
+            }
             #[cfg(unix)]
             super::EventShellLane::BoundDispatch { lane, .. } if lane.has_startup_config() => {
                 original_bound_startup::allowed_configured_upgrade_query(&uri)

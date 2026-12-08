@@ -126,6 +126,8 @@ pub struct BrowserAuth {
     project_rpc_metadata_lane: Option<Arc<rpc::native_metadata::Lane>>,
     project_rpc_dormant_create: Option<Arc<tempfile::TempDir>>,
     project_rpc_event_shell: Option<Arc<EventShellLane>>,
+    #[cfg(unix)]
+    phased_discovery: Option<EnvironmentDescriptor>,
     project_rpc_title_compat: bool,
     project_rpc_archive_compat: bool,
     project_rpc_pin_compat: bool,
@@ -468,6 +470,8 @@ impl BrowserAuth {
             project_rpc_metadata_lane: None,
             project_rpc_dormant_create: None,
             project_rpc_event_shell: None,
+            #[cfg(unix)]
+            phased_discovery: None,
             project_rpc_title_compat: false,
             project_rpc_archive_compat: false,
             project_rpc_pin_compat: false,
@@ -877,6 +881,44 @@ impl BrowserAuth {
             bind,
         };
         Ok((self, supervisor, task))
+    }
+
+    /// Advertise the explicitly enabled local phased listener with a public
+    /// original descriptor and cookie-backed original RPC ticket routes.
+    /// This does not implement the original stock browser broker or config stream.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub fn with_private_discoverable_phased_client_thread_create(
+        self,
+        environment: Uuid,
+    ) -> io::Result<(
+        Self,
+        PhasedClientCreateSupervisor,
+        crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateTask,
+    )> {
+        let bind: SocketAddr = self
+            .shared
+            .authority
+            .parse()
+            .map_err(|_| Self::event_shell_refused())?;
+        if environment.is_nil()
+            || !bind.ip().is_loopback()
+            || bind.port() == 0
+            || self.shared.cookie_name
+                != format!("t3_native_{}_{}", environment.simple(), bind.port())
+        {
+            return Err(Self::event_shell_refused());
+        }
+        let (mut auth, supervisor, task) = self.with_private_phased_client_thread_create()?;
+        auth.phased_discovery = Some(EnvironmentDescriptor {
+            environment_id: environment.hyphenated().to_string(),
+            label: "Local Rust T3 Code".into(),
+            platform: t3_native_protocol::Platform::current(),
+            server_version: env!("CARGO_PKG_VERSION").into(),
+            capabilities: t3_native_protocol::Capabilities::default(),
+            orchestration_protocol_version: Some(2),
+        });
+        Ok((auth, supervisor, task))
     }
 
     /// Dedicated generated supervisor handoff. The caller cannot create
@@ -1383,6 +1425,13 @@ pub fn routes(state: BrowserAuth) -> Router {
         .route(AUTH_SESSION_PATH, get(get_session))
         .route(AUTH_BROWSER_SESSION_PATH, post(create_session));
     let router = if let Some(lane) = state.project_rpc_event_shell.as_ref() {
+        #[cfg(unix)]
+        let router = if state.phased_discovery.is_some() {
+            router.merge(rpc::discoverable_phased_ticket_routes())
+        } else {
+            router.merge(rpc::ticket_routes())
+        };
+        #[cfg(not(unix))]
         let router = router.merge(rpc::ticket_routes());
         if lane.dormant().is_some() {
             router.route(
@@ -1401,7 +1450,12 @@ pub fn routes(state: BrowserAuth) -> Router {
                 } else {
                     router
                 };
-                if matches!(lane.as_ref(), EventShellLane::BoundDispatch { lane, .. } if lane.has_startup_config())
+                if state.phased_discovery.is_some() {
+                    router.route(
+                        t3_native_protocol::ENVIRONMENT_PATH,
+                        get(bound_dispatch_environment),
+                    )
+                } else if matches!(lane.as_ref(), EventShellLane::BoundDispatch { lane, .. } if lane.has_startup_config())
                 {
                     router.merge(rpc::original_ticket_compat_routes()).route(
                         t3_native_protocol::ENVIRONMENT_PATH,
@@ -1473,6 +1527,13 @@ async fn bound_dispatch_environment(
     match auth.project_rpc_event_shell.as_deref() {
         Some(EventShellLane::BoundDispatch { lane, .. }) => match lane.environment() {
             Some(environment) => no_store(Json(environment.clone())),
+            None => no_store(StatusCode::NOT_FOUND),
+        },
+        Some(EventShellLane::Phased(_)) => match &auth.phased_discovery {
+            Some(environment) if uri.scheme().is_none() && uri.authority().is_none() => {
+                no_store(Json(environment.clone()))
+            }
+            Some(_) => no_store(StatusCode::FORBIDDEN),
             None => no_store(StatusCode::NOT_FOUND),
         },
         _ => no_store(StatusCode::NOT_FOUND),
@@ -1769,6 +1830,224 @@ async fn create_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn explicit_phased_discovery_and_original_rpc_mint_follow_the_active_phase() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Method, Request},
+        };
+        use serde_json::{Value, json};
+        use tower::ServiceExt;
+
+        let environment = Uuid::new_v4();
+        let address: SocketAddr = "127.0.0.1:49123".parse().unwrap();
+        let origin = format!("http://{address}");
+        let nonce = Uuid::new_v4().simple().to_string().repeat(2);
+        let auth = || BrowserAuth::new(address, environment, Some(&nonce)).unwrap();
+        assert!(
+            auth()
+                .with_private_discoverable_phased_client_thread_create(Uuid::nil())
+                .is_err()
+        );
+        assert!(
+            auth()
+                .with_private_discoverable_phased_client_thread_create(Uuid::new_v4())
+                .is_err()
+        );
+        let (plain, _plain_supervisor, _plain_task) =
+            auth().with_private_phased_client_thread_create().unwrap();
+        let (configured, _supervisor, _task) = auth()
+            .with_private_discoverable_phased_client_thread_create(environment)
+            .unwrap();
+        let configured_router = routes(configured.clone());
+        let plain_router = routes(plain);
+
+        const DISCOVERY: &str = t3_native_protocol::ENVIRONMENT_PATH;
+        const DEFAULT_TICKET: &str = "/api/auth/websocket-ticket";
+        const RPC_TICKET: &str = "/api/auth/websocket-ticket/rpc";
+        const MEDIA_TICKET: &str = "/api/auth/websocket-ticket/media";
+        let request = |router: &Router,
+                       method: Method,
+                       uri: &str,
+                       origin: Option<&str>,
+                       cookie: Option<&str>,
+                       credential: Option<(&str, &str)>,
+                       body: Option<Value>| {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::HOST, address.to_string());
+            if let Some(origin) = origin {
+                builder = builder.header(header::ORIGIN, origin);
+            }
+            if let Some(cookie) = cookie {
+                builder = builder.header(header::COOKIE, cookie);
+            }
+            if let Some((name, value)) = credential {
+                builder = builder.header(name, value);
+            }
+            let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
+            router.clone().oneshot(builder.body(body).unwrap())
+        };
+        assert_eq!(
+            request(
+                &plain_router,
+                Method::GET,
+                DISCOVERY,
+                None,
+                None,
+                None,
+                None
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        let response = request(
+            &configured_router,
+            Method::GET,
+            DISCOVERY,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        let descriptor: EnvironmentDescriptor =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(
+            descriptor.environment_id,
+            environment.hyphenated().to_string()
+        );
+        assert_eq!(descriptor.orchestration_protocol_version, Some(2));
+        assert_eq!(
+            descriptor.capabilities,
+            t3_native_protocol::Capabilities::default()
+        );
+        assert_eq!(
+            request(
+                &configured_router,
+                Method::GET,
+                DISCOVERY,
+                Some("https://example.invalid"),
+                None,
+                None,
+                None
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(
+                &configured_router,
+                Method::POST,
+                DEFAULT_TICKET,
+                Some(&origin),
+                None,
+                None,
+                None
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let response = request(
+            &configured_router,
+            Method::POST,
+            AUTH_BROWSER_SESSION_PATH,
+            Some(&origin),
+            None,
+            Some(("content-type", "application/json")),
+            Some(json!({"credential": nonce})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let mint = |uri: &str, origin: Option<&str>, explicit: Option<(&str, &str)>| {
+            request(
+                &configured_router,
+                Method::POST,
+                uri,
+                origin,
+                Some(cookie),
+                explicit,
+                None,
+            )
+        };
+        for ticket_endpoint in [DEFAULT_TICKET, RPC_TICKET] {
+            let response = mint(ticket_endpoint, Some(&origin), None).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(body["ticket"].as_str().unwrap().len(), 64);
+            assert!(body["expiresAt"].is_string());
+            assert_eq!(
+                mint(ticket_endpoint, None, None).await.unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                mint(
+                    ticket_endpoint,
+                    Some(&origin),
+                    Some(("authorization", "Bearer unsupported"))
+                )
+                .await
+                .unwrap()
+                .status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                mint(&format!("{ticket_endpoint}?flag=1"), Some(&origin), None)
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(
+            mint(MEDIA_TICKET, Some(&origin), None)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_IMPLEMENTED
+        );
+        // Simulate the locked transition with no active phase: neither
+        // alias may mint, even for a previously admitted browser cookie.
+        {
+            let mut state = configured.shared.state.lock().unwrap();
+            state.phased_lane = None;
+            state.tickets.clear();
+        }
+        for ticket_endpoint in [DEFAULT_TICKET, RPC_TICKET, MEDIA_TICKET] {
+            assert_eq!(
+                mint(ticket_endpoint, Some(&origin), None)
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
 
     #[cfg(unix)]
     #[test]
