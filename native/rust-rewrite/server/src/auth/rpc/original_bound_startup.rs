@@ -7,6 +7,7 @@ use axum::{extract::Query, http::Uri};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use t3_native_protocol::{AuthDescriptor, EnvironmentDescriptor};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use crate::services::orch_engine::bound_acp_app_handoff::OriginalDispatchStartupShell;
@@ -23,18 +24,20 @@ enum Kind {
 enum Method {
     #[serde(rename = "subscribeServerConfig")]
     Config,
+    #[serde(rename = "server.probe")]
+    Probe,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+struct Request<P> {
     #[serde(rename = "_tag")]
     _kind: Kind,
     #[serde(rename = "tag")]
-    _method: Method,
+    method: Method,
     id: Value,
     #[serde(rename = "payload")]
-    _payload: Options,
+    payload: P,
     #[serde(default, rename = "headers")]
     _headers: Vec<(String, String)>,
     #[serde(rename = "traceId")]
@@ -111,11 +114,31 @@ fn valid_request_id(id: &Value) -> bool {
 }
 
 pub(in crate::auth) fn decode_config_request(raw: &str) -> Option<Value> {
+    let frame = decode_request::<Options>(raw)?;
+    matches!(frame.method, Method::Config).then_some(frame.id)
+}
+
+pub(in crate::auth) fn decode_probe_request(raw: &str) -> Option<Value> {
+    let frame = decode_request::<Value>(raw)?;
+    (matches!(frame.method, Method::Probe)
+        && frame
+            .payload
+            .as_object()
+            .is_some_and(|args| args.is_empty()))
+    .then_some(frame.id)
+}
+
+fn decode_request<'a, P: Deserialize<'a>>(raw: &'a str) -> Option<Request<P>> {
     if raw.len() > MAX_REQUEST_BYTES || !raw.trim_start().starts_with('{') {
         return None;
     }
-    let frame: Request = serde_json::from_str(raw).ok()?;
-    valid_request_id(&frame.id).then_some(frame.id)
+    let frame: Request<P> = serde_json::from_str(raw).ok()?;
+    valid_request_id(&frame.id).then_some(frame)
+}
+
+pub(in crate::auth) fn probe_exit(id: &Value) -> Option<Value> {
+    let timestamp = OffsetDateTime::now_utc().format(&Rfc3339).ok()?;
+    Some(super::success(id, json!({"serverTime":timestamp})))
 }
 
 #[derive(Deserialize)]
@@ -271,6 +294,37 @@ mod tests {
     }
 
     #[test]
+    fn probe_requires_empty_object_and_returns_current_utc_on_unary_exit() {
+        let raw =
+            r#"{"_tag":"Request","id":"probe","tag":"server.probe","headers":[],"payload":{}}"#;
+        let id = decode_probe_request(raw).expect("empty probe");
+        assert_eq!(id, "probe");
+        assert!(decode_config_request(raw).is_none());
+        for malformed in [
+            raw.replace(r#""payload":{}"#, r#""payload":{"ignored":true}"#),
+            raw.replace(r#""payload":{}"#, r#""payload":null"#),
+            raw.replace(r#""payload":{}"#, r#""payload":[]"#),
+            raw.replace(r#","payload":{}"#, ""),
+            raw.replace(r#""payload":{}"#, r#""payload":{},"payload":{}"#),
+            raw.replace(r#""probe""#, "9007199254740992"),
+            format!("{}{raw}", " ".repeat(MAX_REQUEST_BYTES)),
+        ] {
+            assert!(decode_probe_request(&malformed).is_none(), "{malformed}");
+        }
+        let before = OffsetDateTime::now_utc();
+        let reply = probe_exit(&id).expect("clock reply");
+        let after = OffsetDateTime::now_utc();
+        assert_eq!(reply["_tag"], "Exit");
+        assert_eq!(reply["requestId"], id);
+        assert_eq!(reply["exit"]["_tag"], "Success");
+        let server_time = reply["exit"]["value"]["serverTime"].as_str().unwrap();
+        assert!(server_time.ends_with('Z'));
+        let reported = OffsetDateTime::parse(server_time, &Rfc3339).unwrap();
+        let tolerance = time::Duration::seconds(1);
+        assert!(reported >= before - tolerance && reported <= after + tolerance);
+    }
+
+    #[test]
     fn configured_query_adds_only_the_pinned_capability_to_an_exact_ticket() {
         let ticket = "a".repeat(64);
         let exact = format!("/ws?orchestrationProtocol=2&wsTicket={ticket}");
@@ -280,7 +334,9 @@ mod tests {
         }
         for malformed in [
             "/ws?orchestrationProtocol=2&frameParts=1".to_owned(),
-            format!("{exact}&clientCapabilities=settings-secret-references%2Chttp-usage-limit-sources"),
+            format!(
+                "{exact}&clientCapabilities=settings-secret-references%2Chttp-usage-limit-sources"
+            ),
             format!("{exact}&clientCapabilities=settingsSecretReferences%2Cunknown"),
             format!("{exact}&frameParts=0"),
             format!("{exact}&frameParts=1&frameParts=1"),

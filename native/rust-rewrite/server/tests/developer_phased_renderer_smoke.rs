@@ -131,6 +131,7 @@ async fn exercise(discarded_stop: bool) {
         401 | 403
     ));
 
+    assert_server_probe(&mut create_socket, "probe-create").await;
     let created = rpc(&mut create_socket, json!({
         "_tag":"Request", "id":"create", "tag":"orchestration.dispatchCommand", "headers":[],
         "payload":{"type":"thread.create", "projectId":ready["projectId"], "threadId":ready["threadId"],
@@ -156,6 +157,7 @@ async fn exercise(discarded_stop: bool) {
     assert_ne!(fresh, first_ticket);
     let (status, mut socket) = upgrade(address, origin, Some(&fresh), None).await;
     assert_eq!(status, 101);
+    assert_server_probe(&mut socket, "probe-bound").await;
     let thread = ready["threadId"].as_str().unwrap();
     let message = Uuid::new_v4().to_string();
     let sent = rpc(
@@ -242,6 +244,21 @@ fn signal_child(child: &Child, signal: Signal) {
     let pid = child.id().expect("this test still owns its demo process");
     let pid = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
     kill_process(pid, signal).expect("signal only the process this test spawned");
+}
+
+async fn assert_server_probe(socket: &mut Socket, id: &str) {
+    let reply = rpc(
+        socket,
+        json!({"_tag":"Request","id":id,"tag":"server.probe","headers":[],"payload":{}}),
+    )
+    .await;
+    assert_eq!(reply["_tag"], "Exit");
+    assert_eq!(reply["requestId"], id);
+    assert_eq!(reply["exit"]["_tag"], "Success");
+    let utc = reply["exit"]["value"]["serverTime"].as_str().unwrap();
+    let reported =
+        time::OffsetDateTime::parse(utc, &time::format_description::well_known::Rfc3339).unwrap();
+    assert_eq!(reported.offset(), time::UtcOffset::UTC);
 }
 
 async fn mint(address: SocketAddr, origin: &str, cookie: &str) -> String {

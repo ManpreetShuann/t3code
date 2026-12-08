@@ -160,12 +160,24 @@ enum Request {
         oneshot::Sender<Stored<Option<Value>>>,
     ),
     #[cfg(unix)]
+    OriginalCompletedFindStream(
+        crate::services::orchestration::thread_find::Request,
+        oneshot::Sender<Stored<Option<OriginalFindFrames>>>,
+    ),
+    #[cfg(unix)]
     OriginalSearchCompleted(
         crate::services::orchestration::decode::SearchThreads,
         oneshot::Sender<Stored<Option<Value>>>,
     ),
     TwoTurnHistory(oneshot::Sender<Stored<BoundAcpTwoTurnRead>>),
     SecondEligible(oneshot::Sender<Stored<bool>>),
+}
+
+/// Finite original Find stream values, both from one verified owner revision.
+#[cfg(unix)]
+pub(crate) struct OriginalFindFrames {
+    pub(crate) provisional: Option<Value>,
+    pub(crate) final_value: Value,
 }
 
 /// Clone the mailbox capability for local callers only. Neither the handle
@@ -413,6 +425,20 @@ impl BoundAcpOwner {
         let (respond, response) = oneshot::channel();
         self.tx
             .try_send(Request::OriginalCompletedFind(request, respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    /// Freeze Find against the retained completed turn in the current owner store.
+    /// The transport remains responsible for the live authenticated session.
+    #[cfg(unix)]
+    pub(crate) async fn original_completed_find_stream(
+        &self,
+        request: crate::services::orchestration::thread_find::Request,
+    ) -> Stored<Option<OriginalFindFrames>> {
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalCompletedFindStream(request, respond))
             .map_err(|_| refused())?;
         response.await.map_err(|_| unresolved())?
     }
@@ -1787,6 +1813,22 @@ async fn run_inner(
                 let _ = respond.send(result);
             }
             #[cfg(unix)]
+            Some(Request::OriginalCompletedFindStream(request, respond)) => {
+                let result = match saved.as_deref() {
+                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() => {
+                        super::bound_acp_original_shell::stream_find_completed_thread(
+                            &owned,
+                            binding,
+                            &send.command,
+                            send.status_request(binding, &canonical_now()),
+                            &request,
+                        )
+                    }
+                    _ => Ok(None),
+                };
+                let _ = respond.send(result);
+            }
+            #[cfg(unix)]
             Some(Request::OriginalSearchCompleted(request, respond)) => {
                 let result = match saved.as_deref() {
                     Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
@@ -2218,6 +2260,10 @@ fn answer_second_in_progress(
         #[cfg(unix)]
         Request::OriginalCompletedShell(respond) => {
             // A second turn is in progress; no completed-only snapshot.
+            let _ = respond.send(Ok(None));
+        }
+        #[cfg(unix)]
+        Request::OriginalCompletedFindStream(_, respond) => {
             let _ = respond.send(Ok(None));
         }
         #[cfg(unix)]

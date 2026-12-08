@@ -1,5 +1,4 @@
-//! Framing for one finite search request on a future read-only fixture socket.
-//! This test-only module does not mount a route, run a query, or manage auth.
+//! Framing for one finite search request. The caller owns routing, reads and auth.
 
 use serde_json::{Value, json};
 
@@ -49,6 +48,27 @@ impl SearchLaneState {
             phase: Phase::PendingSnapshot,
         });
         Ok(reservation)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn has_id(&self, id: &Value) -> bool {
+        self.active.as_ref().is_some_and(|active| &active.id == id)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn fail(
+        &mut self,
+        reservation: Reservation,
+        reply: impl FnOnce(&Value) -> Value,
+    ) -> Option<Value> {
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.reservation == reservation)
+        {
+            return None;
+        }
+        Some(reply(&self.active.take()?.id))
     }
 
     /// The reservation comes from the accepted Request, not a worker's
@@ -106,6 +126,23 @@ impl SearchLaneState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_reservation_cannot_fail_its_replacement() {
+        let mut lane = SearchLaneState::default();
+        let id = json!("find");
+        let stale = lane.reserve(id.clone()).unwrap();
+        assert!(lane.has_id(&id));
+        assert!(lane.fail(stale, |_| json!("timeout")).is_some());
+        assert!(!lane.has_id(&id));
+        let live = lane.reserve(id.clone()).unwrap();
+        assert!(lane.fail(stale, |_| panic!("stale callback")).is_none());
+        assert!(lane.has_id(&id));
+        assert!(lane.ready(live, None, json!({"totalMatches":0})).is_some());
+        assert!(lane.ack(&id).is_some());
+        assert!(!lane.has_id(&id));
+    }
 
     #[test]
     fn both_chunks_need_matching_ack_and_exit_is_sent_once() {

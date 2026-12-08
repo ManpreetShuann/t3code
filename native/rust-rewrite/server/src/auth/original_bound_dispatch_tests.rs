@@ -759,6 +759,70 @@ async fn assert_completed_thread_find(
         foreign["exit"]["cause"][0]["error"]["_tag"],
         "OrchestrationV2SearchThreadError"
     );
+    assert_completed_thread_find_stream(socket, thread, assistant_id, found).await;
+}
+
+async fn assert_completed_thread_find_stream(
+    socket: &mut BufReader<TcpStream>,
+    thread: &str,
+    assistant_id: &Value,
+    expected: &Value,
+) {
+    let find = |id, thread, query| {
+        json!({
+            "_tag":"Request","tag":"orchestration.searchThreadStream","id":id,"headers":[],
+            "payload":{"threadId":thread,"query":query,"theme":"dark"}
+        })
+    };
+    let ack = |id| json!({"_tag":"Ack","requestId":id});
+    let ping = json!({"_tag":"Ping"});
+    send_json(socket, find("stream-hit", thread, "belongs to the signed")).await;
+    let preview = frame_json(socket).await;
+    assert_eq!(preview["_tag"], "Chunk");
+    assert_eq!(preview["requestId"], "stream-hit");
+    assert_eq!(preview["values"][0]["match"]["entryId"], *assistant_id);
+    assert_eq!(preview["values"][0]["snapshotSequence"], expected["snapshotSequence"]);
+    assert_eq!(preview["values"][0]["complete"], false);
+
+    send_json(socket, ack("not-the-active-search")).await;
+    send_json(socket, ping.clone()).await;
+    assert_eq!(frame_json(socket).await, json!({"_tag":"Pong"}));
+    send_json(socket, ack("stream-hit")).await;
+    let complete = frame_json(socket).await;
+    assert_eq!(complete["_tag"], "Chunk");
+    assert_eq!(complete["requestId"], "stream-hit");
+    assert_eq!(complete["values"], json!([expected]));
+    send_json(socket, ack("stream-hit")).await;
+    assert_eq!(
+        frame_json(socket).await,
+        json!({"_tag":"Exit","requestId":"stream-hit","exit":{"_tag":"Success","value":null}})
+    );
+
+    send_json(socket, find("stream-absent", thread, "unmatched example")).await;
+    let miss = frame_json(socket).await;
+    assert_eq!(miss["_tag"], "Chunk");
+    assert_eq!(miss["requestId"], "stream-absent");
+    assert_eq!(miss["values"][0]["totalMatches"], 0);
+    assert_eq!(miss["values"][0]["snapshotSequence"], expected["snapshotSequence"]);
+    send_json(socket, json!({"_tag":"Interrupt","requestId":"stream-absent"})).await;
+    assert_eq!(
+        frame_json(socket).await,
+        json!({"_tag":"Exit","requestId":"stream-absent",
+              "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}})
+    );
+    send_json(socket, ack("stream-absent")).await;
+    send_json(socket, ping).await;
+    assert_eq!(frame_json(socket).await, json!({"_tag":"Pong"}));
+
+    send_json(socket, find("stream-foreign", "foreign-thread", "belongs")).await;
+    let denied = frame_json(socket).await;
+    assert_eq!(denied["_tag"], "Exit");
+    assert_eq!(denied["requestId"], "stream-foreign");
+    assert_eq!(denied["exit"]["_tag"], "Failure");
+    assert_eq!(
+        denied["exit"]["cause"][0]["error"]["_tag"],
+        "OrchestrationV2SearchThreadError"
+    );
 }
 
 async fn assert_completed_project_search(

@@ -6,7 +6,11 @@
 #[path = "completed_thread_find.rs"]
 mod completed_thread_find;
 
-use std::time::{Duration, Instant};
+use std::{
+    future::Future,
+    pin::Pin,
+    time::{Duration, Instant},
+};
 
 use axum::extract::ws::{Message, WebSocket};
 use serde::Deserialize;
@@ -16,12 +20,15 @@ use tokio::time::{MissedTickBehavior, interval, timeout, timeout_at};
 
 use super::{
     chunk, failure,
-    original_bound_startup::{ConfigFixture, decode_config_request},
+    original_bound_startup::{
+        ConfigFixture, decode_config_request, decode_probe_request, probe_exit,
+    },
     original_bound_thread_replay::{ReplayError, ThreadReplay, decode_replay_request},
+    search_lane_state::{Reservation, SearchLaneState},
     success,
 };
 use crate::services::orch_engine::{
-    bound_acp_actor::BoundAcpOwner,
+    bound_acp_actor::{BoundAcpOwner, OriginalFindFrames},
     bound_acp_app_handoff::OriginalDispatchStartupShell,
     bound_acp_original_bounded::BoundAcpOriginalBounded,
     command::ServerCommand,
@@ -127,16 +134,44 @@ impl Lane {
         let mut watch: Option<Watch> = None;
         let mut config: Option<ConfigSubscription> = None;
         let mut replay: Option<ActiveReplay> = None;
+        let mut find = SearchLaneState::default();
+        let mut pending_find: Option<PendingFind<'_>> = None;
+        let mut find_deadline: Option<(Reservation, Instant)> = None;
         let mut tick = interval(POLL_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         while active() {
             let next = tokio::select! {
                 message = socket.recv() => message,
-                _ = tick.tick(), if watch.is_some() || replay.is_some() => {
+                found = async { pending_find.as_mut().expect("guarded find future").await },
+                        if pending_find.is_some() => {
+                    pending_find = None;
                     if !active() {
                         return None;
                     }
-                    let outbound = if replay.is_some() {
+                    let (reservation, result) = found;
+                    let outbound = if let Some(frames) = result.filter(bounded_find_frames) {
+                        find_deadline = Some((reservation, Instant::now() + WATCH_LIMIT));
+                        find.ready(reservation, frames.provisional, frames.final_value)
+                    } else {
+                        find_deadline = None;
+                        find.fail(reservation, |id| completed_thread_find::search_error(id, "Thread not found"))
+                    };
+                    if let Some(reply) = outbound {
+                        socket.send(Message::Text(reply.to_string().into())).await.ok()?;
+                    }
+                    continue;
+                }
+                _ = tick.tick(), if watch.is_some() || replay.is_some() || find_deadline.is_some() => {
+                    if !active() {
+                        return None;
+                    }
+                    let outbound = if let Some((reservation, deadline)) = find_deadline
+                        && Instant::now() >= deadline
+                    {
+                        find_deadline = None;
+                        pending_find = None;
+                        find.fail(reservation, |id| completed_thread_find::search_error(id, "Search timed out"))
+                    } else if replay.is_some() {
                         self.poll_replay(&mut replay).await
                     } else {
                         self.poll_watch(&mut watch).await
@@ -164,6 +199,7 @@ impl Lane {
                         if watch.as_ref().is_some_and(|w| w.id == input.request_id)
                             || replay.as_ref().is_some_and(|r| r.id == input.request_id)
                             || config.as_ref().is_some_and(|c| c.id == input.request_id)
+                            || find.has_id(&input.request_id)
                         {
                             return Some("RPC request ID is already active");
                         }
@@ -204,11 +240,13 @@ impl Lane {
                 watch.as_ref().is_some_and(|pending| &pending.id == id)
                     || config.as_ref().is_some_and(|pending| &pending.id == id)
                     || replay.as_ref().is_some_and(|pending| &pending.id == id)
+                    || find.has_id(id)
             }) {
                 return Some("RPC request ID is already active");
             }
             let reply = match frame {
                 Frame::Ping => json!({"_tag":"Pong"}),
+                Frame::Probe(id) => probe_exit(&id)?,
                 Frame::Config(id) => {
                     if config.is_some() {
                         return Some("A config subscription is already active");
@@ -234,6 +272,18 @@ impl Lane {
                         continue;
                     }
                 }
+                Frame::Ack(id) if find.has_id(&id) => {
+                    let Some(reply) = find.ack(&id) else {
+                        continue;
+                    };
+                    find_deadline = if find.has_id(&id) {
+                        find_deadline
+                            .map(|(reservation, _)| (reservation, Instant::now() + WATCH_LIMIT))
+                    } else {
+                        None
+                    };
+                    reply
+                }
                 Frame::Ack(id) => {
                     if let Some(stream) = config.as_mut().filter(|stream| stream.id == id) {
                         stream.ack();
@@ -252,6 +302,11 @@ impl Lane {
                         continue;
                     };
                     reply
+                }
+                Frame::Interrupt(id) if find.has_id(&id) => {
+                    pending_find = None;
+                    find_deadline = None;
+                    find.interrupt(&id)?
                 }
                 Frame::Interrupt(id) if config.as_ref().is_some_and(|stream| stream.id == id) => {
                     config = None;
@@ -298,6 +353,28 @@ impl Lane {
                     };
                     command_reply(&id, &submitted, sequence, "thread.stop")
                 }
+                Frame::FindStream(id, request) => {
+                    if !self.has_startup_config() {
+                        return Some(MALFORMED);
+                    }
+                    if request.thread_id != self.thread.as_str() {
+                        completed_thread_find::search_error(&id, "Thread not found")
+                    } else if let Ok(reservation) = find.reserve(id.clone()) {
+                        find_deadline = Some((reservation, Instant::now() + WATCH_LIMIT));
+                        pending_find = Some(Box::pin(async move {
+                            let frames = self
+                                .owner
+                                .original_completed_find_stream(request)
+                                .await
+                                .ok()
+                                .flatten();
+                            (reservation, frames)
+                        }));
+                        continue;
+                    } else {
+                        completed_thread_find::search_error(&id, "Search already active")
+                    }
+                }
                 Frame::Find(id, request) => {
                     if !self.has_startup_config() {
                         return Some(MALFORMED);
@@ -306,7 +383,11 @@ impl Lane {
                         return None;
                     }
                     let result = if request.thread_id == self.thread.as_str() {
-                        self.owner.original_completed_find(request).await.ok().flatten()
+                        self.owner
+                            .original_completed_find(request)
+                            .await
+                            .ok()
+                            .flatten()
                     } else {
                         None
                     };
@@ -369,7 +450,11 @@ impl Lane {
                         return None;
                     }
                     let result = if thread == self.thread {
-                        self.owner.original_thread_family(thread).await.ok().flatten()
+                        self.owner
+                            .original_thread_family(thread)
+                            .await
+                            .ok()
+                            .flatten()
                     } else {
                         None
                     };
@@ -494,6 +579,16 @@ impl Lane {
     }
 }
 
+type PendingFind<'a> =
+    Pin<Box<dyn Future<Output = (Reservation, Option<OriginalFindFrames>)> + Send + 'a>>;
+
+fn bounded_find_frames(frames: &OriginalFindFrames) -> bool {
+    // Leave headroom for the bounded request ID and the chunk envelope.
+    let fits =
+        |value: &Value| serde_json::to_vec(value).is_ok_and(|raw| raw.len() <= MAX_CHUNK - 1024);
+    frames.provisional.as_ref().is_none_or(fits) && fits(&frames.final_value)
+}
+
 struct ActiveReplay {
     id: Value,
     progress: ThreadReplay,
@@ -599,14 +694,20 @@ fn completed_watch_chunk(
 enum Frame {
     Ping,
     Config(Value),
+    Probe(Value),
     Dispatch(Value, ServerCommand),
     Stop(Value, ServerCommand),
     Projection(Value, ThreadId),
     TurnItem(Value, ThreadId, String),
     Family(Value, ThreadId),
     Find(Value, crate::services::orchestration::thread_find::Request),
+    FindStream(Value, crate::services::orchestration::thread_find::Request),
     SearchThreads(Value, crate::services::orchestration::decode::SearchThreads),
-    Labels(Value, crate::services::orch_engine::original_thread_labels::ThreadLabels, Vec<String>),
+    Labels(
+        Value,
+        crate::services::orch_engine::original_thread_labels::ThreadLabels,
+        Vec<String>,
+    ),
     Subscribe(Value, ThreadId, bool),
     Ack(Value),
     Interrupt(Value),
@@ -616,9 +717,11 @@ impl Frame {
     fn request_id(&self) -> Option<&Value> {
         match self {
             Self::Config(id)
+            | Self::Probe(id)
             | Self::Dispatch(id, _)
             | Self::Stop(id, _)
             | Self::Find(id, _)
+            | Self::FindStream(id, _)
             | Self::SearchThreads(id, _)
             | Self::Labels(id, _, _)
             | Self::Family(id, _)
@@ -675,7 +778,9 @@ struct TurnItemPayload {
     _revision: Option<String>,
 }
 
-fn present_revision<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+fn present_revision<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<String>, D::Error> {
     String::deserialize(value).map(Some)
 }
 
@@ -786,6 +891,9 @@ fn decode(raw: &str) -> Result<Frame, ()> {
     if serde_json::from_str::<Ping>(raw).is_ok() {
         return Ok(Frame::Ping);
     }
+    if let Some(id) = decode_probe_request(raw) {
+        return Ok(Frame::Probe(id));
+    }
     if let Some(id) = decode_config_request(raw) {
         return Ok(Frame::Config(id));
     }
@@ -799,6 +907,9 @@ fn decode(raw: &str) -> Result<Frame, ()> {
             }
             _ => Err(()),
         };
+    }
+    if let Some((id, request)) = completed_thread_find::decode_stream(raw) {
+        return Ok(Frame::FindStream(id, request));
     }
     if let Some((id, request)) = completed_thread_find::decode(raw) {
         return Ok(Frame::Find(id, request));
@@ -838,7 +949,9 @@ fn decode(raw: &str) -> Result<Frame, ()> {
         return Ok(Frame::SearchThreads(frame.id, request));
     }
     if let Some((id, kind, ids)) = super::thread_labels::decode(raw) {
-        return valid_request_id(&id).then_some(Frame::Labels(id, kind, ids)).ok_or(());
+        return valid_request_id(&id)
+            .then_some(Frame::Labels(id, kind, ids))
+            .ok_or(());
     }
     if let Ok(frame) = serde_json::from_str::<RequestFrame<SubscribePayload, SubscribeMethod>>(raw)
     {
@@ -861,7 +974,9 @@ fn decode(raw: &str) -> Result<Frame, ()> {
         return Ok(Frame::Projection(frame.id, ThreadId::new(thread)));
     }
     if let Ok(frame) = serde_json::from_str::<RequestFrame<TurnItemPayload, TurnItemMethod>>(raw) {
-        let TurnItemPayload { thread_id, item_id, .. } = frame.payload;
+        let TurnItemPayload {
+            thread_id, item_id, ..
+        } = frame.payload;
         if !valid_request_id(&frame.id)
             || !valid_scope_id(&thread_id)
             || item_id.is_empty()
@@ -877,7 +992,10 @@ fn decode(raw: &str) -> Result<Frame, ()> {
         if !valid_request_id(&frame.id) || !valid_scope_id(&frame.payload.thread_id) {
             return Err(());
         }
-        return Ok(Frame::Family(frame.id, ThreadId::new(frame.payload.thread_id)));
+        return Ok(Frame::Family(
+            frame.id,
+            ThreadId::new(frame.payload.thread_id),
+        ));
     }
     if let Ok(frame) = serde_json::from_str::<RequestFrame<StopPayload, StopMethod>>(raw) {
         let input = frame.payload;
@@ -986,6 +1104,18 @@ mod tests {
             },
         })
         .to_string()
+    }
+
+    #[test]
+    fn stream_search_is_a_correlated_request_not_a_watch_or_unary_find() {
+        let raw = r#"{"_tag":"Request","id":"find","tag":"orchestration.searchThreadStream","payload":{"threadId":"thread-bound","query":"needle"}}"#;
+        let frame = decode(raw).expect("stream find frame");
+        assert_eq!(frame.request_id(), Some(&json!("find")));
+        assert!(
+            matches!(frame, Frame::FindStream(_, request) if request.thread_id == "thread-bound")
+        );
+        let unary = raw.replace("searchThreadStream", "searchThread");
+        assert!(matches!(decode(&unary), Ok(Frame::Find(_, _))));
     }
 
     #[test]

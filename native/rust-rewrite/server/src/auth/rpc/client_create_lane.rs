@@ -20,7 +20,9 @@ use tokio::time::timeout_at;
 
 use super::{
     chunk, dormant_shell, failure,
-    original_bound_startup::{ConfigFixture, decode_config_request},
+    original_bound_startup::{
+        ConfigFixture, decode_config_request, decode_probe_request, probe_exit,
+    },
     success,
 };
 use crate::services::orch_engine::{
@@ -165,6 +167,8 @@ impl Lane {
                 Message::Text(raw) => {
                     if let Some(id) = decode_config_request(raw.as_str()) {
                         Frame::Config(id)
+                    } else if let Some(id) = decode_probe_request(raw.as_str()) {
+                        Frame::Probe(id)
                     } else if let Some(frame) = decode(raw.as_str()) {
                         frame
                     } else {
@@ -180,7 +184,8 @@ impl Lane {
                 | Frame::Launch(id, _)
                 | Frame::Labels(id, _, _)
                 | Frame::Snapshot(id, _)
-                | Frame::Config(id) => Some(id),
+                | Frame::Config(id)
+                | Frame::Probe(id) => Some(id),
                 _ => None,
             };
             if initial_id
@@ -190,6 +195,7 @@ impl Lane {
             }
             let reply = match frame {
                 Frame::Ping => json!({"_tag":"Pong"}),
+                Frame::Probe(id) => probe_exit(&id)?,
                 Frame::Config(id) => {
                     let Some((environment, bind)) = self.startup.as_deref() else {
                         return Some("Unsupported or malformed client thread-create frame");
@@ -375,6 +381,7 @@ fn snapshot_error(id: &Value) -> Value {
 enum Frame {
     Ping,
     Config(Value),
+    Probe(Value),
     Create(Value, ServerCommand),
     Launch(Value, Box<LaunchPayload>),
     Snapshot(Value, bool),

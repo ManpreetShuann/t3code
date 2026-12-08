@@ -267,6 +267,60 @@ pub(super) fn find_completed_thread(
     Ok(found)
 }
 
+/// Freeze the bounded Find source in the same read transaction as the
+/// completed-turn proof. The stream sees only the exact owned revision.
+pub(super) fn stream_find_completed_thread(
+    owner: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+    find: &crate::services::orchestration::thread_find::Request,
+) -> Stored<Option<super::bound_acp_actor::OriginalFindFrames>> {
+    use super::{bound_acp_actor::OriginalFindFrames, search_stream::freeze_in};
+
+    if find.thread_id != binding.thread().as_str() {
+        return Ok(None);
+    }
+    let store = owner.store();
+    let tx = store.connection().unchecked_transaction()?;
+    let scope = BoundAcpNativeHistoryScope {
+        project: binding.project(),
+        thread: binding.thread(),
+        command: command.command_id(),
+    };
+    let BoundAcpOriginalBounded::Completed(bounded) =
+        read_bound_acp_original_bounded_in(store, &tx, scope, binding, command, request)?
+    else {
+        return Ok(None);
+    };
+    let current = bounded["snapshotSequence"]
+        .as_i64()
+        .filter(|n| (1..=MAX_SAFE_SEQUENCE).contains(n))
+        .ok_or_else(refused)?;
+    let frozen = freeze_in(&tx, find)?.ok_or_else(refused)?;
+    tx.commit()?;
+
+    let final_value = frozen.complete();
+    // Like the pinned unary result, the thread revision may be behind the
+    // verified overall snapshot, but never ahead. Both stream frames must
+    // report the frozen thread revision, not the latest live sequence.
+    let revision = final_value["snapshotSequence"]
+        .as_i64()
+        .filter(|n| (1..=current).contains(n))
+        .ok_or_else(refused)?;
+    let provisional = frozen.provisional();
+    if provisional
+        .as_ref()
+        .is_some_and(|value| value["snapshotSequence"].as_i64() != Some(revision))
+    {
+        return Err(refused());
+    }
+    Ok(Some(OriginalFindFrames {
+        provisional,
+        final_value,
+    }))
+}
+
 /// Project-wide search over only the exact owned completed timeline. Prove
 /// row scope in the same transaction before the generic global query runs.
 pub(super) fn search_completed_threads(
