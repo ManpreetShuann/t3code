@@ -588,3 +588,32 @@ be combined with test message sending or draft writes. Never expose it remotely.
 using the pinned discovery, auth, config and shell schemas. The smoke harness
 is not an unchanged web build; original runtime, welcome and mobile startup
 still need their own end-to-end checks.
+
+### Opt-in phased renderer session (Linux developer fixture)
+
+`phased_renderer_session` runs one disposable, loopback-only Rust session. It
+uses an explicitly supplied **trusted prebuilt** renderer directory with an
+entry HTML file and Vite manifest. It does not build a renderer, run a real
+provider, read your current workspace, or change normal server startup.
+
+Build the example from `native/rust-rewrite`:
+
+```sh
+cargo build -p t3-native-server --features private-first-message-fixture --example phased_renderer_session
+```
+
+The feature-gated process test drives the example with its own generated
+bundle and fresh one-shot bootstrap credential:
+
+```sh
+T3_PRIVATE_PHASED_RENDERER_EXAMPLE="$PWD/target/debug/examples/phased_renderer_session" \
+  cargo test -p t3-native-server --features private-first-message-fixture \
+  --test developer_phased_renderer_smoke -- --ignored
+```
+
+Supply the absolute example path in the command above if using a custom Cargo
+target directory. The smoke verifies the served build bytes, creates the offered
+thread, activates the server with a local process signal, reconnects with a fresh
+WebSocket ticket, sends the fixed synthetic prompt, and verifies the saved reply
+again after reopening the same database. Unmodified stock renderer startup and
+real provider integration are not implied.

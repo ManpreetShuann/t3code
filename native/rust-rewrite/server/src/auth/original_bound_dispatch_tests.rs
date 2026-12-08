@@ -592,6 +592,13 @@ async fn exercise_phased() {
     assert_eq!(projection["thread"]["id"], thread);
     assert_eq!(projection["messages"][1]["text"], REPLY);
     assert_completed_thread_find(&mut socket, thread, &projection["messages"][1]["id"]).await;
+    assert_completed_project_search(
+        &mut socket,
+        thread,
+        create_scope.project.as_str(),
+        &projection["messages"][1]["id"],
+    )
+    .await;
     assert_original_labels(&mut socket, thread, create_scope.project.as_str()).await;
     phase_reads::after_reply(address, &cookie, thread, REPLY).await;
     let assistant = &projection["visibleTurnItems"][1];
@@ -751,6 +758,78 @@ async fn assert_completed_thread_find(
     assert_eq!(
         foreign["exit"]["cause"][0]["error"]["_tag"],
         "OrchestrationV2SearchThreadError"
+    );
+}
+
+async fn assert_completed_project_search(
+    socket: &mut BufReader<TcpStream>,
+    thread: &str,
+    project: &str,
+    assistant_id: &Value,
+) {
+    let search = |id, payload| {
+        json!({
+            "_tag": "Request", "tag": "orchestration.searchThreads", "id": id,
+            "headers": [], "payload": payload,
+        })
+    };
+    send_json(
+        socket,
+        search(
+            "global-reply",
+            json!({
+                "query": "belongs to the signed", "projectIds": [project], "limit": 1,
+            }),
+        ),
+    )
+    .await;
+    let result = frame_json(socket).await;
+    assert_eq!(result["requestId"], "global-reply");
+    assert_eq!(result["exit"]["_tag"], "Success");
+    let [hit] = result["exit"]["value"]["matches"]
+        .as_array()
+        .unwrap()
+        .as_slice()
+    else {
+        panic!("the saved assistant reply must be searchable");
+    };
+    assert_eq!(hit["threadId"], thread);
+    assert_eq!(hit["projectId"], project);
+    assert_eq!(hit["messageId"], *assistant_id);
+    assert_eq!(hit["source"], "assistant");
+    assert!(
+        hit["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("belongs to the signed")
+    );
+
+    send_json(
+        socket,
+        search("global-miss", json!({"query": "unmatched example"})),
+    )
+    .await;
+    let result = frame_json(socket).await;
+    assert_eq!(result["requestId"], "global-miss");
+    assert_eq!(result["exit"]["_tag"], "Success");
+    assert_eq!(result["exit"]["value"], json!({"matches": []}));
+
+    send_json(
+        socket,
+        search(
+            "global-foreign",
+            json!({
+                "query": "belongs", "projectIds": ["unowned-project"],
+            }),
+        ),
+    )
+    .await;
+    let result = frame_json(socket).await;
+    assert_eq!(result["requestId"], "global-foreign");
+    assert_eq!(result["exit"]["_tag"], "Failure");
+    assert_eq!(
+        result["exit"]["cause"][0]["error"]["_tag"],
+        "OrchestrationSearchThreadsError"
     );
 }
 

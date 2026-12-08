@@ -25,6 +25,11 @@ pub mod bitbucket_server_merge_checks;
 #[cfg(all(unix, feature = "private-first-message-fixture"))]
 #[doc(hidden)]
 pub mod developer_first_message_fixture;
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[doc(hidden)]
+pub mod developer_phased_renderer;
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+mod phase_demo_peer;
 pub mod fixture_acp_peer;
 mod fixture_acp_permission;
 pub mod git_diff_summary;

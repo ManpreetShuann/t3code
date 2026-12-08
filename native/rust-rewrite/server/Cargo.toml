@@ -12,6 +12,10 @@ private-first-message-fixture = []
 name = "private_first_message"
 required-features = ["private-first-message-fixture"]
 
+[[example]]
+name = "phased_renderer_session"
+required-features = ["private-first-message-fixture"]
+
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

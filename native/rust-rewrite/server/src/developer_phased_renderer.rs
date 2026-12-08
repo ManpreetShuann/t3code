@@ -1,0 +1,183 @@
+//! Opt-in Linux developer session using an admitted prebuilt renderer and one
+//! in-process synthetic turn. Not invoked by the normal server executable.
+
+use std::{
+    future::IntoFuture,
+    io::{self, Write},
+    net::{Ipv4Addr, SocketAddr},
+    path::Path,
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+use tokio::{
+    io::duplex,
+    net::TcpListener,
+    signal::unix::{SignalKind, signal},
+    sync::oneshot,
+    task::{LocalSet, spawn_local},
+    time::timeout,
+};
+use uuid::Uuid;
+
+use crate::{
+    auth::{self, BrowserAuth},
+    phase_demo_peer,
+    renderer_static::RendererDist,
+};
+
+const CREATE_LIMIT: Duration = Duration::from_secs(90);
+const ACTIVATE_LIMIT: Duration = Duration::from_secs(6);
+const SEND_LIMIT: Duration = Duration::from_secs(80);
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(3);
+const REOPEN_LIMIT: Duration = Duration::from_secs(5);
+
+/// Serve one admitted local prebuilt bundle and one generated project/thread.
+/// SIGUSR1 requests activation after the signed Create receipt. SIGINT or
+/// SIGTERM retires the listener after the client closes its last WebSocket.
+pub async fn run(bootstrap: &str, renderer_dist: &Path) -> io::Result<()> {
+    if bootstrap.len() != 64 || !bootstrap.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let renderer = RendererDist::open(renderer_dist).map_err(|_| refused())?;
+    timeout(
+        CREATE_LIMIT + ACTIVATE_LIMIT + SEND_LIMIT + SHUTDOWN_LIMIT + REOPEN_LIMIT,
+        LocalSet::new().run_until(serve_once(bootstrap, renderer)),
+    )
+    .await
+    .map_err(|_| io::ErrorKind::TimedOut)?
+}
+
+async fn serve_once(bootstrap: &str, renderer: RendererDist) -> io::Result<()> {
+    // Register local-only controls before publishing the offered scope.
+    let mut activate = signal(SignalKind::user_defined1())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut retire = std::pin::pin!(async {
+        let received = tokio::select! {
+            event = interrupt.recv() => event,
+            event = terminate.recv() => event,
+        };
+        received.ok_or_else(refused)
+    });
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
+    let address = listener.local_addr()?;
+    let environment = Uuid::new_v4();
+    let (auth, supervisor, actor) = BrowserAuth::new(address, environment, Some(bootstrap))?
+        .with_private_discoverable_phased_client_thread_create(environment)?;
+    let offer = supervisor.scope().clone();
+    if offer.model != phase_demo_peer::MODEL {
+        return Err(refused());
+    }
+
+    let actor = spawn_local(actor.run());
+    let router = renderer.mount_for_origin(auth::routes(auth), address);
+    let (shutdown, stop) = oneshot::channel::<()>();
+    let mut server = Box::pin(
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = stop.await;
+            })
+            .into_future(),
+    );
+    announce(&json!({
+        "event": "ready",
+        "origin": format!("http://{address}"),
+        "projectId": offer.project.as_str(),
+        "threadId": offer.thread.as_str(),
+        "createCommandId": offer.command.as_str(),
+        "instanceId": offer.instance.as_str(),
+        "model": offer.model,
+    }))?;
+
+    tokio::select! {
+        result = &mut server => {
+            result?;
+            return Err(refused());
+        }
+        _ = &mut retire => return Err(refused()),
+        event = timeout(CREATE_LIMIT, activate.recv()) => {
+            event.map_err(|_| io::ErrorKind::TimedOut)?.ok_or_else(refused)?;
+        }
+    }
+
+    let (stream, synthetic) = duplex(4096);
+    let (eof, closed) = oneshot::channel();
+    let mut peer = spawn_local(phase_demo_peer::run(synthetic, eof));
+    let (bound, reopen) = tokio::select! {
+        result = &mut server => {
+            result?;
+            return Err(refused());
+        }
+        _ = &mut retire => return Err(refused()),
+        _ = &mut peer => return Err(refused()),
+        result = timeout(ACTIVATE_LIMIT, supervisor.activate(stream, closed, false)) => {
+            result.map_err(|_| io::ErrorKind::TimedOut)?.map_err(|_| refused())?
+        }
+    };
+    if bound.bind() != address
+        || bound.project() != &offer.project
+        || bound.thread() != &offer.thread
+    {
+        return Err(refused());
+    }
+    let mut reopen = spawn_local(reopen);
+    announce(&json!({
+        "event": "bound",
+        "sendCommandId": bound.command().as_str(),
+    }))?;
+
+    tokio::select! {
+        result = &mut server => {
+            result?;
+            return Err(refused());
+        }
+        _ = &mut peer => return Err(refused()),
+        _ = &mut reopen => return Err(refused()),
+        result = timeout(SEND_LIMIT, &mut retire) => {
+            result.map_err(|_| io::ErrorKind::TimedOut)??;
+        }
+    }
+
+    // Retire HTTP first. The router/socket owns the live dispatcher, so
+    // dropping the finished server allows its actor to shut down the peer.
+    shutdown.send(()).map_err(|_| refused())?;
+    timeout(SHUTDOWN_LIMIT, &mut server)
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)??;
+    drop(server);
+    let verified = timeout(REOPEN_LIMIT, async {
+        peer.await.map_err(|_| refused())??;
+        actor.await.map_err(|_| refused())?;
+        reopen.await.map_err(|_| refused())?.map_err(|_| refused())
+    })
+    .await
+    .map_err(|_| io::ErrorKind::TimedOut)??;
+
+    // This proof comes from the same, now read-only reopened SQLite ledger.
+    let turn = verified.turn();
+    if turn.ordinal != 1
+        || &turn.command_id != bound.command()
+        || turn.text != phase_demo_peer::PROMPT
+        || turn.reply != phase_demo_peer::REPLY
+    {
+        return Err(refused());
+    }
+    announce(&json!({
+        "event": "completed",
+        "threadId": bound.thread().as_str(),
+        "reopened": true,
+    }))
+}
+
+fn announce(value: &Value) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, value).map_err(io::Error::other)?;
+    writeln!(stdout)?;
+    stdout.flush()
+}
+
+fn refused() -> io::Error {
+    io::Error::other("phased renderer session did not verify")
+}

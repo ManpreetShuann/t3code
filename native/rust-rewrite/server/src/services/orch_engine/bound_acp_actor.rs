@@ -159,6 +159,11 @@ enum Request {
         crate::services::orchestration::thread_find::Request,
         oneshot::Sender<Stored<Option<Value>>>,
     ),
+    #[cfg(unix)]
+    OriginalSearchCompleted(
+        crate::services::orchestration::decode::SearchThreads,
+        oneshot::Sender<Stored<Option<Value>>>,
+    ),
     TwoTurnHistory(oneshot::Sender<Stored<BoundAcpTwoTurnRead>>),
     SecondEligible(oneshot::Sender<Stored<bool>>),
 }
@@ -408,6 +413,18 @@ impl BoundAcpOwner {
         let (respond, response) = oneshot::channel();
         self.tx
             .try_send(Request::OriginalCompletedFind(request, respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn original_search_completed(
+        &self,
+        request: crate::services::orchestration::decode::SearchThreads,
+    ) -> Stored<Option<Value>> {
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalSearchCompleted(request, respond))
             .map_err(|_| refused())?;
         response.await.map_err(|_| unresolved())?
     }
@@ -1769,6 +1786,21 @@ async fn run_inner(
                 };
                 let _ = respond.send(result);
             }
+            #[cfg(unix)]
+            Some(Request::OriginalSearchCompleted(request, respond)) => {
+                let result = match saved.as_deref() {
+                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
+                        super::bound_acp_original_shell::search_completed_threads(
+                            &owned,
+                            binding,
+                            &send.command,
+                            send.status_request(binding, &canonical_now()),
+                            &request,
+                        ),
+                    _ => Ok(None),
+                };
+                let _ = respond.send(result);
+            }
             Some(Request::TwoTurnHistory(respond)) => {
                 let answer = match (
                     saved.as_deref(),
@@ -2189,7 +2221,7 @@ fn answer_second_in_progress(
             let _ = respond.send(Ok(None));
         }
         #[cfg(unix)]
-        Request::OriginalCompletedFind(_, respond) => {
+        Request::OriginalCompletedFind(_, respond) | Request::OriginalSearchCompleted(_, respond) => {
             let _ = respond.send(Ok(None));
         }
         Request::OriginalBounded(respond) => {

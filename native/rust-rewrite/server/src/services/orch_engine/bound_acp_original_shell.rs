@@ -267,6 +267,98 @@ pub(super) fn find_completed_thread(
     Ok(found)
 }
 
+/// Project-wide search over only the exact owned completed timeline. Prove
+/// row scope in the same transaction before the generic global query runs.
+pub(super) fn search_completed_threads(
+    owner: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+    query: &crate::services::orchestration::decode::SearchThreads,
+) -> Stored<Option<Value>> {
+    use crate::services::orchestration::thread_search::{Match, Request, search};
+
+    let thread = binding.thread().as_str();
+    let project = binding.project().as_str();
+    if query.older_settled_before.is_some()
+        || query
+            .project_ids
+            .as_deref()
+            .is_some_and(|ids| !matches!(ids, [id] if id == project))
+    {
+        return Ok(None);
+    }
+    let store = owner.store();
+    let tx = store.connection().unchecked_transaction()?;
+    let scope = BoundAcpNativeHistoryScope {
+        project: binding.project(),
+        thread: binding.thread(),
+        command: command.command_id(),
+    };
+    let BoundAcpOriginalBounded::Completed(_) =
+        read_bound_acp_original_bounded_in(store, &tx, scope, binding, command, request)?
+    else {
+        return Ok(None);
+    };
+    // Refuse polluted catalogs and indexes before any project-wide scan. The
+    // original FTS insert/update triggers run on the same accepted SQLite rows.
+    let exact: bool = tx.query_row(
+        "SELECT
+          (SELECT count(*) FROM (SELECT 1 FROM projection_projects LIMIT 2)) = 1
+          AND EXISTS (SELECT 1 FROM projection_projects WHERE project_id = ?1
+                      AND deleted_at IS NULL)
+          AND (SELECT count(*) FROM (SELECT 1 FROM orchestration_v2_projection_threads LIMIT 2)) = 1
+          AND EXISTS (SELECT 1 FROM orchestration_v2_projection_threads
+                      WHERE thread_id = ?2 AND project_id = ?1
+                        AND deleted_at IS NULL AND archived_at IS NULL)
+          AND (SELECT count(*) FROM (SELECT 1 FROM orchestration_v2_projection_messages LIMIT 3)) = 2
+          AND (SELECT count(*) FROM (SELECT 1 FROM orchestration_v2_projection_messages
+                    WHERE thread_id = ?2 AND streaming = 0 LIMIT 3)) = 2
+          AND (SELECT count(*) FROM (SELECT 1 FROM orchestration_v2_message_search LIMIT 3)) = 2
+          AND (SELECT count(*) FROM (SELECT 1 FROM orchestration_v2_message_search fts
+                    JOIN orchestration_v2_projection_messages m ON m.rowid = fts.rowid
+                    WHERE m.thread_id = ?2 LIMIT 3)) = 2",
+        rusqlite::params![project, thread],
+        |row| row.get(0),
+    )?;
+    if !exact {
+        return Err(refused());
+    }
+    let found = if query.titles_only {
+        Vec::new()
+    } else {
+        let limit = usize::try_from(query.limit.unwrap_or(50))
+            .ok()
+            .filter(|limit| (1..=50).contains(limit))
+            .ok_or_else(refused)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+            .ok_or_else(refused)?;
+        search(
+            &tx,
+            &Request {
+                query: query.query.clone(),
+                limit,
+                project_ids: Some(vec![project.to_owned()]),
+                excluded_thread_ids: Vec::new(),
+                picks: true,
+            },
+            now,
+        )?
+    };
+    if found
+        .iter()
+        .any(|hit| hit.project_id != project || hit.thread_id != thread)
+    {
+        return Err(refused());
+    }
+    let matches = found.iter().map(Match::to_json).collect::<Vec<_>>();
+    tx.commit()?;
+    Ok(Some(json!({ "matches": matches })))
+}
+
 fn refused() -> StoreError {
     StoreError("private completed shell unavailable".into())
 }

@@ -312,6 +312,30 @@ impl Lane {
                     };
                     completed_thread_find::reply(&id, result)
                 }
+                Frame::SearchThreads(id, request) => {
+                    if !self.has_startup_config() {
+                        return Some(MALFORMED);
+                    }
+                    if !active() {
+                        return None;
+                    }
+                    let result = self
+                        .owner
+                        .original_search_completed(request)
+                        .await
+                        .ok()
+                        .flatten();
+                    match result {
+                        Some(value) => success(&id, value),
+                        None => failure(
+                            &id,
+                            json!({
+                                "_tag": "OrchestrationSearchThreadsError",
+                                "message": "Failed to search threads",
+                            }),
+                        ),
+                    }
+                }
                 Frame::TurnItem(id, thread, item_id) => {
                     if !self.has_startup_config() {
                         return Some(MALFORMED);
@@ -581,6 +605,7 @@ enum Frame {
     TurnItem(Value, ThreadId, String),
     Family(Value, ThreadId),
     Find(Value, crate::services::orchestration::thread_find::Request),
+    SearchThreads(Value, crate::services::orchestration::decode::SearchThreads),
     Labels(Value, crate::services::orch_engine::original_thread_labels::ThreadLabels, Vec<String>),
     Subscribe(Value, ThreadId, bool),
     Ack(Value),
@@ -594,6 +619,7 @@ impl Frame {
             | Self::Dispatch(id, _)
             | Self::Stop(id, _)
             | Self::Find(id, _)
+            | Self::SearchThreads(id, _)
             | Self::Labels(id, _, _)
             | Self::Family(id, _)
             | Self::TurnItem(id, _, _)
@@ -651,6 +677,12 @@ struct TurnItemPayload {
 
 fn present_revision<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
     String::deserialize(value).map(Some)
+}
+
+#[derive(Deserialize)]
+enum SearchThreadsMethod {
+    #[serde(rename = "orchestration.searchThreads")]
+    SearchThreads,
 }
 
 #[derive(Deserialize)]
@@ -770,6 +802,40 @@ fn decode(raw: &str) -> Result<Frame, ()> {
     }
     if let Some((id, request)) = completed_thread_find::decode(raw) {
         return Ok(Frame::Find(id, request));
+    }
+    if let Ok(frame) = serde_json::from_str::<RequestFrame<Value, SearchThreadsMethod>>(raw) {
+        if !valid_request_id(&frame.id) {
+            return Err(());
+        }
+        let fields = frame.payload.as_object().ok_or(())?;
+        if fields.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "query"
+                    | "limit"
+                    | "projectIds"
+                    | "environmentLabel"
+                    | "olderSettledBefore"
+                    | "titlesOnly"
+            )
+        }) || [
+            "limit",
+            "projectIds",
+            "environmentLabel",
+            "olderSettledBefore",
+            "titlesOnly",
+        ]
+        .iter()
+        .any(|key| fields.get(*key).is_some_and(Value::is_null))
+            || fields
+                .get("environmentLabel")
+                .is_some_and(|value| !value.is_string())
+        {
+            return Err(());
+        }
+        let request = crate::services::orchestration::decode::search_threads(&frame.payload)
+            .map_err(|_| ())?;
+        return Ok(Frame::SearchThreads(frame.id, request));
     }
     if let Some((id, kind, ids)) = super::thread_labels::decode(raw) {
         return valid_request_id(&id).then_some(Frame::Labels(id, kind, ids)).ok_or(());
