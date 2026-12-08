@@ -1,4 +1,4 @@
-import type { IssueListFilters } from "@t3tools/client-runtime/issue-list";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { Atom } from "effect/reactivity";
 
 export interface IssueListFilters {

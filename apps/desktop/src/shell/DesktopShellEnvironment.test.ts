@@ -477,12 +477,11 @@ describe("DesktopShellEnvironment", () => {
             }),
         });
         assert.equal(prepared, fallbackAnswered);
-        // A fallback adds its folders and an opt-out the cache lacks, without hiding the cache.
+        // A fallback adds its folders without hiding the cache.
         assert.equal(
           env.PATH,
           fallbackAnswered ? "/cached/bin:/usr/bin:/fallback/bin" : "/cached/bin:/usr/bin",
         );
-        assert.equal(env.DO_NOT_TRACK, fallbackAnswered ? "1" : undefined);
         assert.equal(env.__MISE_DIFF, "cached-mise");
         assert.equal(env.JAVA_HOME, "/launcher/java");
         assert.equal(env.PNPM_HOME, "/cached/pnpm");

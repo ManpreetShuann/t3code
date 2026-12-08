@@ -745,6 +745,12 @@ export const ServerObservability = Schema.Struct({
   otlpLogsSource: Schema.optional(OtlpEndpointSource),
   otlpLogsVariable: Schema.optional(TrimmedNonEmptyString),
   otlpLogsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  browserTraceUpload: Schema.optionalKey(
+    Schema.Struct({
+      gzip: Schema.Boolean,
+      sampleRoutineSpans: Schema.Boolean,
+    }),
+  ),
 });
 export type ServerObservability = typeof ServerObservability.Type;
 

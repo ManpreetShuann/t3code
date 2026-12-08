@@ -1481,6 +1481,7 @@ const layerToolExposure = Layer.effect(
 );
 
 const isMcpInternalError = Schema.is(McpSchema.InternalError);
+const isMcpInvalidParams = Schema.is(McpSchema.InvalidParams);
 
 /**
  * Runs a deferred T3 MCP tool by name for ACP harnesses that freeze their tool list

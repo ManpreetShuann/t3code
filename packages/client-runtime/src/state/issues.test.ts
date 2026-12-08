@@ -8,9 +8,11 @@ import {
   type IssueListResult,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "@effect/vitest";
 import {
   createIssueCommentPager,
+  createMergedIssueCandidatesAtoms,
   createMergedIssueListAtoms,
   mergeIssueListPage,
   type IssueListTarget,
@@ -177,6 +179,7 @@ describe("createMergedIssueCandidatesAtoms", () => {
             ],
             hasMore: input.offset === undefined,
             truncated: input.offset === undefined,
+            assigneeSearch: true,
           }),
         ),
       String,
@@ -189,6 +192,7 @@ describe("createMergedIssueCandidatesAtoms", () => {
       expect(result.assignees.map(({ id }) => id)).toEqual(["account-0", "account-100"]);
       expect(result.hasMore).toBe(false);
       expect(result.truncated).toBe(false);
+      expect(result.assigneeSearch).toEqual([first, last]);
     } finally {
       registry.dispose();
     }

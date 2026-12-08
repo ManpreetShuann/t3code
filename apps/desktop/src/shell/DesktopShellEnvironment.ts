@@ -499,7 +499,8 @@ const installWindowsEnvironment = Effect.fn("desktop.shellEnvironment.installWin
     if (!config.env.FNM_MULTISHELL_PATH && profile.FNM_MULTISHELL_PATH) {
       config.env.FNM_MULTISHELL_PATH = profile.FNM_MULTISHELL_PATH;
     }
-    return Boolean(noProfile.PATH && profile.PATH);
+    const prepared = Boolean(noProfile.PATH && profile.PATH);
+    return { prepared, fromUserShell: prepared && !fromFallback };
   },
 );
 

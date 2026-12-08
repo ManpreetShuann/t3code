@@ -20,6 +20,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
   ProjectId,
   WORKSPACE_MISSING_ERROR_CODE,
   missingWorkspaceMessage,
@@ -1354,6 +1355,9 @@ function makeLocalCommandHarness(input: {
   const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>((id) =>
     Effect.succeed(id === parentThreadId ? parentRecords : projection),
   );
+  const getRuntimeRecoveryProjection = vi.fn<
+    ProjectionStore.ProjectionStoreV2Shape["getRuntimeRecoveryProjection"]
+  >(() => Effect.succeed(projection));
   const prepareProviderHandoff = vi.fn<
     ContextHandoffService.ContextHandoffServiceV2["Service"]["prepareProviderHandoff"]
   >((handoff) =>
@@ -1480,6 +1484,7 @@ function makeLocalCommandHarness(input: {
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getForkSourceRunIds: () => Effect.succeed(parentRecords.runs.map((run) => run.id)),
           getThreadRecords,
+          getRuntimeRecoveryProjection,
           getTurnStartContext,
           getTurnItem: () => Effect.succeed(null),
           getInheritedBackgroundTurnItems,
@@ -1523,6 +1528,7 @@ function makeLocalCommandHarness(input: {
     layer,
     interruptRun,
     getThreadRecords,
+    getRuntimeRecoveryProjection,
     getTurnStartContext,
     getInheritedBackgroundTurnItems,
     getThread,
@@ -3009,12 +3015,11 @@ effectIt.effect("checks the run's status without loading the thread's history", 
     if (controls === undefined) return;
     expect(yield* controls.shouldStartProviderTurn!()).toBe(true);
     expect(yield* controls.shouldFinalizeRun!()).toBe(true);
-    // Each check needs one run row; the recovery projection reads every run and open turn item.
-    // The one read left is the start's inherited background items snapshot, not a status check.
+    // Each check needs one run row, not the recovery projection's full history.
     expect(
       harness.getRuntimeRecoveryProjection.mock.calls.length,
       "recovery projection reads beyond the inherited background items snapshot",
-    ).toBe(1);
+    ).toBe(0);
   }),
 );
 

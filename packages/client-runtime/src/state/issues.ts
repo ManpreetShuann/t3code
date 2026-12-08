@@ -575,6 +575,7 @@ export function createMergedIssueCandidatesAtoms<E>(
       const issueTypes = new Set<string>();
       const states = new Set<string>();
       const pages = new Map<string, { offset: number; hasMore: boolean; truncated: boolean }>();
+      const assigneeSearch: Array<IssueCandidatesTarget> = [];
       let error: string | null = null;
       let isPending = false;
       for (const target of JSON.parse(key) as ReadonlyArray<IssueCandidatesTarget>) {
@@ -583,6 +584,7 @@ export function createMergedIssueCandidatesAtoms<E>(
         if (result._tag === "Failure" && error === null) error = formatError(result.cause);
         const value = Option.getOrNull(AsyncResult.value(result));
         if (value === null) continue;
+        if (value.assigneeSearch === true) assigneeSearch.push(target);
         const { offset = 0, ...scope } = target.input;
         const scopeKey = JSON.stringify([target.environmentId, scope]);
         if (offset >= (pages.get(scopeKey)?.offset ?? 0)) {
@@ -610,6 +612,7 @@ export function createMergedIssueCandidatesAtoms<E>(
         error,
         isPending,
         truncated: [...pages.values()].some((page) => page.truncated),
+        assigneeSearch,
       };
     }).pipe(Atom.withLabel(`issues:candidates:${key}`)),
   );

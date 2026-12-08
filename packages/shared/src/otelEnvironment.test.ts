@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { OtlpResource } from "effect/observability";
 
 import * as OtelEnvironment from "./otelEnvironment.ts";
 

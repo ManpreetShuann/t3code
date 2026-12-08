@@ -5,9 +5,14 @@ import {
   type EnvironmentConnectionPhase,
 } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, type KeybindingRule, type ServerConfig } from "@t3tools/contracts";
-import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
+import {
+  compileResolvedKeybindingsConfig,
+  DEFAULT_KEYBINDINGS,
+  DEFAULT_RESOLVED_KEYBINDINGS,
+  extractKeybindingOverrides,
+} from "@t3tools/shared/keybindings";
 import { Atom, AtomRegistry } from "effect/reactivity";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   shouldSubscribeEnvironmentThemes,
@@ -23,6 +28,50 @@ const B = EnvironmentId.make("b");
 // The reporter's swap: Cmd+N opens a local thread instead of a regular one.
 const SWAPPED: KeybindingRule[] = [{ key: "mod+n", command: "chat.newLocal" }];
 const STALE: KeybindingRule[] = [{ key: "mod+n", command: "chat.newWithoutProject" }];
+
+describe("web server config subscription options", () => {
+  it("requests provider status deltas and catalogs on demand", () => {
+    expect(WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS).toMatchObject({
+      usageLimitSources: true,
+      hostPressure: true,
+      usageLimitsCommand: true,
+      providerCatalogsOnDemand: true,
+      providerCatalogDigests: true,
+      providerStatusDeltas: true,
+    });
+  });
+
+  it("subscribes to remote themes only when the local environment is disabled", () => {
+    const primary = new PrimaryConnectionTarget({
+      environmentId: PRIMARY,
+      label: "Local",
+      httpBaseUrl: "http://127.0.0.1:3773",
+      wsBaseUrl: "ws://127.0.0.1:3773",
+    });
+    const bearer = new BearerConnectionTarget({
+      environmentId: A,
+      label: "Remote LAN",
+      connectionId: "bearer:remote",
+    });
+    const relay = new RelayConnectionTarget({ environmentId: B, label: "Remote Relay" });
+    expect([primary, bearer, relay].map(shouldSubscribeEnvironmentThemes)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+
+    vi.stubGlobal("window", { desktopBridge: { getLocalEnvironmentEnabled: () => false } });
+    try {
+      expect([primary, bearer, relay].map(shouldSubscribeEnvironmentThemes)).toEqual([
+        true,
+        true,
+        true,
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 function config(rules: readonly KeybindingRule[]) {
   return {

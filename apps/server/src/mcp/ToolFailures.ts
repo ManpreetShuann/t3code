@@ -35,7 +35,7 @@ export const declaredFailureCode = (error: unknown) => {
 };
 
 /** How long after a tool failed a feedback report about that tool is taken to mean that failure. */
-export const TOOL_FAILURE_REPORT_WINDOW_MS = 10 * 60_000;
+const TOOL_FAILURE_REPORT_WINDOW_MS = 10 * 60_000;
 const MAX_THREADS = 256;
 
 const makeToolFailures = () => {
@@ -58,9 +58,8 @@ const makeToolFailures = () => {
 };
 
 /** The latest failed call of each tool in each thread; remembers nothing without `layer`. */
-export const ToolFailures = Context.Reference<ReturnType<typeof makeToolFailures>>(
-  "t3/mcp/ToolFailures",
-  { defaultValue: () => ({ note: () => {}, latest: () => undefined }) },
-);
+const ToolFailures = Context.Reference<ReturnType<typeof makeToolFailures>>("t3/mcp/ToolFailures", {
+  defaultValue: () => ({ note: () => {}, latest: () => undefined }),
+});
 
 export const layer = Layer.sync(ToolFailures, makeToolFailures);

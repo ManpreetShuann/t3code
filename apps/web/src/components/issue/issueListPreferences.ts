@@ -97,6 +97,15 @@ export function issueListPreferences(search: {
     ?.slice(0, LABELS_MAX)
     .map(boundIssueFilterText)
     .filter((entry) => entry.length > 0);
+  const issueType = search.issueType
+    ?.slice(0, 20)
+    .map(boundIssueFilterText)
+    .filter((entry) => entry.length > 0);
+  const states = search.states
+    ?.slice(0, 20)
+    .map(boundIssueFilterText)
+    .filter((entry) => entry.length > 0);
+  const assigneeId = search.assigneeId ? boundIssueFilterText(search.assigneeId) : "";
   const assignee = search.assignee ? boundIssueFilterText(search.assignee) : "";
   return {
     who: search.who,
@@ -104,13 +113,13 @@ export function issueListPreferences(search: {
     ...(search.hideProjects?.length
       ? { hideProjects: search.hideProjects.slice(0, ISSUE_LIST_MAX_EXCLUDED_PROJECTS) }
       : {}),
-    ...(search.host ? { host: bounded(search.host) } : {}),
-    ...(search.q ? { q: bounded(search.q) } : {}),
-    ...(search.label?.length ? { label: search.label.slice(0, LABELS_MAX).map(bounded) } : {}),
-    ...(search.issueType?.length ? { issueType: search.issueType.slice(0, 20).map(bounded) } : {}),
-    ...(search.states?.length ? { states: search.states.slice(0, 20).map(bounded) } : {}),
-    ...(search.assigneeId ? { assigneeId: bounded(search.assigneeId) } : {}),
-    ...(search.assignee ? { assignee: bounded(search.assignee) } : {}),
+    ...(host ? { host } : {}),
+    ...(q ? { q } : {}),
+    ...(label?.length ? { label } : {}),
+    ...(issueType?.length ? { issueType } : {}),
+    ...(states?.length ? { states } : {}),
+    ...(assigneeId ? { assigneeId } : {}),
+    ...(assignee ? { assignee } : {}),
     ...(search.order ? { order: search.order } : {}),
   };
 }

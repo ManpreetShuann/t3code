@@ -87,7 +87,8 @@ import { newProjectId, randomUUID } from "../../lib/utils";
 import { agentSessionImport } from "../../state/agentSessions";
 import { readProjects, useProjects, waitForProject } from "../../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
-import { useManagedPolicy } from "../../state/managedPolicy";
+import { managedInstanceLocks, useManagedPolicy } from "../../state/managedPolicy";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useProjectScans } from "../../onboarding/useProjectScans";
 import { projectEnvironment } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
@@ -368,6 +369,44 @@ export function WelcomePage({
         </div>
       </div>
     </SidebarInset>
+  );
+}
+
+function WelcomeHeadline({
+  readyCount,
+  label,
+  action,
+}: {
+  readonly readyCount: number;
+  readonly label: string | null;
+  readonly action: ReactNode;
+}) {
+  const gt = useGT();
+  const [bright, muted] =
+    readyCount > 0
+      ? [
+          gt`You're set.`,
+          gt`${plural(
+            { count: readyCount },
+            {
+              one: part`${{ count: readyCount }} agent ready.`,
+              other: part`${{ count: readyCount }} agents ready.`,
+            },
+          )}`,
+        ]
+      : [
+          label === null
+            ? gt`Set up your agents.`
+            : gt`Set up your agents on ${{ computer: label }}.`,
+          gt`Install, sign in, paste a code.`,
+        ];
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+        {bright} <span className="text-muted-foreground">{muted}</span>
+      </h1>
+      {action}
+    </div>
   );
 }
 

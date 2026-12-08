@@ -394,11 +394,16 @@ export function issueFilterScopes(
   return scopes;
 }
 
-/** The issue list's label and assignee filters, shared by the list and its filter pickers. */
+/** The issue list's label, type, and assignee filters, shared by the list and its filter pickers. */
 export interface IssueListFilters {
   readonly labels: ReadonlyArray<string>;
+  readonly issueTypes: ReadonlyArray<string>;
   /** Kept with the name the picker showed, so the chip can say who without the candidates. */
-  readonly assignee: { readonly login: string; readonly name: string | null } | null;
+  readonly assignee: {
+    readonly login: string;
+    readonly name: string | null;
+    readonly accountId?: string;
+  } | null;
 }
 
 /** The picks the listed scopes no longer offer, which a picker still lists so they can be removed. */
@@ -406,13 +411,24 @@ export function unofferedIssueFilters(
   filters: IssueListFilters,
   offered: {
     readonly labels: ReadonlyArray<{ readonly name: string }>;
-    readonly assignees: ReadonlyArray<{ readonly login: string }>;
+    readonly issueTypes: ReadonlyArray<string>;
+    readonly assignees: ReadonlyArray<{
+      readonly login: string;
+      readonly id?: string;
+      readonly tracker?: "jira";
+    }>;
   },
 ): IssueListFilters {
-  const login = filters.assignee?.login;
   return {
     labels: filters.labels.filter((name) => !offered.labels.some((label) => label.name === name)),
-    assignee: offered.assignees.some((actor) => actor.login === login) ? null : filters.assignee,
+    issueTypes: filters.issueTypes.filter((name) => !offered.issueTypes.includes(name)),
+    assignee: offered.assignees.some((actor) =>
+      actor.tracker === "jira"
+        ? actor.id === filters.assignee?.accountId
+        : !filters.assignee?.accountId && actor.login === filters.assignee?.login,
+    )
+      ? null
+      : filters.assignee,
   };
 }
 

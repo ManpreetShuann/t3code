@@ -371,7 +371,7 @@ export function IssuesScreen() {
           setState(view.state);
           setInvolvement(view.involvement);
           setSort(view.sort);
-          setFilters({ labels: view.labels, assignee: view.assignee });
+          setFilters({ labels: view.labels, issueTypes: [], assignee: view.assignee });
           // The native search field keeps its text; the list follows the view's query.
           setQuery(view.query.trim());
           resetPages();

@@ -523,6 +523,7 @@ function StateChoices(props: {
     <>
       <MenuSearchInput
         autoFocus
+        render={<MenuPrimitive.Input />}
         busy={known.isPending}
         value={query}
         onChange={(event) => setQuery(event.currentTarget.value)}
@@ -571,7 +572,7 @@ function IssueTypeChoices(props: {
       <MenuSearchInput
         autoFocus
         render={<MenuPrimitive.Input />}
-        busy={known.isPending || searching}
+        busy={known.isPending}
         value={query}
         onChange={(event) => setQuery(event.currentTarget.value)}
         placeholder={gt`Search issue types`}
@@ -618,19 +619,39 @@ function AssigneeChoices(props: {
   const [offset, setOffset] = useState(0);
   const known = usePickerCandidates(props.scopes, "assignees", query, offset);
   const hasJira = props.scopes.some(({ input }) => input.tracker === "jira");
-  const needle = query.trim().slice(0, CANDIDATE_QUERY_LIMIT).toLowerCase();
+  const typed = query.trim().slice(0, CANDIDATE_QUERY_LIMIT);
+  const needle = typed.toLowerCase();
+  const trimmed = query.trim();
+  const remoteQuery = trimmed.length <= ISSUE_CANDIDATES_QUERY_MAX_LENGTH ? trimmed : "";
+  const searchQuery = useDebouncedValue(remoteQuery, 250);
+  const searched = useIssueFilterCandidates(
+    searchQuery
+      ? known.assigneeSearch
+          .filter(({ input }) => input.tracker !== "jira")
+          .map((target) => ({ ...target, input: { ...target.input, query: searchQuery } }))
+      : [],
+  );
+  const current = remoteQuery.length > 0 && remoteQuery === searchQuery;
+  const searching =
+    remoteQuery.length > 0 && known.assigneeSearch.length > 0 && (!current || searched.isPending);
+  const error = known.error ?? (current ? searched.error : null);
   const found = known.assignees.filter(
     (actor) => actor.tracker === "jira" || matchesIssueFilterQuery(needle, actor.login, actor.name),
   );
   const selected = props.id ? `jira:${props.id}` : props.value;
   const foundOptions = hasJira
-    ? found.map((actor) => ({
+    ? [...found, ...(current ? searched.assignees : [])].map((actor) => ({
         key: actor.tracker === "jira" ? `jira:${actor.id}` : actor.login,
         login: actor.login,
         name: actor.name,
         id: actor.tracker === "jira" ? actor.id : undefined,
       }))
-    : issueFilterAssigneeChoices(known.assignees, props.value, query).map((actor) => ({
+    : issueFilterAssigneeChoices(
+        known.assignees,
+        props.value,
+        query,
+        current ? searched.assignees : [],
+      ).map((actor) => ({
         key: actor.login,
         login: actor.login,
         name: actor.name,
@@ -646,7 +667,8 @@ function AssigneeChoices(props: {
     <>
       <MenuSearchInput
         autoFocus
-        busy={known.isPending}
+        render={<MenuPrimitive.Input />}
+        busy={known.isPending || searching}
         value={query}
         onChange={(event) => {
           setOffset(0);

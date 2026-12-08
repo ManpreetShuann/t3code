@@ -95,7 +95,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
     it.effect("strips inherited service-launcher context", () =>
       Effect.gen(function* () {
         const env = yield* createDevRunnerEnv({
-          mode,
+          mode: "dev",
           baseEnv: {
             VITE_HTTP_URL: "http://localhost:1234",
             VITE_WS_URL: "ws://localhost:1234",

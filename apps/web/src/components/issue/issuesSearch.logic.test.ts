@@ -1,7 +1,38 @@
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 
-import { issueFilterProjects, issueListTargets, issuesSearchFromUrl } from "./issuesSearch.logic";
+import { issueListPreferences } from "./issueListPreferences";
+import { issueListTargets, issuesSearchFromUrl } from "./issuesSearch.logic";
+
+describe("issueListPreferences", () => {
+  it("preserves and bounds each issue filter without splitting graphemes", () => {
+    const long = `${"a".repeat(199)}😀 rest`;
+    const bounded = "a".repeat(199);
+    expect(
+      issueListPreferences({
+        who: "all",
+        status: "open",
+        host: long,
+        q: long,
+        label: [long],
+        issueType: [long],
+        states: [long],
+        assigneeId: long,
+        assignee: long,
+      }),
+    ).toEqual({
+      who: "all",
+      status: "open",
+      host: bounded,
+      q: bounded,
+      label: [bounded],
+      issueType: [bounded],
+      states: [bounded],
+      assigneeId: bounded,
+      assignee: bounded,
+    });
+  });
+});
 
 describe("issuesSearchFromUrl", () => {
   it("replaces a malformed filter instead of letting the raw value through", () => {

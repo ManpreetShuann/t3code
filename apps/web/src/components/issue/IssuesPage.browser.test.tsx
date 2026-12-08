@@ -9,6 +9,7 @@ import {
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 
@@ -83,17 +84,22 @@ vi.mock(import("~/state/issues"), async (original) => {
       reload: () => {},
       retry: () => {},
     }),
-    useIssueFilterCandidates: () => ({
-      labels: [
-        { name: "bug", color: "d73a4a", description: null },
-        { name: "docs", color: "0075ca", description: null },
-      ],
-      assignees: [
-        { id: "1", login: "alice", name: null, avatarUrl: null },
-        { id: "2", login: "julius", name: null, avatarUrl: null },
-      ],
+    useIssueFilterCandidates: (targets) => ({
+      labels: targets.length
+        ? [
+            { name: "bug", color: "d73a4a", description: null },
+            { name: "docs", color: "0075ca", description: null },
+          ]
+        : [],
+      assignees: targets.length
+        ? [
+            { id: "1", login: "alice", name: null, avatarUrl: null },
+            { id: "2", login: "julius", name: null, avatarUrl: null },
+          ]
+        : [],
       issueTypes: [],
       states: [],
+      assigneeSearch: [],
       error: null,
       isPending: false,
       truncated: false,
@@ -118,6 +124,7 @@ import {
   useRightPanelStore,
 } from "~/rightPanelStore";
 import { IssuesPage } from "./IssuesPage";
+import { IssueFiltersMenu } from "./IssueListFilterPickers";
 
 function setup() {
   state.navigate.mockReset();
@@ -196,8 +203,18 @@ describe("IssuesPage selection", () => {
     state.search = selectedIssue;
     await screen.rerender(ui());
     await expect.element(row).toHaveAttribute("aria-current", "true");
-    expect(rowReads().length).toBeGreaterThan(readsBeforeClick);
-    expect(new Set(rowReads())).toEqual(prefetched);
+    const tabs = panelSurfaces();
+
+    state.search = listOnly;
+    await screen.rerender(ui());
+    await expect.element(row).not.toHaveAttribute("aria-current");
+    expect(panelOpen()).toBe(false);
+    expect(panelSurfaces()).toEqual(tabs);
+
+    state.search = selectedIssue;
+    await screen.rerender(ui());
+    await expect.element(row).toHaveAttribute("aria-current", "true");
+    expect(panelOpen()).toBe(true);
   });
 });
 
@@ -214,7 +231,17 @@ describe("IssueFiltersMenu keyboard focus", () => {
         involvement="all"
         involvementOptions={[{ value: "all", label: "All", Icon }]}
         onInvolvement={() => {}}
-        scopes={[]}
+        scopes={[
+          {
+            environmentId,
+            input: {
+              projectId: ProjectId.make("project-1"),
+              tracker: IssueTrackerKind.make("github"),
+              host: "github.com",
+              scope: "owner/repo",
+            },
+          },
+        ]}
         labels={[]}
         onLabels={onLabels}
         issueTypes={[]}
@@ -267,7 +294,7 @@ describe("IssueFiltersMenu keyboard focus", () => {
       .not.toBeInTheDocument();
     await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
     await vi.waitFor(() => {
-      expect(onAssignee).toHaveBeenLastCalledWith("julius");
+      expect(onAssignee).toHaveBeenLastCalledWith("julius", undefined);
     });
 
     await userEvent.keyboard("{Escape}");
