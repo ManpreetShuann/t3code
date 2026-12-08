@@ -55,13 +55,29 @@ async fn reply_for_active_first_message_fixture(
     if !fixture.is_live() {
         return None;
     }
-    let request = match decode_first_message_launch(raw, fixture.scope())? {
+    let request = match decode_first_message_launch(
+        raw,
+        fixture.scope(),
+        fixture.allows_client_allocated_root_launch(),
+    )? {
         Ok(request) => request,
         Err(failure) => return fixture.is_live().then_some(failure),
     };
-    let result = fixture
-        .admit(request.create, request.message, request.text)
-        .await;
+    let command_id = request.create.command_id().clone();
+    let result = if let Some(payload) = request.payload {
+        fixture
+            .admit_client_allocated_root_launch(
+                request.create,
+                request.message,
+                request.text,
+                payload,
+            )
+            .await
+    } else {
+        fixture
+            .admit(request.create, request.message, request.text)
+            .await
+    };
     if !fixture.is_live() {
         return None;
     }
@@ -74,7 +90,7 @@ async fn reply_for_active_first_message_fixture(
             &request.request_id,
             json!({
                 "_tag":"OrchestrationV2ThreadLaunchError",
-                "commandId":scope.launch_command,
+                "commandId":command_id,
                 "projectId":scope.project,
                 "message":"The offered first-message launch could not be prepared.",
             }),

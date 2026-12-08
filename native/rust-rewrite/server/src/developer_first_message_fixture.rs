@@ -26,36 +26,52 @@ const COMPLETION_LIMIT: Duration = Duration::from_secs(12);
 /// Serve a single signed launch locally and complete it using the injected peer.
 /// The caller must supply a fresh independently generated bootstrap string.
 pub async fn run(bootstrap: &str) -> io::Result<()> {
+    run_mode(bootstrap, false).await
+}
+
+/// Same generated launch with a canonical client command/thread/message tuple.
+pub async fn run_client_allocated_root_launch(bootstrap: &str) -> io::Result<()> {
+    run_mode(bootstrap, true).await
+}
+
+async fn run_mode(bootstrap: &str, client_allocated_root_launch: bool) -> io::Result<()> {
     if bootstrap.len() != 64 || !bootstrap.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     timeout(
         INGRESS_LIMIT + SHUTDOWN_LIMIT + COMPLETION_LIMIT,
-        LocalSet::new().run_until(serve_once(bootstrap)),
+        LocalSet::new().run_until(serve_once(bootstrap, client_allocated_root_launch)),
     )
     .await
     .map_err(|_| io::ErrorKind::TimedOut)?
 }
 
-async fn serve_once(bootstrap: &str) -> io::Result<()> {
+async fn serve_once(bootstrap: &str, client_allocated_root_launch: bool) -> io::Result<()> {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let address = listener.local_addr()?;
     let ingress_deadline = Instant::now() + INGRESS_LIMIT;
     let (auth, scope, supervisor, actor, client_closed) =
         BrowserAuth::new(address, Uuid::new_v4(), Some(bootstrap))?
-            .with_private_first_message_fixture(ingress_deadline)?;
+            .with_private_first_message_fixture(ingress_deadline, client_allocated_root_launch)?;
 
-    announce(&json!({
+    let mut ready = json!({
         "event": "ready",
         "origin": format!("http://{address}"),
         "projectId": scope.project.as_str(),
-        "threadId": scope.thread.as_str(),
-        "commandId": scope.launch_command.as_str(),
         "providerInstanceId": scope.instance.as_str(),
         "model": scope.model,
-    }))?;
+    });
+    if client_allocated_root_launch {
+        ready["clientAllocatedRootLaunch"] = json!(true);
+    } else {
+        ready["threadId"] = json!(scope.thread.as_str());
+        ready["commandId"] = json!(scope.launch_command.as_str());
+    }
+    announce(&ready)?;
 
-    let expected_thread = scope.thread;
+    let expected_project = scope.project;
+    let offered_thread = scope.thread;
+    let offered_launch = scope.launch_command;
     let run = async move {
         let (shutdown, stop) = oneshot::channel::<()>();
         let server = axum::serve(listener, auth::routes(auth))
@@ -86,7 +102,26 @@ async fn serve_once(bootstrap: &str) -> io::Result<()> {
         timeout(SHUTDOWN_LIMIT, &mut server)
             .await
             .map_err(|_| io::ErrorKind::TimedOut)??;
-        let validated = timeout(COMPLETION_LIMIT, launch?.complete_developer_launch())
+        let launch = launch?;
+        let message_id = launch.admitted_message().as_str();
+        if launch.admitted_project() != &expected_project
+            || [
+                launch.admitted_project().as_str(),
+                launch.admitted_thread().as_str(),
+                launch.admitted_command().as_str(),
+            ]
+            .contains(&message_id)
+            || (client_allocated_root_launch
+                && (launch.admitted_thread() == &offered_thread
+                    || launch.admitted_command() == &offered_launch))
+            || (!client_allocated_root_launch
+                && (launch.admitted_thread() != &offered_thread
+                    || launch.admitted_command() != &offered_launch))
+        {
+            return Err(refused());
+        }
+        let expected_thread = launch.admitted_thread().clone();
+        let validated = timeout(COMPLETION_LIMIT, launch.complete_developer_launch())
             .await
             .map_err(|_| io::ErrorKind::TimedOut)??;
         let sequence = validated["launchSequence"]

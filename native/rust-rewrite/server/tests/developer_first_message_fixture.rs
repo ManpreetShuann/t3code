@@ -22,12 +22,20 @@ type Socket = BufReader<TcpStream>;
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires an already-built private_first_message example"]
 async fn actual_private_first_message_example_signed_launch_reopens() {
-    timeout(Duration::from_secs(20), exercise())
+    timeout(Duration::from_secs(20), exercise(false))
         .await
         .expect("the packaged fixture completed within its smoke deadline");
 }
 
-async fn exercise() {
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires an already-built private_first_message example"]
+async fn actual_private_first_message_accepts_client_allocated_launch_ids_and_reopens() {
+    timeout(Duration::from_secs(20), exercise(true))
+        .await
+        .expect("the client-ID launch completed within its smoke deadline");
+}
+
+async fn exercise(client_allocated: bool) {
     let binary = PathBuf::from(
         std::env::var_os("T3_PRIVATE_FIRST_MESSAGE_EXAMPLE")
             .expect("point the test at the built private_first_message example"),
@@ -38,7 +46,11 @@ async fn exercise() {
         Some("private_first_message")
     );
     let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    if client_allocated {
+        command.arg("--client-allocated-root-launch");
+    }
+    let mut child = command
         .env_clear()
         .env("T3_NATIVE_DESKTOP_BOOTSTRAP", &nonce)
         .stdin(Stdio::null())
@@ -49,8 +61,16 @@ async fn exercise() {
         .expect("run the explicit opt-in example");
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let ready = json_line(&mut stdout).await;
-    assert_eq!(ready.as_object().unwrap().len(), 7);
+    let ready_fields = ready.as_object().unwrap();
     assert!(ready["event"] == "ready");
+    if client_allocated {
+        assert_eq!(ready_fields.len(), 6);
+        assert_eq!(ready["clientAllocatedRootLaunch"], true);
+        assert!(!ready_fields.contains_key("commandId") && !ready_fields.contains_key("threadId"));
+    } else {
+        assert_eq!(ready_fields.len(), 7);
+        assert!(!ready_fields.contains_key("clientAllocatedRootLaunch"));
+    }
     let origin = ready["origin"].as_str().unwrap();
     let address: SocketAddr = origin.strip_prefix("http://").unwrap().parse().unwrap();
     assert_eq!(address.ip(), std::net::Ipv4Addr::LOCALHOST);
@@ -99,10 +119,21 @@ async fn exercise() {
 
     let text = "  Smoke-test this one saved prompt.\nPreserve the exact line.  ";
     let message_id = Uuid::new_v4().to_string();
+    let (command_id, thread_id) = if client_allocated {
+        (Uuid::new_v4().to_string(), Uuid::new_v4().to_string())
+    } else {
+        (
+            ready["commandId"].as_str().unwrap().to_owned(),
+            ready["threadId"].as_str().unwrap().to_owned(),
+        )
+    };
+    assert_ne!(command_id, thread_id);
+    assert_ne!(thread_id, message_id);
+    assert_ne!(command_id, message_id);
     let mut launch = json!({
         "_tag": "Request", "id": "launch", "tag": "orchestration.launchThread", "headers": [],
         "payload": {
-            "commandId": ready["commandId"], "threadId": ready["threadId"],
+            "commandId": command_id, "threadId": thread_id,
             "projectId": ready["projectId"], "title": "Actual packaged Rust launch",
             "creationSource": "web", "runtimeMode": "approval-required",
             "interactionMode": "default",
@@ -111,14 +142,28 @@ async fn exercise() {
             "initialMessage": {"messageId": message_id, "text": text, "attachments": []},
         },
     });
+    if client_allocated {
+        launch["payload"]["generateTitle"] = json!(false);
+        let mut wrong_project = launch.clone();
+        wrong_project["id"] = json!("wrong-project");
+        wrong_project["payload"]["projectId"] = json!(Uuid::new_v4().to_string());
+        assert_launch_refused(&mut socket, &wrong_project).await;
+
+        let mut wrong_id = launch.clone();
+        wrong_id["id"] = json!("colliding-identities");
+        wrong_id["payload"]["commandId"] = json!(message_id);
+        assert_launch_refused(&mut socket, &wrong_id).await;
+    }
+
     write_frame(&mut socket, 1, launch.to_string().as_bytes()).await;
     let first = read_frame(&mut socket).await;
     assert!(first["requestId"] == "launch" && first["exit"]["_tag"] == "Success");
     let initial = &first["exit"]["value"];
-    assert!(initial["resumed"] == false && initial["threadId"] == ready["threadId"]);
+    assert!(initial["resumed"] == false && initial["threadId"] == thread_id);
     let sequence = initial["sequence"].as_u64().unwrap();
     assert!((1..=9_007_199_254_740_991).contains(&sequence));
     let projection = &initial["projection"];
+    assert_eq!(projection["thread"]["id"], thread_id);
     assert!(projection["messages"][0]["id"] == message_id);
     assert!(projection["messages"][0]["text"] == text);
     assert!(projection["runs"][0]["status"] == "preparing");
@@ -130,11 +175,24 @@ async fn exercise() {
     let mut expected = initial.clone();
     expected["resumed"] = json!(true);
     assert!(retry["requestId"] == "same" && retry["exit"]["value"] == expected);
-    launch["id"] = json!("changed");
-    launch["payload"]["initialMessage"]["text"] = json!("Do not replace the accepted prompt.");
-    write_frame(&mut socket, 1, launch.to_string().as_bytes()).await;
-    let changed = read_frame(&mut socket).await;
-    assert!(changed["exit"]["cause"][0]["error"]["_tag"] == "OrchestrationV2ThreadLaunchError");
+    let mut changed_text = launch.clone();
+    changed_text["id"] = json!("changed-text");
+    changed_text["payload"]["initialMessage"]["text"] =
+        json!("Do not replace the accepted prompt.");
+    assert_launch_refused(&mut socket, &changed_text).await;
+    if client_allocated {
+        for field in ["commandId", "threadId", "messageId"] {
+            let mut changed_id = launch.clone();
+            changed_id["id"] = json!(format!("changed-{field}"));
+            let new_id = json!(Uuid::new_v4().to_string());
+            if field == "messageId" {
+                changed_id["payload"]["initialMessage"][field] = new_id;
+            } else {
+                changed_id["payload"][field] = new_id;
+            }
+            assert_launch_refused(&mut socket, &changed_id).await;
+        }
+    }
 
     // Nothing can report completion or close stdout before this explicit 1000.
     let mut unexpected = Vec::new();
@@ -153,12 +211,23 @@ async fn exercise() {
     let completed = json_line(&mut stdout).await;
     assert_eq!(completed.as_object().unwrap().len(), 5);
     assert!(completed["event"] == "completed");
-    assert!(completed["threadId"] == ready["threadId"]);
+    assert!(completed["threadId"] == thread_id);
     assert!(completed["launchSequence"] == sequence);
     assert!(completed["promptCount"] == 1 && completed["reopened"] == true);
     assert!(child.wait().await.unwrap().success());
     let mut extra = [0_u8; 1];
     assert_eq!(stdout.read(&mut extra).await.unwrap(), 0);
+}
+
+async fn assert_launch_refused(socket: &mut Socket, request: &Value) {
+    write_frame(socket, 1, request.to_string().as_bytes()).await;
+    let reply = read_frame(socket).await;
+    assert_eq!(reply["requestId"], request["id"]);
+    assert_eq!(reply["exit"]["_tag"], "Failure");
+    assert_eq!(
+        reply["exit"]["cause"][0]["error"]["_tag"],
+        "OrchestrationV2ThreadLaunchError"
+    );
 }
 
 async fn json_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Value {

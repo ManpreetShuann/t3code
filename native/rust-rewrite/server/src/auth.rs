@@ -1194,6 +1194,7 @@ impl BrowserAuth {
     pub(crate) fn with_private_first_message_fixture(
         mut self,
         expiry: Instant,
+        client_allocated_root_launch: bool,
     ) -> io::Result<DeveloperFirstMessageFixture> {
         use std::sync::OnceLock;
 
@@ -1214,28 +1215,30 @@ impl BrowserAuth {
         let shared = self.shared.clone();
         let pin = Arc::new(OnceLock::<(Uuid, Instant)>::new());
         let active_pin = pin.clone();
-        let (fixture, supervisor, task) = FirstMessageFixture::new(
-            expiry,
-            Arc::new(move || {
-                shared
-                    .state
-                    .lock()
-                    .is_ok_and(|state| match active_pin.get() {
-                        Some((id, deadline)) => state.session.as_ref().is_some_and(|session| {
-                            session.id == *id
-                                && session.deadline == *deadline
-                                && *deadline > Instant::now()
-                        }),
-                        None => {
-                            state.session.is_none()
-                                && state
-                                    .bootstrap
-                                    .as_ref()
-                                    .is_some_and(|bootstrap| bootstrap.deadline > Instant::now())
-                        }
-                    })
-            }),
-        )
+        let is_live = Arc::new(move || {
+            shared
+                .state
+                .lock()
+                .is_ok_and(|state| match active_pin.get() {
+                    Some((id, deadline)) => state.session.as_ref().is_some_and(|session| {
+                        session.id == *id
+                            && session.deadline == *deadline
+                            && *deadline > Instant::now()
+                    }),
+                    None => {
+                        state.session.is_none()
+                            && state
+                                .bootstrap
+                                .as_ref()
+                                .is_some_and(|bootstrap| bootstrap.deadline > Instant::now())
+                    }
+                })
+        });
+        let (fixture, supervisor, task) = if client_allocated_root_launch {
+            FirstMessageFixture::new_client_allocated_root_launch(expiry, is_live)
+        } else {
+            FirstMessageFixture::new(expiry, is_live)
+        }
         .map_err(|_| Self::event_shell_refused())?;
         let scope = fixture.scope().clone();
         let (close, closed) = tokio::sync::oneshot::channel();
