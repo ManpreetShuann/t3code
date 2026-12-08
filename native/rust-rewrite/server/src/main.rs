@@ -322,7 +322,7 @@ struct Args {
     )]
     workspace_services: Option<PathBuf>,
     /// Record scoped browser OTLP traces locally; never forwards to a collector.
-    #[arg(long, requires = "workspace_services")]
+    #[arg(long, requires = "workspace_services", conflicts_with = "enable_search_stream_fixture")]
     local_trace_ingest: bool,
     /// Enable inactive scratch editing in an existing absolute Linux state directory.
     #[arg(long, requires = "workspace_services", conflicts_with_all = [
