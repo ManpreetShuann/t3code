@@ -10,13 +10,17 @@ mod first_message_launch;
 #[path = "first_message_fixture_socket.rs"]
 pub(in crate::auth::rpc) mod first_message_fixture_socket;
 
-use std::{net::SocketAddr, time::Instant};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 use axum::extract::ws::{Message, WebSocket};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use t3_native_protocol::{AuthDescriptor, EnvironmentDescriptor};
 use tokio::time::timeout_at;
+use uuid::{Uuid, Variant, Version};
 
 use super::{
     chunk, dormant_shell, failure,
@@ -39,6 +43,7 @@ use crate::services::orch_engine::{
 const MAX_FRAME: usize = 4 * 1024;
 const MAX_SNAPSHOT: usize = 128 * 1024;
 const MAX_SEQUENCE: u64 = 9_007_199_254_740_991;
+const PROJECT_UPDATE_LIMIT: Duration = Duration::from_secs(4);
 
 pub(in crate::auth) struct Lane {
     intake: ClientThreadCreateIntake,
@@ -153,7 +158,7 @@ impl Lane {
         &self,
         socket: &mut WebSocket,
         expiry: Instant,
-        is_live: impl Fn() -> bool,
+        is_live: impl Fn() -> bool + Clone + Send + Sync + 'static,
         config_auth: impl Fn() -> Option<AuthDescriptor>,
     ) -> Option<&'static str> {
         timeout_at(
@@ -169,7 +174,7 @@ impl Lane {
         &self,
         socket: &mut WebSocket,
         expiry: Instant,
-        is_live: &impl Fn() -> bool,
+        is_live: &(impl Fn() -> bool + Clone + Send + Sync + 'static),
         config_auth: impl Fn() -> Option<AuthDescriptor>,
     ) -> Option<&'static str> {
         let mut pending: Option<Value> = None;
@@ -207,7 +212,8 @@ impl Lane {
                 | Frame::Snapshot(id, _)
                 | Frame::Config(id)
                 | Frame::Probe(id)
-                | Frame::Lifecycle(id) => Some(id),
+                | Frame::Lifecycle(id)
+                | Frame::ProjectTitle(id, _) => Some(id),
                 _ => None,
             };
             if initial_id.is_some_and(|id| {
@@ -273,6 +279,10 @@ impl Lane {
                     lifecycle.push(id);
                     reply
                 }
+                Frame::ProjectTitle(id, input) => {
+                    self.mutate_project_title(&id, input, expiry, is_live)
+                        .await?
+                }
                 Frame::Create(id, command) => self.admit(&id, command, expiry, is_live).await?,
                 Frame::Launch(id, input) => self.launch(&id, &input, expiry, is_live).await?,
                 Frame::Labels(id, kind, ids) => {
@@ -334,6 +344,49 @@ impl Lane {
                 .ok()?;
         }
         None
+    }
+
+    async fn mutate_project_title<L>(
+        &self,
+        id: &Value,
+        input: ProjectTitlePayload,
+        expiry: Instant,
+        is_live: &L,
+    ) -> Option<Value>
+    where
+        L: Fn() -> bool + Clone + Send + Sync + 'static,
+    {
+        if !active(expiry, is_live) {
+            return None;
+        }
+        let rejection = project_title_error(id, &input.command_id);
+        let scope = self.scope();
+        if self.startup.is_none()
+            || input.project_id != scope.project
+            || input.command_id == scope.command
+            || input.command_id == scope.launch_command
+            || !canonical_project_update_command(&input.command_id)
+        {
+            return Some(rejection);
+        }
+        let live = L::clone(is_live);
+        let deadline = expiry.min(Instant::now() + PROJECT_UPDATE_LIMIT);
+        let result = self
+            .update_project_title(
+                input.project_id,
+                input.command_id,
+                input.title,
+                deadline,
+                Box::new(live),
+            )
+            .await;
+        if !active(expiry, is_live) {
+            return None;
+        }
+        Some(match result {
+            Ok(receipt) => success(id, receipt.project),
+            Err(_) => rejection,
+        })
     }
 
     async fn admit(
@@ -442,6 +495,7 @@ enum Frame {
     Lifecycle(Value),
     Create(Value, ServerCommand),
     Launch(Value, Box<LaunchPayload>),
+    ProjectTitle(Value, ProjectTitlePayload),
     Snapshot(Value, bool),
     Labels(
         Value,
@@ -503,6 +557,68 @@ struct ShellRequest {
 struct ShellPayload {
     #[serde(default)]
     request_completion_marker: bool,
+}
+
+#[derive(Deserialize)]
+enum ProjectTitleMethod {
+    #[serde(rename = "projects.mutate")]
+    Mutate,
+}
+
+#[derive(Deserialize)]
+enum ProjectTitleKind {
+    #[serde(rename = "project.update")]
+    Update,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectTitleRequest {
+    #[serde(rename = "_tag")]
+    _kind: RequestTag,
+    id: Value,
+    #[serde(rename = "tag")]
+    _method: ProjectTitleMethod,
+    payload: ProjectTitlePayload,
+    #[serde(default, rename = "headers")]
+    _headers: Vec<(String, String)>,
+    #[serde(rename = "traceId")]
+    _trace_id: Option<String>,
+    #[serde(rename = "spanId")]
+    _span_id: Option<String>,
+    #[serde(rename = "sampled")]
+    _sampled: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectTitlePayload {
+    #[serde(rename = "type")]
+    _kind: ProjectTitleKind,
+    command_id: CommandId,
+    project_id: ProjectId,
+    title: String,
+}
+
+fn canonical_project_update_command(command: &CommandId) -> bool {
+    let text = command.as_str();
+    text.len() == 36
+        && Uuid::parse_str(text).is_ok_and(|id| {
+            id.get_variant() == Variant::RFC4122
+                && id.get_version() == Some(Version::Random)
+                && id.to_string() == text
+        })
+}
+
+fn project_title_error(id: &Value, command: &CommandId) -> Value {
+    failure(
+        id,
+        json!({
+            "_tag":"ProjectMutationError",
+            "commandId":command.as_str(),
+            "message":"The title could not be updated for the offered disposable project.",
+        }),
+    )
 }
 
 #[derive(Deserialize)]
@@ -672,6 +788,9 @@ fn decode(raw: &str) -> Option<Frame> {
             shell.payload.request_completion_marker,
         ));
     }
+    if let Ok(request) = serde_json::from_str::<ProjectTitleRequest>(raw) {
+        return valid_id(&request.id).then_some(Frame::ProjectTitle(request.id, request.payload));
+    }
     if let Ok(launch) = serde_json::from_str::<LaunchRequest>(raw) {
         return valid_id(&launch.id).then_some(Frame::Launch(launch.id, Box::new(launch.payload)));
     }
@@ -694,6 +813,51 @@ mod tests {
                 "interactionMode":"default","branch":null,"worktreePath":null,
                 "modelSelection":{"instanceId":scope.instance,"model":scope.model}}
         })
+    }
+
+    #[test]
+    fn project_title_wire_requires_only_the_original_title_update_fields() {
+        const COMMAND: &str = "0f2a561c-66c0-49db-8baa-02d5c79fe8bb";
+        let raw = format!(
+            r#"{{"_tag":"Request","id":"title","tag":"projects.mutate","headers":[],
+            "payload":{{"type":"project.update","commandId":"{COMMAND}","projectId":"owned","title":"New title"}}}}"#
+        );
+        let Some(Frame::ProjectTitle(id, input)) = decode(&raw) else {
+            panic!("expected only a typed project title request");
+        };
+        assert_eq!(id, "title");
+        assert_eq!(input.project_id.as_str(), "owned");
+        assert_eq!(input.title, "New title");
+        assert!(canonical_project_update_command(&input.command_id));
+        assert_eq!(
+            project_title_error(&id, &input.command_id)["exit"]["cause"][0]["error"]["commandId"],
+            COMMAND
+        );
+        for changed in [
+            raw.replace("project.update", "project.create"),
+            raw.replace("project.update", "project.delete"),
+            raw.replace(
+                r#""title":"New title""#,
+                r#""title":"old","title":"duplicate""#,
+            ),
+            raw.replace(
+                r#""title":"New title""#,
+                r#""title":"New title","scripts":[]"#,
+            ),
+            raw.replace(
+                r#""title":"New title""#,
+                r#""title":"New title","workspaceRoot":"/not-owned""#,
+            ),
+            raw.replace(r#","title":"New title""#, ""),
+            raw.replace(r#""title":"New title""#, r#""title":null"#),
+        ] {
+            assert!(decode(&changed).is_none(), "{changed}");
+        }
+        let uppercase = raw.replace(COMMAND, &COMMAND.to_ascii_uppercase());
+        let Some(Frame::ProjectTitle(_, input)) = decode(&uppercase) else {
+            panic!("noncanonical domain IDs are refused by the handler");
+        };
+        assert!(!canonical_project_update_command(&input.command_id));
     }
 
     #[test]

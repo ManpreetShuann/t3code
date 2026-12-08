@@ -679,15 +679,18 @@ async fn upgrade(
                         }
                         #[cfg(unix)]
                         super::EventShellLane::ClientCreate(create) => {
-                            let is_live = || {
-                                shared.state.lock().is_ok_and(|state| {
-                                    event_outer.as_ref().is_some_and(|outer| {
-                                        super::event_phase_is_current(&state, outer, &lane)
+                            let live_shared = shared.clone();
+                            let live_outer = event_outer.clone();
+                            let live_phase = lane.clone();
+                            let is_live = move || {
+                                live_shared.state.lock().is_ok_and(|state| {
+                                    live_outer.as_ref().is_some_and(|outer| {
+                                        super::event_phase_is_current(&state, outer, &live_phase)
                                     }) && state.session.as_ref().is_some_and(|session| {
                                         session.id == session_parent
                                             && session.deadline == expiry
                                             && session.deadline > Instant::now()
-                                            && lane.allowed_session(session)
+                                            && live_phase.allowed_session(session)
                                     })
                                 })
                             };

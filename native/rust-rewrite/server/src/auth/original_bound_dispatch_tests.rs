@@ -435,9 +435,13 @@ async fn exercise_phased(rename: bool) {
     #[cfg(target_os = "linux")]
     assert_phased_renderer_assets(address).await;
     let cookie = sign_in(&router, address, &origin, &nonce).await;
+    let ticket = mint(&router, address, &origin, &cookie).await;
+    let spare = mint(&router, address, &origin, &cookie).await;
+    let (status, mut old_socket) = upgrade(address, &origin, Some(&ticket), None).await;
+    assert_eq!(status, 101);
     let project = project_reads::assert_snapshot(&router, address, &cookie, create_scope.project.as_str()).await;
     let project = if rename {
-        let renamed = rename_project_over_http(address, &origin, &cookie, &project).await;
+        let renamed = rename_project_over_http(address, &origin, &cookie, &project, &mut old_socket).await;
         let snapshot = project_reads::assert_snapshot(
             &router,
             address,
@@ -451,10 +455,6 @@ async fn exercise_phased(rename: bool) {
     } else {
         project
     };
-    let ticket = mint(&router, address, &origin, &cookie).await;
-    let spare = mint(&router, address, &origin, &cookie).await;
-    let (status, mut old_socket) = upgrade(address, &origin, Some(&ticket), None).await;
-    assert_eq!(status, 101);
     let create_config = confirm_config_subscription(&mut old_socket, "before-create").await;
     assert_actual_lifecycle_welcome(&mut old_socket, "lifecycle-before", &create_config, &project)
         .await;
@@ -742,6 +742,7 @@ async fn rename_project_over_http(
     origin: &str,
     cookie: &str,
     prior: &Value,
+    socket: &mut BufReader<TcpStream>,
 ) -> Value {
     use super::phased_bound_reads::wire_test::get;
     const SHELL: &str = "/api/orchestration/shell";
@@ -769,9 +770,27 @@ async fn rename_project_over_http(
         mutate_project_http(address, "http://foreign.invalid", Some(cookie), &rename).await.0,
         403
     );
+    let invoke = |id, payload: &Value| json!({
+        "_tag":"Request", "id":id, "tag":"projects.mutate", "headers":[], "payload":payload
+    });
+    send_json(socket, invoke("foreign-rename", &foreign)).await;
+    let denied = frame_json(socket).await;
+    assert_eq!(denied["requestId"], "foreign-rename");
+    assert_eq!(denied["exit"]["cause"][0]["error"]["_tag"], "ProjectMutationError");
+    assert_eq!(denied["exit"]["cause"][0]["error"]["commandId"], rename["commandId"]);
+
+    send_json(socket, invoke("rename-original", &rename)).await;
+    let accepted = frame_json(socket).await;
+    assert_eq!(accepted["requestId"], "rename-original");
+    assert_eq!(accepted["exit"]["_tag"], "Success");
+    let actual = accepted["exit"]["value"].clone();
     let (status, result) = mutate_project_http(address, origin, Some(cookie), &rename).await;
     assert_eq!(status, 200);
-    let actual: Value = serde_json::from_slice(&result).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&result).unwrap(), actual);
+    send_json(socket, invoke("rename-cross-replay", &rename)).await;
+    let replayed = frame_json(socket).await;
+    assert_eq!(replayed["requestId"], "rename-cross-replay");
+    assert_eq!(replayed["exit"], accepted["exit"]);
     assert!(actual.get("project").is_none());
     assert!(actual.get("hasCustomTitle").is_none());
     assert_eq!(actual["id"], prior["id"]);
@@ -787,6 +806,11 @@ async fn rename_project_over_http(
 
     let mut changed = rename;
     changed["title"] = json!("Different content for the same command");
+    send_json(socket, invoke("changed-rename", &changed)).await;
+    let denied = frame_json(socket).await;
+    assert_eq!(denied["requestId"], "changed-rename");
+    assert_eq!(denied["exit"]["cause"][0]["error"]["_tag"], "ProjectMutationError");
+    assert_eq!(denied["exit"]["cause"][0]["error"]["commandId"], changed["commandId"]);
     assert_eq!(
         mutate_project_http(address, origin, Some(cookie), &changed).await.0,
         400
