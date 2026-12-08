@@ -291,7 +291,10 @@ mod tests {
     use crate::{
         acp_transport::{AcpTransport, Frame},
         services::orch_engine::{
-            client_thread_create_intake::first_message_fixture_intake::FirstMessageFixture,
+            client_thread_create_intake::{
+                ClientThreadCreateScope,
+                first_message_fixture_intake::{FirstMessageFixture, FirstMessageFixtureHandoff},
+            },
             command::ServerCommand,
             dormant_shell_owner::root_launch_admission::root_launch_transfer::PreparingRootLaunchSeed,
             ids::MessageId,
@@ -371,6 +374,33 @@ mod tests {
             exercise_first_launch_from(prepared, text, Some(false), true, true).await;
         };
         timeout(Duration::from_secs(12), run).await.unwrap();
+    }
+
+    impl FirstMessageFixtureHandoff {
+        /// Exercise the original persisted launch and the same owner received by
+        /// the signed socket test; do not reconstruct a second launch fixture.
+        pub(crate) async fn assert_signed_launch_completed_after_reopen(
+            self,
+            scope: &ClientThreadCreateScope,
+            original_reply: &Value,
+            message: &str,
+            text: &'static str,
+        ) {
+            let seed = self.into_seed();
+            assert_eq!(seed.0.thread, scope.thread);
+            assert_eq!(seed.0.project, scope.project);
+            assert_eq!(seed.0.command, scope.launch_command);
+            assert_eq!(seed.0.message.as_str(), message);
+            assert_eq!(Some(seed.0.sequence), original_reply["sequence"].as_u64());
+            assert_eq!(seed.0.preparing, original_reply["projection"]);
+            let (events, effects): (u32, u32) = seed.0.store.connection().query_row(
+                "SELECT (SELECT count(*) FROM orchestration_events), (SELECT count(*) FROM orchestration_v2_effect_outbox)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!((events, effects), (9, 0));
+            exercise_first_launch_from(seed, text, Some(false), true, true).await;
+        }
     }
 
     async fn exercise_first_launch(ack: Option<bool>, settle: bool) {

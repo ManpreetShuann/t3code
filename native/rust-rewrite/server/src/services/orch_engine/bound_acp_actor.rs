@@ -146,6 +146,10 @@ enum Request {
     OriginalBounded(oneshot::Sender<Stored<BoundAcpOriginalBounded>>),
     #[cfg(unix)]
     OriginalProjects(oneshot::Sender<Stored<BoundAcpOriginalProjectSnapshot>>),
+    #[cfg(unix)]
+    OriginalLabels(super::original_thread_labels::ThreadLabels, Vec<String>, oneshot::Sender<Stored<Value>>),
+    #[cfg(unix)]
+    OriginalCompletedShell(oneshot::Sender<Stored<Option<Value>>>),
     TwoTurnHistory(oneshot::Sender<Stored<BoundAcpTwoTurnRead>>),
     SecondEligible(oneshot::Sender<Stored<bool>>),
 }
@@ -341,6 +345,26 @@ impl BoundAcpOwner {
         let (respond, response) = oneshot::channel();
         self.tx
             .try_send(Request::OriginalProjects(respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn original_labels(
+        &self, kind: super::original_thread_labels::ThreadLabels, ids: Vec<String>,
+    ) -> Stored<Value> {
+        let (respond, response) = oneshot::channel();
+        self.tx.try_send(Request::OriginalLabels(kind, ids, respond)).map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    /// Read the actual current shell for this completed local one-turn owner.
+    /// An authenticated phased caller must still fence the session around this.
+    #[cfg(unix)]
+    pub(crate) async fn original_completed_shell(&self) -> Stored<Option<Value>> {
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalCompletedShell(respond))
             .map_err(|_| refused())?;
         response.await.map_err(|_| unresolved())?
     }
@@ -1633,6 +1657,29 @@ async fn run_inner(
                 };
                 let _ = respond.send(answer);
             }
+            #[cfg(unix)]
+            Some(Request::OriginalLabels(kind, ids, respond)) => {
+                let answer = if owned.selected_enrollment().is_none() {
+                    kind.read(owned.store().connection(), owned.project(), owned.thread(), &ids)
+                } else {
+                    Err(refused())
+                };
+                let _ = respond.send(answer);
+            }
+            #[cfg(unix)]
+            Some(Request::OriginalCompletedShell(respond)) => {
+                let result = match saved.as_deref() {
+                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
+                        super::bound_acp_original_shell::read_completed_shell(
+                            &owned,
+                            binding,
+                            &send.command,
+                            send.status_request(binding, &canonical_now()),
+                        ),
+                    _ => Ok(None),
+                };
+                let _ = respond.send(result);
+            }
             Some(Request::TwoTurnHistory(respond)) => {
                 let answer = match (
                     saved.as_deref(),
@@ -2034,6 +2081,15 @@ fn answer_second_in_progress(
         #[cfg(unix)]
         Request::OriginalProjects(respond) => {
             let _ = respond.send(Err(refused()));
+        }
+        #[cfg(unix)]
+        Request::OriginalLabels(_, _, respond) => {
+            let _ = respond.send(Err(refused()));
+        }
+        #[cfg(unix)]
+        Request::OriginalCompletedShell(respond) => {
+            // A second turn is in progress; no completed-only snapshot.
+            let _ = respond.send(Ok(None));
         }
         Request::OriginalBounded(respond) => {
             let _ = respond.send(Err(refused()));

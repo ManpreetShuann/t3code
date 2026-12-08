@@ -109,7 +109,7 @@ async fn signed_client_thread_create_persists_and_reads_the_same_catalog() {
 }
 
 #[tokio::test]
-async fn signed_first_message_launch_prepares_and_transfers_on_real_loopback() {
+async fn signed_first_message_launch_prepares_and_reopens_on_real_loopback() {
     use std::{
         sync::{Arc, OnceLock},
         time::Instant,
@@ -118,7 +118,7 @@ async fn signed_first_message_launch_prepares_and_transfers_on_real_loopback() {
     use crate::services::orch_engine::client_thread_create_intake::first_message_fixture_intake::FirstMessageFixture;
 
     timeout(
-        Duration::from_secs(8),
+        Duration::from_secs(14),
         LocalSet::new().run_until(async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
@@ -210,16 +210,17 @@ async fn signed_first_message_launch_prepares_and_transfers_on_real_loopback() {
                 frame_json(&mut socket).await["exit"]["cause"][0]["error"]["_tag"],
                 "OrchestrationV2ThreadLaunchError"
             );
-            // No provider work kicked off before the explicit authorized handoff.
-            supervisor.handoff().await.unwrap().assert_preparing_owner(
-                &scope,
-                initial["sequence"].as_u64().unwrap(),
-                &message,
-            );
+            let handoff = supervisor.handoff().await.unwrap();
             drop(socket);
             shutdown.send(()).unwrap();
             server.await.unwrap().unwrap();
             task.await.unwrap();
+
+            // Only the trusted, consuming handoff survives server shutdown.
+            // Reuse that exact original ledger for one synthetic ACP response.
+            handoff
+                .assert_signed_launch_completed_after_reopen(&scope, initial, &message, text)
+                .await;
         }),
     )
     .await
@@ -272,6 +273,7 @@ async fn exercise_phased() {
         .await.expect("Create reply");
     let create_sequence = created["exit"]["value"]["sequence"].as_u64().unwrap();
     assert_eq!(created, ack("create", create_sequence));
+    assert_original_labels(&mut old_socket, create_scope.thread.as_str(), create_scope.project.as_str()).await;
     phase_reads::before_activation(address, &cookie, create_scope.thread.as_str()).await;
 
     let (stream, synthetic) = duplex(4096);
@@ -286,6 +288,12 @@ async fn exercise_phased() {
     assert_eq!(bound.thread(), &create_scope.thread);
     let thread = bound.thread().as_str();
     phase_reads::before_reply(address, &cookie, thread).await;
+    let shell_path = "/api/orchestration/shell";
+    let (status, startup_shell) = phase_reads::get(address, shell_path, Some(&cookie), false).await;
+    assert_eq!(status, 200);
+    let startup_shell: Value = serde_json::from_slice(&startup_shell).unwrap();
+    assert_eq!(startup_shell["snapshotSequence"], create_sequence);
+    assert_eq!(startup_shell["threads"][0]["id"], thread);
     assert_eq!(project_reads::assert_snapshot(&router, address, &cookie, create_scope.project.as_str()).await, project);
     let command = bound.command().as_str();
     let message = Uuid::new_v4().to_string();
@@ -309,12 +317,14 @@ async fn exercise_phased() {
     assert_eq!(create_config, bound_config);
     let (reused, _) = upgrade(address, &origin, Some(&fresh), None).await;
     assert!(matches!(reused, 401 | 403));
+    assert_original_labels(&mut socket, thread, create_scope.project.as_str()).await;
     send_json(&mut socket, exact("fresh-send")).await;
     let accepted = timeout(Duration::from_secs(2), frame_json(&mut socket))
         .await.expect("Send reply");
     let send_sequence = accepted["exit"]["value"]["sequence"].as_u64().unwrap();
     assert!(send_sequence > create_sequence);
     assert_eq!(accepted, ack("fresh-send", send_sequence));
+    assert_eq!(phase_reads::get(address, shell_path, Some(&cookie), false).await.0, 409);
 
     send_json(&mut socket, exact("replay-same-receipt")).await;
     assert_eq!(
@@ -338,7 +348,24 @@ async fn exercise_phased() {
     .expect("completed projection before owner retirement");
     assert_eq!(projection["thread"]["id"], thread);
     assert_eq!(projection["messages"][1]["text"], REPLY);
+    assert_original_labels(&mut socket, thread, create_scope.project.as_str()).await;
     phase_reads::after_reply(address, &cookie, thread, REPLY).await;
+    let (status, shell) = phase_reads::get(address, shell_path, Some(&cookie), false).await;
+    assert_eq!(status, 200);
+    let shell: Value = serde_json::from_slice(&shell).unwrap();
+    assert!(shell["snapshotSequence"].as_u64().unwrap() > send_sequence);
+    assert_eq!(shell["projects"], startup_shell["projects"]);
+    assert_eq!(shell["projectIdentities"], startup_shell["projectIdentities"]);
+    let [shell_thread] = shell["threads"].as_array().unwrap().as_slice() else {
+        panic!("expected one completed shell thread");
+    };
+    assert_eq!(shell_thread["id"], thread);
+    assert_eq!(shell_thread["title"], "Created before signed reconnect");
+    assert_eq!(shell_thread["latestRunId"], projection["runs"][0]["id"]);
+    assert_eq!(shell_thread["latestRunCompletedAt"], projection["runs"][0]["completedAt"]);
+    assert_eq!(shell_thread["visibleItemCount"], 2);
+    assert_eq!(phase_reads::get(address, shell_path, None, false).await.0, 401);
+    assert_eq!(phase_reads::get(address, shell_path, Some(&cookie), true).await.0, 401);
     assert_eq!(project_reads::assert_snapshot(&router, address, &cookie, create_scope.project.as_str()).await, project);
 
     // The router and upgraded socket hold the active phase's owner. Close
@@ -391,6 +418,21 @@ async fn confirm_config_subscription(socket: &mut BufReader<TcpStream>, id: &str
     assert_eq!(interrupted, json!({"_tag":"Exit","requestId":id,
         "exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}}));
     snapshot["config"].clone()
+}
+
+async fn assert_original_labels(socket: &mut BufReader<TcpStream>, thread: &str, project: &str) {
+    let title = "Created before signed reconnect";
+    for (id, tag, value) in [
+        ("titles", "orchestration.getThreadTitles", json!({(thread): title})),
+        ("links", "orchestration.getThreadLinkMetadata", json!({(thread): {"title":title,"projectId":project}})),
+    ] {
+        send_json(socket, json!({
+            "_tag":"Request","tag":tag,"id":id,"headers":[],
+            "payload":{"threadIds":[thread,"unknown-label-thread"]},
+        })).await;
+        let reply = timeout(Duration::from_secs(2), frame_json(socket)).await.expect("private labels");
+        assert_eq!(reply, json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Success","value":value}}));
+    }
 }
 
 async fn exercise() {

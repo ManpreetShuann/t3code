@@ -53,12 +53,16 @@ mod bound_acp_live_replay;
 pub mod bound_acp_model_policy;
 pub mod bound_acp_native_history;
 pub mod bound_acp_original_bounded;
+#[cfg(unix)]
+pub(crate) mod original_thread_labels;
 mod bound_acp_original_cursor;
 mod bound_acp_original_dispatch;
 #[cfg(all(test, unix))]
 mod bound_acp_original_dispatch_tests;
 pub mod bound_acp_original_history;
 pub mod bound_acp_original_projects;
+#[cfg(unix)]
+mod bound_acp_original_shell;
 pub mod bound_acp_owned_store;
 pub mod bound_acp_progress_view;
 pub mod bound_acp_project_wire;

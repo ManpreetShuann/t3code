@@ -14,6 +14,7 @@ use super::{
     client_thread_create::PendingClientThreadCreate,
     command::ServerCommand,
     ids::{CommandId, ProjectId, ProviderInstanceId, ThreadId},
+    original_thread_labels::ThreadLabels,
 };
 use crate::services::orchestration::db::{StoreError, Stored};
 
@@ -71,6 +72,7 @@ type Reply<T> = oneshot::Sender<Stored<T>>;
 enum Request {
     Snapshot(Instant, Reply<Value>),
     OriginalProjects(Instant, Reply<BoundAcpOriginalProjectSnapshot>),
+    OriginalLabels(Instant, ThreadLabels, Vec<String>, Reply<Value>),
     Admit(Instant, Box<ServerCommand>, Reply<u64>),
     Launch(Instant, Box<ServerCommand>, Reply<Value>),
     Handoff(Instant, Reply<ClientThreadHandoff>),
@@ -117,6 +119,13 @@ impl ClientThreadCreateIntake {
         expiry: Instant,
     ) -> Stored<BoundAcpOriginalProjectSnapshot> {
         self.call(expiry, |reply| Request::OriginalProjects(expiry, reply))
+            .await
+    }
+
+    pub(crate) async fn original_labels(
+        &self, kind: ThreadLabels, ids: Vec<String>, expiry: Instant,
+    ) -> Stored<Value> {
+        self.call(expiry, |reply| Request::OriginalLabels(expiry, kind, ids, reply))
             .await
     }
 
@@ -178,6 +187,11 @@ impl ClientThreadCreateTask {
                             .as_ref()
                             .ok_or_else(refused)?
                             .original_projects()
+                    });
+                }
+                Request::OriginalLabels(expiry, kind, ids, reply) => {
+                    answer(expiry, reply, || {
+                        self.pending.as_ref().ok_or_else(refused)?.original_labels(kind, &ids)
                     });
                 }
                 Request::Admit(expiry, command, reply) => {

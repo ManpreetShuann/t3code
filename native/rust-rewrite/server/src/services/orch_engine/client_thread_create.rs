@@ -105,6 +105,16 @@ impl PendingClientThreadCreate {
         self.owner.original_project_snapshot()
     }
 
+    pub(super) fn original_labels(
+        &self,
+        kind: super::original_thread_labels::ThreadLabels,
+        requested: &[String],
+    ) -> Stored<Value> {
+        self.owner.with_store(|store| {
+            kind.read(store.connection(), self.project(), self.thread(), requested)
+        })
+    }
+
     /// Caller already proved its original operate authority; matching offered
     /// IDs is an additional capability fence, never a substitute for auth.
     /// Identical retries before transfer read the persisted receipt again.

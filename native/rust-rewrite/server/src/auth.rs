@@ -1658,9 +1658,28 @@ async fn bound_dispatch_startup_shell(
         })
     };
     match selected.as_ref() {
-        EventShellLane::BoundDispatch { lane, .. } if live() => match lane.startup_json() {
-            Some(bytes) => no_store(([(header::CONTENT_TYPE, "application/json")], bytes.to_vec())),
-            None => no_store(StatusCode::CONFLICT),
+        EventShellLane::BoundDispatch { lane, .. } if live() => {
+            if let Some(bytes) = lane.startup_json() {
+                return no_store(([(header::CONTENT_TYPE, "application/json")], bytes.to_vec()));
+            }
+            if !matches!(event_lane.as_ref(), EventShellLane::Phased(_))
+                || auth.phased_discovery.is_none()
+            {
+                return no_store(StatusCode::CONFLICT);
+            }
+            let read_deadline = expiry.min(Instant::now() + std::time::Duration::from_secs(2));
+            let result = tokio::time::timeout_at(
+                read_deadline.into(),
+                lane.owner_for_read().original_completed_shell(),
+            )
+            .await;
+            if !live() {
+                return denied();
+            }
+            match result {
+                Ok(Ok(Some(snapshot))) => no_store(Json(snapshot)),
+                _ => no_store(StatusCode::CONFLICT),
+            }
         },
         EventShellLane::ClientCreate(lane) => match lane.snapshot(expiry, live).await {
             Some(snapshot) => no_store(Json(snapshot)),

@@ -295,6 +295,16 @@ impl Lane {
                     };
                     command_reply(&id, &submitted, sequence, "thread.stop")
                 }
+                Frame::Labels(id, kind, ids) => {
+                    if !self.has_startup_config() {
+                        return Some(MALFORMED);
+                    }
+                    if !active() {
+                        return None;
+                    }
+                    let result = self.owner.original_labels(kind, ids).await;
+                    super::thread_labels::reply(&id, result)
+                }
                 Frame::Projection(id, requested) => {
                     if !active() {
                         return None;
@@ -505,6 +515,7 @@ enum Frame {
     Dispatch(Value, ServerCommand),
     Stop(Value, ServerCommand),
     Projection(Value, ThreadId),
+    Labels(Value, crate::services::orch_engine::original_thread_labels::ThreadLabels, Vec<String>),
     Subscribe(Value, ThreadId, bool),
     Ack(Value),
     Interrupt(Value),
@@ -516,6 +527,7 @@ impl Frame {
             Self::Config(id)
             | Self::Dispatch(id, _)
             | Self::Stop(id, _)
+            | Self::Labels(id, _, _)
             | Self::Projection(id, _)
             | Self::Subscribe(id, _, _) => Some(id),
             Self::Ping | Self::Ack(_) | Self::Interrupt(_) => None,
@@ -660,6 +672,9 @@ fn decode(raw: &str) -> Result<Frame, ()> {
             }
             _ => Err(()),
         };
+    }
+    if let Some((id, kind, ids)) = super::thread_labels::decode(raw) {
+        return valid_request_id(&id).then_some(Frame::Labels(id, kind, ids)).ok_or(());
     }
     if let Ok(frame) = serde_json::from_str::<RequestFrame<SubscribePayload, SubscribeMethod>>(raw)
     {

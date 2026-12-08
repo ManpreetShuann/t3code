@@ -154,6 +154,7 @@ impl Lane {
             let initial_id = match &frame {
                 Frame::Create(id, _)
                 | Frame::Launch(id, _)
+                | Frame::Labels(id, _, _)
                 | Frame::Snapshot(id, _)
                 | Frame::Config(id) => Some(id),
                 _ => None,
@@ -193,6 +194,16 @@ impl Lane {
                 }
                 Frame::Create(id, command) => self.admit(&id, command, expiry, is_live).await?,
                 Frame::Launch(id, input) => self.launch(&id, &input, expiry, is_live).await?,
+                Frame::Labels(id, kind, ids) => {
+                    if self.startup.is_none() {
+                        return Some("Unsupported or malformed client thread-create frame");
+                    }
+                    if !active(expiry, is_live) {
+                        return None;
+                    }
+                    let result = self.intake.original_labels(kind, ids, expiry).await;
+                    super::thread_labels::reply(&id, result)
+                }
                 Frame::Snapshot(id, marker) => {
                     let snapshot = if pending.is_none() {
                         self.read_snapshot(expiry, is_live).await
@@ -343,6 +354,7 @@ enum Frame {
     Create(Value, ServerCommand),
     Launch(Value, Box<LaunchPayload>),
     Snapshot(Value, bool),
+    Labels(Value, crate::services::orch_engine::original_thread_labels::ThreadLabels, Vec<String>),
     Ack(Value),
     Interrupt(Value),
 }
@@ -557,6 +569,9 @@ fn decode(raw: &str) -> Option<Frame> {
             }
             _ => None,
         };
+    }
+    if let Some((id, kind, ids)) = super::thread_labels::decode(raw) {
+        return valid_id(&id).then_some(Frame::Labels(id, kind, ids));
     }
     if let Ok(shell) = serde_json::from_str::<ShellRequest>(raw) {
         return valid_id(&shell.id).then_some(Frame::Snapshot(

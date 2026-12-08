@@ -685,7 +685,7 @@ fn require_pristine_surfaces(tx: &Transaction<'_>) -> Stored<()> {
     Ok(())
 }
 
-fn project_identity_digest(project: &str) -> Stored<String> {
+pub(super) fn project_identity_digest(project: &str) -> Stored<String> {
     let source = serde_json::to_vec(&(project, Option::<()>::None)).map_err(|_| refused())?;
     Ok(URL_SAFE_NO_PAD.encode(Sha256::digest(source)))
 }

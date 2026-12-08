@@ -12,6 +12,8 @@ pub(super) mod native_shell;
 #[cfg(unix)]
 pub(super) mod original_bound_dispatch;
 #[cfg(unix)]
+mod thread_labels;
+#[cfg(unix)]
 #[path = "rpc/original_bound_startup.rs"]
 pub(super) mod original_bound_startup;
 #[cfg(unix)]
