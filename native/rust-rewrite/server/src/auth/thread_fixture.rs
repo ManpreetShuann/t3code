@@ -719,6 +719,34 @@ impl FixtureStore {
     /// Exact original HTTP transcript of the trusted, generated startup
     /// row. Unlike bounded projection, keep the whole already bounded fixture.
     pub(super) fn startup_transcript(&self) -> Result<Value, HistoryError> {
+        let launch = self.startup_thread_data()?;
+        Ok(json!({
+            "threadId":THREAD,
+            "title":launch.thread["title"],
+            "updatedAt":launch.thread["updatedAt"],
+            "items":projected_items(&launch.turn_items),
+        }))
+    }
+
+    /// Canonical full detail snapshot of the one settled, generated thread.
+    /// Never return new metadata columns just because they appeared on disk.
+    pub(super) fn startup_thread_snapshot(&self) -> Result<Value, HistoryError> {
+        let launch = self.startup_thread_data()?;
+        let seed: LaunchThread = serde_json::from_str(DATA).map_err(|_| HistoryError::Storage)?;
+        let mut expected_thread = seed.thread;
+        // Older-history smoke appends synthetic turns before the read-only
+        // process starts. That legitimately advances only this timestamp.
+        expected_thread["updatedAt"] = launch.thread["updatedAt"].clone();
+        if launch.thread != expected_thread {
+            return Err(HistoryError::Storage);
+        }
+        Ok(json!({
+            "snapshotSequence":launch.turn_items.len(),
+            "projection":projection(&launch, &launch.turn_items),
+        }))
+    }
+
+    fn startup_thread_data(&self) -> Result<LaunchThread, HistoryError> {
         if self.writable {
             return Err(HistoryError::Storage);
         }
@@ -731,12 +759,7 @@ impl FixtureStore {
         {
             return Err(HistoryError::Storage);
         }
-        Ok(json!({
-            "threadId":THREAD,
-            "title":launch.thread["title"],
-            "updatedAt":launch.thread["updatedAt"],
-            "items":projected_items(&launch.turn_items),
-        }))
+        Ok(launch)
     }
 
     pub(super) fn bounded_snapshot(

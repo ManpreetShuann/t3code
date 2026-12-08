@@ -38,6 +38,9 @@ use project_bound_composer::BoundOp;
 
 #[path = "project_catalog_groups.rs"]
 mod project_catalog_groups;
+#[path = "project_jump_hints.rs"]
+mod project_jump_hints;
+
 #[path = "project_sidebar_scope.rs"]
 mod project_sidebar_scope;
 use project_sidebar_scope::ProjectScope;
@@ -1101,6 +1104,14 @@ fn active_catalog_threads<'a, 'rows>(
         })
 }
 
+fn numbered_catalog_threads(rows: &[CatalogRow<'_>]) -> BTreeMap<String, usize> {
+    active_catalog_threads(rows)
+        .take(9)
+        .enumerate()
+        .map(|(offset, (_, row))| (row.id.clone(), offset + 1))
+        .collect()
+}
+
 fn adjacent_catalog_thread<'a>(
     rows: &[CatalogRow<'a>],
     current: Option<&str>,
@@ -1246,6 +1257,8 @@ struct ProjectView {
     thread_menu_focus: FocusHandle,
     project_disclosure_focus: BTreeMap<String, FocusHandle>,
     project_preview_focus: BTreeMap<String, FocusHandle>,
+    jump_hint_hold: project_jump_hints::Hold,
+    jump_hint_task: Option<Task<()>>,
     project_scope: ProjectScope,
     project_scope_open: bool,
     project_scope_trigger: FocusHandle,
@@ -5389,11 +5402,28 @@ impl ProjectView {
         &self,
         thread: &project_data::Thread,
         title: &str,
+        jump_number: Option<usize>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let selection = Selection::Thread(thread.id.clone());
-        let row = self.row(selection.clone(), title, window, cx);
+        let palette = appearance::current(cx);
+        let row = self
+            .row(selection.clone(), title, window, cx)
+            .when(jump_number.is_some(), |row| {
+                row.flex().items_center().justify_between().gap_2()
+            })
+            .children(jump_number.map(|number| {
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(rgb(palette.sidebar_muted))
+                    .child(if cfg!(target_os = "macos") {
+                        format!("⌘{number}")
+                    } else {
+                        format!("Ctrl+{number}")
+                    })
+            }));
         if !self.can_use_thread_menu(cx) {
             return row.into_any_element();
         }
@@ -5466,8 +5496,52 @@ impl ProjectView {
             .into_any_element()
     }
 
+    fn jump_hint_context(&self, window: &Window, cx: &App) -> bool {
+        let modifiers = window.modifiers();
+        window.is_window_active()
+            && modifiers.secondary()
+            && modifiers.number_of_modifiers() == 1
+            && self.sidebar_visible
+            && self.history_enabled()
+            && self.can_open_picker(cx)
+            && self.can_toggle_sidebar(cx)
+            && !self.chat.saved_draft.open
+            && !self.project_scope_open
+            && self.thread_menu.is_none()
+    }
+
+    fn update_jump_hints(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let holding = self.jump_hint_context(window, cx);
+        match self.jump_hint_hold.set(holding) {
+            project_jump_hints::Change::None => {}
+            project_jump_hints::Change::Cancel => {
+                self.jump_hint_task = None;
+                cx.notify();
+            }
+            project_jump_hints::Change::Wait(generation) => {
+                let delay = cx
+                    .background_executor()
+                    .timer(Duration::from_millis(project_jump_hints::DELAY_MS));
+                self.jump_hint_task = Some(cx.spawn_in(window, async move |view, cx| {
+                    delay.await;
+                    let _ = view.update_in(cx, |view, window, cx| {
+                        if view.jump_hint_context(window, cx) {
+                            if view.jump_hint_hold.finish(generation) {
+                                cx.notify();
+                            }
+                        } else {
+                            view.jump_hint_hold.set(false);
+                        }
+                    });
+                }));
+            }
+        }
+    }
+
     fn list(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let palette = appearance::current(cx);
+        let hints = (self.jump_hint_hold.visible() && self.jump_hint_context(window, cx))
+            .then(|| numbered_catalog_threads(&self.catalog_rows(false)));
         self.catalog_rows(true)
             .into_iter()
             .map(|row| match row {
@@ -5535,6 +5609,10 @@ impl ProjectView {
                     self.thread_row_with_menu(
                         thread,
                         archived_title.as_deref().unwrap_or(&thread.title),
+                        hints
+                            .as_ref()
+                            .and_then(|hints| hints.get(&thread.id))
+                            .copied(),
                         window,
                         cx,
                     )
@@ -6803,6 +6881,9 @@ impl Render for ProjectView {
         };
         div()
             .size_full()
+            .on_modifiers_changed(cx.listener(|view, _, window, cx| {
+                view.update_jump_hints(window, cx);
+            }))
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if view.transcript_search_open {
                     return;
@@ -7244,6 +7325,10 @@ pub fn run_with_copy(
                             crate::copied_project_workspace::CopiedWorkspace::new(input, cx)
                         })
                     });
+                    cx.observe_window_activation(window, |view: &mut ProjectView, window, cx| {
+                        view.update_jump_hints(window, cx);
+                    })
+                    .detach();
                     let mut view = ProjectView {
                         bound_handoff,
                         session,
@@ -7321,6 +7406,8 @@ pub fn run_with_copy(
                         thread_menu_focus: cx.focus_handle(),
                         project_disclosure_focus: BTreeMap::new(),
                         project_preview_focus: BTreeMap::new(),
+                        jump_hint_hold: project_jump_hints::Hold::default(),
+                        jump_hint_task: None,
                         project_scope: ProjectScope::default(),
                         project_scope_open: false,
                         project_scope_trigger: cx.focus_handle(),
@@ -7849,6 +7936,11 @@ mod tests {
             ["a-pinned", "a-regular", "b-active"]
         );
         assert!(active_catalog_threads(&rows).nth(3).is_none());
+        let numbered = numbered_catalog_threads(&rows);
+        assert_eq!(numbered.get("a-pinned"), Some(&1));
+        assert_eq!(numbered.get("a-regular"), Some(&2));
+        assert_eq!(numbered.get("b-active"), Some(&3));
+        assert!(!numbered.contains_key("a-dormant"));
         assert_eq!(step(None, false), Some((2, "a-pinned")));
         assert_eq!(step(None, true), Some((7, "b-active")));
         assert_eq!(step(Some("a-pinned"), false), Some((3, "a-regular")));

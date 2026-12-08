@@ -25,7 +25,8 @@ SESSION = "/api/auth/session"
 DESCRIPTOR = "/.well-known/t3/environment"
 SHELL = "/api/orchestration/shell"
 PROJECTS = "/api/projects"
-TRANSCRIPT = "/api/orchestration/threads/launch-check-thread/transcript"
+THREAD_DETAIL = "/api/orchestration/threads/launch-check-thread"
+TRANSCRIPT = THREAD_DETAIL + "/transcript"
 SERVER_SETTINGS = Path(__file__).resolve().parents[1] / "server/fixtures/read-only-server-settings.json"
 PROTOCOL = {"X-T3-Orchestration-Protocol": "2"}
 WS_QUERY = "?orchestrationProtocol=2"
@@ -212,6 +213,8 @@ def smoke(server_binary, verify_schema):
             request(address, "GET", PROJECTS, headers={**cookie, "Origin": origin}, expected=404)
             request(address, "GET", TRANSCRIPT, headers={**cookie, **PROTOCOL, "Origin": origin},
                     expected=404)
+            request(address, "GET", THREAD_DETAIL,
+                    headers={**cookie, **PROTOCOL, "Origin": origin}, expected=404)
             deny(f"ws://{address}/ws{WS_QUERY}", {401}, origin=origin,
                  additional_headers=cookie)
             check_ticket_rpc_scope(address, origin, cookie)
@@ -281,6 +284,34 @@ def smoke(server_binary, verify_schema):
                 headers={**cookie, **PROTOCOL, "Origin": origin}, expected=404,
             )
             assert missing["reason"] == "thread_not_found"
+            detail_headers, detail = request(
+                address, "GET", THREAD_DETAIL,
+                headers={**cookie, **PROTOCOL, "Sec-Fetch-Site": "same-origin"},
+            )
+            assert "no-store" in detail_headers["Cache-Control"]
+            assert set(detail) == {"snapshotSequence", "projection"}
+            assert detail["snapshotSequence"] == shell_http["snapshotSequence"]
+            projection = detail["projection"]
+            assert projection["thread"]["id"] == transcript["threadId"]
+            assert projection["thread"]["projectId"] == project["id"]
+            assert projection["thread"]["title"] == transcript["title"]
+            assert projection["updatedAt"] == transcript["updatedAt"]
+            assert projection["visibleTurnItems"] == transcript["items"]
+            assert projection["turnItems"] == [row["item"] for row in transcript["items"]]
+            request(address, "GET", THREAD_DETAIL,
+                    headers={**PROTOCOL, "Origin": origin}, expected=401)
+            request(address, "GET", THREAD_DETAIL,
+                    headers={**cookie, **PROTOCOL, "Origin": "https://foreign.invalid"}, expected=403)
+            request(address, "GET", THREAD_DETAIL,
+                    headers={**cookie, "Origin": origin}, expected=426)
+            request(address, "HEAD", THREAD_DETAIL,
+                    headers={**cookie, **PROTOCOL, "Origin": origin}, expected=405)
+            for name in ("not-approved", "%6caunch-check-thread", "launch-check-thread%20"):
+                _, missing = request(
+                    address, "GET", THREAD_DETAIL.replace("launch-check-thread", name),
+                    headers={**cookie, **PROTOCOL, "Origin": origin}, expected=404,
+                )
+                assert missing["reason"] == "thread_not_found"
             options = {"requestCompletionMarker": True}
             resume_options = {**options, "afterSequence": shell_http["snapshotSequence"],
                               "knownProjectIdentities": shell_http["projectIdentities"]}
@@ -339,7 +370,7 @@ def smoke(server_binary, verify_schema):
                         "bootstrap": bootstrap, "signedIn": signed_in,
                         "config": config_event, "shell": initial,
                         "defaultDescriptor": default_descriptor, "shellHttp": shell_http,
-                        "shellEvents": [initial, marker],
+                        "shellEvents": [initial, marker], "threadDetail": detail,
                         "shellInputs": [options, resume_options],
                         "lifecycle": [welcome, resubscribed, reconnected],
                         "settingsRequest": {}, "settings": settings,
@@ -353,4 +384,4 @@ if __name__ == "__main__":
     parser.add_argument("--verify-original-schema", action="store_true")
     args = parser.parse_args()
     smoke(args.server, args.verify_original_schema)
-    print("Read-only web fixture discovery, cookie startup, lifecycle, settings, project snapshot, thread transcript, shell replay and denials passed.")
+    print("Read-only web fixture discovery, cookie startup, lifecycle, settings, project snapshot, full thread and transcript, shell replay and denials passed.")

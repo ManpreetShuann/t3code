@@ -1,4 +1,4 @@
-//! Exact original ProjectSnapshot and thread transcript for the dedicated web startup
+//! Exact original ProjectSnapshot and thread reads for the dedicated web startup
 //! fixture. No caller source, repository enrichment, mutation, or default
 //! route. The seeded workspace string is display metadata, never accessed.
 
@@ -24,13 +24,14 @@ use super::{BrowserAuth, authenticated_session, denied, no_store, thread_fixture
 use crate::services::orchestration::projects::read_persisted_project_snapshot;
 
 const PATH: &str = "/api/projects";
+const DETAIL_ROUTE: &str = "/api/orchestration/threads/{thread_id}";
 const TRANSCRIPT_ROUTE: &str = "/api/orchestration/threads/{thread_id}/transcript";
 const TRANSCRIPT_PREFIX: &str = "/api/orchestration/threads/";
 const TRANSCRIPT_SUFFIX: &str = "/transcript";
 const PROTOCOL: HeaderName = HeaderName::from_static("x-t3-orchestration-protocol");
 // The startup source is already synthetic and bounded; never export a large
 // response if the generated fixture policy expands in the future.
-const MAX_TRANSCRIPT_WIRE: usize = 256 * 1024;
+const MAX_THREAD_WIRE: usize = 256 * 1024;
 
 const REQUIRED: &str = "orchestration:read";
 const FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
@@ -125,6 +126,7 @@ impl StartupProjects {
 pub(super) fn routes() -> Router<BrowserAuth> {
     Router::new()
         .route(PATH, get(snapshot))
+        .route(DETAIL_ROUTE, get(detail))
         .route(TRANSCRIPT_ROUTE, get(transcript))
 }
 
@@ -200,11 +202,59 @@ async fn snapshot(
     }
 }
 
+#[derive(Clone, Copy)]
+enum StartupThreadRead {
+    Detail,
+    Transcript,
+}
+
+impl StartupThreadRead {
+    fn read(
+        self,
+        store: &thread_fixture::FixtureStore,
+    ) -> Result<Value, thread_fixture::HistoryError> {
+        match self {
+            Self::Detail => store.startup_thread_snapshot(),
+            Self::Transcript => store.startup_transcript(),
+        }
+    }
+
+    fn exact_path(self, uri: &Uri) -> bool {
+        let Some(path) = uri.path().strip_prefix(TRANSCRIPT_PREFIX) else {
+            return false;
+        };
+        let name = match self {
+            Self::Detail => Some(path),
+            Self::Transcript => path.strip_suffix(TRANSCRIPT_SUFFIX),
+        };
+        name == Some(thread_fixture::THREAD)
+    }
+}
+
+async fn detail(
+    State(auth): State<BrowserAuth>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    thread_read(auth, method, uri, headers, StartupThreadRead::Detail).await
+}
+
 async fn transcript(
     State(auth): State<BrowserAuth>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+) -> Response {
+    thread_read(auth, method, uri, headers, StartupThreadRead::Transcript).await
+}
+
+async fn thread_read(
+    auth: BrowserAuth,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    read: StartupThreadRead,
 ) -> Response {
     // Only the same explicit opt-in as the original project snapshot.
     let (Some(projects), Some(store)) = (auth.original_projects.clone(), auth.test_thread.clone())
@@ -214,7 +264,7 @@ async fn transcript(
     if method != Method::GET {
         return no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]));
     }
-    let begin = match authorize(&auth, &headers, transcript_failed) {
+    let begin = match authorize(&auth, &headers, thread_read_failed) {
         Ok(begin) => begin,
         Err(response) => return response,
     };
@@ -233,36 +283,31 @@ async fn transcript(
     }
     // Use raw path spelling. Percent-encoded or whitespace aliases cannot
     // acquire authority over the fixture's one original thread.
-    if uri
-        .path()
-        .strip_prefix(TRANSCRIPT_PREFIX)
-        .and_then(|path| path.strip_suffix(TRANSCRIPT_SUFFIX))
-        != Some(thread_fixture::THREAD)
-    {
+    if !read.exact_path(&uri) {
         return missing_thread();
     }
     let Ok(permit) = projects.permit.clone().try_acquire_owned() else {
-        return transcript_failed();
+        return thread_read_failed();
     };
     let response = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         if begin.1 <= Instant::now() {
             return Err(thread_fixture::HistoryError::Storage);
         }
-        let answer = store.startup_transcript()?;
+        let answer = read.read(&store)?;
         serde_json::to_vec(&answer).map_err(|_| thread_fixture::HistoryError::Storage)
     })
     .await;
-    match authorize(&auth, &headers, transcript_failed) {
+    match authorize(&auth, &headers, thread_read_failed) {
         Ok(current) if current == begin => {}
         Ok(_) => return denied(),
         Err(response) => return response,
     }
     match response {
-        Ok(Ok(wire)) if wire.len() <= MAX_TRANSCRIPT_WIRE => {
+        Ok(Ok(wire)) if wire.len() <= MAX_THREAD_WIRE => {
             no_store(([(header::CONTENT_TYPE, "application/json")], wire))
         }
-        Ok(Ok(_)) => no_store((
+        Ok(Ok(_)) if matches!(read, StartupThreadRead::Transcript) => no_store((
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "_tag":"EnvironmentRequestInvalidError","code":"invalid_request",
@@ -270,7 +315,7 @@ async fn transcript(
             })),
         )),
         Ok(Err(thread_fixture::HistoryError::MissingThread)) => missing_thread(),
-        _ => transcript_failed(),
+        _ => thread_read_failed(),
     }
 }
 
@@ -284,7 +329,7 @@ fn missing_thread() -> Response {
     ))
 }
 
-fn transcript_failed() -> Response {
+fn thread_read_failed() -> Response {
     no_store((
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({
@@ -363,12 +408,20 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let (auth, nonce, mut headers) = base();
         const URI: &str = "/api/orchestration/threads/launch-check-thread/transcript";
+        const DETAIL: &str = "/api/orchestration/threads/launch-check-thread";
+
         let baseline = super::super::routes(auth.clone());
         assert_eq!(
             request(&baseline, Method::GET, URI, &headers)
                 .await
                 .status(),
             StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(&baseline, Method::GET, DETAIL, &headers)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND,
         );
         drop(baseline);
         let auth = opt_in(auth, fixture.path());
@@ -401,7 +454,7 @@ mod tests {
             "private, no-store"
         );
         let data: Value = serde_json::from_slice(
-            &to_bytes(response.into_body(), MAX_TRANSCRIPT_WIRE)
+            &to_bytes(response.into_body(), MAX_THREAD_WIRE)
                 .await
                 .unwrap(),
         )
@@ -418,6 +471,35 @@ mod tests {
         }
         assert_eq!(items[0]["item"]["type"], "user_message");
         assert_eq!(items[1]["item"]["type"], "assistant_message");
+        let response = request(&router, Method::GET, DETAIL, &headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        let detail: Value = serde_json::from_slice(
+            &to_bytes(response.into_body(), MAX_THREAD_WIRE)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(detail.as_object().unwrap().len(), 2);
+        assert_eq!(detail["snapshotSequence"], items.len());
+        assert_eq!(detail["projection"]["thread"]["id"], thread_fixture::THREAD);
+        assert_eq!(
+            detail["projection"]["thread"]["projectId"],
+            "launch-check-project"
+        );
+        assert_eq!(detail["projection"]["visibleTurnItems"], data["items"]);
+        assert_eq!(
+            detail["projection"]["turnItems"],
+            json!(
+                items
+                    .iter()
+                    .map(|row| row["item"].clone())
+                    .collect::<Vec<_>>()
+            )
+        );
 
         for foreign in [
             "/api/orchestration/threads/unapproved/transcript",
@@ -449,6 +531,33 @@ mod tests {
             request(&router, Method::GET, URI, &refused).await.status(),
             StatusCode::FORBIDDEN
         );
+
+        // Full projections are held to the canonical generated thread
+        // metadata, not an arbitrary object from the fixture file.
+        let writer = Connection::open(fixture.path().join("native-fixture.sqlite")).unwrap();
+        let original: String = writer
+            .query_row(
+                "SELECT body FROM fixture_thread WHERE id=?1",
+                [thread_fixture::THREAD],
+                |row| row.get(0),
+            )
+            .unwrap();
+        writer
+            .execute(
+                "UPDATE fixture_thread SET body=json_set(body,'$.worktreePath','untrusted-path')",
+                [],
+            )
+            .unwrap();
+        let response = request(&router, Method::GET, DETAIL, &headers).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let rejected: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(rejected["reason"], "orchestration_thread_snapshot_failed");
+        assert!(rejected.get("projection").is_none());
+        writer
+            .execute("UPDATE fixture_thread SET body=?1", [original])
+            .unwrap();
+        drop(writer);
 
         // An unexpected persisted field, even on a fixture text item, must
         // never ride along with the original-client DTO.

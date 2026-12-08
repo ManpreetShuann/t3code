@@ -12,7 +12,7 @@ import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "../../../packages/contracts/src/environment.ts";
-import { OrchestrationV2RpcSchemas, OrchestrationV2ShellHttpSnapshot } from "../../../packages/contracts/src/orchestrationV2.ts";
+import { OrchestrationV2RpcSchemas, OrchestrationV2ShellHttpSnapshot, OrchestrationV2ThreadDetailSnapshot } from "../../../packages/contracts/src/orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "../../../packages/contracts/src/rpc.ts";
 import { ServerConfigStreamEvent, ServerLifecycleStreamEvent } from "../../../packages/contracts/src/server.ts";
 
@@ -61,6 +61,13 @@ assert.equal(shell.kind, "snapshot");
 if (wire.shellHttp !== undefined) {
   const shellHttp = decode("shell HTTP", OrchestrationV2ShellHttpSnapshot, wire.shellHttp);
   assert.equal(shellHttp.snapshotSequence, shell.snapshot.snapshotSequence);
+}
+if (wire.threadDetail !== undefined) {
+  const detail = decode("thread detail HTTP", OrchestrationV2ThreadDetailSnapshot, wire.threadDetail);
+  assert.equal(detail.snapshotSequence, shell.snapshot.snapshotSequence);
+  assert.equal(detail.projection.thread.id, "launch-check-thread");
+  assert.deepEqual(detail.projection.visibleTurnItems.map((row) => row.sourceItemId),
+    detail.projection.turnItems.map((item) => item.id));
 }
 for (const input of wire.shellInputs ?? []) {
   decode("shell subscription", OrchestrationV2RpcSchemas.subscribeShell.input, input);
