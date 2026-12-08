@@ -284,7 +284,16 @@ struct Args {
     )]
     workspace_services: Option<PathBuf>,
     /// Enable inactive scratch editing in an existing absolute Linux state directory.
-    #[arg(long, requires = "workspace_services")]
+    #[arg(long, requires = "workspace_services", conflicts_with_all = [
+        "enable_search_stream_fixture", "enable_generated_project_composer",
+        "enable_wire_project_composer", "enable_wire_two_project_composer",
+        "enable_wire_stream_project_composer", "enable_wire_plan_project_composer",
+        "native_project_metadata", "workspace_root", "test_dormant_projection",
+        "test_thread_fixture", "test_web_startup", "probe_codex_app_server",
+        "probe_mock_codex_turn", "probe_mock_codex_interrupt", "probe_acp_agent",
+        "probe_generated_git_status", "probe_generated_git_diff",
+        "link_native_project_workspace", "unlink_native_project_workspace",
+    ])]
     native_keybindings_scratch: bool,
     /// Approve one relative source file. Repeat for each allowed file.
     #[arg(long, value_name = "RELATIVE_SOURCE_FILE", requires = "workspace_root")]
