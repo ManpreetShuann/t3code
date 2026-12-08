@@ -465,14 +465,32 @@ in the same order on both sides of the pipe (one to four distinct IDs):
 ```sh
 "$SERVER_READER" --copied-snapshot /absolute/private/copy.sqlite \
   --project PROJECT_ID --bundle --thread THREAD_A --thread THREAD_B |
-  "$NATIVE_TEXT_VIEW" --bundle --project-id PROJECT_ID \
+  "$NATIVE_NAV_VIEW" --bundle --project-id PROJECT_ID \
     --approved-thread-id THREAD_A --approved-thread-id THREAD_B
 ```
 
-Here `NATIVE_TEXT_VIEW` is the absolute path to the `copied_thread_text`
+Here `NATIVE_NAV_VIEW` is the absolute path to the `copied_project_navigation`
 desktop example. The bundle contains only completed user and assistant text
 for the listed threads. It does not discover or open other threads, start
 a provider, or modify the copy. Keep the pipe local and do not redirect the
 reader's output into logs. Add `--headless` to the viewer when checking the
 pipeline against a generated disposable snapshot. That check does not
 verify visual appearance or live provider behavior.
+
+### Open a saved project copy from the native Projects window (Linux, opt-in)
+
+Build the `t3-native-desktop` binary with the desktop manifest. Use the
+same reader and independently approved roster as above:
+
+```sh
+"$SERVER_READER" --copied-snapshot /absolute/private/copy.sqlite \
+  --project PROJECT_ID --bundle --thread THREAD_A --thread THREAD_B |
+  "$NATIVE_DESKTOP" --native-projects --approved-copy-bundle-stdin \
+    --approved-copy-project-id PROJECT_ID \
+    --approved-copy-thread-id THREAD_A --approved-copy-thread-id THREAD_B
+```
+
+Select **Open saved project copy**. **Back to Projects** or Escape closes the
+read-only pane. The copy launch requires a local anonymous pipe, opens no
+server connection and does not import the copied IDs or text into a live
+catalog. An ordinary launch does not read stdin or show the copy button.

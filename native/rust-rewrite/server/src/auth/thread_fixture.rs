@@ -49,6 +49,22 @@ pub(super) struct FixtureStore {
     updates: watch::Sender<()>,
 }
 
+/// The launch fixture's original project identity, shared by its HTTP and shell reads.
+pub(super) fn startup_project() -> Value {
+    // Values come from the original launch-check fixture. The workspace path is
+    // only an inert display field; it is never opened, probed, or resolved.
+    json!({
+        "id": "launch-check-project",
+        "title": "Launch Check",
+        "workspaceRoot": "/tmp/t3-launch-check-workspace",
+        "repositoryIdentity": null,
+        "defaultModelSelection": {"instanceId": "codex", "model": "gpt-5.4"},
+        "scripts": [],
+        "createdAt": "2026-10-27T10:00:00.000Z",
+        "updatedAt": "2026-10-27T10:01:00.000Z",
+    })
+}
+
 impl FixtureStore {
     pub(super) fn open(state_dir: &Path, writable: bool) -> StoreResult<Self> {
         let store = Self {
@@ -645,18 +661,7 @@ impl FixtureStore {
     pub(super) fn shell_snapshot(&self, omit_older_settled: bool) -> Result<Value, HistoryError> {
         let launch = self.read().map_err(|_| HistoryError::Storage)?;
         let sequence = launch.turn_items.len();
-        // Values come from the original launch-check fixture. The workspace path is
-        // only an inert display field; it is never opened, probed, or resolved.
-        let project = json!({
-            "id": "launch-check-project",
-            "title": "Launch Check",
-            "workspaceRoot": "/tmp/t3-launch-check-workspace",
-            "repositoryIdentity": null,
-            "defaultModelSelection": {"instanceId": "codex", "model": "gpt-5.4"},
-            "scripts": [],
-            "createdAt": "2026-10-27T10:00:00.000Z",
-            "updatedAt": "2026-10-27T10:01:00.000Z",
-        });
+        let project = startup_project();
         let project_identities = URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(
             serde_json::to_vec(&json!([project["id"], null])).map_err(|_| HistoryError::Storage)?,
         ));

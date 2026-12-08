@@ -1,0 +1,366 @@
+//! Exact original ProjectSnapshot endpoint for the dedicated web startup
+//! fixture. No caller source, repository enrichment, mutation, or default
+//! route. The seeded workspace string is display metadata, never accessed.
+
+use std::{
+    fs,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, HeaderName, Method, StatusCode, Uri, header},
+    response::Response,
+    routing::get,
+};
+use rusqlite::{Connection, OpenFlags, params};
+use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+use super::{BrowserAuth, authenticated_session, denied, no_store, thread_fixture, unique_header};
+use crate::services::orchestration::projects::read_persisted_project_snapshot;
+
+const PATH: &str = "/api/projects";
+const REQUIRED: &str = "orchestration:read";
+const FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+
+pub(super) struct StartupProjects {
+    // Drop the held read-only handle before its owned private directory.
+    reader: Mutex<Connection>,
+    _directory: tempfile::TempDir,
+    permit: Arc<Semaphore>,
+}
+
+impl StartupProjects {
+    pub(super) fn new() -> std::io::Result<Self> {
+        Self::seed()
+            .ok_or_else(|| std::io::Error::other("Generated project startup data unavailable."))
+    }
+
+    fn seed() -> Option<Self> {
+        let builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::PermissionsExt;
+            let mut builder = builder;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+            builder
+        };
+        let directory = builder.tempdir().ok()?;
+        let path = directory.path().join("project-fixture.sqlite");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .ok()?;
+        }
+        drop(file);
+        let writer = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .ok()?;
+        let ddl = include_str!("../services/orchestration/schema.sql")
+            .split("\n--;\n")
+            .find(|ddl| {
+                ddl.trim_start()
+                    .starts_with("CREATE TABLE projection_projects (")
+            })?;
+        writer.execute_batch(ddl).ok()?;
+        let project = thread_fixture::startup_project();
+        if writer.execute(
+            "INSERT INTO projection_projects
+             (project_id,title,workspace_root,scripts_json,created_at,updated_at,default_model_selection_json)
+             VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                project["id"].as_str()?, project["title"].as_str()?, project["workspaceRoot"].as_str()?,
+                project["scripts"].to_string(), project["createdAt"].as_str()?,
+                project["updatedAt"].as_str()?, project["defaultModelSelection"].to_string(),
+            ],
+        ).ok()? != 1 {
+            return None;
+        }
+        drop(writer);
+        let reader = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()?;
+        if !reader.is_readonly("main").ok()? {
+            return None;
+        }
+        reader.busy_timeout(Duration::from_millis(150)).ok()?;
+        reader.pragma_update(None, "trusted_schema", false).ok()?;
+        reader.pragma_update(None, "query_only", true).ok()?;
+        let schema_check = read_persisted_project_snapshot(&reader, jiff::Timestamp::now()).ok()?;
+        if schema_check["projects"].as_array()?.len() != 1 {
+            return None;
+        }
+        Some(Self {
+            reader: Mutex::new(reader),
+            _directory: directory,
+            permit: Arc::new(Semaphore::new(1)),
+        })
+    }
+}
+
+pub(super) fn routes() -> Router<BrowserAuth> {
+    Router::new().route(PATH, get(snapshot))
+}
+
+fn authorize(auth: &BrowserAuth, headers: &HeaderMap) -> Result<(Uuid, Instant), Response> {
+    let origin = unique_header(headers, header::ORIGIN);
+    if !auth.local_request(headers)
+        || match origin {
+            Some(Some(origin)) => origin != auth.shared.origin,
+            Some(None) => unique_header(headers, FETCH_SITE) != Some(Some("same-origin")),
+            None => true,
+        }
+    {
+        return Err(no_store(StatusCode::FORBIDDEN));
+    }
+    let state = auth.shared.state.lock().map_err(|_| failed())?;
+    let session = authenticated_session(&state, headers, &auth.shared.cookie_name, Instant::now())
+        .ok_or_else(denied)?;
+    if !session.response().scopes.contains(&REQUIRED) {
+        return Err(no_store((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "_tag":"EnvironmentScopeRequiredError","code":"insufficient_scope",
+                "requiredScope":REQUIRED,"requiredPermission":REQUIRED,"traceId":Uuid::new_v4().to_string(),
+            })),
+        )));
+    }
+    Ok((session.id, session.deadline))
+}
+
+async fn snapshot(
+    State(auth): State<BrowserAuth>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let Some(source) = auth.original_projects.clone() else {
+        return no_store(StatusCode::NOT_FOUND);
+    };
+    if method != Method::GET {
+        return no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]));
+    }
+    let begin = match authorize(&auth, &headers) {
+        Ok(begin) => begin,
+        Err(response) => return response,
+    };
+    if uri.path() != PATH || uri.query().is_some() {
+        return no_store(StatusCode::BAD_REQUEST);
+    }
+    let Ok(permit) = source.permit.clone().try_acquire_owned() else {
+        return failed();
+    };
+    let projected = tokio::task::spawn_blocking(move || -> Option<Value> {
+        let _permit = permit;
+        if begin.1 <= Instant::now() {
+            return None;
+        }
+        let reader = source.reader.lock().ok()?;
+        read_persisted_project_snapshot(&reader, jiff::Timestamp::now()).ok()
+    })
+    .await;
+    match authorize(&auth, &headers) {
+        Ok(current) if current == begin => {}
+        Ok(_) => return denied(),
+        Err(response) => return response,
+    }
+    match projected {
+        Ok(Some(value)) => no_store(Json(value)),
+        _ => failed(),
+    }
+}
+
+fn failed() -> Response {
+    no_store((
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({
+            "_tag":"EnvironmentInternalError","code":"internal_error",
+            "reason":"project_snapshot_failed","traceId":Uuid::new_v4().to_string(),
+        })),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{net::SocketAddr, path::Path};
+
+    use axum::{
+        body::{Body, to_bytes},
+        http::{HeaderValue, Request},
+    };
+    use t3_native_protocol::{
+        BrowserSessionRequest, Capabilities, EnvironmentDescriptor, Platform,
+    };
+    use tower::ServiceExt;
+
+    use super::*;
+
+    const HOST: &str = "127.0.0.1:1234";
+    const ORIGIN: &str = "http://127.0.0.1:1234";
+
+    fn base() -> (BrowserAuth, String, HeaderMap) {
+        let address: SocketAddr = HOST.parse().unwrap();
+        let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let alpha = BrowserAuth::new(address, Uuid::new_v4(), Some(&nonce)).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static(HOST));
+        headers.insert(header::ORIGIN, HeaderValue::from_static(ORIGIN));
+        (alpha, nonce, headers)
+    }
+
+    fn opt_in(auth: BrowserAuth, source: &Path) -> BrowserAuth {
+        let descriptor = EnvironmentDescriptor {
+            environment_id: Uuid::new_v4().to_string(),
+            label: "Generated web startup projects".to_owned(),
+            platform: Platform::current(),
+            server_version: "test".to_owned(),
+            capabilities: Capabilities::default(),
+            orchestration_protocol_version: Some(2),
+        };
+        auth.with_server_config(descriptor, source.into(), source.into())
+            .with_test_thread_fixture(source, false)
+            .unwrap()
+            .with_test_web_startup()
+            .unwrap()
+    }
+
+    async fn request(router: &Router, method: Method, path: &str, headers: &HeaderMap) -> Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::empty())
+            .unwrap();
+        *request.headers_mut() = headers.clone();
+        router.clone().oneshot(request).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_explicit_startup_serves_the_original_authenticated_project_snapshot() {
+        let fixture = tempfile::tempdir().unwrap();
+        let (auth, nonce, mut headers) = base();
+        let default = super::super::routes(auth.clone());
+        assert_eq!(
+            request(&default, Method::GET, PATH, &headers)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        // The test constructor requires its own bootstrap and uses only generated SQLite.
+        drop(default);
+        let auth = opt_in(auth, fixture.path());
+        let router = super::super::routes(auth.clone());
+        let response = request(&router, Method::GET, PATH, &headers).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = super::super::create_session(
+            State(auth.clone()),
+            headers.clone(),
+            Json(BrowserSessionRequest { credential: nonce }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+
+        let verify = |response: Response| async move {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            let body = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+            let data: Value = serde_json::from_slice(&body).unwrap();
+            let startup = thread_fixture::startup_project();
+            let project = &data["projects"][0];
+            assert_eq!(data["projects"].as_array().unwrap().len(), 1);
+            for field in [
+                "id",
+                "title",
+                "workspaceRoot",
+                "defaultModelSelection",
+                "scripts",
+                "createdAt",
+                "updatedAt",
+            ] {
+                assert_eq!(project[field], startup[field]);
+            }
+            assert_eq!(project["deletedAt"], Value::Null);
+            assert!(
+                data["updatedAt"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<jiff::Timestamp>()
+                    .is_ok()
+            );
+        };
+        verify(request(&router, Method::GET, PATH, &headers).await).await;
+        assert_eq!(
+            request(&router, Method::POST, PATH, &headers)
+                .await
+                .status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        assert_eq!(
+            request(&router, Method::HEAD, PATH, &headers)
+                .await
+                .status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+
+        let mut browser = headers.clone();
+        browser.remove(header::ORIGIN);
+        assert_eq!(
+            request(&router, Method::GET, PATH, &browser).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        browser.insert(FETCH_SITE, HeaderValue::from_static("same-origin"));
+        verify(request(&router, Method::GET, PATH, &browser).await).await;
+        browser.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://different.invalid"),
+        );
+        assert_eq!(
+            request(&router, Method::GET, PATH, &browser).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        browser.append(header::ORIGIN, HeaderValue::from_static(ORIGIN));
+        assert_eq!(
+            request(&router, Method::GET, PATH, &browser).await.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        auth.shared
+            .state
+            .lock()
+            .unwrap()
+            .session
+            .as_mut()
+            .unwrap()
+            .deadline = Instant::now();
+        assert_eq!(
+            request(&router, Method::GET, PATH, &headers).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+}

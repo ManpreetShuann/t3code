@@ -1,5 +1,6 @@
 mod acp_chat;
 mod acp_fixture;
+mod original_projects;
 #[cfg(all(test, target_os = "linux"))]
 mod persisted_project_navigation_fixture;
 mod project_acp_drafts;
@@ -105,6 +106,7 @@ pub struct BrowserAuth {
     test_dormant_projection: Option<Arc<rpc::dormant_projection::DormantLane>>,
     test_acp_drafts: Option<Arc<acp_fixture::ScratchDrafts>>,
     test_web_startup: bool,
+    original_projects: Option<Arc<original_projects::StartupProjects>>,
     search_fixture: bool,
     authored_search: Option<Arc<RetainedAuthoredSearch>>,
     project_metadata: Option<Arc<ProjectStore>>,
@@ -248,6 +250,7 @@ impl BrowserAuth {
             test_dormant_projection: None,
             test_acp_drafts: None,
             test_web_startup: false,
+            original_projects: None,
             search_fixture: false,
             authored_search: None,
             project_metadata: None,
@@ -1001,6 +1004,7 @@ impl BrowserAuth {
                 "Web startup requires read-only disposable protocol-2 fixture and bootstrap",
             ));
         }
+        self.original_projects = Some(Arc::new(original_projects::StartupProjects::new()?));
         self.test_web_startup = true;
         Ok(self)
     }
@@ -1069,6 +1073,11 @@ pub fn routes(state: BrowserAuth) -> Router {
             .merge(project_acp_drafts::routes(
                 state.project_acp_drafts.is_some(),
             ))
+    };
+    let router = if state.original_projects.is_some() {
+        router.merge(original_projects::routes())
+    } else {
+        router
     };
     router
         .layer(axum::extract::DefaultBodyLimit::max(1024))

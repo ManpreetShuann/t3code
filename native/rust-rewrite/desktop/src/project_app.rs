@@ -1208,6 +1208,10 @@ struct ProjectView {
     transcript_search: Option<Entity<project_transcript_search_ui::View>>,
     transcript_search_open: bool,
     transcript_search_focus: FocusHandle,
+    copied_workspace: Option<Entity<crate::copied_project_workspace::CopiedWorkspace>>,
+    copied_workspace_open: bool,
+    copied_workspace_open_focus: FocusHandle,
+    copied_workspace_close_focus: FocusHandle,
     git_index_enabled: bool,
     git_index: project_git_view::View,
     git_head_enabled: bool,
@@ -6109,6 +6113,20 @@ impl ProjectView {
         }
     }
 
+    fn open_copied_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = &self.copied_workspace {
+            self.copied_workspace_open = true;
+            pane.read(cx).focus(window);
+            cx.notify();
+        }
+    }
+
+    fn close_copied_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.copied_workspace_open = false;
+        self.copied_workspace_open_focus.focus(window);
+        cx.notify();
+    }
+
     fn render_catalog(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = appearance::current(cx);
         let can_edit = self.can_edit();
@@ -6135,6 +6153,17 @@ impl ProjectView {
                             && !self.session.is_generated_project_composer())
                         .then(|| self.render_appearance(window, cx)),
                     )
+                    .children(self.copied_workspace.as_ref().map(|_| {
+                        control(
+                            palette,
+                            "open-copied-project",
+                            "Open saved project copy".into(),
+                            &self.copied_workspace_open_focus,
+                            window,
+                            cx,
+                            |view, window, cx| view.open_copied_workspace(window, cx),
+                        )
+                    }))
                     .children(
                         self.history_enabled()
                             .then(|| self.history_control(HistoryDirection::Back, window, cx)),
@@ -6506,6 +6535,38 @@ impl ProjectView {
 
 impl Render for ProjectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.copied_workspace_open
+            && let Some(pane) = &self.copied_workspace
+        {
+            let palette = appearance::current(cx);
+            let close = control(
+                palette,
+                "close-copied-project",
+                "Back to Projects".into(),
+                &self.copied_workspace_close_focus,
+                window,
+                cx,
+                |view, window, cx| view.close_copied_workspace(window, cx),
+            );
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(palette.canvas))
+                .text_color(rgb(palette.foreground))
+                .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                    if !event.is_held
+                        && event.keystroke.key == "escape"
+                        && event.keystroke.modifiers.number_of_modifiers() == 0
+                    {
+                        view.close_copied_workspace(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(div().px_3().py_2().child(close))
+                .child(div().flex_1().min_h_0().min_w_0().child(pane.clone()))
+                .into_any_element();
+        }
         let body = if self.transcript_search_open
             && let Some(search) = &self.transcript_search
         {
@@ -6594,6 +6655,7 @@ impl Render for ProjectView {
                 }
             }))
             .child(body)
+            .into_any_element()
     }
 }
 
@@ -6743,6 +6805,36 @@ pub fn run(
     wire_preview: WirePreview,
     bound_handoff: Option<BoundComposerHandoff>,
 ) {
+    run_with_copy(
+        session,
+        appearance,
+        approved_files,
+        approved_files_project,
+        git_index_enabled,
+        git_head_enabled,
+        wire_preview,
+        bound_handoff,
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_copy(
+    session: Session,
+    appearance: Appearance,
+    approved_files: Option<LocalWorkspace>,
+    approved_files_project: Option<String>,
+    git_index_enabled: bool,
+    git_head_enabled: bool,
+    wire_preview: WirePreview,
+    bound_handoff: Option<BoundComposerHandoff>,
+    copied_input: Option<crate::copied_project_workspace::CopiedWorkspaceInput>,
+) {
+    let copied_input = copied_input.filter(|_| {
+        bound_handoff.is_none()
+            && matches!(wire_preview, WirePreview::None)
+            && !session.is_generated_project_composer()
+    });
     let sidebar_width_pref = (bound_handoff.is_none()
         && matches!(wire_preview, WirePreview::None)
         && !session.is_generated_project_composer())
@@ -6925,6 +7017,11 @@ pub fn run(
                         .detach();
                         search
                     });
+                    let copied_workspace = copied_input.map(|input| {
+                        cx.new(|cx| {
+                            crate::copied_project_workspace::CopiedWorkspace::new(input, cx)
+                        })
+                    });
                     let mut view = ProjectView {
                         bound_handoff,
                         session,
@@ -6938,6 +7035,10 @@ pub fn run(
                         transcript_search,
                         transcript_search_open: false,
                         transcript_search_focus: cx.focus_handle(),
+                        copied_workspace,
+                        copied_workspace_open: false,
+                        copied_workspace_open_focus: cx.focus_handle(),
+                        copied_workspace_close_focus: cx.focus_handle(),
                         git_index_enabled: ordinary_catalog && git_index_enabled,
                         git_index: project_git_view::View::default(),
                         git_head_enabled: ordinary_catalog && git_head_enabled,
@@ -7035,8 +7136,12 @@ pub fn run(
                         appearance_retry_focus: cx.focus_handle(),
                         appearance_save: AppearanceSave::default(),
                     };
-                    view.picker_open_focus.focus(window);
-                    view.reload(cx);
+                    if view.copied_workspace.is_some() {
+                        view.copied_workspace_open_focus.focus(window);
+                    } else {
+                        view.picker_open_focus.focus(window);
+                        view.reload(cx);
+                    }
                     view
                 })
             },

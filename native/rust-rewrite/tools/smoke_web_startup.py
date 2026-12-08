@@ -24,6 +24,7 @@ from smoke_fixture_turn import control, rpc
 SESSION = "/api/auth/session"
 DESCRIPTOR = "/.well-known/t3/environment"
 SHELL = "/api/orchestration/shell"
+PROJECTS = "/api/projects"
 SERVER_SETTINGS = Path(__file__).resolve().parents[1] / "server/fixtures/read-only-server-settings.json"
 PROTOCOL = {"X-T3-Orchestration-Protocol": "2"}
 WS_QUERY = "?orchestrationProtocol=2"
@@ -159,12 +160,20 @@ def check_rpc_policy(socket, method, request_id, payload):
         raise AssertionError(f"Unsupported {method} request did not close with policy denial")
 
 
-def check_ticket_rpc_denied(address, origin, cookie, method):
-    _, grant = request(address, "POST", "/api/auth/websocket-ticket/rpc",
-                       headers={**cookie, "Origin": origin})
-    ticket_url = f"ws://{address}/ws{WS_QUERY}&wsTicket={grant['ticket']}"
-    with ws(ticket_url, origin=origin) as socket:
-        check_rpc_policy(socket, method, "ticket-rpc", {})
+def check_ticket_rpc_scope(address, origin, cookie):
+    def open_ticket():
+        _, grant = request(address, "POST", "/api/auth/websocket-ticket/rpc",
+                           headers={**cookie, "Origin": origin})
+        return ws(f"ws://{address}/ws{WS_QUERY}&wsTicket={grant['ticket']}", origin=origin)
+
+    with open_ticket() as socket:
+        check_rpc_policy(socket, "subscribeServerLifecycle", "ticket-lifecycle", {})
+    # A read-scoped ticket in the synthetic thread fixture already supports
+    # the fixed read-only settings response, but never a settings mutation.
+    with open_ticket() as socket:
+        fixture_settings(socket, "ticket-read-settings")
+        check_rpc_policy(socket, "server.updateSettings", "ticket-write-settings",
+                         {"patch": {"defaultTheme": "dark"}})
 
 
 def fixture_settings(socket, request_id):
@@ -199,10 +208,10 @@ def smoke(server_binary, verify_schema):
             _, default_descriptor = request(address, "GET", DESCRIPTOR)
             assert "orchestrationProtocolVersion" not in default_descriptor
             cookie, *_ = login(address, origin, nonce)
+            request(address, "GET", PROJECTS, headers={**cookie, "Origin": origin}, expected=404)
             deny(f"ws://{address}/ws{WS_QUERY}", {401}, origin=origin,
                  additional_headers=cookie)
-            for method in ("subscribeServerLifecycle", "server.getSettings"):
-                check_ticket_rpc_denied(address, origin, cookie, method)
+            check_ticket_rpc_scope(address, origin, cookie)
 
         with server(server_binary, root / "browser", startup=True) as (address, origin, nonce):
             _, descriptor = request(address, "GET", DESCRIPTOR)
@@ -231,13 +240,23 @@ def smoke(server_binary, verify_schema):
                 deny(socket_url + "&wsTicket=" + invalid_ticket, {401}, origin=origin,
                      additional_headers=cookie)
 
-            for method in ("subscribeServerLifecycle", "server.getSettings"):
-                check_ticket_rpc_denied(address, origin, cookie, method)
+            check_ticket_rpc_scope(address, origin, cookie)
 
             _, shell_http = request(address, "GET", SHELL, headers={**cookie, **PROTOCOL})
             assert shell_http["snapshotSequence"] == 2
             thread, = shell_http["threads"]
             assert thread["id"] == "launch-check-thread" and thread["itemCount"] == 2
+            project_headers, projects = request(
+                address, "GET", PROJECTS, headers={**cookie, "Sec-Fetch-Site": "same-origin"},
+            )
+            assert "no-store" in project_headers["Cache-Control"]
+            project, = projects["projects"]
+            assert project["id"] == thread["projectId"]
+            assert project["title"] == "Launch Check"
+            assert isinstance(projects["updatedAt"], str) and projects["updatedAt"]
+            request(address, "GET", PROJECTS, headers={"Origin": origin}, expected=401)
+            request(address, "GET", PROJECTS,
+                    headers={**cookie, "Origin": "https://foreign.invalid"}, expected=403)
             options = {"requestCompletionMarker": True}
             resume_options = {**options, "afterSequence": shell_http["snapshotSequence"],
                               "knownProjectIdentities": shell_http["projectIdentities"]}
@@ -310,4 +329,4 @@ if __name__ == "__main__":
     parser.add_argument("--verify-original-schema", action="store_true")
     args = parser.parse_args()
     smoke(args.server, args.verify_original_schema)
-    print("Read-only web fixture discovery, cookie startup, lifecycle, settings, shell replay and denials passed.")
+    print("Read-only web fixture discovery, cookie startup, lifecycle, settings, project snapshot, shell replay and denials passed.")

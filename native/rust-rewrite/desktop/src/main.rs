@@ -7,6 +7,7 @@ mod bound_acp_project_handoff;
 mod bound_acp_project_wire;
 mod bound_acp_stop2_check;
 mod composer;
+mod copied_project_workspace;
 mod event_shell_launch;
 mod event_shell_window;
 mod files_dock_width;
@@ -4424,8 +4425,280 @@ fn run_selected_window(mode: SelectedWindow) -> Result<(), &'static str> {
     Ok(())
 }
 
+const APPROVED_COPY_BUNDLE: &str = "--approved-copy-bundle-stdin";
+const APPROVED_COPY_PROJECT: &str = "--approved-copy-project-id";
+const APPROVED_COPY_THREAD: &str = "--approved-copy-thread-id";
+const APPROVED_COPY_USAGE: &str = "Use --native-projects --approved-copy-bundle-stdin with one exact project ID and one to four distinct ordered thread IDs.";
+const APPROVED_COPY_INVALID: &str = "The approved copied project could not be opened.";
+
+// Copy the display-only PersistedNavigationCatalog ingress grammar. Unlike
+// live project selectors, detached original IDs are not necessarily UUIDs.
+fn approved_copy_id(value: &str) -> Option<String> {
+    const JS_TRIM: &str = "\t\n\u{b}\u{c}\r \u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\
+        \u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
+    (!value.is_empty()
+        && value.len() <= 256
+        && value.trim_matches(|ch| JS_TRIM.contains(ch)) == value
+        && !value.chars().any(char::is_control))
+    .then(|| value.to_owned())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ApprovedCopyLaunch {
+    project: String,
+    threads: Vec<String>,
+}
+
+fn approved_copy_launch(
+    args: &[std::ffi::OsString],
+) -> Result<Option<ApprovedCopyLaunch>, &'static str> {
+    if !args.iter().any(|arg| {
+        let bytes = arg.as_encoded_bytes();
+        [
+            APPROVED_COPY_BUNDLE,
+            APPROVED_COPY_PROJECT,
+            APPROVED_COPY_THREAD,
+        ]
+        .into_iter()
+        .any(|flag| {
+            bytes == flag.as_bytes()
+                || bytes
+                    .strip_prefix(flag.as_bytes())
+                    .is_some_and(|tail| tail.starts_with(b"="))
+        })
+    }) {
+        return Ok(None);
+    }
+    let mut native = false;
+    let mut bundle = false;
+    let mut project = None;
+    let mut threads = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--native-projects") if !native => native = true,
+            Some(APPROVED_COPY_BUNDLE) if !bundle => bundle = true,
+            Some(APPROVED_COPY_PROJECT) if project.is_none() => {
+                let id = args
+                    .next()
+                    .and_then(|value| value.to_str())
+                    .ok_or(APPROVED_COPY_USAGE)?;
+                project = Some(approved_copy_id(id).ok_or(APPROVED_COPY_USAGE)?);
+            }
+            Some(APPROVED_COPY_THREAD)
+                if threads.len() < t3_native_protocol::copied_bundle::MAX_BUNDLE_TRANSCRIPTS =>
+            {
+                let id = args
+                    .next()
+                    .and_then(|value| value.to_str())
+                    .ok_or(APPROVED_COPY_USAGE)?;
+                let id = approved_copy_id(id).ok_or(APPROVED_COPY_USAGE)?;
+                if threads.contains(&id) {
+                    return Err(APPROVED_COPY_USAGE);
+                }
+                threads.push(id);
+            }
+            _ => return Err(APPROVED_COPY_USAGE),
+        }
+    }
+    let project = project.ok_or(APPROVED_COPY_USAGE)?;
+    if !native || !bundle || threads.is_empty() {
+        return Err(APPROVED_COPY_USAGE);
+    }
+    Ok(Some(ApprovedCopyLaunch { project, threads }))
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn read_approved_copy_stdin(
+    launch: ApprovedCopyLaunch,
+) -> Result<crate::copied_project_workspace::CopiedWorkspaceInput, &'static str> {
+    use std::{
+        fs::{self, OpenOptions},
+        io::{ErrorKind, Read},
+        os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+    };
+    use t3_native_protocol::copied_bundle::MAX_BUNDLE_BYTES;
+
+    const FD: &str = "/proc/self/fd/0";
+    const O_NONBLOCK: i32 = 0o4000;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let link = fs::read_link(FD).map_err(|_| APPROVED_COPY_INVALID)?;
+    let inode = link
+        .to_str()
+        .and_then(|name| name.strip_prefix("pipe:["))
+        .and_then(|name| name.strip_suffix(']'))
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .ok_or(APPROVED_COPY_INVALID)?;
+    let mut pipe = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(FD)
+        .map_err(|_| APPROVED_COPY_INVALID)?;
+    let metadata = pipe.metadata().map_err(|_| APPROVED_COPY_INVALID)?;
+    if !metadata.file_type().is_fifo() || metadata.ino() != inode {
+        return Err(APPROVED_COPY_INVALID);
+    }
+
+    let mut input = vec![0; MAX_BUNDLE_BYTES + 1];
+    let mut length = 0;
+    let result = loop {
+        if Instant::now() >= deadline {
+            break Err(APPROVED_COPY_INVALID);
+        }
+        match pipe.read(&mut input[length..]) {
+            Ok(0) => {
+                break crate::copied_project_workspace::CopiedWorkspaceInput::read_approved_bundle(
+                    &input[..length],
+                    &launch.project,
+                    &launch.threads,
+                )
+                .map_err(|_| APPROVED_COPY_INVALID);
+            }
+            Ok(count) => {
+                length += count;
+                if length > MAX_BUNDLE_BYTES {
+                    break Err(APPROVED_COPY_INVALID);
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => os_thread::sleep(
+                Duration::from_millis(5).min(deadline.saturating_duration_since(Instant::now())),
+            ),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => break Err(APPROVED_COPY_INVALID),
+        }
+    };
+    input.fill(0);
+    result
+}
+
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+fn read_approved_copy_stdin(
+    _: ApprovedCopyLaunch,
+) -> Result<crate::copied_project_workspace::CopiedWorkspaceInput, &'static str> {
+    Err("The approved copied project requires an anonymous stdin pipe on supported Linux.")
+}
+
+#[cfg(test)]
+mod approved_copy_launch_tests {
+    use super::*;
+
+    const PROJECT: &str = "generated copied-project";
+    const FIRST: &str = "generated-first";
+    const SECOND: &str = "generated-second";
+
+    fn parse(args: &[&str]) -> Result<Option<ApprovedCopyLaunch>, &'static str> {
+        approved_copy_launch(
+            &args
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn copied_project_requires_exact_opt_in_and_preserves_roster_order() {
+        assert_eq!(parse(&["--native-projects"]), Ok(None));
+        assert_eq!(
+            parse(&[
+                "--native-projects",
+                APPROVED_COPY_BUNDLE,
+                APPROVED_COPY_PROJECT,
+                PROJECT,
+                APPROVED_COPY_THREAD,
+                SECOND,
+                APPROVED_COPY_THREAD,
+                FIRST,
+            ]),
+            Ok(Some(ApprovedCopyLaunch {
+                project: PROJECT.into(),
+                threads: vec![SECOND.into(), FIRST.into()],
+            })),
+        );
+        for args in [
+            vec![APPROVED_COPY_BUNDLE],
+            vec![
+                APPROVED_COPY_BUNDLE,
+                "--native-projects",
+                APPROVED_COPY_PROJECT,
+                PROJECT,
+            ],
+            vec![APPROVED_COPY_PROJECT, PROJECT],
+            vec!["--approved-copy-bundle-stdin=true"],
+            vec!["--approved-copy-thread-id=example"],
+        ] {
+            assert_eq!(parse(&args), Err(APPROVED_COPY_USAGE));
+        }
+        let initial = [
+            "--native-projects",
+            APPROVED_COPY_BUNDLE,
+            APPROVED_COPY_PROJECT,
+            PROJECT,
+            APPROVED_COPY_THREAD,
+            FIRST,
+        ];
+        for extra in [
+            vec![APPROVED_COPY_THREAD, FIRST],
+            vec![APPROVED_COPY_PROJECT, PROJECT],
+            vec![APPROVED_COPY_THREAD, "bad "],
+            vec![APPROVED_COPY_THREAD, "\u{feff}bad"],
+            vec![APPROVED_COPY_THREAD, "bad\ncontrol"],
+            vec![APPROVED_COPY_THREAD, ""],
+            vec![
+                APPROVED_COPY_THREAD,
+                SECOND,
+                APPROVED_COPY_THREAD,
+                "third",
+                APPROVED_COPY_THREAD,
+                "fourth",
+                APPROVED_COPY_THREAD,
+                "fifth",
+            ],
+            vec!["--server", "127.0.0.1:9999"],
+            vec!["--private-bound-acp-handoff-stdin"],
+            vec!["--"],
+        ] {
+            let mut args = initial.to_vec();
+            args.extend(extra);
+            assert_eq!(parse(&args), Err(APPROVED_COPY_USAGE));
+        }
+    }
+}
+
 fn main() {
     let args = std::env::args_os().collect::<Vec<_>>();
+    match approved_copy_launch(args.get(1..).unwrap_or_default()) {
+        Ok(Some(launch)) => {
+            match read_approved_copy_stdin(launch) {
+                Ok(input) => project_app::run_with_copy(
+                    thread::Session::disabled_for_bound_composer(),
+                    Appearance::default(),
+                    None,
+                    None,
+                    false,
+                    false,
+                    project_app::WirePreview::None,
+                    None,
+                    Some(input),
+                ),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    }
     let private_args = args.get(1..).unwrap_or_default();
     match selected_window(private_args) {
         Ok(Some(mode)) => {
