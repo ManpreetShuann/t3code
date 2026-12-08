@@ -9,6 +9,7 @@ use super::{
     bound_acp_start::BoundAcpStart,
     command::ServerCommand,
     continuation_sqlite::ContinuationRequest,
+    first_send::FirstSendIds,
     first_send_sqlite::{FirstSendOutcome, FirstSendRequest, read_scoped_first_send_outcome},
     ids::{EffectId, Timestamp},
     ordinary_text_dispatch::bind_ordinary_text_dispatch,
@@ -129,7 +130,13 @@ pub(super) fn prove_bound_acp_continuation(
         .checked_add(1)
         .filter(|n| (3..=MAX_SAFE_ORDINAL).contains(n))
         .ok_or_else(conflict)?;
-    let checkpoint = prove_checkpoint(tx, input, &completed_at)?;
+    let checkpoint = prove_unclaimed_first_checkpoint(
+        tx,
+        input.binding,
+        input.first_command,
+        input.first.target,
+        &completed_at,
+    )?;
     Ok(BoundAcpContinuationProof {
         provider,
         provider_raw,
@@ -340,13 +347,17 @@ fn exact_successor_scope(
     ).map_err(|_| conflict())
 }
 
-fn prove_checkpoint(
+/// Prove the one inert checkpoint expected after exact native completion.
+/// Never claim the checkpoint here; continuation and read-only reopen both
+/// require the same unclaimed, exact-scoped row and succeeded prompt effect.
+pub(super) fn prove_unclaimed_first_checkpoint(
     tx: &Transaction<'_>,
-    input: &BoundAcpContinuationInput<'_>,
+    binding: &BoundAcpStart,
+    first_command: &ServerCommand,
+    prior: FirstSendIds<'_>,
     completed_at: &str,
 ) -> Stored<EffectId> {
-    let prior = input.first.target;
-    let command = input.first_command.command_id().as_str();
+    let command = first_command.command_id().as_str();
     let effect = format!("effect:checkpoint.capture:{}", prior.run);
     let prior_start = format!("effect:{command}:provider-turn.start:{}", prior.run);
     let born = utc(completed_at)?
@@ -368,7 +379,7 @@ fn prove_checkpoint(
            SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?3
              AND effect_id<>?1 AND status IN ('pending','running')
          )",
-        params![effect, format!("command:{effect}"), input.binding.thread().as_str(), born,
+        params![effect, format!("command:{effect}"), binding.thread().as_str(), born,
             json!({"type":"checkpoint.capture","runId":prior.run,"scopeId":prior.checkpoint_scope}).to_string(),
             prior_start, command, json!({"type":"provider-turn.start","runId":prior.run}).to_string()],
         |row| row.get(0),

@@ -73,9 +73,11 @@ fn usage() {
 ))]
 mod demo {
     use std::{
+        future::Future,
         net::Ipv4Addr,
         os::unix::fs::PermissionsExt,
         path::{Path, PathBuf},
+        pin::Pin,
         process::Stdio,
         time::Duration,
     };
@@ -87,8 +89,10 @@ mod demo {
         services::orch_engine::{
             bound_acp_app_handoff::{
                 BoundAcpAppHost, provision_generated_event_shell_bound_acp_app,
+                provision_generated_event_shell_reopen_app,
                 provision_two_slot_stoppable_bound_acp_app,
             },
+            bound_acp_native_history::BoundAcpNativeTurn,
             ids::ProviderInstanceId,
         },
     };
@@ -105,6 +109,7 @@ mod demo {
     };
 
     type Result<T> = std::result::Result<T, &'static str>;
+    type DemoOwner = Pin<Box<dyn Future<Output = Result<Option<BoundAcpNativeTurn>>>>>;
     type PeerIn = AcpTransport<BufReader<ReadHalf<DuplexStream>>, Sink>;
     type PeerOut = AcpTransport<BufReader<Empty>, WriteHalf<DuplexStream>>;
     const MODEL: &str = "synthetic-two-slot-model";
@@ -150,29 +155,54 @@ mod demo {
             .map_err(|_| "loopback listener")?;
         let address = listener.local_addr().map_err(|_| "loopback address")?;
         let (transport, peer_side) = duplex(4096);
-        let mut peer = tokio::spawn(fake_peer(peer_side, mode));
+        let (send_eof, receive_eof) = oneshot::channel();
+        let mut peer = tokio::spawn(async move {
+            fake_peer(peer_side, mode).await?;
+            if matches!(mode, Mode::OriginalHistory) {
+                send_eof
+                    .send(())
+                    .map_err(|_| "read-only reopen owner unavailable")?;
+            }
+            Ok::<_, &'static str>(())
+        });
         let mut access = None;
         let provision = async {
-            if mode.original() {
-                provision_generated_event_shell_bound_acp_app(address, transport, |granted| {
-                    access = Some(granted);
-                    Ok(())
-                })
-                .await
+            let deliver = |granted| {
+                access = Some(granted);
+                Ok(())
+            };
+            if matches!(mode, Mode::OriginalHistory) {
+                provision_generated_event_shell_reopen_app(address, transport, receive_eof, deliver)
+                    .await
+                    .map(|(router, task)| {
+                        let owner: DemoOwner = Box::pin(async move {
+                            task.await
+                                .map(Some)
+                                .map_err(|_| "fresh read-only database proof failed")
+                        });
+                        (router, owner)
+                    })
             } else {
-                provision_two_slot_stoppable_bound_acp_app(
-                    BoundAcpAppHost {
-                        bind: address,
-                        instance: ProviderInstanceId::new("synthetic-two-slot-desktop"),
-                        model: MODEL.into(),
-                    },
-                    transport,
-                    |granted| {
-                        access = Some(granted);
-                        Ok(())
-                    },
-                )
-                .await
+                let (router, task) = if mode.original() {
+                    provision_generated_event_shell_bound_acp_app(address, transport, deliver)
+                        .await?
+                } else {
+                    provision_two_slot_stoppable_bound_acp_app(
+                        BoundAcpAppHost {
+                            bind: address,
+                            instance: ProviderInstanceId::new("synthetic-two-slot-desktop"),
+                            model: MODEL.into(),
+                        },
+                        transport,
+                        deliver,
+                    )
+                    .await?
+                };
+                let owner: DemoOwner = Box::pin(async move {
+                    task.await;
+                    Ok(None)
+                });
+                Ok((router, owner))
             }
         };
         let provisioned = match mode {
@@ -267,8 +297,8 @@ mod demo {
             server.abort();
             let _ = server.await;
         }
-        let owner_ok = matches!(timeout(CLEANUP, &mut owner).await, Ok(Ok(())));
-        if !owner_ok && !owner.is_finished() {
+        let retired = timeout(CLEANUP, &mut owner).await;
+        if retired.is_err() && !owner.is_finished() {
             owner.abort();
             let _ = owner.await;
         }
@@ -278,8 +308,25 @@ mod demo {
             let _ = peer.await;
         }
         launch?;
-        if !server_ok || !owner_ok || !peer_ok {
+        if !server_ok || !peer_ok {
             return Err("synthetic demo did not finish cleanly");
+        }
+        let retired = retired
+            .map_err(|_| "owner cleanup deadline")?
+            .map_err(|_| "owner task did not finish")??;
+        match (mode, retired) {
+            (Mode::OriginalHistory, Some(turn))
+                if turn.ordinal == 1
+                    && turn.text == "Check the original thread."
+                    && turn.reply == "The original thread replied." =>
+            {
+                println!(
+                    "Verified the same original Rust database after closing its writer and peer."
+                );
+            }
+            (Mode::OriginalHistory, _) => return Err("missing exact reopened original thread"),
+            (_, None) => {}
+            (_, Some(_)) => return Err("unexpected read-only reopen"),
         }
         Ok(())
     }

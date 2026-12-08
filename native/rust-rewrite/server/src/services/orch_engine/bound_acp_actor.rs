@@ -451,6 +451,74 @@ pub(super) fn new_selected_retained_bound_acp_owner(
     }))
 }
 
+/// A distinct generated Event Shell retirement path. Preserve the actual
+/// authored genesis and permit no writable continuation after actor shutdown.
+#[cfg(unix)]
+pub(super) fn new_event_shell_reopen_owner(
+    owned: BoundAcpOwnedStore,
+    binding: BoundAcpStart,
+    adapter: AcpProviderAdapter,
+    live: Arc<dyn ProviderSession>,
+    peer_eof: oneshot::Receiver<()>,
+) -> Stored<(
+    BoundAcpOwner,
+    impl Future<Output = Stored<BoundAcpNativeTurn>>,
+)> {
+    if owned.selected_enrollment().is_some()
+        || owned.retention_enrolled()
+        || Arc::strong_count(&live) != 1
+        || Arc::weak_count(&live) != 0
+    {
+        return Err(refused());
+    }
+    let genesis = owned.capture_event_shell_genesis(&binding)?;
+    let (owner, rx) = owner_channel(&owned, &binding, &adapter, live.as_ref())?;
+    Ok((owner, async move {
+        let (owned, saved, naturally_completed) =
+            run(owned, &binding, &adapter, live.as_ref(), rx, None, true).await;
+        let witness: Stored<_> = (|| {
+            let send = saved.ok_or_else(unresolved)?;
+            if !naturally_completed
+                || !matches!(
+                    status(&owned, &binding, &send, None)?,
+                    BoundAcpRouteStatus::Completed { .. }
+                )
+            {
+                return Err(unresolved());
+            }
+            let accepted_at = first_accepted_at(owned.store().connection(), &binding, &send)?;
+            let BoundAcpNativeHistory::Completed(before) = first_history(&owned, &binding, &send)?
+            else {
+                return Err(unresolved());
+            };
+            if before.ordinal != 1 || &before.command_id != send.command.command_id() {
+                return Err(unresolved());
+            }
+            Ok((send, accepted_at, before))
+        })();
+        let ended = live.subscribe();
+        drop(live);
+        drop(adapter);
+        // Adapter broadcast closure proves only local task release. The
+        // separate trusted synthetic peer must also observe its own EOF.
+        timeout(RETIRE_LIMIT, async {
+            while !ended.is_closed() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            peer_eof.await.map_err(|_| unresolved())
+        })
+        .await
+        .map_err(|_| unresolved())??;
+
+        let (send, accepted_at, before) = witness?;
+        let after = owned.reopen_event_shell(genesis, &binding, &send, &accepted_at)?;
+        if before != after {
+            return Err(unresolved());
+        }
+        Ok(after)
+    }))
+}
+
 fn owner_channel(
     owned: &BoundAcpOwnedStore,
     binding: &BoundAcpStart,

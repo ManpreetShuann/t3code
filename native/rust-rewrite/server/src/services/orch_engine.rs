@@ -43,6 +43,8 @@ pub mod bound_acp_continuation_running;
 pub mod bound_acp_continuation_start;
 pub mod bound_acp_delivery;
 pub mod bound_acp_dispatch;
+#[cfg(unix)]
+mod bound_acp_event_shell_reopen;
 pub mod bound_acp_finalize;
 pub mod bound_acp_http;
 pub mod bound_acp_http_intake;

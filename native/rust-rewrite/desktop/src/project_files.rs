@@ -173,11 +173,12 @@ impl View {
         }
     }
 
-    pub(super) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open(&mut self, search: bool, window: &mut Window, cx: &mut Context<Self>) {
         let generation = self.read.opened();
         self.panel.update(cx, |panel, cx| panel.set_loading(cx));
         self.panel.read(cx).focus(window);
-        self.load_manifest(generation, false, cx);
+        let search_focus_from = if search { window.focused(cx) } else { None };
+        self.load_manifest(generation, false, search_focus_from, window, cx);
     }
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -187,17 +188,24 @@ impl View {
         let generation = self.read.opened();
         self.panel.update(cx, |panel, cx| panel.begin_refresh(cx));
         self.reload_focus.focus(window);
-        self.load_manifest(generation, true, cx);
+        self.load_manifest(generation, true, None, window, cx);
     }
 
-    fn load_manifest(&self, generation: u64, refresh: bool, cx: &mut Context<Self>) {
+    fn load_manifest(
+        &self,
+        generation: u64,
+        refresh: bool,
+        search_focus_from: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let client = self.client.clone();
         let task = cx
             .background_executor()
             .spawn(async move { client.workspace_entries() });
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 if view.read.matches(generation) {
                     view.panel.update(cx, |panel, cx| {
                         if refresh {
@@ -206,6 +214,14 @@ impl View {
                             panel.set_result(result, cx);
                         }
                     });
+                    if search_focus_from
+                        .as_ref()
+                        .is_some_and(|focus| focus.is_focused(window))
+                    {
+                        view.panel.update(cx, |panel, cx| {
+                            panel.focus_search(window, cx);
+                        });
+                    }
                 }
             });
         })

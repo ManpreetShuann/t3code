@@ -547,6 +547,13 @@ struct ProjectFind {
     return_focus: Option<FocusHandle>,
 }
 
+fn project_go_to_file_chord(event: &KeyDownEvent) -> bool {
+    !event.is_held
+        && event.keystroke.key == "p"
+        && event.keystroke.modifiers.secondary()
+        && event.keystroke.modifiers.number_of_modifiers() == 1
+}
+
 fn project_find_chord(event: &KeyDownEvent) -> bool {
     !event.is_held
         && event.keystroke.key == "f"
@@ -5109,14 +5116,25 @@ impl ProjectView {
     }
 
     fn open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_open_files(cx) {
-            return;
+        self.open_files_with_search(false, window, cx);
+    }
+
+    fn open_files_with_search(
+        &mut self,
+        search: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.can_open_files(cx) || (search && self.bound_handoff.is_some()) {
+            return false;
         }
-        if let Some(files) = &self.approved_files {
-            self.files_open = true;
-            files.update(cx, |files, cx| files.open(window, cx));
-            cx.notify();
-        }
+        let Some(files) = &self.approved_files else {
+            return false;
+        };
+        self.files_open = true;
+        files.update(cx, |files, cx| files.open(search, window, cx));
+        cx.notify();
+        true
     }
 
     fn close_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5972,7 +5990,9 @@ impl Render for ProjectView {
                     cx.stop_propagation();
                     return;
                 }
-                if view.find_keydown(event, window, cx)
+                if (project_go_to_file_chord(event)
+                    && view.open_files_with_search(true, window, cx))
+                    || view.find_keydown(event, window, cx)
                     || (project_sidebar_chord(event) && view.toggle_sidebar(window, cx))
                     || HistoryDirection::from_bracket(
                         event.keystroke.key.as_str(),
@@ -6834,6 +6854,23 @@ mod tests {
                 .map(|(index, thread)| (index, thread.id.as_str())),
             Some((2, "b-active"))
         );
+    }
+
+    #[test]
+    fn go_to_file_chord_does_not_override_shifted_or_repeated_shortcuts() {
+        let event = |key, is_held| KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held,
+        };
+        assert!(project_go_to_file_chord(&event("secondary-p", false)));
+        assert!(!project_go_to_file_chord(&event("secondary-p", true)));
+        assert!(!project_go_to_file_chord(&event(
+            "secondary-shift-p",
+            false
+        )));
+        assert!(!project_go_to_file_chord(&event("secondary-alt-p", false)));
+        assert!(!project_go_to_file_chord(&event("secondary-f", false)));
+        assert!(!project_go_to_file_chord(&event("p", false)));
     }
 
     #[test]

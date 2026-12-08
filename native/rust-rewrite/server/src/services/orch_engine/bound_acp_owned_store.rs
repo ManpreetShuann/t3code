@@ -482,6 +482,38 @@ impl BoundAcpOwnedStore {
         }
     }
 
+    #[cfg(unix)]
+    pub(super) fn capture_event_shell_genesis(
+        &self,
+        binding: &super::bound_acp_start::BoundAcpStart,
+    ) -> Stored<super::bound_acp_event_shell_reopen::EventShellGenesis> {
+        super::bound_acp_event_shell_reopen::EventShellGenesis::capture(
+            &self.store,
+            self._root.path(),
+            binding,
+        )
+    }
+
+    #[cfg(unix)]
+    pub(super) fn reopen_event_shell(
+        self,
+        genesis: super::bound_acp_event_shell_reopen::EventShellGenesis,
+        binding: &super::bound_acp_start::BoundAcpStart,
+        send: &super::bound_acp_actor::BoundAcpOwnerSend,
+        accepted_at: &Timestamp,
+    ) -> Stored<super::bound_acp_native_history::BoundAcpNativeTurn> {
+        genesis.reopen_after_peer_closed(
+            super::bound_acp_event_shell_reopen::EventShellClosedInput {
+                directory: self._root,
+                store: self.store,
+                outbox: self.outbox,
+                binding,
+                send,
+                accepted_at,
+            },
+        )
+    }
+
     /// Exact selected disposable catalog only. No provider acquisition,
     /// existing orchestration state adoption, or retention capability.
     pub(super) fn new_selected(

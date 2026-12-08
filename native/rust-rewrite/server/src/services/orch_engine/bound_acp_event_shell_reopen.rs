@@ -1,0 +1,545 @@
+//! One-shot read-only completion proof for the original generated Event Shell
+//! store, after trusted supervisor shutdown of its exact bound ACP peer.
+//! No ordinary paths, retention marker, actor, router, or provider returned.
+
+#![cfg(unix)]
+
+use std::{
+    fs::{self, OpenOptions},
+    io::Read,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+use rusqlite::{Connection, OpenFlags, Transaction, params};
+use serde_json::Value;
+
+use super::{
+    bound_acp_actor::BoundAcpOwnerSend,
+    bound_acp_continuation_proof::prove_unclaimed_first_checkpoint,
+    bound_acp_native_history::{
+        BoundAcpNativeHistory, BoundAcpNativeHistoryScope, BoundAcpNativeTurn,
+        read_bound_acp_native_history_in,
+    },
+    bound_acp_start::BoundAcpStart,
+    first_send::FirstSendIds,
+    first_send_sqlite::FirstSendRequest,
+    ids::Timestamp,
+    outbox_sqlite::SqliteOutbox,
+};
+use crate::services::orchestration::db::{DATABASE_FILE, Store, StoreError, Stored, manifest};
+
+const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+#[derive(Eq, PartialEq)]
+struct FileIdentity {
+    device: u64,
+    inode: u64,
+}
+
+fn identity(path: &Path, directory: bool) -> Stored<FileIdentity> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| refused())?;
+    if metadata.uid() != rustix::process::geteuid().as_raw()
+        || if directory {
+            !metadata.is_dir()
+        } else {
+            !metadata.is_file() || metadata.nlink() != 1
+        }
+    {
+        return Err(refused());
+    }
+    Ok(FileIdentity {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    })
+}
+
+pub(super) struct EventShellGenesis {
+    root: PathBuf,
+    database: PathBuf,
+    directories: [FileIdentity; 3],
+    file: FileIdentity,
+    rows: [Birth; 2],
+}
+
+/// Exact actor handoff. Carry the original process-local accepted Send, never
+/// reconstruct its command or model from arbitrary caller inputs.
+pub(super) struct EventShellClosedInput<'a> {
+    pub(super) directory: tempfile::TempDir,
+    pub(super) store: Store,
+    pub(super) outbox: SqliteOutbox,
+    pub(super) binding: &'a BoundAcpStart,
+    pub(super) send: &'a BoundAcpOwnerSend,
+    pub(super) accepted_at: &'a Timestamp,
+}
+
+impl EventShellGenesis {
+    /// Called only by provisioning that already exclusively owns the sealed,
+    /// newly transferred Event Shell store, before admitting writer work.
+    pub(super) fn capture(store: &Store, root: &Path, binding: &BoundAcpStart) -> Stored<Self> {
+        let root = root.canonicalize().map_err(|_| refused())?;
+        let database = root.join("state").join(DATABASE_FILE);
+        if root.join("workspace").to_str() != Some(binding.cwd())
+            || store_path(store).as_deref() != Some(database.as_path())
+            || !private_root(&root)
+        {
+            return Err(refused());
+        }
+        let directories = directory_identities(&root)?;
+        let file = identity(&database, false)?;
+        let tx = store.connection().unchecked_transaction()?;
+        let rows = genesis_rows(&tx, binding)?;
+        let pristine: bool = tx.query_row(
+            "SELECT
+                (SELECT count(*) FROM orchestration_events)=2
+                AND (SELECT count(*) FROM orchestration_command_receipts)=2
+                AND (SELECT count(*) FROM projection_projects)=1
+                AND (SELECT count(*) FROM orchestration_v2_projection_threads)=1
+                AND EXISTS(SELECT 1 FROM orchestration_v2_projection_threads
+                  WHERE thread_id=?1 AND project_id=?2 AND provider_instance_id=?3
+                    AND payload_json=?4 AND active_provider_thread_id IS NULL
+                    AND archived_at IS NULL AND deleted_at IS NULL)",
+            params![
+                binding.thread().as_str(),
+                binding.project().as_str(),
+                binding.instance().as_str(),
+                rows[1].payload
+            ],
+            |row| row.get(0),
+        )?;
+        if !pristine {
+            return Err(refused());
+        }
+        tx.commit()?;
+        let result = Self {
+            root,
+            database,
+            directories,
+            file,
+            rows,
+        };
+        result.require_identity()?;
+        Ok(result)
+    }
+
+    /// The actor supplies this only after its natural completion branch has
+    /// dropped the original live peer and no mutable handles can escape.
+    /// Recheck before/after close; switched modes are on this file only.
+    pub(super) fn reopen_after_peer_closed(
+        self,
+        input: EventShellClosedInput<'_>,
+    ) -> Stored<BoundAcpNativeTurn> {
+        let EventShellClosedInput {
+            directory,
+            store,
+            outbox,
+            binding,
+            send,
+            accepted_at,
+        } = input;
+        if directory.path().canonicalize().ok().as_deref() != Some(self.root.as_path())
+            || store_path(&store).as_deref() != Some(self.database.as_path())
+            || self.root.join("workspace").to_str() != Some(binding.cwd())
+        {
+            return Err(refused());
+        }
+        self.require_identity()?;
+        let original = self.read_completed(&store, binding, send, accepted_at)?;
+        drop(outbox);
+        close_writer(store)?;
+        self.require_closed_file()?;
+        let reader = Connection::open_with_flags(
+            &self.database,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|_| refused())?;
+        reader.busy_timeout(std::time::Duration::from_millis(150))?;
+        reader.pragma_update(None, "trusted_schema", false)?;
+        reader.pragma_update(None, "query_only", true)?;
+        let readonly = Store::from_retained_readonly(reader, self.database.clone())?;
+        check_manifest(readonly.connection())?;
+        self.require_identity()?;
+        let reopened = self.read_completed(&readonly, binding, send, accepted_at)?;
+        if reopened != original {
+            return Err(refused());
+        }
+        drop(readonly);
+        self.require_closed_file()?;
+        drop(directory);
+        Ok(reopened)
+    }
+
+    fn require_identity(&self) -> Stored<()> {
+        if !private_root(&self.root)
+            || directory_identities(&self.root)? != self.directories
+            || identity(&self.database, false)? != self.file
+            || self.database.canonicalize().ok().as_deref() != Some(self.database.as_path())
+        {
+            return Err(refused());
+        }
+        Ok(())
+    }
+
+    fn require_closed_file(&self) -> Stored<()> {
+        self.require_identity()?;
+        for suffix in SIDECARS {
+            let sidecar = self
+                .database
+                .with_file_name(format!("{DATABASE_FILE}{suffix}"));
+            if !fs::symlink_metadata(sidecar)
+                .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err(refused());
+            }
+        }
+        // No raw descriptor is opened while SQLite reader/writer locks exist.
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+            )
+            .open(&self.database)
+            .map_err(|_| refused())?;
+        let meta = file.metadata().map_err(|_| refused())?;
+        let mut header = [0; 100];
+        file.read_exact(&mut header).map_err(|_| refused())?;
+        if (meta.dev(), meta.ino()) != (self.file.device, self.file.inode)
+            || &header[..16] != b"SQLite format 3\0"
+            || header[18..20] != [1, 1]
+        {
+            return Err(refused());
+        }
+        Ok(())
+    }
+
+    fn read_completed(
+        &self,
+        store: &Store,
+        binding: &BoundAcpStart,
+        send: &BoundAcpOwnerSend,
+        at: &Timestamp,
+    ) -> Stored<BoundAcpNativeTurn> {
+        let tx = store.connection().unchecked_transaction()?;
+        if genesis_rows(&tx, binding)? != self.rows {
+            return Err(refused());
+        }
+        let quiet: bool = tx.query_row(
+            "SELECT
+                (SELECT count(*) FROM projection_projects)=1
+                AND (SELECT count(*) FROM orchestration_v2_projection_threads)=1
+                AND (SELECT count(*) FROM orchestration_v2_projection_runs)=1
+                AND (SELECT count(*) FROM orchestration_v2_projection_provider_turns)=1
+                AND (SELECT count(*) FROM orchestration_v2_projection_messages)=2
+                AND EXISTS(SELECT 1 FROM projection_projects WHERE project_id=?2 AND workspace_root=?3
+                    AND archived_at IS NULL AND deleted_at IS NULL)
+                AND EXISTS(SELECT 1 FROM orchestration_v2_projection_threads
+                    WHERE project_id=?2 AND thread_id=?1 AND provider_instance_id=?4
+                      AND archived_at IS NULL AND deleted_at IS NULL)
+                AND (SELECT count(*) FROM orchestration_v2_effect_outbox)=2
+                AND NOT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox
+                    WHERE thread_id<>?1 OR effect_type='provider-turn.interrupt')
+                AND NOT EXISTS(SELECT 1 FROM orchestration_events WHERE
+                    (aggregate_kind='thread' AND stream_id<>?1)
+                    OR (aggregate_kind='project' AND stream_id<>?2)
+                    OR aggregate_kind NOT IN ('thread','project'))",
+            params![binding.thread().as_str(), binding.project().as_str(), binding.cwd(),
+                binding.instance().as_str()],
+            |row| row.get(0),
+        )?;
+        if !quiet {
+            return Err(refused());
+        }
+        let scope = BoundAcpNativeHistoryScope {
+            project: binding.project(),
+            thread: binding.thread(),
+            command: send.command.command_id(),
+        };
+        let request = FirstSendRequest {
+            thread: binding.thread(),
+            message: &send.message,
+            model: &send.model,
+            accepted_at: at,
+            provider_template: binding.idle(),
+            target: FirstSendIds {
+                run: &send.run,
+                attempt: &send.attempt,
+                root: &send.root,
+                checkpoint_scope: &send.checkpoint_scope,
+                provider_thread: binding.provider_thread(),
+                instance: binding.instance(),
+            },
+        };
+        let target = request.target;
+        let (BoundAcpNativeHistory::Completed(turn), Some(_)) =
+            read_bound_acp_native_history_in(store, &tx, scope, binding, &send.command, request)?
+        else {
+            return Err(refused());
+        };
+        prove_unclaimed_first_checkpoint(&tx, binding, &send.command, target, &turn.completed_at)?;
+        tx.commit()?;
+        Ok(turn)
+    }
+}
+
+fn store_path(store: &Store) -> Option<PathBuf> {
+    store
+        .connection()
+        .path()
+        .and_then(|path| Path::new(path).canonicalize().ok())
+}
+
+fn private_root(root: &Path) -> bool {
+    root.canonicalize().ok().as_deref() == Some(root)
+        && fs::symlink_metadata(root).is_ok_and(|meta| {
+            meta.is_dir()
+                && meta.uid() == rustix::process::geteuid().as_raw()
+                && meta.mode() & 0o077 == 0
+        })
+}
+
+fn directory_identities(root: &Path) -> Stored<[FileIdentity; 3]> {
+    Ok([
+        identity(root, true)?,
+        identity(&root.join("state"), true)?,
+        identity(&root.join("workspace"), true)?,
+    ])
+}
+
+fn close_writer(store: Store) -> Stored<()> {
+    let sql = store.connection();
+    let checkpoint: (i64, i64, i64) =
+        sql.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+    if checkpoint != (0, 0, 0) {
+        return Err(refused());
+    }
+    let mode: String = sql.query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))?;
+    if mode != "delete" {
+        return Err(refused());
+    }
+    drop(store);
+    Ok(())
+}
+
+fn check_manifest(sql: &Connection) -> Stored<()> {
+    let expected = manifest();
+    let mut query = sql.prepare(
+        "SELECT migration_id, CASE WHEN typeof(name)='text' AND octet_length(name)<=256 THEN name END
+         FROM effect_sql_migrations ORDER BY migration_id LIMIT ?1",
+    )?;
+    let mut rows = query.query([expected.len() + 1])?;
+    for (id, name) in expected {
+        let row = rows.next()?.ok_or_else(refused)?;
+        if row.get::<_, i64>(0)? != id || row.get::<_, String>(1)? != name {
+            return Err(refused());
+        }
+    }
+    if rows.next()?.is_some() {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+#[derive(Eq, PartialEq)]
+struct Birth {
+    sequence: i64,
+    event_id: String,
+    command: String,
+    at: String,
+    payload: String,
+    metadata: String,
+}
+
+fn genesis_rows(tx: &Transaction<'_>, binding: &BoundAcpStart) -> Stored<[Birth; 2]> {
+    let project = birth(
+        tx,
+        "project",
+        binding.project().as_str(),
+        "project.created",
+        "project.create",
+    )?;
+    let thread = birth(
+        tx,
+        "thread",
+        binding.thread().as_str(),
+        "thread.created",
+        "thread.create",
+    )?;
+    let p: Value = serde_json::from_str(&project.payload).map_err(|_| refused())?;
+    let t: Value = serde_json::from_str(&thread.payload).map_err(|_| refused())?;
+    let metadata: Value = serde_json::from_str(&thread.metadata).map_err(|_| refused())?;
+    let instance = binding.instance().as_str();
+    if project.sequence >= thread.sequence
+        || project.command == thread.command
+        || p["projectId"] != binding.project().as_str()
+        || p["workspaceRoot"] != binding.cwd()
+        || p["createdAt"] != project.at
+        || p["updatedAt"] != project.at
+        || t["id"] != binding.thread().as_str()
+        || t["projectId"] != binding.project().as_str()
+        || t["createdBy"] != "user"
+        || !matches!(t["creationSource"].as_str(), Some("web" | "mobile"))
+        || t["providerInstanceId"] != instance
+        || t["modelSelection"]["instanceId"] != instance
+        || instance != "dormant-shell-scratch"
+        || t["modelSelection"]["model"] != "inert-dormant-model"
+        || metadata != serde_json::json!({"providerInstanceId":instance})
+        || t["createdAt"] != thread.at
+        || t["updatedAt"] != thread.at
+        || t["branch"] != Value::Null
+        || t["worktreePath"] != Value::Null
+        || t["activeProviderThreadId"] != Value::Null
+    {
+        return Err(refused());
+    }
+    Ok([project, thread])
+}
+
+fn birth(
+    tx: &Transaction<'_>,
+    aggregate: &str,
+    id: &str,
+    kind: &str,
+    command: &str,
+) -> Stored<Birth> {
+    Ok(tx.query_row(
+        "SELECT e.sequence,e.event_id,e.command_id,e.occurred_at,e.payload_json,e.metadata_json
+         FROM orchestration_events e JOIN orchestration_command_receipts r
+           ON r.command_id=e.command_id AND r.result_sequence=e.sequence
+         WHERE e.aggregate_kind=?1 AND e.stream_id=?2 AND e.event_type=?3
+           AND e.stream_version=0 AND e.application_event_version=2 AND e.actor_kind='server'
+           AND e.causation_event_id IS NULL AND e.correlation_id=e.command_id
+           AND e.sequence BETWEEN 1 AND 9007199254740991
+           AND octet_length(e.payload_json)<=8192 AND octet_length(e.metadata_json)<=8192
+           AND r.aggregate_kind=?1 AND r.aggregate_id=?2 AND r.command_type=?4
+           AND r.accepted_at=e.occurred_at AND r.error IS NULL AND r.status='accepted'",
+        params![aggregate, id, kind, command],
+        |row| {
+            Ok(Birth {
+                sequence: row.get(0)?,
+                event_id: row.get(1)?,
+                command: row.get(2)?,
+                at: row.get(3)?,
+                payload: row.get(4)?,
+                metadata: row.get(5)?,
+            })
+        },
+    )?)
+}
+
+fn refused() -> StoreError {
+    StoreError("bound event-shell read-only completion unavailable".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        command::ServerCommand,
+        dormant_shell_owner::DormantShellOwner,
+        ids::{ProviderSessionId, ThreadId},
+    };
+    use super::*;
+    use serde_json::json;
+
+    fn generated() -> (DormantShellOwner, BoundAcpStart) {
+        let owner = DormantShellOwner::new().unwrap();
+        let thread_id = ThreadId::new(uuid::Uuid::new_v4().to_string());
+        let command = ServerCommand::decode_client(&json!({
+            "type":"thread.create", "commandId":uuid::Uuid::new_v4().to_string(),
+            "threadId":thread_id, "projectId":owner.project_id(), "title":"Generated original",
+            "createdBy":"user","creationSource":"web",
+            "modelSelection":{"instanceId":owner.provider_instance(),"model":owner.model()},
+            "runtimeMode":"approval-required","interactionMode":"default","branch":null,"worktreePath":null
+        })).unwrap();
+        owner.dispatch_thread_create(&command).unwrap();
+        let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
+        let at = "2026-12-08T00:00:00.000Z";
+        let binding = BoundAcpStart::capture(
+            owner.project_id(), &thread_id, &session, owner.provider_instance(), owner.workspace(),
+            &json!({
+                "id":session,"driver":"acp","providerInstanceId":owner.provider_instance(),"status":"ready",
+                "cwd":owner.workspace(),"model":owner.model(),"capabilities":{},
+                "extensionStatuses":[],"createdAt":at,"updatedAt":at,"lastError":null
+            }),
+            &json!({
+                "id":format!("wire-acp:{session}"),"driver":"acp","providerInstanceId":owner.provider_instance(),
+                "providerSessionId":session,"appThreadId":thread_id,"ownerNodeId":null,
+                "nativeThreadRef":{"driver":"acp","nativeId":"synthetic-shutdown-test","strength":"strong"},
+                "nativeConversationHeadRef":null,"status":"idle","firstRunOrdinal":null,
+                "lastRunOrdinal":null,"handoffIds":[],"forkedFrom":null,
+                "pendingBackgroundTasks":[],"contextUsage":null,"createdAt":at,"updatedAt":at
+            }),
+        ).unwrap();
+        (owner, binding)
+    }
+
+    #[test]
+    fn capture_preserves_exact_original_receipt_and_detects_history_change() {
+        let (owner, binding) = generated();
+        let root = owner.workspace().parent().unwrap();
+        owner.with_store(|store| {
+            let witness = EventShellGenesis::capture(store, root, &binding)?;
+            assert!(witness.require_identity().is_ok());
+            assert!(witness.require_closed_file().is_err());
+            assert_eq!(witness.rows[1].sequence, 2);
+            store.connection().execute(
+                "UPDATE orchestration_command_receipts SET result_sequence=1 WHERE aggregate_kind='thread'",
+                [],
+            )?;
+            assert!(EventShellGenesis::capture(store, root, &binding).is_err());
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn fresh_readonly_connection_rejects_writes_and_same_content_replacement() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let root_path = root.path().canonicalize().unwrap();
+        fs::create_dir(root_path.join("workspace")).unwrap();
+        let database = root_path.join("state").join(DATABASE_FILE);
+        let store = Store::open(&root_path.join("state")).unwrap();
+        let file = identity(&database, false).unwrap();
+        let directories = directory_identities(&root_path).unwrap();
+        let birth = || Birth {
+            sequence: 0,
+            event_id: String::new(),
+            command: String::new(),
+            at: String::new(),
+            payload: String::new(),
+            metadata: String::new(),
+        };
+        let witness = EventShellGenesis {
+            root: root_path,
+            database,
+            directories,
+            file,
+            rows: [birth(), birth()],
+        };
+        close_writer(store).unwrap();
+        witness.require_closed_file().unwrap();
+        let reader = Connection::open_with_flags(
+            &witness.database,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .unwrap();
+        assert!(reader.is_readonly(rusqlite::MAIN_DB).unwrap());
+        assert!(
+            reader
+                .execute("DELETE FROM orchestration_events", [])
+                .is_err()
+        );
+        check_manifest(&reader).unwrap();
+        drop(reader);
+        let saved = witness.database.with_extension("saved");
+        fs::rename(&witness.database, &saved).unwrap();
+        fs::copy(&saved, &witness.database).unwrap();
+        assert!(witness.require_identity().is_err());
+    }
+}

@@ -56,10 +56,16 @@ type OwnerTask = Pin<Box<dyn Future<Output = ()>>>;
 type RetainedOwnerTask = Pin<Box<dyn Future<Output = Stored<BoundAcpRetainedArtifact>>>>;
 type SelectedRetainedOwnerTask = Pin<Box<dyn Future<Output = Stored<SelectedRetiredArtifact>>>>;
 
+#[cfg(unix)]
+type EventShellReopenTask =
+    Pin<Box<dyn Future<Output = Stored<super::bound_acp_native_history::BoundAcpNativeTurn>>>>;
+
 enum ProvisionedOwner {
     Temporary(OwnerTask),
     Retained(RetainedOwnerTask),
     SelectedRetained(SelectedRetainedOwnerTask),
+    #[cfg(unix)]
+    EventShellReopen(EventShellReopenTask),
 }
 
 enum ProvisionMode {
@@ -70,6 +76,8 @@ enum ProvisionMode {
     TwoSlotStoppable,
     Selected(Box<BoundAcpOwnedStore>),
     GeneratedEventShell(Box<BoundAcpOwnedStore>),
+    #[cfg(unix)]
+    ReopeningEventShell(Box<BoundAcpOwnedStore>, tokio::sync::oneshot::Receiver<()>),
     SelectedRetained(Box<BoundAcpOwnedStore>),
 }
 
@@ -408,6 +416,45 @@ pub async fn provision_generated_event_shell_bound_acp_app(
     peer: tokio::io::DuplexStream,
     deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
 ) -> Stored<(Router, OwnerTask)> {
+    let (host, owned) = generate_event_shell_thread(bind)?;
+    let (router, task) = provision(
+        host,
+        peer,
+        deliver,
+        ProvisionMode::GeneratedEventShell(Box::new(owned)),
+    )
+    .await?;
+    let ProvisionedOwner::Temporary(task) = task else {
+        return Err(refused());
+    };
+    Ok((router, task))
+}
+
+/// One-shot fresh SQLite read-only reopen after the exact in-memory peer
+/// and live writer have both ended. The trusted supervisor sends peer_eof
+/// only after observing the one correct prompt and a clean transport EOF.
+#[cfg(unix)]
+pub async fn provision_generated_event_shell_reopen_app(
+    bind: SocketAddr,
+    peer: tokio::io::DuplexStream,
+    peer_eof: tokio::sync::oneshot::Receiver<()>,
+    deliver: impl FnOnce(BoundAcpAppAccess) -> Stored<()>,
+) -> Stored<(Router, EventShellReopenTask)> {
+    let (host, owned) = generate_event_shell_thread(bind)?;
+    let (router, owner) = provision(
+        host,
+        peer,
+        deliver,
+        ProvisionMode::ReopeningEventShell(Box::new(owned), peer_eof),
+    )
+    .await?;
+    let ProvisionedOwner::EventShellReopen(owner) = owner else {
+        return Err(refused());
+    };
+    Ok((router, owner))
+}
+
+fn generate_event_shell_thread(bind: SocketAddr) -> Stored<(BoundAcpAppHost, BoundAcpOwnedStore)> {
     use super::{command::ServerCommand, dormant_shell_owner::DormantShellOwner};
 
     if !bind.ip().is_loopback() || bind.port() == 0 {
@@ -448,17 +495,7 @@ pub async fn provision_generated_event_shell_bound_acp_app(
     {
         return Err(refused());
     }
-    let (router, task) = provision(
-        host,
-        peer,
-        deliver,
-        ProvisionMode::GeneratedEventShell(Box::new(owned)),
-    )
-    .await?;
-    let ProvisionedOwner::Temporary(task) = task else {
-        return Err(refused());
-    };
-    Ok((router, task))
+    Ok((host, owned))
 }
 
 async fn provision<T>(
@@ -505,10 +542,17 @@ where
     let session = ProviderSessionId::new(uuid::Uuid::new_v4().to_string());
     let origin = format!("http://{}", host.bind);
 
+    #[cfg(unix)]
+    let mut event_shell_eof = None;
     let mut owned = match mode {
         ProvisionMode::Selected(owned)
         | ProvisionMode::SelectedRetained(owned)
         | ProvisionMode::GeneratedEventShell(owned) => *owned,
+        #[cfg(unix)]
+        ProvisionMode::ReopeningEventShell(owned, eof) => {
+            event_shell_eof = Some(eof);
+            *owned
+        }
         _ => BoundAcpOwnedStore::new(host.instance.clone(), Timestamp::now())?,
     };
     if retain {
@@ -598,6 +642,23 @@ where
     };
     if let Some(enrollment) = owned.selected_enrollment_mut() {
         enrollment.confirm_live(&binding, live.as_ref())?;
+    }
+    #[cfg(unix)]
+    if let Some(eof) = event_shell_eof {
+        let (owner, task) = super::bound_acp_actor::new_event_shell_reopen_owner(
+            owned, binding, adapter, live, eof,
+        )?;
+        let router = bound_acp_http_router_with_catalog(owner, config, catalog, None)?;
+        deliver(BoundAcpAppAccess {
+            origin,
+            project,
+            thread,
+            command,
+            second_command,
+            authorization,
+        })
+        .map_err(|_| refused())?;
+        return Ok((router, ProvisionedOwner::EventShellReopen(Box::pin(task))));
     }
     let (router, actor) = if let Some(second_stop) = second_stop_command {
         let second = second_command.as_ref().ok_or_else(refused)?;
