@@ -29,6 +29,7 @@ async fn main() -> std::process::ExitCode {
         (Some(flag), Some(path), None) if flag == "--headless-two" => {
             (path, demo::Mode::HeadlessTwo)
         }
+        (Some(flag), Some(path), None) if flag == "--window-two" => (path, demo::Mode::WindowTwo),
         _ => {
             print_usage();
             return ExitCode::FAILURE;
@@ -54,7 +55,7 @@ async fn main() -> std::process::ExitCode {
 ))]
 fn print_usage() {
     eprintln!(
-        "Usage: selected_bound_acp_desktop [--reopen | --headless-two] <absolute canonical trusted t3-native-desktop executable>"
+        "Usage: selected_bound_acp_desktop [--reopen | --headless-two | --window-two] <absolute canonical trusted t3-native-desktop executable>"
     );
     eprintln!(
         "Opens one disposable thread with a synthetic reply and optional Stop. No real provider or workspace."
@@ -64,6 +65,9 @@ fn print_usage() {
     );
     eprintln!(
         "With --headless-two, verify two simulated replies on one selected thread without a window."
+    );
+    eprintln!(
+        "With --window-two, open a disposable thread for up to two synthetic replies without Stop."
     );
 }
 
@@ -126,6 +130,7 @@ mod demo {
         Window,
         Reopen,
         HeadlessTwo,
+        WindowTwo,
     }
 
     pub(super) fn trusted_binary(path: &Path) -> Result<PathBuf> {
@@ -184,7 +189,8 @@ mod demo {
         let cwd = tempfile::tempdir().map_err(|_| "disposable desktop directory")?;
         let (transport, fake) = duplex(4096);
         let headless_two = mode == Mode::HeadlessTwo;
-        let peer = tokio::spawn(fake_peer(fake, headless_two));
+        let two_slots = matches!(mode, Mode::HeadlessTwo | Mode::WindowTwo);
+        let peer = tokio::spawn(fake_peer(fake, mode));
         let mut access = None;
         let host = BoundAcpAppHost {
             bind: address,
@@ -195,7 +201,7 @@ mod demo {
             access = Some(granted);
             Ok(())
         };
-        let provisioned = if headless_two {
+        let provisioned = if two_slots {
             async {
                 let mut prepared = prepare_selected_bound_acp_app(host, catalog, selected)?;
                 let witness = prepared.activation_witness()?;
@@ -263,7 +269,7 @@ mod demo {
             if access.origin != format!("http://{address}")
                 || access.project.as_str() != project_id
                 || access.thread.as_str() != thread_id
-                || second.is_some() != headless_two
+                || second.is_some() != two_slots
                 || second.is_some_and(|second| {
                     let exact_id = |value: &str| {
                         uuid::Uuid::parse_str(value).is_ok_and(|parsed| {
@@ -300,10 +306,10 @@ mod demo {
             .map_err(|_| "desktop handoff encoding")?;
             let expected = access.command.clone();
             drop(access);
-            let window = if headless_two {
-                ComposerWindow::HeadlessTwo
-            } else {
-                ComposerWindow::Live
+            let window = match mode {
+                Mode::HeadlessTwo => ComposerWindow::HeadlessTwo,
+                Mode::WindowTwo => ComposerWindow::WindowTwo,
+                _ => ComposerWindow::Live,
             };
             let result = run_desktop(&binary, cwd.path(), window, &bytes).await;
             bytes.fill(0);
@@ -337,11 +343,15 @@ mod demo {
         if mode == Mode::Reopen {
             let artifact = artifact.ok_or("no completed saved reply was available to reopen")?;
             run_reopened(&binary, artifact, expected, &project_id, &thread_id).await?;
-        } else if headless_two {
+        } else if two_slots {
             if artifact.is_some() {
                 return Err("unexpected retired artifact for two-turn demo");
             }
-            print!("{TWO_RECEIPT}");
+            // The interactive window may close without submitting both turns.
+            // Only the exact headless fixture can issue a completion receipt.
+            if headless_two {
+                print!("{TWO_RECEIPT}");
+            }
         }
         Ok(())
     }
@@ -350,6 +360,7 @@ mod demo {
         Live,
         Saved,
         HeadlessTwo,
+        WindowTwo,
     }
 
     async fn run_reopened(
@@ -441,6 +452,7 @@ mod demo {
             ComposerWindow::Live => &["--native-projects", "--private-bound-acp-handoff-stdin"],
             ComposerWindow::Saved => &["--retained-bound-acp-stdin"],
             ComposerWindow::HeadlessTwo => &["--private-selected-two-check-stdin"],
+            ComposerWindow::WindowTwo => &["--private-selected-two-window-stdin"],
         };
         let headless_two = matches!(window, ComposerWindow::HeadlessTwo);
         command
@@ -531,7 +543,7 @@ mod demo {
         }
     }
 
-    async fn fake_peer(stream: DuplexStream, headless_two: bool) -> Result<()> {
+    async fn fake_peer(stream: DuplexStream, mode: Mode) -> Result<()> {
         let (read, write) = split(stream);
         let mut input = AcpTransport::new(BufReader::new(read), sink());
         let mut output = AcpTransport::new(BufReader::new(empty()), write);
@@ -563,8 +575,10 @@ mod demo {
             .await
             .map_err(|_| "synthetic session")?;
 
-        if headless_two {
-            return complete_two(&mut input, &mut output).await;
+        match mode {
+            Mode::HeadlessTwo => return complete_two(&mut input, &mut output).await,
+            Mode::WindowTwo => return complete_window_turns(&mut input, &mut output).await,
+            _ => {}
         }
 
         let Some(frame) = input.read_frame().await.map_err(|_| "synthetic prompt")? else {
@@ -693,6 +707,130 @@ mod demo {
         match input.read_frame().await.map_err(|_| "synthetic shutdown")? {
             None => Ok(()),
             _ => Err("unexpected third selected turn or Stop"),
+        }
+    }
+
+    // Match the native composer’s literal prompt admission in the injected
+    // peer as well. Never echo, log, interpret, or pass through entered text.
+    fn window_prompt(value: &Value) -> bool {
+        let Some([part]) = value
+            .get("prompt")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+        else {
+            return false;
+        };
+        let Some(text) = part.get("text").and_then(Value::as_str) else {
+            return false;
+        };
+        let content = text.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
+        text.len() <= 512
+            && !content.is_empty()
+            && !content.starts_with('/')
+            && text.chars().all(|ch| {
+                (!ch.is_control() || matches!(ch, '\n' | '\t'))
+                    && !matches!(
+                        ch,
+                        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                    )
+            })
+            && *value == json!({"sessionId":PEER_SESSION,"prompt":[{"type":"text","text":text}]})
+    }
+
+    async fn complete_window_turns(input: &mut PeerIn, output: &mut PeerOut) -> Result<()> {
+        let mut first_id = None;
+        for (message, reply) in [
+            (
+                "selected-demo-window-first-reply",
+                "Synthetic preview reply 1 of 2. No real provider was contacted.",
+            ),
+            (
+                "selected-demo-window-second-reply",
+                "Synthetic preview reply 2 of 2 on the same session. No real provider was contacted.",
+            ),
+        ] {
+            let Some(frame) = input.read_frame().await.map_err(|_| "synthetic prompt")? else {
+                // The user may close before submitting either turn.
+                return Ok(());
+            };
+            let Frame::Request {
+                id,
+                method,
+                params: Some(prompt),
+            } = frame
+            else {
+                return Err("unexpected interactive selected turn");
+            };
+            if method != "session/prompt"
+                || first_id.as_ref() == Some(&id)
+                || !window_prompt(&prompt)
+            {
+                return Err("unexpected interactive selected turn scope");
+            }
+            if first_id.is_none() {
+                first_id = Some(id.clone());
+            }
+            output
+                .write_frame(&Frame::Success {
+                    id,
+                    result: json!({}),
+                })
+                .await
+                .map_err(|_| "synthetic acknowledgement")?;
+            sleep(Duration::from_millis(25)).await;
+            update(
+                output,
+                json!({
+                    "sessionUpdate":"agent_message_chunk",
+                    "messageId":message,
+                    "content":{"type":"text","text":reply}
+                }),
+            )
+            .await?;
+            update(
+                output,
+                json!({
+                    "sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"
+                }),
+            )
+            .await?;
+        }
+        match input.read_frame().await.map_err(|_| "synthetic shutdown")? {
+            None => Ok(()),
+            _ => Err("unexpected third selected turn or Stop"),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn interactive_selected_prompt_requires_one_bounded_literal_in_the_exact_session() {
+            let prompt = |text: &str| json!({"sessionId":PEER_SESSION,"prompt":[{"type":"text","text":text}]});
+            assert!(window_prompt(&prompt(
+                "First paragraph.\n\tSecond paragraph."
+            )));
+            assert!(window_prompt(&prompt(&"x".repeat(512))));
+            for text in [
+                "",
+                " \u{feff} ",
+                " /command",
+                "control\u{0000}",
+                "direction\u{202e}",
+            ] {
+                assert!(!window_prompt(&prompt(text)));
+            }
+            assert!(!window_prompt(&prompt(&"x".repeat(513))));
+            let mut wrong = prompt("literal");
+            wrong["sessionId"] = json!("some-other-session");
+            assert!(!window_prompt(&wrong));
+            let mut extra = prompt("literal");
+            extra["prompt"][0]["additional"] = json!(true);
+            assert!(!window_prompt(&extra));
+            assert!(!window_prompt(&json!({
+                "sessionId": PEER_SESSION, "prompt": [{"type":"image","text":"data"}]
+            })));
         }
     }
 

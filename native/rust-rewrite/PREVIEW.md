@@ -130,13 +130,15 @@ database. These commands do not ship a production app or claim visual parity.
 ### Check two turns on the selected preview thread
 
 ```sh
+bash tools/run_preview.sh --selected-two
 bash tools/run_preview.sh --headless --selected-two
 ```
 
-This Linux check selects one thread from a fresh disposable catalog, sends
-two generated prompts to the same simulated session, and verifies both
-completed replies. It does not use an existing workspace or sign in to a
-provider. Stop is unavailable in this check; the separate Stop previews
+The Linux window opens one selected thread from a fresh disposable catalog.
+Send a prompt, let the simulated reply finish, then send one follow-up.
+The headless command sends two generated prompts and verifies both replies
+on the same session. Neither mode uses an existing workspace or signs in
+to a provider. This preview does not offer Stop; the separate Stop previews
 are unchanged.
 
 ### Save a synthetic preview and open it later

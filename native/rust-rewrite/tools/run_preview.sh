@@ -10,7 +10,7 @@ Usage: bash tools/run_preview.sh [--headless] [--app [--app-screen=ID] | --origi
   --app       Open the native app shell on a read-only disposable fixture.
   --original-chat Choose a title and start the original-event Rust chat (Linux, simulated ACP).
   --original-reopen Send once and reopen its saved reply in a separate window (Linux, simulated ACP).
-  --selected-two Check two completed turns on the same selected disposable thread (Linux, --headless required).
+  --selected-two Open a selected disposable thread for two simulated turns, or run its headless check (Linux).
   --archive-save=/absolute/path Save one completed original-event preview to a new private directory (Linux).
   --archive-save-two=/absolute/path Save two generated, completed preview turns (Linux, --headless required).
   --archive-open=/absolute/path Open a saved preview offline without starting a server (Linux).
@@ -80,11 +80,6 @@ if [[ -n "$original_mode" ]] && { (( app || read_only )) || (( ${#appearance_arg
     exit 2
 fi
 
-if [[ "$original_mode" == --selected-two ]] && (( ! headless )); then
-    printf '%s\n' 'Checking two selected preview turns requires --headless.' >&2
-    exit 2
-fi
-
 if [[ "$original_mode" == --archive-save-two ]] && (( ! headless )); then
     printf '%s\n' 'Saving two generated preview turns requires --headless.' >&2
     exit 2
@@ -138,7 +133,8 @@ if [[ -n "$original_mode" ]]; then
             mode=--pick-new-thread
             if (( headless )); then mode=--headless-original-thread-two; fi ;;
         --selected-two)
-            mode=--headless-two ;;
+            mode=--window-two
+            if (( headless )); then mode=--headless-two; fi ;;
         --archive-save)
             mode=--save-original-transcript
             if (( headless )); then mode=--headless-save-original-transcript; fi ;;

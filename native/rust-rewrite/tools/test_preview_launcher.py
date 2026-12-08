@@ -115,7 +115,7 @@ class PreviewLauncherTest(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines()[1:], [expected, str(expected_desktop)])
             self.assertFalse((self.root / "server.pid").exists())
 
-    def test_selected_two_has_a_dedicated_headless_path(self):
+    def test_selected_two_has_dedicated_window_and_headless_paths(self):
         result = subprocess.run(
             self.command + ["--selected-two"], env=self.env,
             capture_output=True, text=True, check=True, timeout=3,
@@ -128,8 +128,11 @@ class PreviewLauncherTest(unittest.TestCase):
             [arg for arg in self.command if arg != "--headless"] + ["--selected-two"],
             env={**self.env, "DISPLAY": ":999"}, capture_output=True, text=True, timeout=3,
         )
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("requires --headless", result.stderr)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(
+            result.stdout.splitlines()[1:],
+            ["--window-two", str(self.root / "desktop/debug/t3-native-desktop")],
+        )
         self.assertFalse((self.root / "server.pid").exists())
 
     def test_archive_modes_pass_one_literal_absolute_path(self):

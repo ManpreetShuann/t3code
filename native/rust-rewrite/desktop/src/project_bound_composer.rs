@@ -15,6 +15,7 @@ pub(crate) struct BoundComposerHandoff {
     client: Arc<BoundAcpProjectClient>,
     attempt: BoundProjectAttempt,
     second: Option<BoundProjectAttempt>,
+    selected_natural_only: bool,
     turns: [Option<BoundTurn>; 2],
     in_flight: Option<(BoundSlot, BoundAttemptKey)>,
     last_observed: Option<(BoundSlot, BoundAttemptKey)>,
@@ -69,6 +70,7 @@ impl BoundComposerHandoff {
             client: Arc::new(client),
             attempt: BoundProjectAttempt::new(command)?,
             second: None,
+            selected_natural_only: false,
             turns: [None, None],
             in_flight: None,
             last_observed: None,
@@ -103,6 +105,29 @@ impl BoundComposerHandoff {
             return None;
         }
         Some(self)
+    }
+
+    /// A dedicated capability of the selected window launch, not inferred
+    /// from an absent second Stop grant on ordinary two-slot handoffs.
+    pub(crate) fn with_selected_natural_followup(
+        self,
+        command: Option<String>,
+        allow_second_stop: bool,
+    ) -> Option<Self> {
+        if allow_second_stop || command.is_none() {
+            return None;
+        }
+        let mut handoff = self.with_second_command(command, false)?;
+        handoff.selected_natural_only = true;
+        Some(handoff)
+    }
+
+    pub(crate) fn verify_selected_preview_catalog(&self) -> Result<(), &'static str> {
+        let snapshot = self.client.catalog(&self.project, &self.thread)?;
+        if !self.selected_natural_only || self.catalog_thread(&snapshot).is_none() {
+            return Err("The selected ACP preview did not confirm the exact demo thread.");
+        }
+        Ok(())
     }
 
     fn active_slot(&self) -> BoundSlot {
@@ -147,8 +172,9 @@ impl BoundComposerHandoff {
         (project.id == self.project
             && thread.project_id == self.project
             && thread.id == self.thread
-            && thread.archived_sequence.is_none())
-        .then(|| thread.id.clone())
+            && thread.archived_sequence.is_none()
+            && (!self.selected_natural_only || thread.title == "Selected demo thread"))
+            .then(|| thread.id.clone())
     }
 
     pub(super) fn phase(&self) -> BoundAttemptPhase {
@@ -172,7 +198,11 @@ impl BoundComposerHandoff {
     }
 
     pub(super) fn can_stop(&self) -> bool {
-        self.active_visit && self.active_attempt().can_stop()
+        self.allows_stop() && self.active_visit && self.active_attempt().can_stop()
+    }
+
+    fn allows_stop(&self) -> bool {
+        !self.selected_natural_only
     }
 
     pub(super) fn can_check_eligibility(&self) -> bool {
@@ -187,7 +217,9 @@ impl BoundComposerHandoff {
     }
 
     pub(super) fn notice(&self) -> &'static str {
-        if self.second.is_some() {
+        if self.selected_natural_only {
+            "Selected thread preview · two simulated turns · Stop unavailable"
+        } else if self.second.is_some() {
             "Bound ACP composer · up to two approved messages"
         } else {
             "Bound ACP composer · one approved message"
@@ -272,7 +304,10 @@ impl ProjectView {
         let Some(handoff) = &mut self.bound_handoff else {
             return;
         };
-        if !handoff.active_visit || (handoff.busy() && !matches!(op, BoundOp::Stop)) {
+        if !handoff.active_visit
+            || (matches!(op, BoundOp::Stop) && !handoff.allows_stop())
+            || (handoff.busy() && !matches!(op, BoundOp::Stop))
+        {
             return;
         }
         let slot = handoff.active_slot();
@@ -476,6 +511,86 @@ mod tests {
         snapshot.threads[0].project_id = PROJECT.into();
         snapshot.threads.push(snapshot.threads[0].clone());
         assert!(handoff.catalog_thread(&snapshot).is_none());
+    }
+
+    #[test]
+    fn selected_window_requires_exact_two_command_catalog_and_has_no_stop() {
+        const PROJECT: &str = "417195bb-38c8-4659-8380-60f06db746a9";
+        const THREAD: &str = "2deee2d5-9f43-435d-8ff1-f6766cda6fd4";
+        const FIRST: &str = "f469df95-7a13-4b75-8e53-6835f5405398";
+        const SECOND: &str = "3fd656d4-36c8-4627-908e-c039e9746a2b";
+        let new = || {
+            let client =
+                BoundAcpProjectClient::new("127.0.0.1:20000".parse().unwrap(), &"a".repeat(64))
+                    .unwrap();
+            BoundComposerHandoff::new(PROJECT.into(), THREAD.into(), FIRST, client).unwrap()
+        };
+
+        assert!(new().with_selected_natural_followup(None, false).is_none());
+        for id in [PROJECT, THREAD, FIRST, "malformed"] {
+            assert!(
+                new()
+                    .with_selected_natural_followup(Some(id.into()), false)
+                    .is_none()
+            );
+        }
+        assert!(
+            new()
+                .with_selected_natural_followup(Some(SECOND.into()), true)
+                .is_none()
+        );
+        let mut selected = new()
+            .with_selected_natural_followup(Some(SECOND.into()), false)
+            .unwrap();
+        let mut legacy = new()
+            .with_second_command(Some(SECOND.into()), false)
+            .unwrap();
+
+        let mut snapshot = Snapshot {
+            sequence: 2,
+            projects: vec![Project {
+                id: PROJECT.into(),
+                title: "Demo".into(),
+            }],
+            threads: vec![Thread {
+                id: THREAD.into(),
+                project_id: PROJECT.into(),
+                title: "Unrelated thread".into(),
+                archived_sequence: None,
+            }],
+        };
+        assert!(selected.catalog_thread(&snapshot).is_none());
+        assert_eq!(legacy.catalog_thread(&snapshot).as_deref(), Some(THREAD));
+        snapshot.threads[0].title = "Selected demo thread".into();
+        assert_eq!(selected.catalog_thread(&snapshot).as_deref(), Some(THREAD));
+
+        for handoff in [&mut selected, &mut legacy] {
+            handoff.active_visit = true;
+            handoff.attempt.select(true);
+            let send = handoff.attempt.begin_send("First prompt").unwrap();
+            handoff.attempt.apply(
+                send,
+                Ok(BoundRun::Running {
+                    prefix: String::new(),
+                }),
+            );
+        }
+        assert!(selected.attempt.can_stop());
+        assert!(!selected.can_stop());
+        assert!(legacy.can_stop());
+
+        selected.eligibility = Eligibility::Eligible;
+        let second = selected.second.as_mut().unwrap();
+        second.select(true);
+        let send = second.begin_send("Second prompt").unwrap();
+        second.apply(
+            send,
+            Ok(BoundRun::Running {
+                prefix: String::new(),
+            }),
+        );
+        assert!(matches!(selected.active_slot(), BoundSlot::Second));
+        assert!(!selected.can_stop());
     }
 
     #[test]

@@ -4323,9 +4323,87 @@ fn parse_scripted_engine_fixture(
     ))
 }
 
+const SELECTED_TWO_WINDOW: &str = "--private-selected-two-window-stdin";
+
+fn selected_two_window(args: &[std::ffi::OsString]) -> Result<bool, ()> {
+    let flag = SELECTED_TWO_WINDOW.as_bytes();
+    if !args.iter().any(|arg| {
+        let bytes = arg.as_encoded_bytes();
+        bytes == flag
+            || bytes
+                .strip_prefix(flag)
+                .is_some_and(|suffix| suffix.starts_with(b"="))
+    }) {
+        return Ok(false);
+    }
+    match args {
+        [only] if only == SELECTED_TWO_WINDOW => Ok(true),
+        _ => Err(()),
+    }
+}
+
+#[test]
+fn selected_two_window_flag_requires_exact_standalone_argument() {
+    let parse = |args: &[&str]| {
+        selected_two_window(
+            &args
+                .iter()
+                .copied()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(parse(&[]), Ok(false));
+    assert_eq!(parse(&["--private-selected-two-check-stdin"]), Ok(false));
+    assert_eq!(parse(&[SELECTED_TWO_WINDOW]), Ok(true));
+    assert_eq!(parse(&[SELECTED_TWO_WINDOW, "--native-projects"]), Err(()));
+    assert_eq!(parse(&[SELECTED_TWO_WINDOW, SELECTED_TWO_WINDOW]), Err(()));
+    assert_eq!(parse(&["--private-selected-two-window-stdin=1"]), Err(()));
+}
+
+fn run_selected_two_window() -> Result<(), &'static str> {
+    let access = bound_acp_project_handoff::BoundAcpProjectHandoff::load_stdin()?;
+    let handoff = project_app::BoundComposerHandoff::new(
+        access.project,
+        access.thread,
+        &access.command,
+        access.client,
+    )
+    .and_then(|handoff| {
+        handoff.with_selected_natural_followup(access.second_command, access.allow_second_stop)
+    })
+    .ok_or("The selected ACP window handoff was invalid.")?;
+    handoff.verify_selected_preview_catalog()?;
+    project_app::run(
+        thread::Session::disabled_for_bound_composer(),
+        Appearance::default(),
+        None,
+        None,
+        false,
+        false,
+        project_app::WirePreview::None,
+        Some(handoff),
+    );
+    Ok(())
+}
+
 fn main() {
     let args = std::env::args_os().collect::<Vec<_>>();
     let private_args = args.get(1..).unwrap_or_default();
+    match selected_two_window(private_args) {
+        Ok(true) => {
+            if let Err(error) = run_selected_two_window() {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Err(()) => {
+            eprintln!("Use the private selected ACP window flag by itself.");
+            std::process::exit(2);
+        }
+        Ok(false) => {}
+    }
     const ARCHIVE_CHECK: &str = "--private-preview-archive-check-stdin";
     const ARCHIVE_VIEW: &str = "--private-preview-archive-stdin";
     if private_args.iter().any(|arg| {
