@@ -311,7 +311,23 @@ async fn opted_in_original_navigation_uses_exact_read_cookie_and_discloses_only_
     });
     for _ in 0..2 {
         let read = request(&enabled, Method::GET, ROUTE, &headers).await;
-        assert_eq!(answer(read, StatusCode::OK).await, expected);
+        assert_eq!(read.status(), StatusCode::OK);
+        assert_eq!(read.headers()[header::CACHE_CONTROL], "private, no-store");
+        let bytes = to_bytes(read.into_body(), 16 * 1024).await.unwrap();
+        let mut decoder = serde_json::Deserializer::from_slice(&bytes);
+        let catalog = t3_native_protocol::persisted_navigation::PersistedNavigationCatalog::decode_for_project(
+            &mut decoder,
+            bytes.len(),
+            APPROVED,
+        )
+        .unwrap();
+        decoder.end().unwrap();
+        assert_eq!(serde_json::to_value(&catalog).unwrap(), expected);
+        assert_eq!(
+            catalog.exact_thread("fixture-z").unwrap().project_id(),
+            APPROVED
+        );
+        assert!(catalog.exact_thread(" fixture-z").is_none());
     }
     for (method, path, status) in [
         (Method::GET, "/api/projects", StatusCode::NOT_FOUND),

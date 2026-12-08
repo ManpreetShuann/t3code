@@ -1065,6 +1065,16 @@ fn catalog_rows<'a>(
     rows
 }
 
+fn catalog_thread_reveal_index(
+    rows: &[CatalogRow<'_>],
+    project: &str,
+    thread: &str,
+) -> Option<usize> {
+    rows.iter().position(|row| {
+        matches!(row, CatalogRow::Thread(item, _) if item.project_id == project && item.id == thread)
+    })
+}
+
 fn active_catalog_threads<'a, 'rows>(
     rows: &'rows [CatalogRow<'a>],
 ) -> impl DoubleEndedIterator<Item = (usize, &'a project_data::Thread)> + 'rows {
@@ -5051,21 +5061,32 @@ impl ProjectView {
         cx.notify();
     }
 
+    fn scroll_to_selected_thread_if_visible(&self) {
+        if !self.sidebar_visible || self.stale {
+            return;
+        }
+        if let Some(thread) = self.selected_thread()
+            && let Some(index) = catalog_thread_reveal_index(
+                &self.catalog_rows(true),
+                &thread.project_id,
+                &thread.id,
+            )
+        {
+            // ScrollHandle applies the default nearest strategy at prepaint,
+            // after the newly visible sidebar has real row bounds.
+            self.sidebar_scroll.scroll_to_item(index);
+        }
+    }
+
     fn reveal_and_scroll_selected_project(&mut self) {
-        let Some((project_id, thread_id)) = self
+        let Some(project_id) = self
             .selected_thread()
-            .map(|thread| (thread.project_id.clone(), thread.id.clone()))
+            .map(|thread| thread.project_id.clone())
         else {
             return;
         };
         self.collapsed_projects.remove(&project_id);
-        if self.sidebar_visible
-            && let Some(index) = self.catalog_rows(true).iter().position(
-                |row| matches!(row, CatalogRow::Thread(thread, _) if thread.id == thread_id),
-            )
-        {
-            self.sidebar_scroll.scroll_to_item(index);
-        }
+        self.scroll_to_selected_thread_if_visible();
     }
 
     fn navigate_thread_shortcut(
@@ -5477,6 +5498,11 @@ impl ProjectView {
         self.finish_sidebar_drag();
         self.sidebar_visible = !self.sidebar_visible;
         self.sidebar_resize_epoch = self.sidebar_resize_epoch.wrapping_add(1);
+        if self.sidebar_visible && self.history_enabled() {
+            // Reopening does not widen the visible scope or recalculate
+            // selection, unlike navigating to a different saved thread.
+            self.scroll_to_selected_thread_if_visible();
+        }
         match focus {
             SidebarFocusTransition::Keep => {}
             SidebarFocusTransition::ToToggle => self.sidebar_toggle_focus.focus(window),
@@ -7432,6 +7458,12 @@ mod tests {
         );
         assert_eq!(rows.len(), 8);
         assert!(matches!(rows[5], CatalogRow::Thread(thread, true) if thread.id == "a-dormant"));
+        assert_eq!(
+            catalog_thread_reveal_index(&rows, "a", "a-dormant"),
+            Some(5)
+        );
+        assert_eq!(catalog_thread_reveal_index(&rows, "a", "b-active"), None);
+        assert_eq!(catalog_thread_reveal_index(&rows, "a", "missing"), None);
         let step = |id, previous| {
             adjacent_catalog_thread(&rows, id, previous)
                 .map(|(index, thread)| (index, thread.id.as_str()))
@@ -7488,6 +7520,14 @@ mod tests {
         pins.sequence = snapshot.sequence;
         pins.pins[0].project_id = "missing".into();
         assert!(!exact_project_pins(&snapshot, &pins));
+        assert_eq!(
+            catalog_thread_reveal_index(&collapsed, "a", "a-regular"),
+            None
+        );
+        assert_eq!(
+            catalog_thread_reveal_index(&collapsed, "b", "b-active"),
+            Some(2)
+        );
         assert_eq!(collapsed.len(), 3);
         assert!(matches!(collapsed[0], CatalogRow::Project(project) if project.id == "a"));
         assert!(matches!(collapsed[1], CatalogRow::Project(project) if project.id == "b"));
