@@ -651,6 +651,24 @@ async fn exercise_phased(rename: bool) {
     let (reused, _) = upgrade(address, &origin, Some(&fresh), None).await;
     assert!(matches!(reused, 401 | 403));
     assert_original_labels(&mut socket, thread, create_scope.project.as_str()).await;
+    // A Send on another authenticated socket must wake a quiet sidebar.
+    let mut sidebar = if rename {
+        None
+    } else {
+        let ticket = mint(&router, address, &origin, &cookie).await;
+        let (status, mut sidebar) = upgrade(address, &origin, Some(&ticket), None).await;
+        assert_eq!(status, 101);
+        subscribe_create_shell(&mut sidebar, "bound-shell", json!({
+            "afterSequence": create_sequence, "requestCompletionMarker": true,
+            "httpSnapshotFallback": true,
+            "knownProjectIdentities": startup_shell["projectIdentities"],
+        })).await;
+        let caught_up = frame_json(&mut sidebar).await;
+        assert_eq!(caught_up["requestId"], "bound-shell");
+        assert_eq!(caught_up["values"], json!([{"kind":"synchronized"}]));
+        send_json(&mut sidebar, json!({"_tag":"Ack","requestId":"bound-shell"})).await;
+        Some(sidebar)
+    };
     send_json(&mut socket, exact("fresh-send")).await;
     let accepted = timeout(Duration::from_secs(2), frame_json(&mut socket))
         .await.expect("Send reply");
@@ -665,6 +683,9 @@ async fn exercise_phased(rename: bool) {
             .await.expect("exact Send receipt replay"),
         ack("replay-same-receipt", send_sequence)
     );
+    if let Some(sidebar) = &mut sidebar {
+        assert!(timeout(Duration::from_millis(150), frame_json(sidebar)).await.is_err());
+    }
     finish.send(()).unwrap();
     let projection = timeout(Duration::from_secs(3), async {
         loop {
@@ -741,6 +762,31 @@ async fn exercise_phased(rename: bool) {
     assert_eq!(shell_thread["latestRunId"], projection["runs"][0]["id"]);
     assert_eq!(shell_thread["latestRunCompletedAt"], projection["runs"][0]["completedAt"]);
     assert_eq!(shell_thread["visibleItemCount"], 2);
+    if let Some(mut sidebar) = sidebar {
+        let live = frame_json(&mut sidebar).await;
+        let delta = json!({"kind":"thread.updated","sequence":shell["snapshotSequence"],
+                           "location":"active","thread":shell_thread});
+        assert_eq!(live["requestId"], "bound-shell");
+        assert_eq!(live["values"], json!([delta]));
+        send_json(&mut sidebar, json!({
+            "_tag":"Interrupt","requestId":"bound-shell","interruptors":[]
+        })).await;
+        let interrupted = frame_json(&mut sidebar).await;
+        assert_eq!(interrupted["requestId"], "bound-shell");
+        assert_eq!(interrupted["exit"]["cause"][0]["_tag"], "Interrupt");
+
+        let ticket = mint(&router, address, &origin, &cookie).await;
+        let (status, mut replay) = upgrade(address, &origin, Some(&ticket), None).await;
+        assert_eq!(status, 101);
+        subscribe_create_shell(&mut replay, "bound-replay", json!({
+            "afterSequence": create_sequence, "requestCompletionMarker": true,
+            "httpSnapshotFallback": true,
+        })).await;
+        let caught_up = frame_json(&mut replay).await;
+        assert_eq!(caught_up["requestId"], "bound-replay");
+        assert_eq!(caught_up["values"], json!([delta, {"kind":"synchronized"}]));
+    }
+
     let request_family = |id, thread| json!({
         "_tag":"Request","id":id,"tag":"orchestration.getThreadFamily","headers":[],
         "payload":{"threadId":thread}

@@ -19,7 +19,7 @@ use t3_native_protocol::AuthDescriptor;
 use tokio::time::{MissedTickBehavior, interval, timeout, timeout_at};
 
 use super::{
-    chunk, failure,
+    chunk, client_create_shell_stream as shell_stream, failure,
     original_bound_startup::{
         ConfigFixture, decode_config_request, decode_lifecycle_request, decode_probe_request,
         probe_exit,
@@ -33,6 +33,7 @@ use crate::services::orch_engine::{
     bound_acp_app_handoff::OriginalDispatchStartupShell,
     bound_acp_original_bounded::BoundAcpOriginalBounded,
     command::ServerCommand,
+    dormant_shell_snapshot::DormantShellStream,
     ids::{CommandId, MessageId, ThreadId},
     ordinary_text_dispatch::{
         MAX_SIGNED_DISPATCH_WIRE_FRAME_BYTES, bind_ordinary_text_dispatch,
@@ -133,6 +134,7 @@ impl Lane {
         config_auth: impl Fn() -> Option<AuthDescriptor>,
     ) -> Option<&'static str> {
         let mut watch: Option<Watch> = None;
+        let mut shell: Option<shell_stream::Subscription> = None;
         let mut config: Option<ConfigSubscription> = None;
         let mut lifecycle = Vec::new();
         let mut replay: Option<ActiveReplay> = None;
@@ -141,9 +143,51 @@ impl Lane {
         let mut find_deadline: Option<(Reservation, Instant)> = None;
         let mut tick = interval(POLL_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut shell_tick = interval(POLL_INTERVAL);
+        shell_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         while active() {
+            let shell_cursor = shell
+                .as_ref()
+                .and_then(shell_stream::Subscription::poll_cursor);
             let next = tokio::select! {
                 message = socket.recv() => message,
+                _ = shell_tick.tick(), if shell_cursor.is_some() => {
+                    if !active() {
+                        return None;
+                    }
+                    if self.startup_json().is_some() {
+                        continue;
+                    }
+                    let batch = timeout(
+                        POLL_LIMIT,
+                        self.owner.original_completed_shell_replay(Some(shell_cursor?), false, false),
+                    ).await;
+                    if !active() {
+                        return None;
+                    }
+                    let subscription = shell.as_mut()?;
+                    let outbound = match batch {
+                        // A running or not-yet-delivered first turn contributes no snapshot.
+                        Ok(Ok(None)) | Err(_) => None,
+                        Ok(Ok(Some(batch))) => match subscription.apply_live(batch) {
+                            Ok(reply) => reply,
+                            Err(()) => {
+                                let reply = shell_stream::unavailable(subscription.id());
+                                shell = None;
+                                Some(reply)
+                            }
+                        },
+                        Ok(Err(_)) => {
+                            let reply = shell_stream::unavailable(subscription.id());
+                            shell = None;
+                            Some(reply)
+                        }
+                    };
+                    if let Some(reply) = outbound {
+                        socket.send(Message::Text(reply.to_string().into())).await.ok()?;
+                    }
+                    continue;
+                }
                 found = async { pending_find.as_mut().expect("guarded find future").await },
                         if pending_find.is_some() => {
                     pending_find = None;
@@ -203,6 +247,7 @@ impl Lane {
                             || config.as_ref().is_some_and(|c| c.id == input.request_id)
                             || find.has_id(&input.request_id)
                             || lifecycle.contains(&input.request_id)
+                            || shell.as_ref().is_some_and(|s| s.id() == &input.request_id)
                         {
                             return Some("RPC request ID is already active");
                         }
@@ -230,9 +275,16 @@ impl Lane {
                         });
                         continue;
                     }
-                    match decode(raw.as_str()) {
-                        Ok(frame) => frame,
-                        Err(()) => return Some(MALFORMED),
+                    if self.startup_shell.is_some()
+                        && self.has_startup_config()
+                        && let Some((id, input)) = shell_stream::decode(raw.as_str())
+                    {
+                        Frame::Shell(id, input)
+                    } else {
+                        match decode(raw.as_str()) {
+                            Ok(frame) => frame,
+                            Err(()) => return Some(MALFORMED),
+                        }
                     }
                 }
                 Message::Ping(_) | Message::Pong(_) => continue,
@@ -245,6 +297,7 @@ impl Lane {
                     || replay.as_ref().is_some_and(|pending| &pending.id == id)
                     || find.has_id(id)
                     || lifecycle.contains(id)
+                    || shell.as_ref().is_some_and(|active| active.id() == id)
             }) {
                 return Some("RPC request ID is already active");
             }
@@ -290,6 +343,43 @@ impl Lane {
                     lifecycle.push(id);
                     reply
                 }
+                Frame::Shell(id, input) => {
+                    if shell.is_some() {
+                        shell_stream::unavailable(&id)
+                    } else {
+                        let batch = if let Some(startup) = self.startup_json() {
+                            frozen_shell_batch(startup, &input)
+                        } else {
+                            timeout(
+                                WATCH_LIMIT,
+                                self.owner.original_completed_shell_replay(
+                                    input.after_sequence,
+                                    input.http_snapshot_fallback,
+                                    input.request_completion_marker,
+                                ),
+                            )
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .flatten()
+                        };
+                        if !active() {
+                            return None;
+                        }
+                        match batch.and_then(|batch| {
+                            shell_stream::Subscription::start(id.clone(), &input, batch).ok()
+                        }) {
+                            Some((subscription, first)) => {
+                                shell = Some(subscription);
+                                let Some(first) = first else {
+                                    continue;
+                                };
+                                first
+                            }
+                            None => shell_stream::unavailable(&id),
+                        }
+                    }
+                }
                 Frame::Subscribe(id, thread, marker) => {
                     if thread != self.thread || watch.is_some() || replay.is_some() {
                         projection_reply(&id, &thread, None)
@@ -311,6 +401,12 @@ impl Lane {
                     reply
                 }
                 Frame::Ack(id) if lifecycle.contains(&id) => continue,
+                Frame::Ack(id) if shell.as_ref().is_some_and(|active| active.id() == &id) => {
+                    let Some(reply) = shell_stream::ack(&mut shell, &id) else {
+                        continue;
+                    };
+                    reply
+                }
                 Frame::Ack(id) => {
                     if let Some(stream) = config.as_mut().filter(|stream| stream.id == id) {
                         stream.ack();
@@ -329,6 +425,9 @@ impl Lane {
                         continue;
                     };
                     reply
+                }
+                Frame::Interrupt(id) if shell.as_ref().is_some_and(|active| active.id() == &id) => {
+                    shell_stream::interrupt(&mut shell, &id)?
                 }
                 Frame::Interrupt(id) if lifecycle.contains(&id) => {
                     lifecycle.retain(|pending| pending != &id);
@@ -722,8 +821,56 @@ fn completed_watch_chunk(
     (serde_json::to_vec(&response).ok()?.len() <= MAX_CHUNK).then_some(response)
 }
 
+/// The frozen capture was ownership-verified at transfer. The stock wire snapshot
+/// must omit the HTTP-only project identity digest; an unavailable cursor is
+/// never reported as synchronized in the fallback branch.
+fn frozen_shell_batch(startup: &[u8], input: &shell_stream::Input) -> Option<DormantShellStream> {
+    let mut snapshot: Value = serde_json::from_slice(startup).ok()?;
+    let head = snapshot["snapshotSequence"].as_u64()?;
+    snapshot.as_object_mut()?.remove("projectIdentities")?;
+    let mut items = match input.after_sequence {
+        Some(cursor) if cursor == head => Vec::new(),
+        Some(_) if input.http_snapshot_fallback => {
+            return Some(DormantShellStream {
+                head,
+                items: vec![json!({"kind":"snapshot-required"})],
+                finish_after_ack: true,
+            });
+        }
+        _ => vec![json!({"kind":"snapshot","snapshot":snapshot})],
+    };
+    if input.request_completion_marker {
+        items.push(json!({"kind":"synchronized"}));
+    }
+    Some(DormantShellStream {
+        head,
+        items,
+        finish_after_ack: false,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn frozen_bound_shell_only_advertises_real_startup_state() {
+    let data = br#"{"snapshotSequence":4,"projectIdentities":"digest","projects":[],"threads":[],"archivedThreads":[]}"#;
+    let input = |after_sequence, http_snapshot_fallback| shell_stream::Input {
+        after_sequence,
+        http_snapshot_fallback,
+        request_completion_marker: true,
+    };
+    let cold = frozen_shell_batch(data, &input(None, false)).unwrap();
+    assert_eq!(cold.items[0]["snapshot"]["snapshotSequence"], 4);
+    assert!(cold.items[0]["snapshot"].get("projectIdentities").is_none());
+    let resumed = frozen_shell_batch(data, &input(Some(4), true)).unwrap();
+    assert_eq!(resumed.items, vec![json!({"kind":"synchronized"})]);
+    let fallback = frozen_shell_batch(data, &input(Some(5), true)).unwrap();
+    assert_eq!(fallback.items, vec![json!({"kind":"snapshot-required"})]);
+    assert!(fallback.finish_after_ack);
+}
+
 enum Frame {
     Ping,
+    Shell(Value, shell_stream::Input),
     Config(Value),
     Probe(Value),
     Lifecycle(Value),
@@ -749,6 +896,7 @@ impl Frame {
     fn request_id(&self) -> Option<&Value> {
         match self {
             Self::Config(id)
+            | Self::Shell(id, _)
             | Self::Probe(id)
             | Self::Lifecycle(id)
             | Self::Dispatch(id, _)

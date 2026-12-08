@@ -12,8 +12,9 @@ use tokio::{
 };
 
 #[cfg(unix)]
-use super::bound_acp_original_projects::{
-    BoundAcpOriginalProjectSnapshot, read_bound_acp_original_projects,
+use super::{
+    bound_acp_original_projects::{BoundAcpOriginalProjectSnapshot, read_bound_acp_original_projects},
+    dormant_shell_snapshot::DormantShellStream,
 };
 use super::{
     bound_acp_begin::BoundAcpBeginRequest,
@@ -154,6 +155,13 @@ enum Request {
     OriginalThreadFamily(ThreadId, oneshot::Sender<Stored<Option<Value>>>),
     #[cfg(unix)]
     OriginalCompletedShell(oneshot::Sender<Stored<Option<Value>>>),
+    #[cfg(unix)]
+    OriginalCompletedShellReplay {
+        after_sequence: Option<u64>,
+        http_snapshot_fallback: bool,
+        request_completion_marker: bool,
+        respond: oneshot::Sender<Stored<Option<DormantShellStream>>>,
+    },
     #[cfg(unix)]
     OriginalCompletedFind(
         crate::services::orchestration::thread_find::Request,
@@ -413,6 +421,27 @@ impl BoundAcpOwner {
         let (respond, response) = oneshot::channel();
         self.tx
             .try_send(Request::OriginalCompletedShell(respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    /// Ask the same completed owner for bounded shell replay from its durable
+    /// store. The authenticated caller still fences the session and timeout.
+    #[cfg(unix)]
+    pub(crate) async fn original_completed_shell_replay(
+        &self,
+        after_sequence: Option<u64>,
+        http_snapshot_fallback: bool,
+        request_completion_marker: bool,
+    ) -> Stored<Option<DormantShellStream>> {
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalCompletedShellReplay {
+                after_sequence,
+                http_snapshot_fallback,
+                request_completion_marker,
+                respond,
+            })
             .map_err(|_| refused())?;
         response.await.map_err(|_| unresolved())?
     }
@@ -1798,6 +1827,32 @@ async fn run_inner(
                 let _ = respond.send(result);
             }
             #[cfg(unix)]
+            Some(Request::OriginalCompletedShellReplay {
+                after_sequence,
+                http_snapshot_fallback,
+                request_completion_marker,
+                respond,
+            }) => {
+                if respond.is_closed() {
+                    continue;
+                }
+                let result = match saved.as_deref() {
+                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() => {
+                        super::bound_acp_original_shell::read_completed_shell_replay(
+                            &owned,
+                            binding,
+                            &send.command,
+                            send.status_request(binding, &canonical_now()),
+                            after_sequence,
+                            http_snapshot_fallback,
+                            request_completion_marker,
+                        )
+                    }
+                    _ => Ok(None),
+                };
+                let _ = respond.send(result);
+            }
+            #[cfg(unix)]
             Some(Request::OriginalCompletedFind(request, respond)) => {
                 let result = match saved.as_deref() {
                     Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
@@ -2260,6 +2315,10 @@ fn answer_second_in_progress(
         #[cfg(unix)]
         Request::OriginalCompletedShell(respond) => {
             // A second turn is in progress; no completed-only snapshot.
+            let _ = respond.send(Ok(None));
+        }
+        #[cfg(unix)]
+        Request::OriginalCompletedShellReplay { respond, .. } => {
             let _ = respond.send(Ok(None));
         }
         #[cfg(unix)]

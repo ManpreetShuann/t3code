@@ -1,5 +1,10 @@
 //! Live shell for the exact completed, local, non-forked phased ACP fixture.
+use rusqlite::Transaction;
 use serde_json::{Value, json};
+
+#[path = "bound_acp_completed_shell_replay.rs"]
+mod completed_shell_replay;
+pub(super) use completed_shell_replay::read_completed_shell_replay;
 
 use super::{
     bound_acp_native_history::BoundAcpNativeHistoryScope,
@@ -137,8 +142,20 @@ pub(super) fn read_completed_shell(
     command: &ServerCommand,
     request: FirstSendRequest<'_>,
 ) -> Stored<Option<Value>> {
+    let tx = owner.store().connection().unchecked_transaction()?;
+    let shell = read_completed_shell_in(&tx, owner, binding, command, request)?;
+    tx.commit()?;
+    Ok(shell)
+}
+
+fn read_completed_shell_in(
+    tx: &Transaction<'_>,
+    owner: &BoundAcpOwnedStore,
+    binding: &BoundAcpStart,
+    command: &ServerCommand,
+    request: FirstSendRequest<'_>,
+) -> Stored<Option<Value>> {
     let store = owner.store();
-    let tx = store.connection().unchecked_transaction()?;
     let thread = binding.thread().as_str();
     let project = binding.project().as_str();
     let scope = BoundAcpNativeHistoryScope {
@@ -150,12 +167,12 @@ pub(super) fn read_completed_shell(
     // no-fork thread and its original provider binding. Do not feed an
     // unproved row into the generic shell reader's fork traversal.
     let BoundAcpOriginalBounded::Completed(bounded) =
-        read_bound_acp_original_bounded_in(store, &tx, scope, binding, command, request)?
+        read_bound_acp_original_bounded_in(store, tx, scope, binding, command, request)?
     else {
         return Ok(None);
     };
     let shell = read_shell_snapshot(
-        &tx,
+        tx,
         &ShellQuery {
             project_id: Some(project.to_owned()),
             thread_id: Some(thread.to_owned()),
@@ -228,7 +245,7 @@ pub(super) fn read_completed_shell(
                 [project],
                 |row| row.get(0),
             )?;
-            let update = verified_project_title_update(&tx, project, binding.cwd(), &genesis)?
+            let update = verified_project_title_update(tx, project, binding.cwd(), &genesis)?
                 .ok_or_else(refused)?;
             let birth: i64 = tx.query_row(
                 "SELECT sequence FROM orchestration_events WHERE aggregate_kind='thread'
@@ -261,7 +278,6 @@ pub(super) fn read_completed_shell(
         "threads":shell.threads,
         "archivedThreads":shell.archived_threads,
     });
-    tx.commit()?;
     Ok(Some(value))
 }
 
