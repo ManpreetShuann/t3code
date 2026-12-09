@@ -53,6 +53,9 @@ pub struct ThreadState {
     /// The shell's `latestRunCompletedAt`: when the run the sidebar presents
     /// as latest ended.
     pub latest_run_completed_at: Option<String>,
+    /// Runs whose `effect:restart-continuation:<run>` outbox row is still
+    /// pending or running (`awaitsRestartContinuation`).
+    pub pending_restart_continuations: Vec<String>,
 }
 
 /// `liveSideChatIds` and the first level of `liveDeletionCascadeIds`: the

@@ -35,7 +35,7 @@ pub enum InterruptUnavailable {
 }
 
 /// Mirrors JavaScript encodeURIComponent for the one dynamic ID component.
-fn encode_id_component(value: &str) -> String {
+pub(crate) fn encode_id_component(value: &str) -> String {
     let mut out = String::new();
     for b in value.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
