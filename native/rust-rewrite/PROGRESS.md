@@ -24,6 +24,23 @@ real T3 user state are not changed by these passes.
   tombstone). With no provider runtime hosted here, session detach and title
   updates settle at once; title generation, device release and attachment
   cleanup are not run yet. `message.dispatch` is not ported.
+- **Run control and queue commands:** `thread.stop`, `run.interrupt`
+  (before the provider starts), `subagent.stop` (guards and app-owned
+  tasks), `thread.interrupt.unresponsive`, `thread.background-work.settle`
+  (no live sessions), `run.output.submit`, `thread.user-input.dismiss` and
+  `queue.resume` with an empty queue are decided by the engine. Six of
+  these plans match events and effects captured from the original
+  orchestrator (`tools/capture-orch-run.mjs`). Anything that needs a live
+  provider session, a child thread, delegated cohort disposal, the queue
+  drain or delegated-completion delivery is refused as not yet available.
+- **Cloud speech:** key saving, dictation for OpenAI, xAI, OpenRouter and
+  ElevenLabs, the OpenRouter model catalog, read-aloud voice catalogs,
+  single synthesis requests and the OpenRouter sign-in state are ported,
+  with their HTTP routes on the workspace lane. Vendor requests go through
+  `curl` with the key on standard input; a fixture checked against the
+  original (`tools/verify-cloud-speech-wire.mjs`) pins requests and
+  results. Streaming read-aloud, local voice models, the sign-in routes,
+  secret-reference keys and NFC in custom-word uniqueness are not ported.
 - **Provider selection:** `thread.model-selection.set` and `provider.switch`
   work end to end against a provider instance registry derived from server
   settings and the built-in defaults (order, enabled state and continuation

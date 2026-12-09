@@ -110,7 +110,7 @@ impl Transport for CurlTransport {
         request: VendorRequest,
         timeout: Duration,
     ) -> Result<VendorResponse, TransportError> {
-        if !request.url.starts_with("https://") {
+        if !request.url.starts_with("https://") || request.url.contains(char::is_control) {
             return Err(TransportError);
         }
         match tokio::time::timeout(timeout, send_with_curl(request, timeout)).await {
@@ -178,6 +178,14 @@ async fn send_with_curl(
         quoted(&format!("{marker}%{{http_code}}"))
     ));
     for (name, value) in &headers {
+        // `fetch` refuses a header with a line break or NUL; curl would send it
+        // as an extra header line.
+        if [name, value]
+            .iter()
+            .any(|text| text.contains(['\r', '\n', '\0']))
+        {
+            return Err(TransportError);
+        }
         config.push_str(&format!(
             "header = {}\n",
             quoted(&format!("{name}: {value}"))
