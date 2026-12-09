@@ -1,0 +1,563 @@
+{
+  "host": {
+    "home": "/home/tester",
+    "cwd": "/",
+    "stateDir": "/home/tester/.t3/userdata",
+    "env": {
+      "PATH": "/usr/bin",
+      "CLAUDE_CONFIG_DIR": "  /opt/claude-env  "
+    }
+  },
+  "cases": [
+    {
+      "label": "defaults only",
+      "settings": "{}",
+      "instances": [
+        {
+          "id": "codex",
+          "driver": "codex",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "codex",
+            "continuationKey": "codex:home:/home/tester/.codex"
+          }
+        },
+        {
+          "id": "claudeAgent",
+          "driver": "claudeAgent",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "claudeAgent",
+            "continuationKey": "claude:home:/opt/claude-env"
+          }
+        },
+        {
+          "id": "cursor",
+          "driver": "cursor",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "cursor",
+            "continuationKey": "cursor:instance:cursor"
+          }
+        },
+        {
+          "id": "fx",
+          "driver": "fx",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "fx",
+            "continuationKey": "fx:instance:fx"
+          }
+        },
+        {
+          "id": "opencode",
+          "driver": "opencode",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "opencode",
+            "continuationKey": "opencode:instance:opencode"
+          }
+        },
+        {
+          "id": "antigravity",
+          "driver": "antigravity",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "antigravity",
+            "continuationKey": "antigravity:instance:antigravity"
+          }
+        },
+        {
+          "id": "kiro",
+          "driver": "kiro",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "kiro",
+            "continuationKey": "kiro:instance:kiro"
+          }
+        },
+        {
+          "id": "pi",
+          "driver": "pi",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "pi",
+            "continuationKey": "pi:instance:pi"
+          }
+        },
+        {
+          "id": "muse",
+          "driver": "muse",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "muse",
+            "continuationKey": "muse:instance:muse"
+          }
+        }
+      ]
+    },
+    {
+      "label": "custom instances keep their order ahead of the defaults",
+      "settings": "{\"providerInstances\":{\"work\":{\"driver\":\"codex\",\"displayName\":\"  Work  \",\"config\":{\"homePath\":\"~/work-codex\"}},\"codex\":{\"driver\":\"codex\",\"environment\":[{\"name\":\"CODEX_HOME\",\"value\":\"~/env-codex\",\"sensitive\":false}]},\"claudeAlt\":{\"driver\":\"claudeAgent\",\"config\":{\"homePath\":\"/opt/claude-home/../claude/\"}},\"managed\":{\"driver\":\"codex\",\"config\":{\"setupMode\":\"managed\",\"homePath\":\"relative/home\",\"shadowHomePath\":\"~/shadow\"}},\"cursorTeam\":{\"driver\":\"cursor\",\"enabled\":true,\"accentColor\":\"#ff0000\"}}}",
+      "instances": [
+        {
+          "id": "work",
+          "driver": "codex",
+          "displayName": "Work",
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "codex",
+            "continuationKey": "codex:home:/home/tester/work-codex"
+          }
+        },
+        {
+          "id": "codex",
+          "driver": "codex",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "codex",
+            "continuationKey": "codex:home:/home/tester/env-codex"
+          }
+        },
+        {
+          "id": "claudeAlt",
+          "driver": "claudeAgent",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "claudeAgent",
+            "continuationKey": "claude:home:/opt/claude"
+          }
+        },
+        {
+          "id": "managed",
+          "driver": "codex",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "codex",
+            "continuationKey": "codex:home:/relative/home"
+          }
+        },
+        {
+          "id": "cursorTeam",
+          "driver": "cursor",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "cursor",
+            "continuationKey": "cursor:instance:cursorTeam"
+          }
+        },
+        {
+          "id": "claudeAgent",
+          "driver": "claudeAgent",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "claudeAgent",
+            "continuationKey": "claude:home:/opt/claude-env"
+          }
+        },
+        {
+          "id": "cursor",
+          "driver": "cursor",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "cursor",
+            "continuationKey": "cursor:instance:cursor"
+          }
+        },
+        {
+          "id": "fx",
+          "driver": "fx",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "fx",
+            "continuationKey": "fx:instance:fx"
+          }
+        },
+        {
+          "id": "opencode",
+          "driver": "opencode",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "opencode",
+            "continuationKey": "opencode:instance:opencode"
+          }
+        },
+        {
+          "id": "antigravity",
+          "driver": "antigravity",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "antigravity",
+            "continuationKey": "antigravity:instance:antigravity"
+          }
+        },
+        {
+          "id": "kiro",
+          "driver": "kiro",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "kiro",
+            "continuationKey": "kiro:instance:kiro"
+          }
+        },
+        {
+          "id": "pi",
+          "driver": "pi",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "pi",
+            "continuationKey": "pi:instance:pi"
+          }
+        },
+        {
+          "id": "muse",
+          "driver": "muse",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "muse",
+            "continuationKey": "muse:instance:muse"
+          }
+        }
+      ]
+    },
+    {
+      "label": "disabled and unavailable instances",
+      "settings": "{\"providerInstances\":{\"codex\":{\"driver\":\"codex\",\"enabled\":false},\"claudeAgent\":{\"driver\":\"claudeAgent\",\"config\":{\"enabled\":false}},\"cursor\":{\"driver\":\"cursor\",\"enabled\":true,\"config\":{\"enabled\":false}},\"pi\":{\"driver\":\"pi\",\"config\":{\"enabled\":true}},\"ghost\":{\"driver\":\"grok\"},\"future\":{\"driver\":\"warpDrive\",\"displayName\":\"Warp\"},\"broken\":{\"driver\":\"codex\",\"config\":{\"enabled\":\"yes\"}},\"notAnObject\":{\"driver\":\"kiro\",\"config\":\"kiro\"},\"projectOnly\":{\"driver\":\"muse\"}},\"projectSettingsOverrides\":{\"project-1\":{\"providerInstances\":{\"projectOnly\":{\"enabled\":true},\"codex\":{\"enabled\":true}}},\"project-2\":{\"providerInstances\":{\"fx\":{\"enabled\":true},\"cursor\":{\"enabled\":false}}}}}",
+      "instances": [
+        {
+          "id": "codex",
+          "driver": "codex",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "codex",
+            "continuationKey": "codex:home:/home/tester/.codex"
+          }
+        },
+        {
+          "id": "claudeAgent",
+          "driver": "claudeAgent",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "claudeAgent",
+            "continuationKey": "claude:home:/opt/claude-env"
+          }
+        },
+        {
+          "id": "cursor",
+          "driver": "cursor",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "cursor",
+            "continuationKey": "cursor:instance:cursor"
+          }
+        },
+        {
+          "id": "pi",
+          "driver": "pi",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "pi",
+            "continuationKey": "pi:instance:pi"
+          }
+        },
+        {
+          "id": "ghost",
+          "driver": "grok",
+          "displayName": null,
+          "availability": "unavailable",
+          "reason": "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build."
+        },
+        {
+          "id": "future",
+          "driver": "warpDrive",
+          "displayName": "Warp",
+          "availability": "unavailable",
+          "reason": "Driver 'warpDrive' is not registered in this build."
+        },
+        {
+          "id": "broken",
+          "driver": "codex",
+          "displayName": null,
+          "availability": "unavailable",
+          "reason": "Invalid config for instance 'broken': Expected boolean | undefined\n  at [\"enabled\"]"
+        },
+        {
+          "id": "notAnObject",
+          "driver": "kiro",
+          "displayName": null,
+          "availability": "unavailable",
+          "reason": "Invalid config for instance 'notAnObject': Expected object"
+        },
+        {
+          "id": "projectOnly",
+          "driver": "muse",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "muse",
+            "continuationKey": "muse:instance:projectOnly"
+          }
+        },
+        {
+          "id": "fx",
+          "driver": "fx",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "fx",
+            "continuationKey": "fx:instance:fx"
+          }
+        },
+        {
+          "id": "opencode",
+          "driver": "opencode",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "opencode",
+            "continuationKey": "opencode:instance:opencode"
+          }
+        },
+        {
+          "id": "antigravity",
+          "driver": "antigravity",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "antigravity",
+            "continuationKey": "antigravity:instance:antigravity"
+          }
+        },
+        {
+          "id": "kiro",
+          "driver": "kiro",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "kiro",
+            "continuationKey": "kiro:instance:kiro"
+          }
+        },
+        {
+          "id": "muse",
+          "driver": "muse",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "muse",
+            "continuationKey": "muse:instance:muse"
+          }
+        }
+      ]
+    },
+    {
+      "label": "ACP registry instances",
+      "settings": "{\"providerInstances\":{\"devReplay\":{\"driver\":\"acpRegistry\",\"displayName\":\"Replay (dev)\",\"config\":{\"source\":\"local\",\"commandPath\":\"/usr/bin/node\",\"commandArgs\":[\"agent.ts\"]}},\"gemini\":{\"driver\":\"acpRegistry\",\"config\":{\"agentId\":\"gemini\"}},\"vaulted\":{\"driver\":\"acpRegistry\",\"environment\":[{\"name\":\"API_KEY\",\"value\":\"\",\"secret\":{\"provider\":\"vault\",\"reference\":\"op://k\"}}]},\"opencodeVault\":{\"driver\":\"opencode\",\"config\":{\"enabled\":true,\"serverPassword\":{\"provider\":\"vault\",\"reference\":\"op://p\"}}},\"vaultedOff\":{\"driver\":\"acpRegistry\",\"enabled\":false,\"environment\":[{\"name\":\"API_KEY\",\"value\":\"\",\"secret\":{\"provider\":\"vault\",\"reference\":\"op://k\"}}]}}}",
+      "instances": [
+        {
+          "id": "devReplay",
+          "driver": "acpRegistry",
+          "displayName": "Replay (dev)",
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "acpRegistry",
+            "continuationKey": "acpRegistry:instance:devReplay"
+          }
+        },
+        {
+          "id": "gemini",
+          "driver": "acpRegistry",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "acpRegistry",
+            "continuationKey": "acpRegistry:instance:gemini"
+          }
+        },
+        {
+          "id": "vaulted",
+          "driver": "acpRegistry",
+          "displayName": null,
+          "availability": "needsSecrets",
+          "reason": "Reading secrets…"
+        },
+        {
+          "id": "opencodeVault",
+          "driver": "opencode",
+          "displayName": null,
+          "availability": "needsSecrets",
+          "reason": "Reading secrets…"
+        },
+        {
+          "id": "vaultedOff",
+          "driver": "acpRegistry",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "acpRegistry",
+            "continuationKey": "acpRegistry:instance:vaultedOff"
+          }
+        },
+        {
+          "id": "codex",
+          "driver": "codex",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "codex",
+            "continuationKey": "codex:home:/home/tester/.codex"
+          }
+        },
+        {
+          "id": "claudeAgent",
+          "driver": "claudeAgent",
+          "displayName": null,
+          "availability": "live",
+          "enabled": true,
+          "continuation": {
+            "driverKind": "claudeAgent",
+            "continuationKey": "claude:home:/opt/claude-env"
+          }
+        },
+        {
+          "id": "cursor",
+          "driver": "cursor",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "cursor",
+            "continuationKey": "cursor:instance:cursor"
+          }
+        },
+        {
+          "id": "fx",
+          "driver": "fx",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "fx",
+            "continuationKey": "fx:instance:fx"
+          }
+        },
+        {
+          "id": "opencode",
+          "driver": "opencode",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "opencode",
+            "continuationKey": "opencode:instance:opencode"
+          }
+        },
+        {
+          "id": "antigravity",
+          "driver": "antigravity",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "antigravity",
+            "continuationKey": "antigravity:instance:antigravity"
+          }
+        },
+        {
+          "id": "kiro",
+          "driver": "kiro",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "kiro",
+            "continuationKey": "kiro:instance:kiro"
+          }
+        },
+        {
+          "id": "pi",
+          "driver": "pi",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "pi",
+            "continuationKey": "pi:instance:pi"
+          }
+        },
+        {
+          "id": "muse",
+          "driver": "muse",
+          "displayName": null,
+          "availability": "live",
+          "enabled": false,
+          "continuation": {
+            "driverKind": "muse",
+            "continuationKey": "muse:instance:muse"
+          }
+        }
+      ]
+    }
+  ]
+}

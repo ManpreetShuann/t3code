@@ -160,6 +160,12 @@ pub fn write_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
 
 /// Comments and trailing commas removed, as `fromLenientJson` does.
 pub fn lenient_json(text: &str) -> Option<Value> {
+    serde_json::from_slice(&lenient_bytes(text)).ok()
+}
+
+/// The strict JSON text `lenient_json` parses, for a reader that needs the
+/// document's key order.
+pub fn lenient_bytes(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
     let mut stripped = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -223,7 +229,7 @@ pub fn lenient_json(text: &str) -> Option<Value> {
             }
         }
     }
-    serde_json::from_slice(&out).ok()
+    out
 }
 
 fn string_end(bytes: &[u8], start: usize) -> usize {
