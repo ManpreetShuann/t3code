@@ -235,3 +235,64 @@ async fn unarchive_and_group_commands_follow_the_original_guards() {
     dispatch(&ctx, &group).await.unwrap_err();
     assert!(projection(&ctx).await["thread"].get("group").is_none());
 }
+
+#[tokio::test]
+async fn an_idle_thread_archives_restores_settles_and_snoozes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    dispatch(&ctx, &create("cmd-create")).await.unwrap();
+    let command = |kind: &str, id: &str| json!({"type": kind, "commandId": id, "threadId": THREAD});
+
+    dispatch(&ctx, &command("thread.archive", "cmd-archive"))
+        .await
+        .unwrap();
+    assert!(!projection(&ctx).await["thread"]["archivedAt"].is_null());
+    dispatch(&ctx, &command("thread.archive", "cmd-archive-again"))
+        .await
+        .unwrap_err();
+    // An archived thread refuses settlement until it is restored.
+    dispatch(&ctx, &command("thread.settle", "cmd-settle-archived"))
+        .await
+        .unwrap_err();
+    dispatch(&ctx, &command("thread.unarchive", "cmd-unarchive"))
+        .await
+        .unwrap();
+    assert!(projection(&ctx).await["thread"]["archivedAt"].is_null());
+
+    dispatch(&ctx, &command("thread.settle", "cmd-settle"))
+        .await
+        .unwrap();
+    assert_eq!(
+        projection(&ctx).await["thread"]["settledOverride"],
+        "settled"
+    );
+
+    let mut past = command("thread.snooze", "cmd-snooze-past");
+    past["snoozedUntil"] = json!("2020-01-01T00:00:00Z");
+    dispatch(&ctx, &past).await.unwrap_err();
+    dispatch(&ctx, &command("thread.unsettle", "cmd-unsettle"))
+        .await
+        .unwrap_err(); // unsettle needs a reason
+    let mut unsettle = command("thread.unsettle", "cmd-unsettle-user");
+    unsettle["reason"] = json!("user");
+    dispatch(&ctx, &unsettle).await.unwrap();
+    let mut snooze = command("thread.snooze", "cmd-snooze");
+    snooze["snoozedUntil"] = json!("2099-01-01T00:00:00Z");
+    dispatch(&ctx, &snooze).await.unwrap();
+    assert_eq!(
+        projection(&ctx).await["thread"]["snoozedUntil"],
+        "2099-01-01T00:00:00.000Z"
+    );
+
+    let store = t3_native_server::services::orchestration::db::Store::open(dir.path()).unwrap();
+    let cleanup: i64 = store
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM orchestration_v2_effect_outbox
+             WHERE effect_id = 'effect:cmd-archive:terminal.cleanup'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cleanup, 1);
+}

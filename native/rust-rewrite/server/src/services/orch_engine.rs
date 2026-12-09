@@ -330,18 +330,16 @@ pub async fn execute(
     });
     match decided {
         Some(Ok(plan)) => commit::commit_command(store, command, plan).await,
+        // Not recorded, so the same command succeeds once its seam is ported.
+        Some(Err(rejection @ errors::Rejection::Unsupported { .. })) => Err(rejection),
         Some(Err(rejection)) => {
             commit::record_rejection(store, command, &rejection).await?;
             Err(rejection)
         }
-        None => Err(errors::Rejection::Unsupported {
-            command_id: command.command_id().clone(),
-            command_type: command.type_tag().to_owned(),
-            detail: format!(
-                "The {} command is not available on this server yet.",
-                command.type_tag()
-            ),
-        }),
+        None => Err(errors::Rejection::unported(
+            command.command_id(),
+            command.type_tag(),
+        )),
     }
 }
 

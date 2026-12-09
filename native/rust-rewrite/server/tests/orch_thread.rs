@@ -33,7 +33,18 @@ fn cases() -> Vec<Value> {
 }
 
 fn decide(command: &Value, thread: Option<Value>, event_id: &str) -> (Option<Decided>, usize) {
-    let command = ServerCommand::decode_client(command).unwrap();
+    decide_with(command, thread, event_id, &RuntimePolicy::default())
+}
+
+fn decide_with(
+    command: &Value,
+    thread: Option<Value>,
+    event_id: &str,
+    policy: &RuntimePolicy,
+) -> (Option<Decided>, usize) {
+    let command = ServerCommand::decode_client(command)
+        .or_else(|_| ServerCommand::decode_internal(command))
+        .unwrap();
     let mut ids = IdAllocator::seeded([event_id]);
     let decision = dispatch::decide(DecideInput {
         state: &ThreadState {
@@ -43,7 +54,7 @@ fn decide(command: &Value, thread: Option<Value>, event_id: &str) -> (Option<Dec
         command: &command,
         now: Timestamp::new(NOW),
         ids: &mut ids,
-        policy: &RuntimePolicy::default(),
+        policy,
     });
     (decision, ids.issued())
 }
@@ -54,17 +65,29 @@ fn thread_matrix_matches_full_wire_events_for_each_claimed_command() {
     for case in cases() {
         let command = &case["command"];
         covered.insert(command["type"].as_str().unwrap().to_owned());
-        let (decision, identifiers) = decide(
+        let policy = RuntimePolicy {
+            thread_groups_enabled: case["policy"]["threadGroupsEnabled"] == true,
+            ..RuntimePolicy::default()
+        };
+        let (decision, identifiers) = decide_with(
             command,
             Some(case["thread"].clone()),
             case["event"]["id"].as_str().unwrap(),
+            &policy,
         );
         let label = case["label"].as_str().unwrap();
         let plan = decision
             .unwrap_or_else(|| panic!("missing thread dispatch route: {label}"))
             .expect(label);
         assert_eq!(identifiers, 1, "{label}");
-        assert!(plan.effects.is_empty(), "{label}");
+        assert_eq!(
+            plan.effects
+                .iter()
+                .map(|effect| Value::String(effect.id.to_string()))
+                .collect::<Vec<_>>(),
+            case["effects"].as_array().cloned().unwrap_or_default(),
+            "{label}",
+        );
         assert!(plan.cancel_unsettled.is_none(), "{label}");
         assert_eq!(
             plan.events
@@ -193,11 +216,64 @@ fn issue_commands_refuse_invalid_keys_and_deleted_threads() {
 #[test]
 fn unimplemented_commands_remain_unclaimed() {
     let (answer, allocations) = decide(
-        &json!({"type":"thread.archive","commandId":"later","threadId":"t1"}),
+        &json!({"type":"thread.mark-unread","commandId":"later","threadId":"t1"}),
         Some(cases()[0]["thread"].clone()),
         "unused",
     );
     assert!(answer.is_none());
     assert!(!dispatch::command_path_ready());
     assert_eq!(allocations, 0);
+}
+
+#[test]
+fn archive_detaches_live_sessions_and_refuses_busy_threads() {
+    let thread = cases()[0]["thread"].clone();
+    let session = |id: &str, status: &str| json!({"id": id, "status": status, "driver": "codex", "providerInstanceId": "i1"});
+    let command = ServerCommand::decode_client(
+        &json!({"type":"thread.archive","commandId":"cmd-1","threadId":"t1"}),
+    )
+    .unwrap();
+    let decide_state = |state: ThreadState| {
+        let mut ids = IdAllocator::seeded(["event-1", "event-2"]);
+        dispatch::decide(DecideInput {
+            state: &state,
+            command: &command,
+            now: Timestamp::new(NOW),
+            ids: &mut ids,
+            policy: &RuntimePolicy::default(),
+        })
+        .unwrap()
+    };
+
+    let plan = decide_state(ThreadState {
+        thread: Some(thread.clone()),
+        provider_sessions: vec![session("ps-live", "ready"), session("ps-old", "stopped")],
+        ..ThreadState::default()
+    })
+    .unwrap();
+    let detached = plan.events[1].to_wire();
+    assert_eq!(detached["type"], "provider-session.detached");
+    assert_eq!(detached["driver"], "codex");
+    assert_eq!(
+        detached["payload"],
+        json!({"providerSessionId": "ps-live", "detachedAt": NOW, "reason": "Thread archived."})
+    );
+    assert_eq!(plan.events.len(), 2);
+    let effects: Vec<_> = plan.effects.iter().map(|e| e.request.to_wire()).collect();
+    assert_eq!(
+        effects,
+        [
+            json!({"type": "provider-session.detach", "providerSessionId": "ps-live",
+                   "detail": "Thread archived.", "revokeMcpCredential": true}),
+            json!({"type": "terminal.cleanup"}),
+        ]
+    );
+
+    // Cancelling queued work is a later slice: refused as unavailable, not as a failure.
+    let queued = decide_state(ThreadState {
+        thread: Some(thread),
+        runs: vec![json!({"id": "run-1", "status": "queued", "ordinal": 1})],
+        ..ThreadState::default()
+    });
+    assert!(matches!(queued, Err(Rejection::Unsupported { .. })));
 }

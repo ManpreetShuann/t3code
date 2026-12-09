@@ -8,15 +8,17 @@ use serde_json::{Map, Value, json};
 
 use super::decider::DecideInput;
 use super::effect::{EffectKind, EffectRequest, PendingEffect};
-use super::errors::{InteractionMode, Rejection};
+use super::errors::{InteractionMode, Rejection, RuntimeMode};
 use super::event::{DomainEvent, EventKind};
-use super::ids::ProviderInstanceId;
+use super::ids::{EffectId, ProviderInstanceId, Timestamp};
 use super::plan::{Decided, Plan};
+use super::state::{ThreadState, field, record_id};
 
 /// The complete subset wired through this slice. Adding a command here must
 /// not make a case with unimplemented effects look available.
 pub const OWNED_COMMANDS: &[&str] = &[
     "thread.active.reorder",
+    "thread.archive",
     "thread.auto-settle.set",
     "thread.group.set",
     "thread.interaction-mode.set",
@@ -25,7 +27,11 @@ pub const OWNED_COMMANDS: &[&str] = &[
     "thread.metadata.update",
     "thread.pin",
     "thread.pin.reorder",
+    "thread.runtime-mode.set",
+    "thread.settle",
+    "thread.snooze",
     "thread.tag.set",
+    "thread.title.regeneration.complete",
     "thread.unarchive",
     "thread.unpin",
     "thread.unsnooze",
@@ -88,10 +94,12 @@ fn unported(input: &DecideInput<'_>) -> bool {
 fn decide_owned(mut input: DecideInput<'_>) -> Decided {
     let command = input.command;
     let tag = command.type_tag();
+    let state = input.state;
     let refused = || Rejection::Dispatch {
         command_id: command.command_id().clone(),
         command_type: tag.to_owned(),
     };
+    let unported = || Rejection::unported(command.command_id(), tag);
     let Some(mut thread) = input
         .state
         .thread
@@ -111,7 +119,226 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
 
     let now = json!(input.now);
     let mut effects = Vec::new();
+    // Archive and settle detach every live session; a mode change only those that cannot switch.
+    let mut detach: Option<(&str, bool)> = None;
+    let mut terminal_cleanup = false;
     let event = match tag {
+        "thread.archive" => {
+            if present(&thread, "archivedAt") {
+                return Err(refused());
+            }
+            if state.subagents.iter().any(|task| {
+                field(task, "origin") == Some("app_owned")
+                    && present_value(task, "childThreadId")
+                    && work_active(task)
+            }) {
+                return Err(refused());
+            }
+            // Cancelling queued work, delegated cohorts, guest shares and link requests are later slices.
+            if state.runs.iter().any(|run| {
+                matches!(status(run), "queued" | "preparing")
+                    || present_value(run, "delegatedCompletion")
+            }) || state.subagents.iter().any(|task| {
+                field(task, "origin") == Some("app_owned") && present_value(task, "runId")
+            }) || present(&thread, "guestShare")
+                || pending_link_request(state)
+            {
+                return Err(unported());
+            }
+            thread.insert("archivedAt".into(), now.clone());
+            thread.insert("titleRegeneration".into(), Value::Null);
+            thread.insert("guestShare".into(), Value::Null);
+            end_pull_request_watches(&mut thread);
+            touch(&mut thread, &now);
+            detach = Some(("Thread archived.", true));
+            terminal_cleanup = true;
+            "thread.archived"
+        }
+        "thread.settle" => {
+            if let Some(expected) = command.field("expectedLatestRunId") {
+                let latest = state.runs.iter().max_by_key(|run| ordinal(run));
+                if latest.and_then(|run| run.get("id")) != Some(expected) {
+                    return Err(refused());
+                }
+            }
+            let queued: Vec<&Value> = state
+                .runs
+                .iter()
+                .filter(|run| status(run) == "queued")
+                .collect();
+            let automatic = |run: &&Value| {
+                message_for(state, run).is_some_and(|message| {
+                    field(message, "role") == Some("user")
+                        && (field(message, "createdBy") != Some("user")
+                            || ["scheduledTaskId", "notification", "delegatedCompletion"]
+                                .iter()
+                                .any(|key| message.get(*key).is_some()))
+                })
+            };
+            let pending: Vec<&Value> = state
+                .runtime_requests
+                .iter()
+                .filter(|request| status(request) == "pending")
+                .collect();
+            let blocking_request = pending.iter().any(|request| {
+                field(request, "kind") != Some("user_input")
+                    || request
+                        .get("responseCapability")
+                        .and_then(|capability| capability.get("type"))
+                        .and_then(Value::as_str)
+                        != Some("message")
+            });
+            let running = state.runs.iter().any(|run| {
+                matches!(
+                    status(run),
+                    "preparing" | "starting" | "running" | "waiting"
+                )
+            });
+            if blocking_request || running || queued.iter().any(|run| !automatic(run)) {
+                return Err(refused());
+            }
+            // Cancelling automatic queued runs and open questions, and waiting on background work, are later slices.
+            if !queued.is_empty()
+                || !pending.is_empty()
+                || pending_link_request(state)
+                || state.turn_items.iter().any(|item| {
+                    matches!(
+                        field(item, "type"),
+                        Some("command_execution" | "dynamic_tool" | "subagent")
+                    ) && work_active(item)
+                })
+            {
+                return Err(unported());
+            }
+            let was_pinned = present(&thread, "pinnedAt");
+            let already_settled = thread.get("settledOverride").and_then(Value::as_str)
+                == Some("settled")
+                && present(&thread, "settledAt")
+                && !was_pinned;
+            if !already_settled {
+                let settled_at = match command.field("settledAt") {
+                    Some(value) => iso(value).ok_or_else(refused)?,
+                    None => now.clone(),
+                };
+                thread.insert("settledAt".into(), settled_at);
+            }
+            thread.insert("settledOverride".into(), json!("settled"));
+            if let Some(Value::Object(recovery)) = thread.get_mut("limitRecovery") {
+                recovery.insert("autoResume".into(), Value::Bool(false));
+                recovery.insert("snooze".into(), Value::Bool(false));
+            }
+            end_pull_request_watches(&mut thread);
+            let was_snoozed = present(&thread, "snoozedUntil") || present(&thread, "snoozedAt");
+            for key in [
+                "unsettledAt",
+                "pinnedAt",
+                "pinOrderKey",
+                "activeOrderKey",
+                "activeOrderAt",
+                "snoozedUntil",
+                "snoozedAt",
+            ] {
+                thread.insert(key.into(), Value::Null);
+            }
+            if !already_settled || was_snoozed {
+                touch(&mut thread, &now);
+            }
+            detach = Some(("Thread settled.", false));
+            "thread.settled"
+        }
+        "thread.snooze" => {
+            let until = command
+                .field("snoozedUntil")
+                .and_then(iso)
+                .filter(|until| later_than(until, &input.now))
+                .ok_or_else(refused)?;
+            if state.runtime_requests.iter().any(|request| {
+                status(request) == "pending" && field(request, "kind") != Some("user_input")
+            }) {
+                return Err(refused());
+            }
+            // User work held behind a usage limit needs the limit-recovery slice.
+            if state.runs.iter().any(|run| {
+                status(run) == "queued"
+                    && !message_for(state, &run).is_some_and(|message| {
+                        ["notification", "delegatedCompletion", "scheduledTaskId"]
+                            .iter()
+                            .any(|key| message.get(*key).is_some())
+                    })
+            }) {
+                return Err(unported());
+            }
+            thread.insert("snoozedUntil".into(), until);
+            let recovery = match thread.get("limitRecovery") {
+                Some(Value::Object(recovery)) => {
+                    let mut recovery = recovery.clone();
+                    recovery.insert("snooze".into(), Value::Bool(false));
+                    Value::Object(recovery)
+                }
+                _ => Value::Null,
+            };
+            thread.insert("limitRecovery".into(), recovery);
+            thread.insert("snoozedAt".into(), now.clone());
+            touch(&mut thread, &now);
+            "thread.snoozed"
+        }
+        "thread.runtime-mode.set" => {
+            let mode = command
+                .field("runtimeMode")
+                .and_then(Value::as_str)
+                .and_then(RuntimeMode::parse)
+                .ok_or_else(refused)?;
+            // Replacing a live session needs the background-work probe, a later slice.
+            if live_sessions(state).any(|session| {
+                session
+                    .pointer("/capabilities/sessions/supportsRuntimeModeSwitchInSession")
+                    .and_then(Value::as_bool)
+                    != Some(true)
+            }) {
+                return Err(unported());
+            }
+            thread.insert("runtimeMode".into(), json!(mode.as_str()));
+            touch(&mut thread, &now);
+            "thread.runtime-mode-updated"
+        }
+        "thread.title.regeneration.complete" => {
+            let previous_title = thread.get("title").cloned().unwrap_or(Value::Null);
+            let request_id = command.field("requestId").ok_or_else(refused)?;
+            if thread
+                .get("titleRegeneration")
+                .and_then(|r| r.get("requestId"))
+                == Some(request_id)
+            {
+                if let Some(title) = command.field("title") {
+                    thread.insert("title".into(), title.clone());
+                    thread.insert("titleRenamed".into(), Value::Bool(false));
+                }
+                if let Some(Value::Object(outcome)) = command.field("outcome") {
+                    let mut outcome = outcome.clone();
+                    outcome.insert("requestId".into(), request_id.clone());
+                    outcome.insert("completedAt".into(), now.clone());
+                    thread.insert("lastTitleRegeneration".into(), Value::Object(outcome));
+                }
+                thread.insert("titleRegeneration".into(), Value::Null);
+                touch(&mut thread, &now);
+            }
+            let title_now = thread.get("title").cloned().unwrap_or(Value::Null);
+            if title_now != previous_title {
+                effects.push(PendingEffect::deterministic(
+                    command.command_id().clone(),
+                    command.thread_id().clone(),
+                    EffectRequest::new(
+                        EffectKind::parse("provider-session.apply-thread-title")
+                            .expect("effect belongs to original catalog"),
+                        json!({ "title": title_now })
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
+                    ),
+                ));
+            }
+            "thread.metadata-updated"
+        }
         "thread.unarchive" => {
             if !present(&thread, "archivedAt") {
                 return Err(refused());
@@ -458,8 +685,141 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
         EventKind::parse(event).expect("event belongs to original catalog"),
         Value::Object(thread),
     ));
+    if let Some((reason, revoke)) = detach {
+        for session in live_sessions(state) {
+            let Some(session_id) = record_id(session) else {
+                continue;
+            };
+            let mut base = input.base();
+            if let Some(instance) = field(session, "providerInstanceId") {
+                let instance = ProviderInstanceId::new(instance);
+                base = match field(session, "driver") {
+                    Some(driver) => base.with_provider(driver, instance),
+                    None => base.with_provider_instance(instance),
+                };
+            }
+            plan.events.push(DomainEvent::new(
+                base,
+                EventKind::parse("provider-session.detached")
+                    .expect("event belongs to original catalog"),
+                json!({ "providerSessionId": session_id, "detachedAt": now, "reason": reason }),
+            ));
+            let mut request = json!({ "providerSessionId": session_id, "detail": reason });
+            if revoke {
+                // Terminal detaches revoke MCP credentials; reattachments keep them.
+                request["revokeMcpCredential"] = Value::Bool(true);
+            }
+            effects.push(PendingEffect {
+                id: EffectId::new(format!(
+                    "effect:{}:provider-session.detach:{session_id}",
+                    command.command_id()
+                )),
+                command_id: command.command_id().clone(),
+                thread_id: command.thread_id().clone(),
+                request: EffectRequest::new(
+                    EffectKind::parse("provider-session.detach")
+                        .expect("effect belongs to original catalog"),
+                    request.as_object().cloned().unwrap_or_default(),
+                ),
+                available_at: None,
+            });
+        }
+    }
+    if terminal_cleanup {
+        effects.push(PendingEffect::deterministic(
+            command.command_id().clone(),
+            command.thread_id().clone(),
+            EffectRequest::bare(
+                EffectKind::parse("terminal.cleanup").expect("effect belongs to original catalog"),
+            ),
+        ));
+    }
     plan.effects = effects;
     Ok(plan)
+}
+
+fn status(record: &Value) -> &str {
+    field(record, "status").unwrap_or_default()
+}
+
+/// `isOrchestrationV2WorkActive`.
+fn work_active(record: &Value) -> bool {
+    matches!(status(record), "pending" | "running" | "waiting")
+}
+
+fn ordinal(run: &Value) -> i64 {
+    run.get("ordinal")
+        .and_then(Value::as_i64)
+        .unwrap_or(i64::MIN)
+}
+
+fn present_value(record: &Value, key: &str) -> bool {
+    record.get(key).is_some_and(|value| !value.is_null())
+}
+
+fn live_sessions(state: &ThreadState) -> impl Iterator<Item = &Value> {
+    state
+        .provider_sessions
+        .iter()
+        .filter(|session| !matches!(status(session), "stopped" | "error"))
+}
+
+fn message_for<'a>(state: &'a ThreadState, run: &Value) -> Option<&'a Value> {
+    let id = run.get("userMessageId")?;
+    state
+        .messages
+        .iter()
+        .find(|message| message.get("id") == Some(id))
+}
+
+/// `closePendingLinkRequests` would cancel these.
+fn pending_link_request(state: &ThreadState) -> bool {
+    state.turn_items.iter().any(|item| {
+        field(item, "type") == Some("link_request")
+            && status(item) == "waiting"
+            && field(item, "linkStatus") == Some("pending")
+    })
+}
+
+/// `withPullRequestWatch(link, undefined)` on every link: the watch ends and
+/// is kept as `endedWatch`.
+fn end_pull_request_watches(thread: &mut Map<String, Value>) {
+    let Some(Value::Array(links)) = thread.get("pullRequests") else {
+        // `thread.pullRequests?.map(...)` leaves a missing or null list unset.
+        thread.remove("pullRequests");
+        return;
+    };
+    let links = links
+        .iter()
+        .map(|link| {
+            let Some(link) = link.as_object() else {
+                return link.clone();
+            };
+            let mut rest = link.clone();
+            let previous = rest.remove("watch").filter(|watch| !watch.is_null());
+            let ended = previous.or_else(|| rest.remove("endedWatch"));
+            rest.remove("endedWatch");
+            if let Some(ended) = ended {
+                rest.insert("endedWatch".into(), ended);
+            }
+            Value::Object(rest)
+        })
+        .collect();
+    thread.insert("pullRequests".into(), Value::Array(links));
+}
+
+/// An Effect `DateTimeUtc` read from the wire, in the form it encodes back to.
+fn iso(value: &Value) -> Option<Value> {
+    let parsed = value.as_str()?.parse::<jiff::Timestamp>().ok()?;
+    Some(json!(parsed.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()))
+}
+
+fn later_than(value: &Value, now: &Timestamp) -> bool {
+    let parse = |text: &str| text.parse::<jiff::Timestamp>().ok();
+    match (value.as_str().and_then(parse), parse(now.as_str())) {
+        (Some(value), Some(now)) => value > now,
+        _ => false,
+    }
 }
 
 struct IssueKey<'a> {

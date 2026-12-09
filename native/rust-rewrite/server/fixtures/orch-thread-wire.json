@@ -742,5 +742,215 @@
         "updatedAt": "2026-01-04T00:00:00.000Z"
       }
     }
+  },
+  {
+    "label": "archive an idle thread",
+    "command": {
+      "type": "thread.archive",
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.archived",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "archivedAt": "2026-01-04T00:00:00.000Z",
+        "titleRegeneration": null,
+        "guestShare": null,
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    },
+    "effects": [
+      "effect:cmd-1:terminal.cleanup"
+    ]
+  },
+  {
+    "label": "restore an archived thread",
+    "command": {
+      "type": "thread.unarchive",
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {
+      "archivedAt": "2026-01-03T00:00:00.000Z"
+    },
+    "event": {
+      "type": "thread.unarchived",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "archivedAt": null,
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "settle a pinned idle thread",
+    "command": {
+      "type": "thread.settle",
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {
+      "pinnedAt": "2026-01-02T00:00:00.000Z",
+      "pinOrderKey": "a0"
+    },
+    "event": {
+      "type": "thread.settled",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "settledOverride": "settled",
+        "settledAt": "2026-01-04T00:00:00.000Z",
+        "unsettledAt": null,
+        "pinnedAt": null,
+        "pinOrderKey": null,
+        "activeOrderKey": null,
+        "activeOrderAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "snooze until tomorrow",
+    "command": {
+      "type": "thread.snooze",
+      "snoozedUntil": "2026-01-05T00:00:00.000Z",
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.snoozed",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "snoozedUntil": "2026-01-05T00:00:00.000Z",
+        "limitRecovery": null,
+        "snoozedAt": "2026-01-04T00:00:00.000Z",
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "switch to full access",
+    "command": {
+      "type": "thread.runtime-mode.set",
+      "runtimeMode": "full-access",
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.runtime-mode-updated",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "runtimeMode": "full-access",
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "rename a thread",
+    "command": {
+      "type": "thread.metadata.update",
+      "title": "Renamed",
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.metadata-updated",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "title": "Renamed",
+        "titleRenamed": true,
+        "titleRegeneration": null,
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    },
+    "effects": [
+      "effect:cmd-1:provider-session.apply-thread-title"
+    ]
+  },
+  {
+    "label": "join a thread group",
+    "command": {
+      "type": "thread.group.set",
+      "group": {
+        "id": "g1",
+        "name": "Engine"
+      },
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.tags-updated",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "group": {
+          "id": "g1",
+          "name": "Engine"
+        }
+      }
+    },
+    "policy": {
+      "threadGroupsEnabled": true
+    }
+  },
+  {
+    "label": "finish a title regeneration",
+    "command": {
+      "type": "thread.title.regeneration.complete",
+      "requestId": "cmd-0",
+      "title": "Generated",
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {
+      "titleRenamed": true,
+      "titleRegeneration": {
+        "requestId": "cmd-0",
+        "startedAt": "2026-01-03T00:00:00.000Z"
+      }
+    },
+    "event": {
+      "type": "thread.metadata-updated",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "title": "Generated",
+        "titleRenamed": false,
+        "titleRegeneration": null,
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    },
+    "effects": [
+      "effect:cmd-1:provider-session.apply-thread-title"
+    ]
   }
 ]

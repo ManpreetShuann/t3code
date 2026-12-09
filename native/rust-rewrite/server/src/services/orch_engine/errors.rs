@@ -236,6 +236,16 @@ pub enum Rejection {
 }
 
 impl Rejection {
+    /// A command, or a case of one, that needs a seam this server has not
+    /// ported yet.
+    pub fn unported(command_id: &CommandId, command_type: &str) -> Self {
+        Self::Unsupported {
+            command_id: command_id.clone(),
+            command_type: command_type.to_owned(),
+            detail: format!("The {command_type} command is not available on this server yet."),
+        }
+    }
+
     /// The tag the client sees. `Unsupported` borrows the rejected-command tag
     /// so a client that only decodes `OrchestratorV2Error` still reads it.
     pub fn tag(&self) -> &'static str {
