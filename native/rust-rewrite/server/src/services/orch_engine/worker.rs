@@ -32,6 +32,25 @@ pub async fn run_once(
     max_running_title_generations: Option<u32>,
     max_attempts: u32,
 ) -> Stored<bool> {
+    run_once_for(
+        outbox,
+        executor,
+        max_running_title_generations,
+        max_attempts,
+        None,
+    )
+    .await
+}
+
+/// [`run_once`] claiming only `only_kinds`, so effects this worker has no
+/// handler for stay pending for one that does.
+pub async fn run_once_for(
+    outbox: &dyn Outbox,
+    executor: &dyn NonProviderExecutor,
+    max_running_title_generations: Option<u32>,
+    max_attempts: u32,
+    only_kinds: Option<Vec<EffectKind>>,
+) -> Stored<bool> {
     // A unique lease per claim also fences a stale completion after a retry
     // by this same loop. Do not recycle it on any later claim.
     let worker_id = uuid::Uuid::new_v4().to_string();
@@ -40,6 +59,7 @@ pub async fn run_once(
             worker_id: worker_id.clone(),
             exclude_restart_continuations: true,
             max_running_title_generations,
+            only_kinds,
         })
         .await?
     else {

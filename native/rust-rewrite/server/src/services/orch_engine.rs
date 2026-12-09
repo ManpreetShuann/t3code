@@ -101,6 +101,7 @@ mod continuation_terminal_scope_sqlite;
 pub mod decider;
 pub mod dispatch;
 pub(crate) mod dormant_shell_owner;
+pub mod effect_worker;
 #[cfg(unix)]
 pub(crate) mod original_thread_labels;
 pub(crate) use dormant_shell_owner::ReleasedRootLaunchWireIdentity;
@@ -136,6 +137,7 @@ pub mod projector;
 pub mod provider;
 pub mod provider_registry;
 pub mod provider_turn_sqlite;
+pub mod purge_sqlite;
 pub mod queued_start;
 pub mod reactor;
 pub mod root_launch_prepare;
@@ -298,6 +300,9 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
         ..decider::RuntimePolicy::default()
     };
     let outcome = execute(store.as_ref(), &command, &policy).await;
+    if outcome.as_ref().is_ok_and(|result| !result.replayed) {
+        effect_worker::wake(&ctx.state_dir);
+    }
     Some(command_reply(&command, outcome))
 }
 

@@ -41,6 +41,7 @@ AND NOT EXISTS (
              THEN COALESCE(json_extract(candidate.payload_json, '$.restoreFiles'), 1)
              ELSE 1 END) = 0)
 )
+AND (:kinds IS NULL OR candidate.effect_type IN (SELECT value FROM json_each(:kinds)))
 AND (:titles IS NULL OR candidate.effect_type != 'thread-title.generate' OR (
     SELECT COUNT(*) FROM orchestration_v2_effect_outbox AS title
     WHERE title.status = 'running' AND title.effect_type = 'thread-title.generate') < :titles)
@@ -892,6 +893,12 @@ impl Outbox for SqliteOutbox {
                         ":worker":request.worker_id, ":now":now,
                         ":exclude":request.exclude_restart_continuations,
                         ":titles":request.max_running_title_generations,
+                        ":kinds":request.only_kinds.as_ref().map(|kinds| {
+                            serde_json::Value::from(
+                                kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>(),
+                            )
+                            .to_string()
+                        }),
                     }, |row| row.get::<_, String>(0)).optional()?;
                     let Some(id) = id else {break None;};
                     let decoded = tx.query_row(

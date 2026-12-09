@@ -16,8 +16,12 @@ real T3 user state are not changed by these passes.
   the cases that need unported seams (side-chat and child-thread cascades,
   cancelling queued or delegated work, limit recovery, pull request linking,
   guest shares, attachment cleanup), is refused as not yet
-  available and not recorded, so a retry works once the seam lands. No effect
-  worker runs the queued effects yet, and `message.dispatch` is not ported.
+  available and not recorded, so a retry works once the seam lands. An
+  outbox worker, started by the first commit, runs terminal, preview and
+  scheduled-task cleanup and the deleted-thread purge (the original's
+  tombstone). With no provider runtime hosted here, session detach and title
+  updates settle at once; title generation, device release and attachment
+  cleanup are not run yet. `message.dispatch` is not ported.
 - **Native selected-thread Stop preview:** The real desktop launcher can
   stop the second synthetic ACP turn after its running text is visible,
   without removing the completed first reply. The separate natural

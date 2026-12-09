@@ -15,7 +15,7 @@
 //! `reconcile_after_process_loss` is driven by the row's own state rather than
 //! by anything a lost process meant to do.
 
-use super::effect::{EffectRequest, EffectStatus, PendingEffect};
+use super::effect::{EffectKind, EffectRequest, EffectStatus, PendingEffect};
 use super::ids::{CommandId, EffectId, MessageId, ThreadId, Timestamp};
 use super::store::{BoxFut, Stored};
 
@@ -56,6 +56,9 @@ pub struct ClaimRequest {
     /// Title generation calls a model, so the original caps how many run at
     /// once.
     pub max_running_title_generations: Option<u32>,
+    /// Only these effect types, for a worker that has handlers for no others.
+    /// A skipped row still holds back later effects of its thread.
+    pub only_kinds: Option<Vec<EffectKind>>,
 }
 
 pub trait Outbox: Send + Sync {

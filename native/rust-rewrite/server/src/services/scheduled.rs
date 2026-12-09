@@ -12,7 +12,7 @@ mod decode;
 mod host;
 mod input;
 mod schedule;
-mod store;
+pub(crate) mod store;
 mod tasks;
 mod time;
 mod workflows;
