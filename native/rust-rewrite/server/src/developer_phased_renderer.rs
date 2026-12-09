@@ -2,7 +2,7 @@
 //! in-process synthetic turn. Not invoked by the normal server executable.
 
 use std::{
-    future::IntoFuture,
+    future::{IntoFuture, pending},
     io::{self, Write},
     net::{Ipv4Addr, SocketAddr},
     path::Path,
@@ -112,7 +112,7 @@ async fn serve_once(
     let environment = Uuid::new_v4();
     let auth = BrowserAuth::new(address, environment, Some(bootstrap))?;
     let (auth, supervisor, actor) = if stock_cookie_upgrade {
-        auth.with_private_stock_cookie_phased_client_thread_create(environment)?
+        auth.with_private_registered_stock_cookie_phased_client_thread_create(environment)?
     } else {
         auth.with_private_discoverable_phased_client_thread_create(environment)?
     };
@@ -121,6 +121,19 @@ async fn serve_once(
         return Err(refused());
     }
 
+    // Only this explicit stock-cookie mode proves an actually started
+    // in-process driver before announcing the offer. It is not an ACP session
+    // until activation after Create.
+    let mut parked_peer = if stock_cookie_upgrade {
+        if !matches!(mode, Mode::Natural) {
+            return Err(refused());
+        }
+        let peer = phase_demo_peer::ParkedNatural::start().await?;
+        supervisor.register_parked_synthetic_catalog(peer.readiness())?;
+        Some(peer)
+    } else {
+        None
+    };
     let actor = spawn_local(actor.run());
     let router = renderer.mount_for_origin(auth::routes(auth), address);
     let (shutdown, stop) = oneshot::channel::<()>();
@@ -147,19 +160,30 @@ async fn serve_once(
             return Err(refused());
         }
         _ = &mut retire => return Err(refused()),
+        _ = async {
+            match &mut parked_peer {
+                Some(parked) => parked.wait_for_exit().await,
+                None => pending::<()>().await,
+            }
+        } => return Err(refused()),
         event = timeout(CREATE_LIMIT, activate.recv()) => {
             event.map_err(|_| io::ErrorKind::TimedOut)?.ok_or_else(refused)?;
         }
     }
 
-    let (stream, synthetic) = duplex(4096);
-    let (eof, closed) = oneshot::channel();
-    let mut peer = spawn_local(async move {
-        match mode {
-            Mode::Natural => phase_demo_peer::run(synthetic, eof).await,
-            Mode::DiscardedStop => phase_demo_peer::run_stopped(synthetic, eof).await,
-        }
-    });
+    let (stream, closed, mut peer) = if let Some(parked) = parked_peer {
+        parked.activate()?
+    } else {
+        let (stream, synthetic) = duplex(4096);
+        let (eof, closed) = oneshot::channel();
+        let peer = spawn_local(async move {
+            match mode {
+                Mode::Natural => phase_demo_peer::run(synthetic, eof).await,
+                Mode::DiscardedStop => phase_demo_peer::run_stopped(synthetic, eof).await,
+            }
+        });
+        (stream, closed, peer)
+    };
     let activation = async {
         match mode {
             Mode::Natural => supervisor

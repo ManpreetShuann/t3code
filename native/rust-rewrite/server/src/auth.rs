@@ -365,6 +365,8 @@ pub struct PhasedClientCreateSupervisor {
     shared: Arc<Shared>,
     bind: SocketAddr,
     startup_environment: Option<EnvironmentDescriptor>,
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    startup_catalog: Option<rpc::original_bound_startup::SyntheticCatalogRegistration>,
 }
 
 #[cfg(unix)]
@@ -373,6 +375,22 @@ impl PhasedClientCreateSupervisor {
         &self,
     ) -> &crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateScope {
         self.inner.scope()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(crate) fn register_parked_synthetic_catalog(
+        &self,
+        alive: std::sync::Weak<()>,
+    ) -> io::Result<()> {
+        if self
+            .startup_catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.register(alive))
+        {
+            Ok(())
+        } else {
+            Err(BrowserAuth::event_shell_refused())
+        }
     }
 
     pub async fn activate(
@@ -519,6 +537,13 @@ impl PhasedClientCreateSupervisor {
             )
             .filter(|fixture| fixture.matches_cookie(&self.shared.cookie_name))
             .ok_or_else(BrowserAuth::event_shell_refused)?;
+            #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+            let config = match self.startup_catalog {
+                Some(catalog) => config
+                    .with_synthetic_catalog(self.bind, scope.project().as_str(), catalog)
+                    .ok_or_else(BrowserAuth::event_shell_refused)?,
+                None => config,
+            };
             dispatch.with_startup_config(config)
         } else {
             dispatch
@@ -980,13 +1005,14 @@ impl BrowserAuth {
         PhasedClientCreateSupervisor,
         crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateTask,
     )> {
-        self.with_private_phased_client_thread_create_inner(None)
+        self.with_private_phased_client_thread_create_inner(None, false)
     }
 
     #[cfg(unix)]
     fn with_private_phased_client_thread_create_inner(
         mut self,
         startup_environment: Option<EnvironmentDescriptor>,
+        registered_catalog: bool,
     ) -> io::Result<(
         Self,
         PhasedClientCreateSupervisor,
@@ -1013,6 +1039,30 @@ impl BrowserAuth {
             Some(environment) => create.with_startup(environment, bind),
             None => create,
         };
+        #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+        let startup_catalog = if registered_catalog {
+            Some(
+                rpc::original_bound_startup::SyntheticCatalogRegistration::new(
+                    startup_environment
+                        .as_ref()
+                        .ok_or_else(Self::event_shell_refused)?,
+                    bind,
+                    create.scope(),
+                )
+                .ok_or_else(Self::event_shell_refused)?,
+            )
+        } else {
+            None
+        };
+        #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+        let create = match startup_catalog.as_ref() {
+            Some(catalog) => create.with_synthetic_catalog(catalog.clone()),
+            None => create,
+        };
+        #[cfg(not(all(target_os = "linux", feature = "private-first-message-fixture")))]
+        if registered_catalog {
+            return Err(Self::event_shell_refused());
+        }
         let create = Arc::new(EventShellLane::ClientCreate(create));
         self.shared
             .state
@@ -1025,6 +1075,8 @@ impl BrowserAuth {
             shared: self.shared.clone(),
             bind,
             startup_environment,
+            #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+            startup_catalog,
         };
         Ok((self, supervisor, task))
     }
@@ -1038,6 +1090,19 @@ impl BrowserAuth {
     pub fn with_private_discoverable_phased_client_thread_create(
         self,
         environment: Uuid,
+    ) -> io::Result<(
+        Self,
+        PhasedClientCreateSupervisor,
+        crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateTask,
+    )> {
+        self.with_private_discoverable_phased_client_thread_create_inner(environment, false)
+    }
+
+    #[cfg(unix)]
+    fn with_private_discoverable_phased_client_thread_create_inner(
+        self,
+        environment: Uuid,
+        registered_catalog: bool,
     ) -> io::Result<(
         Self,
         PhasedClientCreateSupervisor,
@@ -1064,16 +1129,17 @@ impl BrowserAuth {
             capabilities: t3_native_protocol::Capabilities::default(),
             orchestration_protocol_version: Some(2),
         };
-        let (mut auth, supervisor, task) =
-            self.with_private_phased_client_thread_create_inner(Some(descriptor.clone()))?;
+        let (mut auth, supervisor, task) = self.with_private_phased_client_thread_create_inner(
+            Some(descriptor.clone()),
+            registered_catalog,
+        )?;
         auth.phased_discovery = Some(descriptor);
         Ok((auth, supervisor, task))
     }
 
-    /// Developer example only. Still uses a fresh generated owner and an
-    /// explicit same-origin browser session; never composes with real services.
+    /// Separate fixture-only advertisement; never enabled by old callers.
     #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
-    pub(crate) fn with_private_stock_cookie_phased_client_thread_create(
+    pub(crate) fn with_private_registered_stock_cookie_phased_client_thread_create(
         self,
         environment: Uuid,
     ) -> io::Result<(
@@ -1082,7 +1148,7 @@ impl BrowserAuth {
         crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateTask,
     )> {
         let (mut auth, supervisor, task) =
-            self.with_private_discoverable_phased_client_thread_create(environment)?;
+            self.with_private_discoverable_phased_client_thread_create_inner(environment, true)?;
         auth.private_stock_cookie_upgrade = true;
         Ok((auth, supervisor, task))
     }

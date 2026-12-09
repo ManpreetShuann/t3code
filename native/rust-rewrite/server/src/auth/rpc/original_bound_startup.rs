@@ -15,6 +15,78 @@ use crate::services::orch_engine::{
     bound_acp_original_projects::BoundAcpOriginalProjectSnapshot,
 };
 
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[path = "stock_synthetic_launch_catalog.rs"]
+mod stock_synthetic_launch_catalog;
+
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+use std::sync::{Arc, OnceLock, Weak};
+
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[derive(Clone)]
+pub(in crate::auth) struct SyntheticCatalogRegistration {
+    binding: Arc<OnceLock<(Weak<()>, OffsetDateTime)>>,
+    environment: String,
+    bind: SocketAddr,
+    project: String,
+    instance: String,
+    model: &'static str,
+}
+
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+impl SyntheticCatalogRegistration {
+    pub(in crate::auth) fn new(
+        environment: &EnvironmentDescriptor,
+        bind: SocketAddr,
+        scope: &crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateScope,
+    ) -> Option<Self> {
+        if !stock_synthetic_launch_catalog::SyntheticLaunchCatalog::supports_scope(
+            scope.instance.as_str(),
+            scope.model,
+            "approval-required",
+        ) {
+            return None;
+        }
+        Some(Self {
+            binding: Arc::new(OnceLock::new()),
+            environment: environment.environment_id.clone(),
+            bind,
+            project: scope.project.as_str().to_owned(),
+            instance: scope.instance.as_str().to_owned(),
+            model: scope.model,
+        })
+    }
+
+    pub(in crate::auth) fn register(&self, alive: Weak<()>) -> bool {
+        let Some(_live) = alive.upgrade() else {
+            return false;
+        };
+        self.binding.set((alive, OffsetDateTime::now_utc())).is_ok()
+    }
+
+    fn matches(
+        &self,
+        environment: &EnvironmentDescriptor,
+        bind: SocketAddr,
+        project: &str,
+    ) -> bool {
+        self.environment == environment.environment_id
+            && self.bind == bind
+            && self.project == project
+    }
+
+    fn snapshot(&self) -> Option<stock_synthetic_launch_catalog::SyntheticLaunchCatalog> {
+        let (alive, checked_at) = self.binding.get()?;
+        let _live = alive.upgrade()?;
+        stock_synthetic_launch_catalog::SyntheticLaunchCatalog::for_running_fixture(
+            &self.instance,
+            self.model,
+            "approval-required",
+            *checked_at,
+        )
+    }
+}
+
 const MAX_REQUEST_BYTES: usize = 4 * 1024;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
@@ -191,6 +263,8 @@ pub(in crate::auth) struct ConfigFixture {
     keybindings_path: String,
     logs_path: String,
     cookie_name: String,
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    catalog: Option<SyntheticCatalogRegistration>,
 }
 
 impl ConfigFixture {
@@ -237,7 +311,23 @@ impl ConfigFixture {
             keybindings_path: state.join("keybindings.json").to_str()?.to_owned(),
             logs_path: state.join("logs").to_str()?.to_owned(),
             cookie_name: format!("t3_native_{}_{}", id.simple(), bind.port()),
+            #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+            catalog: None,
         })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(in crate::auth) fn with_synthetic_catalog(
+        mut self,
+        bind: SocketAddr,
+        project: &str,
+        registration: SyntheticCatalogRegistration,
+    ) -> Option<Self> {
+        if !registration.matches(&self.environment, bind, project) {
+            return None;
+        }
+        self.catalog = Some(registration);
+        Some(self)
     }
 
     /// An authentic generated project snapshot is the sole welcome source.
@@ -331,6 +421,16 @@ impl ConfigFixture {
         if !valid_request_id(id) || !self.permits_snapshot(&auth) {
             return None;
         }
+        let (providers, settings) = (json!([]), json!({}));
+        #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+        let (providers, settings) = match self
+            .catalog
+            .as_ref()
+            .and_then(SyntheticCatalogRegistration::snapshot)
+        {
+            Some(catalog) => (catalog.providers, catalog.settings),
+            None => (providers, settings),
+        };
         Some(super::chunk(
             id,
             vec![json!({"version":1,"type":"snapshot","config":{
@@ -340,7 +440,7 @@ impl ConfigFixture {
                 "keybindingsConfigPath":self.keybindings_path,
                 "keybindings":[],
                 "issues":[],
-                "providers":[],
+                "providers":providers,
                 "availableEditors":[],
                 "observability":{
                     "logsDirectoryPath":self.logs_path,
@@ -349,7 +449,7 @@ impl ConfigFixture {
                     "otlpMetricsEnabled":false,
                     "otlpLogsEnabled":false,
                 },
-                "settings":{},
+                "settings":settings,
             }})],
         ))
     }
@@ -358,6 +458,69 @@ impl ConfigFixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    #[test]
+    fn parked_catalog_is_exact_single_registration_and_dies_with_task() {
+        use crate::services::orch_engine::client_thread_create_intake::ClientThreadCreateIntake;
+        let (intake, _task) = ClientThreadCreateIntake::new().unwrap();
+        let scope = intake.scope();
+        let environment = EnvironmentDescriptor {
+            environment_id: Uuid::new_v4().to_string(),
+            label: "Synthetic catalog witness".to_owned(),
+            platform: t3_native_protocol::Platform::current(),
+            server_version: "0-rust-preview".to_owned(),
+            capabilities: t3_native_protocol::Capabilities::default(),
+            orchestration_protocol_version: Some(2),
+        };
+        let bind = "127.0.0.1:46100".parse().unwrap();
+        let config = ConfigFixture::from_generated_workspace(
+            environment.clone(),
+            bind,
+            "/generated/catalog/workspace",
+        )
+        .unwrap();
+        let registration = SyntheticCatalogRegistration::new(&environment, bind, scope).unwrap();
+        assert!(
+            config
+                .clone()
+                .with_synthetic_catalog(bind, "foreign-project", registration.clone())
+                .is_none()
+        );
+        assert!(
+            config
+                .clone()
+                .with_synthetic_catalog(
+                    "127.0.0.1:46101".parse().unwrap(),
+                    scope.project.as_str(),
+                    registration.clone()
+                )
+                .is_none()
+        );
+        let fixture = config
+            .with_synthetic_catalog(bind, scope.project.as_str(), registration.clone())
+            .unwrap();
+        let snapshot = || {
+            let auth = AuthDescriptor {
+                policy: "desktop-managed-local",
+                bootstrap_methods: &[],
+                session_methods: &["browser-session-cookie"],
+                session_cookie_name: fixture.cookie_name.clone(),
+            };
+            fixture.snapshot_chunk(&json!("ready"), auth).unwrap()
+        };
+        assert_eq!(snapshot()["values"][0]["config"]["providers"], json!([]));
+        assert!(!registration.register(Weak::new()));
+        let task_lifetime = Arc::new(());
+        assert!(registration.register(Arc::downgrade(&task_lifetime)));
+        assert!(!registration.register(Arc::downgrade(&task_lifetime)));
+        assert_eq!(
+            snapshot()["values"][0]["config"]["providers"][0]["instanceId"],
+            scope.instance.as_str()
+        );
+        drop(task_lifetime);
+        assert_eq!(snapshot()["values"][0]["config"]["providers"], json!([]));
+    }
 
     #[test]
     fn initial_config_request_is_exact_and_bounded() {

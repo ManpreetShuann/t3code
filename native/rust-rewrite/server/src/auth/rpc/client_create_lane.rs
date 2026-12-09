@@ -48,6 +48,8 @@ const PROJECT_UPDATE_LIMIT: Duration = Duration::from_secs(4);
 pub(in crate::auth) struct Lane {
     intake: ClientThreadCreateIntake,
     startup: Option<Box<(EnvironmentDescriptor, SocketAddr)>>,
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    startup_catalog: Option<Box<super::original_bound_startup::SyntheticCatalogRegistration>>,
 }
 
 impl Lane {
@@ -55,6 +57,8 @@ impl Lane {
         Self {
             intake,
             startup: None,
+            #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+            startup_catalog: None,
         }
     }
 
@@ -64,6 +68,15 @@ impl Lane {
         bind: SocketAddr,
     ) -> Self {
         self.startup = Some(Box::new((environment, bind)));
+        self
+    }
+
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(in crate::auth) fn with_synthetic_catalog(
+        mut self,
+        catalog: super::original_bound_startup::SyntheticCatalogRegistration,
+    ) -> Self {
+        self.startup_catalog = Some(Box::new(catalog));
         self
     }
 
@@ -285,6 +298,20 @@ impl Lane {
                         )
                     }) else {
                         return Some("Generated server config is unavailable");
+                    };
+                    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+                    let fixture = match self.startup_catalog.as_deref() {
+                        Some(catalog)
+                            if project["id"].as_str() == Some(self.scope().project.as_str()) =>
+                        {
+                            fixture.with_synthetic_catalog(
+                                *bind,
+                                self.scope().project.as_str(),
+                                catalog.clone(),
+                            )?
+                        }
+                        Some(_) => return Some("Generated server config is unavailable"),
+                        None => fixture,
                     };
                     let Some(reply) = fixture.snapshot_chunk(&id, config_auth()?) else {
                         return Some("Generated server config is unavailable");

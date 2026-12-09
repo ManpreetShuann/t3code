@@ -6,8 +6,9 @@ use std::{io, path::Path, time::Duration};
 
 use serde_json::{Value, json};
 use tokio::{
-    io::{BufReader, DuplexStream, ReadHalf, WriteHalf, split},
+    io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex, split},
     sync::oneshot,
+    task::{JoinHandle, spawn_local},
     time::timeout,
 };
 
@@ -23,6 +24,67 @@ const HANDSHAKE: Duration = Duration::from_secs(5);
 const WAIT_FOR_CLIENT: Duration = Duration::from_secs(90);
 
 type Wire = AcpTransport<BufReader<ReadHalf<DuplexStream>>, WriteHalf<DuplexStream>>;
+
+/// Constructed only after the in-process peer reaches its private activation gate.
+pub(crate) struct ParkedNatural {
+    alive: std::sync::Weak<()>,
+    stream: DuplexStream,
+    closed: oneshot::Receiver<()>,
+    start: oneshot::Sender<()>,
+    peer: JoinHandle<io::Result<()>>,
+}
+
+impl ParkedNatural {
+    pub(crate) async fn start() -> io::Result<Self> {
+        let (stream, synthetic) = duplex(4096);
+        let (eof, closed) = oneshot::channel();
+        let (ready, announced) = oneshot::channel();
+        let (start, activated) = oneshot::channel();
+        let peer = spawn_local(async move {
+            // This task is the sole strong owner both parked and active.
+            let alive = std::sync::Arc::new(());
+            ready
+                .send(std::sync::Arc::downgrade(&alive))
+                .map_err(|_| refused())?;
+            // Dropping the host-side start gate retires a parked peer without
+            // opening any ACP phase or consuming its handshake deadline.
+            activated.await.map_err(|_| refused())?;
+            let result = run(synthetic, eof).await;
+            drop(alive);
+            result
+        });
+        let alive = timeout(HANDSHAKE, announced)
+            .await
+            .map_err(|_| io::ErrorKind::TimedOut)?
+            .map_err(|_| refused())?;
+        Ok(Self {
+            alive,
+            stream,
+            closed,
+            start,
+            peer,
+        })
+    }
+
+    pub(crate) fn readiness(&self) -> std::sync::Weak<()> {
+        self.alive.clone()
+    }
+
+    pub(crate) async fn wait_for_exit(&mut self) {
+        let _ = (&mut self.peer).await;
+    }
+
+    pub(crate) fn activate(
+        self,
+    ) -> io::Result<(
+        DuplexStream,
+        oneshot::Receiver<()>,
+        JoinHandle<io::Result<()>>,
+    )> {
+        self.start.send(()).map_err(|_| refused())?;
+        Ok((self.stream, self.closed, self.peer))
+    }
+}
 
 pub(crate) async fn run(stream: DuplexStream, eof: oneshot::Sender<()>) -> io::Result<()> {
     run_one(stream, eof, false).await
