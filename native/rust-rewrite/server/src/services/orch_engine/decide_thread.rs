@@ -31,6 +31,7 @@ pub const OWNED_COMMANDS: &[&str] = &[
     "thread.pin.reorder",
     "thread.pull-request.link",
     "thread.pull-request.unlink",
+    "thread.pull-request.watch",
     "thread.runtime-mode.set",
     "thread.settle",
     "thread.snooze",
@@ -549,6 +550,115 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
                     host: read("host")?,
                     repository: read("repository")?,
                     number,
+                    link,
+                },
+                &now,
+            );
+            "thread.pull-request-synced"
+        }
+        "thread.pull-request.watch" => {
+            let read = |key| {
+                command
+                    .field(key)
+                    .and_then(nonempty_trimmed)
+                    .ok_or_else(refused)
+            };
+            let number = command
+                .field("number")
+                .and_then(Value::as_u64)
+                .filter(|number| (1..=MAX_SAFE_INTEGER).contains(number))
+                .ok_or_else(refused)?;
+            let watching = command
+                .field("watching")
+                .and_then(Value::as_bool)
+                .ok_or_else(refused)?;
+            let until = match command.field("until") {
+                None => None,
+                Some(until) => Some(
+                    until
+                        .as_str()
+                        .filter(|until| matches!(*until, "checks" | "merged"))
+                        .ok_or_else(refused)?,
+                ),
+            };
+            let checks_pending = match command.field("checksPending") {
+                None => None,
+                Some(pending) => Some(pending.as_bool().ok_or_else(refused)?),
+            };
+            let expected_ended_watch = match command.body().get("expectedEndedWatch") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(Value::String(at)) => Some(Some(at.as_str())),
+                Some(_) => return Err(refused()),
+            };
+            let link = match command.field("link") {
+                None => None,
+                Some(link) => {
+                    let url = link
+                        .get("url")
+                        .and_then(nonempty_trimmed)
+                        .ok_or_else(refused)?;
+                    let source = link
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .filter(|source| {
+                            matches!(
+                                *source,
+                                "manual" | "created" | "agent" | "stack" | "stack-dismissed"
+                            )
+                        })
+                        .ok_or_else(refused)?;
+                    let web = match link.get("repositoryWebUrl") {
+                        None => None,
+                        Some(web) => Some(nonempty_trimmed(web).ok_or_else(refused)?),
+                    };
+                    Some((url, source, web))
+                }
+            };
+            if watching {
+                let subagent = thread
+                    .get("lineage")
+                    .and_then(|lineage| lineage.get("relationshipToParent"))
+                    .and_then(Value::as_str)
+                    == Some("subagent");
+                if subagent
+                    && thread.get("creationSource").and_then(Value::as_str) == Some("provider")
+                {
+                    return Err(Rejection::SubagentThreadReadOnly {
+                        command_id: command.command_id().clone(),
+                        thread_id: command.thread_id().clone(),
+                    });
+                }
+                // JavaScript's `!== null` also holds for a missing field.
+                let set = |field: &str| thread.get(field) != Some(&Value::Null);
+                if thread.get("settledOverride").and_then(Value::as_str) == Some("settled")
+                    || set("settledAt")
+                    || set("archivedAt")
+                    // Child tasks report to their parent, which owns PR monitoring.
+                    || subagent
+                {
+                    return Err(refused());
+                }
+                // Agent watches catch calls racing Stop; users can still watch.
+                if link.is_some_and(|(_, source, _)| source == "agent")
+                    && super::thread_pull_requests::stop_reached_latest_run(
+                        &state.runs,
+                        &state.turn_items,
+                    )
+                {
+                    return Err(refused());
+                }
+            }
+            super::thread_pull_requests::watch(
+                &mut thread,
+                &super::thread_pull_requests::WatchRequest {
+                    host: read("host")?,
+                    repository: read("repository")?,
+                    number,
+                    watching,
+                    until,
+                    checks_pending,
+                    expected_ended_watch,
                     link,
                 },
                 &now,

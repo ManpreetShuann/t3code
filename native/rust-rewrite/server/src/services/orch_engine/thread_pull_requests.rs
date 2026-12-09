@@ -309,3 +309,229 @@ pub fn apply(thread: &mut Map<String, Value>, request: &LinkRequest<'_>, now: &V
     );
     thread.insert("updatedAt".into(), now.clone());
 }
+
+/// What `thread.pull-request.watch` asks for, decoded.
+pub struct WatchRequest<'a> {
+    pub host: &'a str,
+    pub repository: &'a str,
+    pub number: u64,
+    pub watching: bool,
+    pub until: Option<&'a str>,
+    pub checks_pending: Option<bool>,
+    /// `Some(None)` is an explicit null: the caller saw no ended watch.
+    pub expected_ended_watch: Option<Option<&'a str>>,
+    /// The link to add when none is visible: url, source, repository web URL.
+    pub link: Option<(&'a str, &'a str, Option<&'a str>)>,
+}
+
+/// `withUntil`: `checks` is the default and is spelled by leaving it out.
+fn with_until(watch: Value, until: Option<&str>) -> (Value, bool) {
+    let Some(until) = until else {
+        return (watch, false);
+    };
+    if until == text(&watch, "until").unwrap_or("checks") {
+        return (watch, false);
+    }
+    let mut watch = watch.as_object().cloned().unwrap_or_default();
+    if until == "merged" {
+        watch.insert("until".into(), json!(until));
+    } else {
+        watch.remove("until");
+    }
+    (Value::Object(watch), true)
+}
+
+/// A new watch, carrying on from the link's last one so watching again does
+/// not repeat news that watch already told.
+fn fresh_watch(existing: &Value, checks_pending: Option<bool>, now: &Value) -> Value {
+    let ended = existing.get("endedWatch").filter(|ended| !ended.is_null());
+    let mut watch = Map::new();
+    watch.insert("startedAt".into(), now.clone());
+    watch.insert("headSha".into(), Value::Null);
+    watch.insert("failedChecks".into(), json!([]));
+    watch.insert("passed".into(), json!(false));
+    watch.insert("passedChecks".into(), json!([]));
+    watch.insert("conflicting".into(), json!(false));
+    let carry = |watch: &mut Map<String, Value>, field: &str| {
+        // A spread of a missing field leaves the key undefined, which encodes as absent.
+        match ended.and_then(|ended| ended.get(field)) {
+            Some(value) => watch.insert(field.into(), value.clone()),
+            None => watch.remove(field),
+        };
+    };
+    match ended {
+        Some(_) => {
+            for field in [
+                "headSha",
+                "failedChecks",
+                "passed",
+                "passedChecks",
+                "conflicting",
+                "rebaseRequired",
+                "awaitingBaseline",
+            ] {
+                carry(&mut watch, field);
+            }
+        }
+        None => {
+            watch.insert("awaitingBaseline".into(), json!("all"));
+        }
+    }
+    for field in ["owedChecks", "awaitingApproval", "approvalAnnounced"] {
+        if let Some(value) = ended.and_then(|ended| ended.get(field)) {
+            watch.insert(field.into(), value.clone());
+        }
+    }
+    // CI pending with no failure yet at the start may fail before the first
+    // read. A caller's fresh read beats the link's last sync.
+    let pending = checks_pending.unwrap_or_else(|| {
+        existing
+            .get("snapshot")
+            .and_then(|snapshot| snapshot.get("checksState"))
+            .and_then(Value::as_str)
+            == Some("pending")
+            || ended.and_then(|ended| ended.get("checksPending")) == Some(&json!(true))
+    });
+    if pending {
+        watch.insert("checksPending".into(), json!(true));
+    }
+    if let Some(since) = ended.and_then(|ended| ended.get("checksAwaitedSince")) {
+        watch.insert("checksAwaitedSince".into(), since.clone());
+    }
+    watch.insert("remarksThrough".into(), now.clone());
+    watch.insert("remarkIds".into(), json!([]));
+    watch.insert("wakes".into(), json!(0));
+    Value::Object(watch)
+}
+
+/// `thread.pull-request.watch`: starts or stops watching a visible link,
+/// adding the link first when the command carries one. Leaves the thread as
+/// it is where the original returns it unchanged.
+pub fn watch(thread: &mut Map<String, Value>, request: &WatchRequest<'_>, now: &Value) {
+    let key = normalize_key_of(request.host, request.repository, request.number);
+    let linked = links_of(thread);
+    let visible = |link: &Value| source_of(link) != "stack-dismissed" && link_has_key(link, &key);
+    let dismissed = linked.iter().find(|link| link_has_key(link, &key));
+    let current = linked.iter().find(|link| visible(link));
+    if request.watching
+        && let Some(expected) = request.expected_ended_watch
+        && let Some(current) = current
+        && watch_of(current).is_none()
+        && current
+            .get("endedWatch")
+            .and_then(|ended| ended.get("startedAt"))
+            .and_then(Value::as_str)
+            != expected
+    {
+        return;
+    }
+    let mut links = linked.clone();
+    let mut links_changed = false;
+    if request.watching
+        && let Some((url, source, web)) = request.link
+        && current.is_none()
+    {
+        links.retain(|link| !link_has_key(link, &key));
+        let mut link = Map::new();
+        link.insert("host".into(), json!(key.host));
+        link.insert("repository".into(), json!(key.repository));
+        link.insert("number".into(), json!(key.number));
+        link.insert(
+            "url".into(),
+            json!(pull_request_keys::canonicalize_gitcafe_pull_request_url(
+                url
+            )),
+        );
+        if let Some(web) = web.map(|web| json!(web)).or_else(|| {
+            dismissed
+                .and_then(|link| link.get("repositoryWebUrl"))
+                .cloned()
+        }) {
+            link.insert("repositoryWebUrl".into(), web);
+        }
+        link.insert("source".into(), json!(source));
+        link.insert("linkedAt".into(), now.clone());
+        link.insert("snapshot".into(), Value::Null);
+        link.insert("stack".into(), Value::Null);
+        if let Some(ended) = dismissed
+            .and_then(|link| link.get("endedWatch"))
+            .filter(|ended| !ended.is_null())
+        {
+            link.insert("endedWatch".into(), ended.clone());
+        }
+        links.push(Value::Object(link));
+        links_changed = true;
+    }
+    let Some(place) = links.iter().position(|link| visible(link)) else {
+        return;
+    };
+    let existing = &links[place];
+    let (watch, watch_changed) = if !request.watching {
+        (None, watch_of(existing).is_some())
+    } else {
+        let (current, fresh) = match watch_of(existing) {
+            Some(watch) => (watch.clone(), false),
+            None => (fresh_watch(existing, request.checks_pending, now), true),
+        };
+        let (watch, until_changed) = with_until(current, request.until);
+        (Some(watch), fresh || until_changed)
+    };
+    if !watch_changed && !links_changed {
+        return;
+    }
+    links[place] = with_watch(&links[place], watch.as_ref());
+    thread.insert("pullRequests".into(), Value::Array(links));
+    thread.insert("updatedAt".into(), now.clone());
+}
+
+fn normalize_key_of(host: &str, repository: &str, number: u64) -> PullRequestKey {
+    pull_request_keys::normalize_key(KeySource {
+        host,
+        repository,
+        number,
+        authority: None,
+        url: None,
+    })
+}
+
+/// `latestExecutedRun` and `stopReachedRun`: whether a stop already reached
+/// the run that ended last.
+pub fn stop_reached_latest_run(runs: &[Value], turn_items: &[Value]) -> bool {
+    let end = |run: &Value| -> i128 {
+        text(run, "completedAt")
+            .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+            .map_or(i128::MAX, |at| i128::from(at.as_millisecond()))
+    };
+    let ordinal = |run: &Value| {
+        run.get("ordinal")
+            .and_then(Value::as_i64)
+            .unwrap_or_default()
+    };
+    let mut latest: Option<&Value> = None;
+    for run in runs {
+        let status = text(run, "status").unwrap_or_default();
+        if status == "queued"
+            || (status == "cancelled" && run.get("startedAt").is_none_or(Value::is_null))
+        {
+            continue;
+        }
+        let ran_after = |other: &Value| {
+            if end(run) == end(other) {
+                ordinal(run) > ordinal(other)
+            } else {
+                end(run) > end(other)
+            }
+        };
+        if latest.is_none_or(ran_after) {
+            latest = Some(run);
+        }
+    }
+    let Some(run_id) = latest.and_then(|run| text(run, "id")) else {
+        return false;
+    };
+    turn_items.iter().any(|item| {
+        text(item, "runId") == Some(run_id)
+            && text(item, "type") == Some("run_interrupt_request")
+            && text(item, "status") != Some("cancelled")
+    })
+}

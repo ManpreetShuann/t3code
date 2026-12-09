@@ -10,12 +10,13 @@ real T3 user state are not changed by these passes.
   visit (read state and open ranking), mark unread, delete, archive, unarchive, settle, snooze,
   tool overrides (with no live session), runtime mode, group, metadata
   rename/branch/worktree/title regeneration, pin, tags, issue links,
-  pull request link and unlink (keyed through every built-in forge's URLs),
+  pull request link, unlink and watch (keyed through every built-in forge's
+  URLs; nothing polls a watch yet),
   interaction mode, unsettle, unsnooze and queued-run edits work end to end;
   archive, settle and delete detach live provider sessions, and a command
   that plans no events fails as in the original. Every other command, and
   the cases that need unported seams (side-chat and child-thread cascades,
-  cancelling queued or delegated work, limit recovery, pull request sync and watches,
+  cancelling queued or delegated work, limit recovery, pull request sync,
   guest shares, attachment cleanup), is refused as not yet
   available and not recorded, so a retry works once the seam lands. An
   outbox worker, started by the first commit, runs terminal, preview and

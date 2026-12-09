@@ -396,3 +396,62 @@ fn mark_unread_needs_a_completed_run() {
     assert!(matches!(answer, Some(Err(Rejection::Dispatch { .. }))));
     assert_eq!(allocations, 0);
 }
+
+#[test]
+fn watching_refuses_threads_that_cannot_watch() {
+    let watch = json!({
+        "type": "thread.pull-request.watch", "commandId": "cmd-1", "threadId": "t1",
+        "host": "github.com", "repository": "o/r", "number": 1, "watching": true,
+        "link": {"url": "https://github.com/o/r/pull/1", "source": "agent"},
+    });
+    let base = cases()[0]["thread"].clone();
+
+    let mut archived = base.clone();
+    archived["archivedAt"] = json!(NOW);
+    let (answer, _) = decide(&watch, Some(archived.clone()), "event-1");
+    assert!(matches!(answer, Some(Err(Rejection::Dispatch { .. }))));
+    // Stopping a watch is still allowed there.
+    let mut stop = watch.clone();
+    stop["watching"] = json!(false);
+    let (answer, _) = decide(&stop, Some(archived), "event-1");
+    assert!(matches!(answer, Some(Ok(_))));
+
+    let mut provider_child = base.clone();
+    provider_child["lineage"]["relationshipToParent"] = json!("subagent");
+    provider_child["creationSource"] = json!("provider");
+    let (answer, _) = decide(&watch, Some(provider_child), "event-1");
+    assert!(matches!(
+        answer,
+        Some(Err(Rejection::SubagentThreadReadOnly { .. }))
+    ));
+
+    // An agent's watch racing a Stop of the run that ended last is refused.
+    let command = ServerCommand::decode_client(&watch).unwrap();
+    let decide_state = |turn_items: Vec<Value>| {
+        let mut ids = IdAllocator::seeded(["event-1"]);
+        dispatch::decide(DecideInput {
+            state: &ThreadState {
+                thread: Some(base.clone()),
+                runs: vec![
+                    json!({"id": "run-1", "status": "completed", "ordinal": 1, "completedAt": "2026-01-03T00:00:00.000Z"}),
+                    json!({"id": "run-2", "status": "queued", "ordinal": 2, "completedAt": null}),
+                ],
+                turn_items,
+                ..ThreadState::default()
+            },
+            command: &command,
+            now: Timestamp::new(NOW),
+            ids: &mut ids,
+            policy: &RuntimePolicy::default(),
+        })
+    };
+    let stop_request = |status: &str| json!({"id": "i1", "runId": "run-1", "type": "run_interrupt_request", "status": status});
+    assert!(matches!(
+        decide_state(vec![stop_request("completed")]),
+        Some(Err(Rejection::Dispatch { .. }))
+    ));
+    assert!(matches!(
+        decide_state(vec![stop_request("cancelled")]),
+        Some(Ok(_))
+    ));
+}

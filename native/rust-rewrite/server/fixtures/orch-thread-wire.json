@@ -1355,5 +1355,391 @@
         "updatedAt": "2026-01-04T00:00:00.000Z"
       }
     }
+  },
+  {
+    "label": "watch a linked pull request",
+    "command": {
+      "type": "thread.pull-request.watch",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "github.com",
+      "repository": "t3tools/t3code",
+      "number": 42,
+      "watching": true
+    },
+    "thread": {
+      "pullRequests": [
+        {
+          "host": "github.com",
+          "repository": "t3tools/t3code",
+          "number": 42,
+          "url": "https://github.com/t3tools/t3code/pull/42",
+          "source": "manual",
+          "linkedAt": "2026-01-02T00:00:00.000Z",
+          "snapshot": null,
+          "stack": null
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "t3tools/t3code",
+            "number": 42,
+            "url": "https://github.com/t3tools/t3code/pull/42",
+            "source": "manual",
+            "linkedAt": "2026-01-02T00:00:00.000Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-01-04T00:00:00.000Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "conflicting": false,
+              "awaitingBaseline": "all",
+              "remarksThrough": "2026-01-04T00:00:00.000Z",
+              "remarkIds": [],
+              "wakes": 0
+            }
+          }
+        ],
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "an agent watch adds the link it names",
+    "command": {
+      "type": "thread.pull-request.watch",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "github.com",
+      "repository": "t3tools/t3code",
+      "number": 42,
+      "watching": true,
+      "until": "merged",
+      "checksPending": true,
+      "link": {
+        "url": "https://github.com/t3tools/t3code/pull/42",
+        "source": "agent"
+      }
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "t3tools/t3code",
+            "number": 42,
+            "url": "https://github.com/t3tools/t3code/pull/42",
+            "source": "agent",
+            "linkedAt": "2026-01-04T00:00:00.000Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-01-04T00:00:00.000Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "conflicting": false,
+              "awaitingBaseline": "all",
+              "remarksThrough": "2026-01-04T00:00:00.000Z",
+              "remarkIds": [],
+              "wakes": 0,
+              "until": "merged",
+              "checksPending": true
+            }
+          }
+        ],
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "stopping a watch keeps it as the ended watch",
+    "command": {
+      "type": "thread.pull-request.watch",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "github.com",
+      "repository": "t3tools/t3code",
+      "number": 42,
+      "watching": false
+    },
+    "thread": {
+      "pullRequests": [
+        {
+          "host": "github.com",
+          "repository": "t3tools/t3code",
+          "number": 42,
+          "url": "https://github.com/t3tools/t3code/pull/42",
+          "source": "manual",
+          "linkedAt": "2026-01-02T00:00:00.000Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-01-02T00:00:00.000Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [
+              "build"
+            ],
+            "conflicting": true,
+            "rebaseRequired": true,
+            "awaitingBaseline": "checks",
+            "owedChecks": [
+              "test"
+            ],
+            "checksPending": true,
+            "checksAwaitedSince": null,
+            "remarksThrough": "2026-01-02T00:00:00.000Z",
+            "remarkIds": [
+              "r1"
+            ],
+            "wakes": 2
+          }
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "t3tools/t3code",
+            "number": 42,
+            "url": "https://github.com/t3tools/t3code/pull/42",
+            "source": "manual",
+            "linkedAt": "2026-01-02T00:00:00.000Z",
+            "snapshot": null,
+            "stack": null,
+            "endedWatch": {
+              "startedAt": "2026-01-02T00:00:00.000Z",
+              "headSha": "abc123",
+              "failedChecks": [
+                "lint"
+              ],
+              "passed": false,
+              "passedChecks": [
+                "build"
+              ],
+              "conflicting": true,
+              "rebaseRequired": true,
+              "awaitingBaseline": "checks",
+              "owedChecks": [
+                "test"
+              ],
+              "checksPending": true,
+              "checksAwaitedSince": null,
+              "remarksThrough": "2026-01-02T00:00:00.000Z",
+              "remarkIds": [
+                "r1"
+              ],
+              "wakes": 2
+            }
+          }
+        ],
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "watching again carries the last watch's news",
+    "command": {
+      "type": "thread.pull-request.watch",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "github.com",
+      "repository": "t3tools/t3code",
+      "number": 42,
+      "watching": true,
+      "expectedEndedWatch": "2026-01-02T00:00:00.000Z"
+    },
+    "thread": {
+      "pullRequests": [
+        {
+          "host": "github.com",
+          "repository": "t3tools/t3code",
+          "number": 42,
+          "url": "https://github.com/t3tools/t3code/pull/42",
+          "source": "manual",
+          "linkedAt": "2026-01-02T00:00:00.000Z",
+          "snapshot": null,
+          "stack": null,
+          "endedWatch": {
+            "startedAt": "2026-01-02T00:00:00.000Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [
+              "build"
+            ],
+            "conflicting": true,
+            "rebaseRequired": true,
+            "awaitingBaseline": "checks",
+            "owedChecks": [
+              "test"
+            ],
+            "checksPending": true,
+            "checksAwaitedSince": null,
+            "remarksThrough": "2026-01-02T00:00:00.000Z",
+            "remarkIds": [
+              "r1"
+            ],
+            "wakes": 2
+          }
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "t3tools/t3code",
+            "number": 42,
+            "url": "https://github.com/t3tools/t3code/pull/42",
+            "source": "manual",
+            "linkedAt": "2026-01-02T00:00:00.000Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-01-04T00:00:00.000Z",
+              "headSha": "abc123",
+              "failedChecks": [
+                "lint"
+              ],
+              "passed": false,
+              "passedChecks": [
+                "build"
+              ],
+              "conflicting": true,
+              "rebaseRequired": true,
+              "awaitingBaseline": "checks",
+              "owedChecks": [
+                "test"
+              ],
+              "checksPending": true,
+              "checksAwaitedSince": null,
+              "remarksThrough": "2026-01-04T00:00:00.000Z",
+              "remarkIds": [],
+              "wakes": 0
+            }
+          }
+        ],
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "a link stopped since the caller looked stays stopped",
+    "command": {
+      "type": "thread.pull-request.watch",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "github.com",
+      "repository": "t3tools/t3code",
+      "number": 42,
+      "watching": true,
+      "expectedEndedWatch": null
+    },
+    "thread": {
+      "pullRequests": [
+        {
+          "host": "github.com",
+          "repository": "t3tools/t3code",
+          "number": 42,
+          "url": "https://github.com/t3tools/t3code/pull/42",
+          "source": "manual",
+          "linkedAt": "2026-01-02T00:00:00.000Z",
+          "snapshot": null,
+          "stack": null,
+          "endedWatch": {
+            "startedAt": "2026-01-02T00:00:00.000Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [
+              "build"
+            ],
+            "conflicting": true,
+            "rebaseRequired": true,
+            "awaitingBaseline": "checks",
+            "owedChecks": [
+              "test"
+            ],
+            "checksPending": true,
+            "checksAwaitedSince": null,
+            "remarksThrough": "2026-01-02T00:00:00.000Z",
+            "remarkIds": [
+              "r1"
+            ],
+            "wakes": 2
+          }
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {}
+    }
+  },
+  {
+    "label": "an unlinked pull request has nothing to watch",
+    "command": {
+      "type": "thread.pull-request.watch",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "github.com",
+      "repository": "t3tools/t3code",
+      "number": 42,
+      "watching": true
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {}
+    }
   }
 ]
