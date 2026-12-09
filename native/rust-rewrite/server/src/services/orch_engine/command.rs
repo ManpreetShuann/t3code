@@ -194,7 +194,7 @@ impl ServerCommand {
             )));
         }
         for name in object.keys() {
-            if name == "type" {
+            if name == "type" || internal_only_field(require, tag, name) {
                 continue;
             }
             if variant.optional(name).is_none() {
@@ -217,7 +217,16 @@ impl ServerCommand {
             body,
         })
     }
+}
 
+/// The original's `RunInterruptCommand` widens the contract's `run.interrupt`
+/// with `allowAlreadySettled` for engine-built dispatches only; the client
+/// schema has no such field.
+fn internal_only_field(require: Option<Origin>, tag: &str, name: &str) -> bool {
+    require.is_none() && tag == "run.interrupt" && name == "allowAlreadySettled"
+}
+
+impl ServerCommand {
     pub fn type_tag(&self) -> &'static str {
         self.variant.tag
     }

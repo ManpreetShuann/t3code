@@ -133,11 +133,12 @@ async fn stop_marks_the_settled_run_and_a_pending_restart_continuation() {
     let mut stop = command("thread.stop", "cmd-stop");
     stop["reason"] = json!("Enough for today");
     let first = dispatch(&ctx, &stop).await.unwrap();
+    // Stored positions sit inside each run's ordinal range, so run-1's item sorts first.
     assert_eq!(
         interrupt_requests(&store),
         [
-            ("run-2".to_owned(), "Enough for today".to_owned()),
             ("run-1".to_owned(), "Enough for today".to_owned()),
+            ("run-2".to_owned(), "Enough for today".to_owned()),
         ]
     );
     // A retried Stop answers from its receipt, and a second Stop finds both reached.
