@@ -26,6 +26,7 @@ mod project_acp_drafts;
 mod project_metadata;
 mod project_mutation_http;
 mod rpc;
+mod voice_cloud_http;
 mod voice_credential_status_http;
 
 #[doc(hidden)]
@@ -1885,6 +1886,7 @@ pub fn routes(state: BrowserAuth) -> Router {
         router
             .merge(project_mutation_http::routes())
             .merge(voice_credential_status_http::routes(cfg!(unix)))
+            .merge(voice_cloud_http::routes())
             .merge(original_projects::workspace_snapshot_routes())
     } else {
         router

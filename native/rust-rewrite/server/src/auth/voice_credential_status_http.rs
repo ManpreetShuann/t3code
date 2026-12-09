@@ -65,10 +65,11 @@ async fn cloud_key_status(State(auth): State<BrowserAuth>, headers: HeaderMap) -
     }
     let state_dir = lane.state_dir.clone();
     match tokio::task::spawn_blocking(move || read_cloud_voice_key_flags(&state_dir)).await {
-        Ok(Ok([openai, xai, openrouter])) => no_store(Json(json!({
+        Ok(Ok([openai, xai, openrouter, elevenlabs])) => no_store(Json(json!({
             "openai": openai,
             "xai": xai,
             "openrouter": openrouter,
+            "elevenlabs": elevenlabs,
         }))),
         _ => internal_failure(),
     }
@@ -181,7 +182,7 @@ mod tests {
             serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(
             body,
-            json!({"openai": false, "xai": false, "openrouter": false})
+            json!({"openai": false, "xai": false, "openrouter": false, "elevenlabs": false})
         );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         let settings = dir.path().join("settings.json");
@@ -192,7 +193,7 @@ mod tests {
         let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
-            json!({"openai": false, "xai": true, "openrouter": false}),
+            json!({"openai": false, "xai": true, "openrouter": false, "elevenlabs": false}),
         );
         assert_eq!(std::fs::read_to_string(settings).unwrap(), persisted);
         assert!(!dir.path().join("secrets").exists());

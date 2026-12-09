@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use super::{json_schema, patch};
 
 pub const SECRET_REDACTED: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
-const VOICE_FIELDS: [&str; 3] = ["openai", "xai", "openrouter"];
+const VOICE_FIELDS: [&str; 4] = ["openai", "xai", "openrouter", "elevenlabs"];
 /// Keys holding one whole value, compared and stored as a unit (plus every
 /// key whose default is null).
 const ATOMIC_KEYS: [&str; 8] = [
@@ -350,10 +350,10 @@ pub fn load(state_dir: &Path) -> Result<Loaded, SettingsError> {
     Ok(Loaded { settings, trusted })
 }
 
-/// Read only whether OpenAI, xAI and OpenRouter (in that order) are configured.
+/// Read only whether OpenAI, xAI, OpenRouter and ElevenLabs (in that order) are configured.
 /// The caller supplies its trusted server state directory, never a request path.
 /// Unlike `load`, this does not migrate settings or retrieve credential bytes.
-pub(crate) fn read_cloud_voice_key_flags(state_dir: &Path) -> Result<[bool; 3], SettingsError> {
+pub(crate) fn read_cloud_voice_key_flags(state_dir: &Path) -> Result<[bool; 4], SettingsError> {
     #[cfg(not(unix))]
     {
         let _ = state_dir;
@@ -383,7 +383,7 @@ pub(crate) fn read_cloud_voice_key_flags(state_dir: &Path) -> Result<[bool; 3], 
         }
         let state = match open(state_dir, DIRECTORY, Mode::empty()) {
             Ok(state) => state,
-            Err(Errno::NOENT) => return Ok([false; 3]),
+            Err(Errno::NOENT) => return Ok([false; 4]),
             Err(_) => return Err(unavailable()),
         };
         let settings = match openat(
@@ -393,7 +393,7 @@ pub(crate) fn read_cloud_voice_key_flags(state_dir: &Path) -> Result<[bool; 3], 
             Mode::empty(),
         ) {
             Ok(settings) => File::from(settings),
-            Err(Errno::NOENT) => return Ok([false; 3]),
+            Err(Errno::NOENT) => return Ok([false; 4]),
             Err(_) => return Err(unavailable()),
         };
         let metadata = settings.metadata().map_err(|_| unavailable())?;
@@ -412,7 +412,7 @@ pub(crate) fn read_cloud_voice_key_flags(state_dir: &Path) -> Result<[bool; 3], 
         normalize_legacy_streaming_modes(&mut settings);
         json_schema::check(settings_schema(), &settings).map_err(|_| invalid())?;
         let credentials = &settings["cloudSpeechCredentials"];
-        let mut flags = [false; 3];
+        let mut flags = [false; 4];
         let mut secrets = None;
         for (flag, field) in flags.iter_mut().zip(VOICE_FIELDS) {
             let value = &credentials[field];
@@ -447,6 +447,14 @@ pub(crate) fn read_cloud_voice_key_flags(state_dir: &Path) -> Result<[bool; 3], 
         }
         Ok(flags)
     }
+}
+
+/// The cloud speech key the secret store holds for `field`, or `None` when it
+/// holds none; what the original's settings hold in place of the file's marker.
+pub(crate) fn stored_voice_secret(state_dir: &Path, field: &str) -> Option<String> {
+    fs::read_to_string(secret_path(state_dir, &format!("voice-cloud-{field}")))
+        .ok()
+        .filter(|value| !value.is_empty())
 }
 
 fn has_inline_voice_secret(settings: &Map<String, Value>) -> bool {
@@ -803,7 +811,7 @@ mod tests {
         assert_eq!(
             read_cloud_voice_key_flags(dir)
                 .unwrap_or_else(|_| panic!("fixture settings flags must load")),
-            [false; 3]
+            [false; 4]
         );
 
         let body = json!({
@@ -811,7 +819,8 @@ mod tests {
             "cloudSpeechCredentials": {
                 "openai": "inline-fixture",
                 "xai": SECRET_REDACTED,
-                "openrouter": {"provider": "fixture", "reference": "op://does/not/exist"}
+                "openrouter": {"provider": "fixture", "reference": "op://does/not/exist"},
+                "elevenlabs": ""
             }
         })
         .to_string();
@@ -819,7 +828,7 @@ mod tests {
         assert_eq!(
             read_cloud_voice_key_flags(dir)
                 .unwrap_or_else(|_| panic!("fixture settings flags must load")),
-            [true, false, true]
+            [true, false, true, false]
         );
         assert!(!dir.join("secrets").exists());
 
@@ -829,13 +838,13 @@ mod tests {
         assert_eq!(
             read_cloud_voice_key_flags(dir)
                 .unwrap_or_else(|_| panic!("fixture settings flags must load")),
-            [true, false, true]
+            [true, false, true, false]
         );
         fs::write(&marker, b"fixture").unwrap();
         assert_eq!(
             read_cloud_voice_key_flags(dir)
                 .unwrap_or_else(|_| panic!("fixture settings flags must load")),
-            [true, true, true]
+            [true, true, true, false]
         );
         assert_eq!(fs::read_to_string(settings_path(dir)).unwrap(), body);
         assert!(!secret_path(dir, "voice-cloud-openai").exists());
@@ -868,6 +877,31 @@ mod tests {
         fs::create_dir(dir.join("secrets")).unwrap();
         std::os::unix::fs::symlink(&settings, secret_path(dir, "voice-cloud-xai")).unwrap();
         assert!(read_cloud_voice_key_flags(dir).is_err());
+    }
+
+    #[test]
+    fn elevenlabs_key_is_stored_apart_and_redacted() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let current = defaults().clone();
+        let mut next = current.clone();
+        next.get_mut("cloudSpeechCredentials").unwrap()["elevenlabs"] = json!("el-fixture");
+        let Ok(saved) = persist_voice_secrets(dir, &current, next) else {
+            panic!("persisting the ElevenLabs key failed");
+        };
+        assert_eq!(
+            saved["cloudSpeechCredentials"]["elevenlabs"],
+            SECRET_REDACTED
+        );
+        assert_eq!(
+            fs::read_to_string(secret_path(dir, "voice-cloud-elevenlabs")).unwrap(),
+            "el-fixture"
+        );
+        let client = redact_for_client(dir, &saved);
+        assert_eq!(
+            client["cloudSpeechCredentials"]["elevenlabs"],
+            SECRET_REDACTED
+        );
     }
 
     #[test]
