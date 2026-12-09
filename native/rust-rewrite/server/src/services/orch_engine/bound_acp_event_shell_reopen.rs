@@ -41,6 +41,9 @@ use crate::services::orchestration::{
 #[path = "root_launch_readonly_reopen.rs"]
 pub(in crate::services::orch_engine) mod root_launch_file;
 
+#[path = "bound_acp_pristine_bounded.rs"]
+mod pristine_bounded;
+
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 #[derive(Eq, PartialEq)]
@@ -137,6 +140,22 @@ impl EventShellGenesis {
     /// Called only by provisioning that already exclusively owns the sealed,
     /// newly transferred Event Shell store, before admitting writer work.
     pub(super) fn capture(store: &Store, root: &Path, binding: &BoundAcpStart) -> Stored<Self> {
+        Self::capture_in_snapshot(store, root, binding, |_, _, _| Ok(()))
+            .map(|(genesis, ())| genesis)
+    }
+
+    /// Prove the event-shell source and compute the read while still in the
+    /// same SQLite transaction. The callback receives the exact matched birth.
+    fn capture_in_snapshot<T>(
+        store: &Store,
+        root: &Path,
+        binding: &BoundAcpStart,
+        read: impl FnOnce(
+            &Transaction<'_>,
+            &[Birth; 2],
+            Option<&VerifiedProjectTitleUpdate>,
+        ) -> Stored<T>,
+    ) -> Stored<(Self, T)> {
         let root = root.canonicalize().map_err(|_| refused())?;
         let database = root.join("state").join(DATABASE_FILE);
         if root.join("workspace").to_str() != Some(binding.cwd())
@@ -173,6 +192,7 @@ impl EventShellGenesis {
         if !pristine {
             return Err(refused());
         }
+        let projection = read(&tx, &rows, project_title_update.as_ref())?;
         tx.commit()?;
         let result = Self {
             root,
@@ -183,7 +203,7 @@ impl EventShellGenesis {
             project_title_update,
         };
         result.require_identity()?;
-        Ok(result)
+        Ok((result, projection))
     }
 
     /// Admit a continuation only for the exact original authored root already
@@ -771,6 +791,49 @@ mod tests {
             assert!(EventShellGenesis::capture(store, root, &binding).is_err());
             Ok(())
         }).unwrap();
+    }
+
+    #[test]
+    fn generated_pristine_bounded_reads_the_empty_exact_birth_and_refuses_work() {
+        let (owner, binding) = generated();
+        let root = owner.workspace().parent().unwrap();
+        owner
+            .with_store(|store| {
+                let read = || EventShellGenesis::read_pristine_bounded(store, root, &binding);
+                let snapshot = read()?;
+                assert_eq!(snapshot["snapshotSequence"], 2);
+                assert_eq!(snapshot["projection"]["thread"]["id"], binding.thread().as_str());
+                assert_eq!(snapshot["projection"]["thread"]["title"], "Generated original");
+                assert_eq!(snapshot["projection"]["thread"]["activeProviderThreadId"], Value::Null);
+                assert_eq!(snapshot["projection"]["thread"]["updatedAt"], snapshot["projection"]["updatedAt"]);
+                assert!(snapshot["projection"]["thread"].get("snoozedAt").is_none());
+                for field in ["providerSessions", "messages", "runs", "visibleTurnItems"] {
+                    assert_eq!(snapshot["projection"][field], json!([]));
+                }
+                assert_eq!(snapshot["latestLocalTurnOrdinal"], Value::Null);
+                assert_eq!(snapshot["hasMoreHistory"], false);
+                assert_eq!(snapshot["historyCursor"], Value::Null);
+
+                store.connection().execute(
+                    "INSERT INTO orchestration_v2_projection_metadata
+                       (projection_name,schema_version,last_sequence,updated_at)
+                     VALUES ('unexpected-work', 1, 2, '2026-12-08T00:00:00.000Z')",
+                    [],
+                )?;
+                assert!(read().is_err());
+                store.connection().execute(
+                    "DELETE FROM orchestration_v2_projection_metadata WHERE projection_name='unexpected-work'",
+                    [],
+                )?;
+                assert!(read().is_ok());
+                store.connection().execute(
+                    "UPDATE projection_projects SET archived_at=created_at WHERE project_id=?1",
+                    [binding.project().as_str()],
+                )?;
+                assert!(read().is_err());
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

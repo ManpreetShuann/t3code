@@ -7,7 +7,7 @@ use axum::{
     Json, Router,
     body::to_bytes,
     extract::{Request, State},
-    http::{HeaderName, Method, StatusCode, header},
+    http::{HeaderMap, HeaderName, Method, StatusCode, header},
     response::Response,
     routing::get,
 };
@@ -23,6 +23,7 @@ use crate::services::orch_engine::{
 };
 
 const PROTOCOL: HeaderName = HeaderName::from_static("x-t3-orchestration-protocol");
+const FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 const READ_LIMIT: Duration = Duration::from_secs(5);
 
 pub(super) fn routes() -> Router<BrowserAuth> {
@@ -77,15 +78,33 @@ impl View {
     }
 }
 
+/// Browser fetches of same-origin GETs need not include Origin. Preserve the
+/// existing explicit-origin policy outside the stock-cookie fixture.
+fn allow_read_origin(headers: &HeaderMap, expected_origin: &str, stock_cookie: bool) -> bool {
+    let origin = unique_header(headers, header::ORIGIN);
+    if !stock_cookie {
+        return origin == Some(Some(expected_origin));
+    }
+    match (origin, unique_header(headers, FETCH_SITE)) {
+        (Some(Some(origin)), Some(None | Some("same-origin"))) => origin == expected_origin,
+        (Some(None), Some(Some("same-origin"))) => true,
+        _ => false,
+    }
+}
+
 async fn read(auth: &BrowserAuth, request: Request, view: View) -> Response {
     if request.method() != Method::GET {
         return no_store((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]));
     }
     let headers = request.headers();
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    let stock_cookie = auth.private_stock_cookie_upgrade && auth.phased_discovery.is_some();
+    #[cfg(not(all(target_os = "linux", feature = "private-first-message-fixture")))]
+    let stock_cookie = false;
     if request.uri().scheme().is_some()
         || request.uri().authority().is_some()
         || !auth.local_request(headers)
-        || unique_header(headers, header::ORIGIN) != Some(Some(auth.shared.origin.as_str()))
+        || !allow_read_origin(headers, &auth.shared.origin, stock_cookie)
     {
         return no_store(StatusCode::FORBIDDEN);
     }
@@ -174,6 +193,25 @@ async fn read(auth: &BrowserAuth, request: Request, view: View) -> Response {
                         None => no_store(StatusCode::CONFLICT),
                     }
                 }
+                #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+                Ok(BoundAcpOriginalBounded::Absent)
+                    if stock_cookie
+                        && matches!(view, View::Bounded)
+                        && owner.generated_client_send_enabled() =>
+                {
+                    match owner.original_generated_pristine_bounded().await {
+                        Ok(snapshot)
+                            if snapshot["projection"]["thread"]["id"].as_str() == Some(thread)
+                                && live() =>
+                        {
+                            match OriginalThreadView::Bounded.project(snapshot, thread) {
+                                Some(body) => no_store(Json(body)),
+                                None => no_store(StatusCode::CONFLICT),
+                            }
+                        }
+                        _ => no_store(StatusCode::CONFLICT),
+                    }
+                }
                 // No Send receipt yet is not evidence the existing thread was
                 // deleted. Pending/interrupted projections are not proved here.
                 _ => no_store(StatusCode::CONFLICT),
@@ -232,6 +270,39 @@ fn read_query(view: View, query: Option<&str>) -> Result<Option<&str>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_cookie_bound_reads_require_exact_origin_or_same_origin_fetch_metadata() {
+        const EXPECTED: &str = "http://127.0.0.1:19724";
+        let headers = |origin: &[&'static str], fetch_site: &[&'static str]| {
+            let mut headers = HeaderMap::new();
+            for value in origin {
+                headers.append(header::ORIGIN, header::HeaderValue::from_static(value));
+            }
+            for value in fetch_site {
+                headers.append(FETCH_SITE, header::HeaderValue::from_static(value));
+            }
+            headers
+        };
+        for (origin, site, generated_ok, existing_ok) in [
+            (&[][..], &[][..], false, false),
+            (&[], &["same-origin"], true, false),
+            (&[EXPECTED], &[], true, true),
+            (&[EXPECTED], &["same-origin"], true, true),
+            (&["http://foreign.invalid"], &["same-origin"], false, false),
+            (&["null"], &["same-origin"], false, false),
+            (&[EXPECTED, EXPECTED], &["same-origin"], false, false),
+            (&[EXPECTED], &["cross-site"], false, true),
+            (&[], &["same-site"], false, false),
+            (&[], &["same-origin", "same-origin"], false, false),
+            (&[EXPECTED], &["same-origin", "same-origin"], false, true),
+            (&[], &["same-origin, cross-site"], false, false),
+        ] {
+            let request = headers(origin, site);
+            assert_eq!(allow_read_origin(&request, EXPECTED, true), generated_ok);
+            assert_eq!(allow_read_origin(&request, EXPECTED, false), existing_ok);
+        }
+    }
 
     #[test]
     fn accepts_only_known_hints_and_one_history_cursor() {

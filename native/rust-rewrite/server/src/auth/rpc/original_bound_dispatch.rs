@@ -1,4 +1,4 @@
-//! Explicit signed socket for exactly one preissued original message command.
+//! Explicit signed socket for exactly one original message command.
 //! The same signed scope can read that thread's verified completed projection,
 //! and may accept one independently preissued bare Stop when explicitly enabled.
 //! This module neither mints authorization nor registers a route.
@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use t3_native_protocol::AuthDescriptor;
 use tokio::time::{MissedTickBehavior, interval, timeout, timeout_at};
 
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+use super::original_generated_workspace_read::GeneratedWorkspaceRead;
 use super::{
     chunk, client_create_shell_stream as shell_stream, failure,
     original_bound_startup::{
@@ -25,9 +27,24 @@ use super::{
         probe_exit,
     },
     original_bound_thread_replay::{ReplayError, ThreadReplay, decode_replay_request},
+    original_client_activity::{
+        ClientActivityLeases, ClientActivityRequest, decode_client_activity_request,
+    },
     original_device_startup::{DisabledDeviceSubscription, decode_device_request},
+    original_inert_sidebar::{
+        InertSidebarRequest, InertSidebarStreams, decode_inert_sidebar_request,
+    },
     search_lane_state::{Reservation, SearchLaneState},
     success,
+};
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+use super::{
+    original_bound_startup::{
+        original_generated_provider_mode_limits::GeneratedModeLimitsRequest,
+        original_generated_provider_refresh::GeneratedProviderRefreshRequest,
+    },
+    original_generated_optional_startup::GeneratedOptionalStartupRequest,
+    original_generated_visit::GeneratedVisitRequest,
 };
 use crate::services::orch_engine::{
     bound_acp_actor::{BoundAcpOwner, OriginalFindFrames},
@@ -112,6 +129,34 @@ impl Lane {
         self.startup_shell.as_ref()?.json_if_open()
     }
 
+    async fn dispatch_message(&self, command: ServerCommand) -> Option<u64> {
+        #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+        if self.owner.generated_client_send_enabled() {
+            if !self.owner.admits_generated_client_message(&command) {
+                return None;
+            }
+            self.close_startup_snapshot();
+            return self
+                .owner
+                .dispatch_generated_client_message(command)
+                .await
+                .ok();
+        }
+        if !exact_command(&command, &self.thread, &self.command) {
+            return None;
+        }
+        self.close_startup_snapshot();
+        self.owner.dispatch_original_message(command).await.ok()
+    }
+
+    fn close_startup_snapshot(&self) {
+        // Even an unconfirmed admission can change the store. Never serve
+        // the frozen startup snapshot once the entitled Send reached intake.
+        if let Some(shell) = &self.startup_shell {
+            shell.close();
+        }
+    }
+
     /// A dedicated ticket upgrade supplies expiry and a callback proving the
     /// exact currently live read+operate session. No claims come from frames.
     pub(in crate::auth) async fn serve(
@@ -139,6 +184,8 @@ impl Lane {
         let mut config: Option<ConfigSubscription> = None;
         let mut lifecycle = Vec::new();
         let mut device: Option<DisabledDeviceSubscription> = None;
+        let mut activity = ClientActivityLeases::default();
+        let mut sidebar = InertSidebarStreams::default();
         let mut replay: Option<ActiveReplay> = None;
         let mut find = SearchLaneState::default();
         let mut pending_find: Option<PendingFind<'_>> = None;
@@ -249,6 +296,7 @@ impl Lane {
                             || config.as_ref().is_some_and(|c| c.id == input.request_id)
                             || find.has_id(&input.request_id)
                             || lifecycle.contains(&input.request_id)
+                            || sidebar.is_active(&input.request_id)
                             || device
                                 .as_ref()
                                 .is_some_and(|stream| stream.id() == &input.request_id)
@@ -280,7 +328,54 @@ impl Lane {
                         });
                         continue;
                     }
+                    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+                    if let Some(request) = GeneratedBoundStartupRead::decode(raw.as_str()) {
+                        if watch
+                            .as_ref()
+                            .is_some_and(|pending| &pending.id == request.id())
+                            || config
+                                .as_ref()
+                                .is_some_and(|pending| &pending.id == request.id())
+                            || replay
+                                .as_ref()
+                                .is_some_and(|pending| &pending.id == request.id())
+                            || find.has_id(request.id())
+                            || lifecycle.contains(request.id())
+                            || sidebar.is_active(request.id())
+                            || device
+                                .as_ref()
+                                .is_some_and(|stream| stream.id() == request.id())
+                            || shell
+                                .as_ref()
+                                .is_some_and(|stream| stream.id() == request.id())
+                        {
+                            return Some("RPC request ID is already active");
+                        }
+                        let startup = self
+                            .startup_config
+                            .as_ref()
+                            .filter(|fixture| fixture.has_live_synthetic_catalog())?;
+                        let reply = request.exit(startup, self.thread.as_str())?;
+                        if !active() {
+                            return None;
+                        }
+                        socket
+                            .send(Message::Text(reply.to_string().into()))
+                            .await
+                            .ok()?;
+                        continue;
+                    }
                     if self.startup_shell.is_some()
+                        && self.has_startup_config()
+                        && let Some(request) = decode_inert_sidebar_request(raw.as_str())
+                    {
+                        Frame::InertSidebar(Box::new(request))
+                    } else if self.startup_shell.is_some()
+                        && self.has_startup_config()
+                        && let Some(request) = decode_client_activity_request(raw.as_str())
+                    {
+                        Frame::ClientActivity(Box::new(request))
+                    } else if self.startup_shell.is_some()
                         && self.has_startup_config()
                         && let Some(id) = decode_device_request(raw.as_str())
                     {
@@ -307,6 +402,7 @@ impl Lane {
                     || replay.as_ref().is_some_and(|pending| &pending.id == id)
                     || find.has_id(id)
                     || lifecycle.contains(id)
+                    || sidebar.is_active(id)
                     || device.as_ref().is_some_and(|stream| stream.id() == id)
                     || shell.as_ref().is_some_and(|active| active.id() == id)
             }) {
@@ -331,6 +427,20 @@ impl Lane {
                         awaiting_ack: true,
                     });
                     reply
+                }
+                Frame::InertSidebar(request) => {
+                    sidebar.start(*request, self.startup_config.as_ref()?.workspace())?
+                }
+                Frame::ClientActivity(request) => {
+                    let config = self.startup_config.as_ref()?;
+                    activity.report(
+                        *request,
+                        &config.environment().environment_id,
+                        None,
+                        Some(config.workspace()),
+                        Some(self.thread.as_str()),
+                        Instant::now(),
+                    )?
                 }
                 Frame::Device(id) => {
                     if device.is_some() {
@@ -420,6 +530,7 @@ impl Lane {
                     reply
                 }
                 Frame::Ack(id) if device.as_ref().is_some_and(|stream| stream.ack(&id)) => continue,
+                Frame::Ack(id) if sidebar.ack(&id) => continue,
                 Frame::Ack(id) if lifecycle.contains(&id) => continue,
                 Frame::Ack(id) if shell.as_ref().is_some_and(|active| active.id() == &id) => {
                     let Some(reply) = shell_stream::ack(&mut shell, &id) else {
@@ -454,6 +565,7 @@ impl Lane {
                 {
                     device.take()?.interrupt(&id)?
                 }
+                Frame::Interrupt(id) if sidebar.is_active(&id) => sidebar.interrupt(&id)?,
                 Frame::Interrupt(id) if lifecycle.contains(&id) => {
                     lifecycle.retain(|pending| pending != &id);
                     subscription_interrupted(&id)
@@ -479,20 +591,10 @@ impl Lane {
                 }
                 Frame::Dispatch(id, command) => {
                     let submitted = command.command_id().clone();
-                    let permitted = exact_command(&command, &self.thread, &self.command);
                     if !active() {
                         return None;
                     }
-                    let sequence = if permitted {
-                        // Even an unconfirmed admission can change the store.
-                        // Never serve the frozen startup snapshot after here.
-                        if let Some(shell) = &self.startup_shell {
-                            shell.close();
-                        }
-                        self.owner.dispatch_original_message(command).await.ok()
-                    } else {
-                        None
-                    };
+                    let sequence = self.dispatch_message(command).await;
                     dispatch_reply(&id, &submitted, sequence)
                 }
                 Frame::Stop(id, command) => {
@@ -893,6 +995,56 @@ fn frozen_bound_shell_only_advertises_real_startup_state() {
     assert!(fallback.finish_after_ack);
 }
 
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+enum GeneratedBoundStartupRead {
+    Workspace(GeneratedWorkspaceRead),
+    ModeLimits(GeneratedModeLimitsRequest),
+    Refresh(GeneratedProviderRefreshRequest),
+    OptionalUnavailable(GeneratedOptionalStartupRequest),
+    UnsupportedVisit(GeneratedVisitRequest),
+}
+
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+impl GeneratedBoundStartupRead {
+    fn decode(raw: &str) -> Option<Self> {
+        if let Some(request) = GeneratedWorkspaceRead::decode(raw) {
+            return Some(Self::Workspace(request));
+        }
+        if let Some(request) = GeneratedModeLimitsRequest::decode(raw) {
+            return Some(Self::ModeLimits(request));
+        }
+        if let Some(request) = GeneratedProviderRefreshRequest::decode(raw) {
+            return Some(Self::Refresh(request));
+        }
+        if let Some(request) = GeneratedOptionalStartupRequest::decode(raw) {
+            return Some(Self::OptionalUnavailable(request));
+        }
+        GeneratedVisitRequest::decode(raw).map(Self::UnsupportedVisit)
+    }
+
+    fn id(&self) -> &Value {
+        match self {
+            Self::Workspace(request) => request.id(),
+            Self::ModeLimits(request) => request.id(),
+            Self::Refresh(request) => request.id(),
+            Self::OptionalUnavailable(request) => request.id(),
+            Self::UnsupportedVisit(request) => request.id(),
+        }
+    }
+
+    fn exit(&self, fixture: &ConfigFixture, thread: &str) -> Option<Value> {
+        match self {
+            Self::Workspace(request) => request.workspace_exit(fixture.workspace(), |favicon| {
+                fixture.generated_favicon_exit(favicon)
+            }),
+            Self::ModeLimits(request) => request.exit(fixture),
+            Self::Refresh(request) => request.exit(fixture),
+            Self::OptionalUnavailable(request) => Some(request.unavailable_exit()),
+            Self::UnsupportedVisit(request) => request.unavailable_exit(thread),
+        }
+    }
+}
+
 enum Frame {
     Ping,
     Shell(Value, shell_stream::Input),
@@ -900,6 +1052,8 @@ enum Frame {
     Probe(Value),
     Lifecycle(Value),
     Device(Value),
+    ClientActivity(Box<ClientActivityRequest>),
+    InertSidebar(Box<InertSidebarRequest>),
     Dispatch(Value, ServerCommand),
     Stop(Value, ServerCommand),
     Projection(Value, ThreadId),
@@ -936,6 +1090,8 @@ impl Frame {
             | Self::TurnItem(id, _, _)
             | Self::Projection(id, _)
             | Self::Subscribe(id, _, _) => Some(id),
+            Self::ClientActivity(request) => Some(request.id()),
+            Self::InertSidebar(request) => Some(request.id()),
             Self::Ping | Self::Ack(_) | Self::Interrupt(_) => None,
         }
     }

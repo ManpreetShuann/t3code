@@ -20,12 +20,23 @@ use crate::services::orch_engine::{
 mod stock_synthetic_launch_catalog;
 
 #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[path = "original_generated_provider_mode_limits.rs"]
+pub(in crate::auth) mod original_generated_provider_mode_limits;
+
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[path = "original_generated_provider_refresh.rs"]
+pub(in crate::auth) mod original_generated_provider_refresh;
+
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+use super::original_generated_favicon::{GeneratedFaviconKey, GeneratedFaviconRequest};
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
 use std::sync::{Arc, OnceLock, Weak};
 
 #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
 #[derive(Clone)]
 pub(in crate::auth) struct SyntheticCatalogRegistration {
     binding: Arc<OnceLock<(Weak<()>, OffsetDateTime)>>,
+    favicon_key: Arc<GeneratedFaviconKey>,
     environment: String,
     bind: SocketAddr,
     project: String,
@@ -49,6 +60,7 @@ impl SyntheticCatalogRegistration {
         }
         Some(Self {
             binding: Arc::new(OnceLock::new()),
+            favicon_key: Arc::new(GeneratedFaviconKey::fresh().ok()?),
             environment: environment.environment_id.clone(),
             bind,
             project: scope.project.as_str().to_owned(),
@@ -73,6 +85,16 @@ impl SyntheticCatalogRegistration {
         self.environment == environment.environment_id
             && self.bind == bind
             && self.project == project
+    }
+
+    pub(in crate::auth) fn favicon_exit(
+        &self,
+        request: &GeneratedFaviconRequest,
+        verified_workspace: &str,
+    ) -> Option<Value> {
+        let (witness, _) = self.binding.get()?;
+        let _live = witness.upgrade()?;
+        request.missing_exit(verified_workspace, &self.favicon_key)
     }
 
     fn snapshot(&self) -> Option<stock_synthetic_launch_catalog::SyntheticLaunchCatalog> {
@@ -405,6 +427,28 @@ impl ConfigFixture {
 
     pub(in crate::auth) fn environment(&self) -> &EnvironmentDescriptor {
         &self.environment
+    }
+
+    pub(in crate::auth) fn workspace(&self) -> &str {
+        &self.cwd
+    }
+
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(in crate::auth) fn has_live_synthetic_catalog(&self) -> bool {
+        self.catalog
+            .as_ref()
+            .and_then(SyntheticCatalogRegistration::snapshot)
+            .is_some()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(in crate::auth) fn generated_favicon_exit(
+        &self,
+        request: &GeneratedFaviconRequest,
+    ) -> Option<Value> {
+        self.catalog
+            .as_ref()?
+            .favicon_exit(request, self.workspace())
     }
 
     pub(in crate::auth) fn matches_cookie(&self, cookie_name: &str) -> bool {

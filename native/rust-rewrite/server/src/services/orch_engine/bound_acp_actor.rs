@@ -11,11 +11,6 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval, sleep, timeout, timeout_at},
 };
 
-#[cfg(unix)]
-use super::{
-    bound_acp_original_projects::{BoundAcpOriginalProjectSnapshot, read_bound_acp_original_projects},
-    dormant_shell_snapshot::DormantShellStream,
-};
 use super::{
     bound_acp_begin::BoundAcpBeginRequest,
     bound_acp_continuation_proof::{BoundAcpContinuationInput, require_bound_predecessor_terminal},
@@ -58,6 +53,13 @@ use super::{
         ThreadId, Timestamp,
     },
     provider::{ModelSelection, ProviderAdapter, ProviderSession},
+};
+#[cfg(unix)]
+use super::{
+    bound_acp_original_projects::{
+        BoundAcpOriginalProjectSnapshot, read_bound_acp_original_projects,
+    },
+    dormant_shell_snapshot::DormantShellStream,
 };
 use crate::{
     acp_provider_adapter::AcpProviderAdapter,
@@ -136,19 +138,33 @@ pub enum BoundAcpOriginalHistoryRead {
 
 enum Request {
     Send(Box<BoundAcpOwnerSend>, Reply),
-    OriginalDispatch(Box<BoundAcpOwnerSend>, oneshot::Sender<Stored<u64>>),
+    OriginalDispatch {
+        send: Box<BoundAcpOwnerSend>,
+        client_request: Option<Box<ServerCommand>>,
+        respond: oneshot::Sender<Stored<u64>>,
+    },
     Stop(ServerCommand, Reply),
     OriginalStop(ServerCommand, oneshot::Sender<Stored<u64>>),
-    OriginalActivePreview(ThreadId, CommandId, oneshot::Sender<Stored<Option<String>>>),
+    OriginalActivePreview(
+        ThreadId,
+        Option<CommandId>,
+        oneshot::Sender<Stored<Option<String>>>,
+    ),
     OriginalReplay(ThreadId, u64, oneshot::Sender<Stored<OriginalReplayPage>>),
     Status(CommandId, Reply),
     History(CommandId, oneshot::Sender<Stored<BoundAcpNativeHistory>>),
     OriginalHistory(oneshot::Sender<Stored<BoundAcpOriginalHistoryRead>>),
     OriginalBounded(oneshot::Sender<Stored<BoundAcpOriginalBounded>>),
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    OriginalPristineBounded(oneshot::Sender<Stored<Value>>),
     #[cfg(unix)]
     OriginalProjects(oneshot::Sender<Stored<BoundAcpOriginalProjectSnapshot>>),
     #[cfg(unix)]
-    OriginalLabels(super::original_thread_labels::ThreadLabels, Vec<String>, oneshot::Sender<Stored<Value>>),
+    OriginalLabels(
+        super::original_thread_labels::ThreadLabels,
+        Vec<String>,
+        oneshot::Sender<Stored<Value>>,
+    ),
     #[cfg(unix)]
     OriginalCompletedTurnItem(ThreadId, String, oneshot::Sender<Stored<Option<Value>>>),
     #[cfg(unix)]
@@ -201,6 +217,10 @@ pub struct BoundAcpOwner {
     original_dispatch: Option<OriginalDispatchScope>,
     original_stop: Option<CommandId>,
     original_literal: bool,
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    project: super::ids::ProjectId,
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    generated_client_send: bool,
 }
 
 impl BoundAcpOwner {
@@ -257,7 +277,70 @@ impl BoundAcpOwner {
         let send = scope.bind(command)?;
         let (respond, response) = oneshot::channel();
         self.tx
-            .try_send(Request::OriginalDispatch(Box::new(send), respond))
+            .try_send(Request::OriginalDispatch {
+                send: Box::new(send),
+                client_request: None,
+                respond,
+            })
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
+    /// Trusted local generated-text host only. Keeping this on a consumed
+    /// owner handle leaves ordinary signed handles with exact preissued IDs.
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(crate) fn with_generated_client_send(
+        mut self,
+        project: &super::ids::ProjectId,
+    ) -> Stored<Self> {
+        let scope = self.original_dispatch.as_ref().ok_or_else(refused)?;
+        if self.project != *project
+            || !self.original_literal
+            || self.original_stop.is_some()
+            || self.ordered_commands.is_some()
+            || !scope.supports_generated_client_send(project)
+        {
+            return Err(refused());
+        }
+        self.generated_client_send = true;
+        Ok(self)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(crate) fn generated_client_send_enabled(&self) -> bool {
+        self.generated_client_send
+    }
+
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(crate) fn admits_generated_client_message(&self, command: &ServerCommand) -> bool {
+        self.generated_client_send
+            && bounded(command.body())
+            && self.original_dispatch.as_ref().is_some_and(|scope| {
+                scope
+                    .bind_generated_client_message(&self.project, command.clone())
+                    .is_ok()
+            })
+    }
+
+    /// This is not an authorization check for the socket. The transport
+    /// still authenticates before calling the privately provisioned owner.
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(crate) async fn dispatch_generated_client_message(
+        &self,
+        command: ServerCommand,
+    ) -> Stored<u64> {
+        if !self.generated_client_send || !bounded(command.body()) {
+            return Err(refused());
+        }
+        let scope = self.original_dispatch.as_ref().ok_or_else(refused)?;
+        let send = scope.bind_generated_client_message(&self.project, command.clone())?;
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalDispatch {
+                send: Box::new(send),
+                client_request: Some(Box::new(command)),
+                respond,
+            })
             .map_err(|_| refused())?;
         response.await.map_err(|_| unresolved())?
     }
@@ -295,10 +378,17 @@ impl BoundAcpOwner {
             return Err(refused());
         }
         let (respond, response) = oneshot::channel();
+        let command = Some(scope.command.clone());
+        #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+        let command = if self.generated_client_send {
+            None
+        } else {
+            command
+        };
         self.tx
             .try_send(Request::OriginalActivePreview(
                 thread.clone(),
-                scope.command.clone(),
+                command,
                 respond,
             ))
             .map_err(|_| refused())?;
@@ -374,6 +464,18 @@ impl BoundAcpOwner {
         response.await.map_err(|_| unresolved())?
     }
 
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(crate) async fn original_generated_pristine_bounded(&self) -> Stored<Value> {
+        if !self.generated_client_send_enabled() {
+            return Err(refused());
+        }
+        let (respond, response) = oneshot::channel();
+        self.tx
+            .try_send(Request::OriginalPristineBounded(respond))
+            .map_err(|_| refused())?;
+        response.await.map_err(|_| unresolved())?
+    }
+
     #[cfg(unix)]
     pub(crate) async fn original_projects(&self) -> Stored<BoundAcpOriginalProjectSnapshot> {
         let (respond, response) = oneshot::channel();
@@ -385,10 +487,14 @@ impl BoundAcpOwner {
 
     #[cfg(unix)]
     pub(crate) async fn original_labels(
-        &self, kind: super::original_thread_labels::ThreadLabels, ids: Vec<String>,
+        &self,
+        kind: super::original_thread_labels::ThreadLabels,
+        ids: Vec<String>,
     ) -> Stored<Value> {
         let (respond, response) = oneshot::channel();
-        self.tx.try_send(Request::OriginalLabels(kind, ids, respond)).map_err(|_| refused())?;
+        self.tx
+            .try_send(Request::OriginalLabels(kind, ids, respond))
+            .map_err(|_| refused())?;
         response.await.map_err(|_| unresolved())?
     }
 
@@ -1165,6 +1271,10 @@ fn owner_channel(
             original_dispatch: None,
             original_stop: None,
             original_literal: false,
+            #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+            project: binding.project().clone(),
+            #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+            generated_client_send: false,
         },
         rx,
     ))
@@ -1217,6 +1327,7 @@ async fn run_inner(
     Option<ServerCommand>,
 ) {
     let mut saved: Option<Box<BoundAcpOwnerSend>> = None;
+    let mut saved_client_request: Option<Box<ServerCommand>> = None;
     let mut saved_stop: Option<ServerCommand> = None;
     let mut second: Option<SecondSlot> = None;
     let mut active: Option<Active<'_>> = None;
@@ -1238,7 +1349,11 @@ async fn run_inner(
             _ = tick.tick(), if active.is_some() => continue,
         };
         match next {
-            Some(Request::OriginalDispatch(send, respond)) => {
+            Some(Request::OriginalDispatch {
+                send,
+                client_request,
+                respond,
+            }) => {
                 if slots.is_some()
                     || !keep_terminal_for_retirement
                     || owned.selected_enrollment().is_some()
@@ -1248,12 +1363,25 @@ async fn run_inner(
                     continue;
                 }
                 if let Some(previous) = &saved {
-                    let answer = if previous.command.body() == send.command.body() {
-                        original_dispatch_sequence(&owned, binding, previous)
-                    } else {
-                        Err(refused())
-                    };
+                    let exact_client_retry =
+                        saved_client_request.as_ref().map(|request| request.body())
+                            == client_request.as_ref().map(|request| request.body());
+                    let answer =
+                        if exact_client_retry && previous.command.body() == send.command.body() {
+                            original_dispatch_sequence(&owned, binding, previous)
+                        } else {
+                            Err(refused())
+                        };
                     let _ = respond.send(answer);
+                    continue;
+                }
+
+                if client_request.is_some()
+                    && (respond.is_closed()
+                        || !fresh_client_send_ids(owned.store().connection(), &send)
+                            .unwrap_or(false))
+                {
+                    let _ = respond.send(Err(refused()));
                     continue;
                 }
 
@@ -1261,6 +1389,7 @@ async fn run_inner(
                 // outcome is uncertain. An RPC retry can read the receipt,
                 // never reenter delivery or claim an abandoned Start.
                 saved = Some(send);
+                saved_client_request = client_request;
                 let send = saved
                     .as_deref()
                     .expect("original dispatch admitted candidate");
@@ -1419,7 +1548,11 @@ async fn run_inner(
                 );
                 let answer = match (saved.as_deref(), active.as_mut()) {
                     (Some(send), Some(current))
-                        if send.command.command_id() == &command
+                        if command
+                            .as_ref()
+                            .map_or(saved_client_request.is_some(), |id| {
+                                send.command.command_id() == id
+                            })
                             && !current.stopping
                             && saved_stop.is_none() =>
                     {
@@ -1738,6 +1871,25 @@ async fn run_inner(
                 };
                 let _ = respond.send(answer.map(BoundAcpOriginalHistoryRead::One));
             }
+            #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+            Some(Request::OriginalPristineBounded(respond)) => {
+                let answer = if !respond.is_closed()
+                    && saved.is_none()
+                    && saved_client_request.is_none()
+                    && saved_stop.is_none()
+                    && active.is_none()
+                    && second.is_none()
+                    && slots.is_none()
+                    && keep_terminal_for_retirement
+                    && source.is_some()
+                    && owned.selected_enrollment().is_none()
+                {
+                    owned.read_pristine_event_shell_bounded(binding)
+                } else {
+                    Err(refused())
+                };
+                let _ = respond.send(answer);
+            }
             Some(Request::OriginalBounded(respond)) => {
                 if owned.selected_enrollment().is_some() {
                     let _ = respond.send(Err(refused()));
@@ -1775,7 +1927,12 @@ async fn run_inner(
             #[cfg(unix)]
             Some(Request::OriginalLabels(kind, ids, respond)) => {
                 let answer = if owned.selected_enrollment().is_none() {
-                    kind.read(owned.store().connection(), owned.project(), owned.thread(), &ids)
+                    kind.read(
+                        owned.store().connection(),
+                        owned.project(),
+                        owned.thread(),
+                        &ids,
+                    )
                 } else {
                     Err(refused())
                 };
@@ -1784,7 +1941,7 @@ async fn run_inner(
             #[cfg(unix)]
             Some(Request::OriginalCompletedTurnItem(thread, item_id, respond)) => {
                 let result = match saved.as_deref() {
-                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
+                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() => {
                         super::bound_acp_original_shell::read_completed_turn_item(
                             &owned,
                             binding,
@@ -1792,7 +1949,8 @@ async fn run_inner(
                             send.status_request(binding, &canonical_now()),
                             &thread,
                             &item_id,
-                        ),
+                        )
+                    }
                     _ => Ok(None),
                 };
                 let _ = respond.send(result);
@@ -1800,14 +1958,15 @@ async fn run_inner(
             #[cfg(unix)]
             Some(Request::OriginalThreadFamily(thread, respond)) => {
                 let result = match saved.as_deref() {
-                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
+                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() => {
                         super::bound_acp_original_shell::read_completed_thread_family(
                             &owned,
                             binding,
                             &send.command,
                             send.status_request(binding, &canonical_now()),
                             &thread,
-                        ),
+                        )
+                    }
                     _ => Ok(None),
                 };
                 let _ = respond.send(result);
@@ -1815,13 +1974,14 @@ async fn run_inner(
             #[cfg(unix)]
             Some(Request::OriginalCompletedShell(respond)) => {
                 let result = match saved.as_deref() {
-                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
+                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() => {
                         super::bound_acp_original_shell::read_completed_shell(
                             &owned,
                             binding,
                             &send.command,
                             send.status_request(binding, &canonical_now()),
-                        ),
+                        )
+                    }
                     _ => Ok(None),
                 };
                 let _ = respond.send(result);
@@ -1855,14 +2015,15 @@ async fn run_inner(
             #[cfg(unix)]
             Some(Request::OriginalCompletedFind(request, respond)) => {
                 let result = match saved.as_deref() {
-                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
+                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() => {
                         super::bound_acp_original_shell::find_completed_thread(
                             &owned,
                             binding,
                             &send.command,
                             send.status_request(binding, &canonical_now()),
                             &request,
-                        ),
+                        )
+                    }
                     _ => Ok(None),
                 };
                 let _ = respond.send(result);
@@ -1886,14 +2047,15 @@ async fn run_inner(
             #[cfg(unix)]
             Some(Request::OriginalSearchCompleted(request, respond)) => {
                 let result = match saved.as_deref() {
-                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() =>
+                    Some(send) if owned.selected_enrollment().is_none() && second.is_none() => {
                         super::bound_acp_original_shell::search_completed_threads(
                             &owned,
                             binding,
                             &send.command,
                             send.status_request(binding, &canonical_now()),
                             &request,
-                        ),
+                        )
+                    }
                     _ => Ok(None),
                 };
                 let _ = respond.send(result);
@@ -2281,7 +2443,7 @@ fn answer_second_in_progress(
         Request::Send(_, respond) | Request::Stop(_, respond) => {
             let _ = respond.send(Err(refused()));
         }
-        Request::OriginalDispatch(_, respond) => {
+        Request::OriginalDispatch { respond, .. } => {
             let _ = respond.send(Err(refused()));
         }
         Request::OriginalStop(_, respond) => {
@@ -2326,8 +2488,13 @@ fn answer_second_in_progress(
             let _ = respond.send(Ok(None));
         }
         #[cfg(unix)]
-        Request::OriginalCompletedFind(_, respond) | Request::OriginalSearchCompleted(_, respond) => {
+        Request::OriginalCompletedFind(_, respond)
+        | Request::OriginalSearchCompleted(_, respond) => {
             let _ = respond.send(Ok(None));
+        }
+        #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+        Request::OriginalPristineBounded(respond) => {
+            let _ = respond.send(Err(refused()));
         }
         Request::OriginalBounded(respond) => {
             let _ = respond.send(Err(refused()));
@@ -2403,6 +2570,24 @@ fn eligible(
     ).map_err(|_| refused())?;
     tx.commit().map_err(|_| refused())?;
     Ok(still_open)
+}
+
+/// Runs inside the serialized bound owner, before recording the sole attempt.
+/// An attacker-supplied ID can never borrow another receipt or journal row.
+fn fresh_client_send_ids(
+    connection: &rusqlite::Connection,
+    send: &BoundAcpOwnerSend,
+) -> Stored<bool> {
+    Ok(connection.query_row(
+        "SELECT NOT EXISTS(
+           SELECT 1 FROM orchestration_command_receipts WHERE command_id IN (?1,?2)
+           UNION ALL SELECT 1 FROM orchestration_v2_command_receipts WHERE command_id IN (?1,?2)
+           UNION ALL SELECT 1 FROM orchestration_events WHERE command_id IN (?1,?2)
+           UNION ALL SELECT 1 FROM orchestration_v2_projection_messages WHERE message_id IN (?1,?2)
+        )",
+        params![send.command.command_id().as_str(), send.message.as_str()],
+        |row| row.get(0),
+    )?)
 }
 
 fn original_dispatch_sequence(

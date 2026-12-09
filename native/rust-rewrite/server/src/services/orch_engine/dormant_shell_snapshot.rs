@@ -809,7 +809,7 @@ fn thread_shell(app_thread: &Value) -> Stored<Value> {
     Ok(shell)
 }
 
-fn require_pristine_surfaces(tx: &Transaction<'_>) -> Stored<()> {
+pub(super) fn require_pristine_surfaces(tx: &Transaction<'_>) -> Stored<()> {
     // A dormant-only owner may never hide archived/legacy rows, provider
     // identities, active work, or pruned/hinted replay state.
     const EMPTY: &[&str] = &[

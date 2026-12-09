@@ -424,6 +424,32 @@ impl PhasedClientCreateSupervisor {
         .await
     }
 
+    /// Retain the same signed phases and one durable turn, but let the
+    /// generated stock composer choose its real UUIDs instead of a fixture ID.
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(crate) async fn activate_generated_client_send(
+        self,
+        peer: tokio::io::DuplexStream,
+        peer_eof: tokio::sync::oneshot::Receiver<()>,
+    ) -> io::Result<(
+        crate::services::orch_engine::bound_acp_app_handoff::OriginalDispatchScope,
+        crate::services::orch_engine::bound_acp_app_handoff::EventShellReopenTask,
+    )> {
+        use crate::services::orch_engine::bound_acp_app_handoff::activate_generated_client_thread_dispatch;
+
+        if self.startup_catalog.is_none() || !self.bind.ip().is_loopback() {
+            return Err(BrowserAuth::event_shell_refused());
+        }
+        let project = self.inner.scope().project.clone();
+        self.activate_with(move |bind, handoff| async move {
+            let (owner, scope, task) =
+                activate_generated_client_thread_dispatch(bind, handoff, peer, peer_eof, false)
+                    .await?;
+            Ok((owner.with_generated_client_send(&project)?, scope, task))
+        })
+        .await
+    }
+
     /// Developer-only discarded-reply Stop; returns the existing exact stopped reopen proof.
     #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
     pub async fn activate_stopped_reopen(

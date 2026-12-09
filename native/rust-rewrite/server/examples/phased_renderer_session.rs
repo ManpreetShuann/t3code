@@ -9,7 +9,7 @@ async fn main() -> std::process::ExitCode {
     use std::{path::PathBuf, process::ExitCode};
 
     let mut args = std::env::args_os().skip(1);
-    const USAGE: &str = "Usage: phased_renderer_session --renderer-dist /absolute/dist [--discarded-stop | --stock-cookie-upgrade | --stock-generated-text]";
+    const USAGE: &str = "Usage: phased_renderer_session --renderer-dist /absolute/dist [--discarded-stop | --stock-cookie-upgrade | --stock-generated-text | --stock-browser-composer]";
     let (Some(flag), Some(renderer_dist)) = (args.next(), args.next()) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -20,6 +20,7 @@ async fn main() -> std::process::ExitCode {
         DiscardedStop,
         StockCookieUpgrade,
         StockGeneratedText,
+        StockBrowserComposer,
     }
     let mode = match args.next() {
         None => Mode::Signed,
@@ -29,6 +30,9 @@ async fn main() -> std::process::ExitCode {
         }
         Some(arg) if arg == "--stock-generated-text" && args.next().is_none() => {
             Mode::StockGeneratedText
+        }
+        Some(arg) if arg == "--stock-browser-composer" && args.next().is_none() => {
+            Mode::StockBrowserComposer
         }
         _ => {
             eprintln!("{USAGE}");
@@ -49,6 +53,9 @@ async fn main() -> std::process::ExitCode {
         Mode::DiscardedStop => demo::run_discarded_stop(&bootstrap, &renderer_dist).await,
         Mode::StockCookieUpgrade => {
             demo::run_stock_cookie_upgrade(&bootstrap, &renderer_dist).await
+        }
+        Mode::StockBrowserComposer => {
+            demo::run_stock_browser_composer(&bootstrap, &renderer_dist).await
         }
         Mode::StockGeneratedText => {
             demo::run_stock_generated_text(&bootstrap, &renderer_dist).await

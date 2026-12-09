@@ -482,6 +482,18 @@ impl BoundAcpOwnedStore {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(super) fn read_pristine_event_shell_bounded(
+        &self,
+        binding: &super::bound_acp_start::BoundAcpStart,
+    ) -> Stored<serde_json::Value> {
+        super::bound_acp_event_shell_reopen::EventShellGenesis::read_pristine_bounded(
+            &self.store,
+            self._root.path(),
+            binding,
+        )
+    }
+
     #[cfg(unix)]
     pub(super) fn capture_event_shell_genesis(
         &self,

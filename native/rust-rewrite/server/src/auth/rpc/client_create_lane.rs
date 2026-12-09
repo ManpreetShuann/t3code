@@ -22,13 +22,21 @@ use t3_native_protocol::{AuthDescriptor, EnvironmentDescriptor};
 use tokio::time::{MissedTickBehavior, interval, timeout_at};
 use uuid::{Uuid, Variant, Version};
 
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+use super::original_generated_workspace_read::GeneratedWorkspaceRead;
 use super::{
     chunk, client_create_shell_stream as shell_stream, dormant_shell, failure,
     original_bound_startup::{
         ConfigFixture, decode_config_request, decode_lifecycle_request, decode_probe_request,
         probe_exit,
     },
+    original_client_activity::{
+        ClientActivityLeases, ClientActivityRequest, decode_client_activity_request,
+    },
     original_device_startup::{DisabledDeviceSubscription, decode_device_request},
+    original_inert_sidebar::{
+        InertSidebarRequest, InertSidebarStreams, decode_inert_sidebar_request,
+    },
     success,
 };
 use crate::services::orch_engine::{
@@ -195,6 +203,9 @@ impl Lane {
         let mut config: Option<Value> = None;
         let mut lifecycle = Vec::new();
         let mut device: Option<DisabledDeviceSubscription> = None;
+        let mut activity = ClientActivityLeases::default();
+        let mut sidebar = InertSidebarStreams::default();
+        let mut proved_workspace: Option<String> = None;
         let mut shell: Option<shell_stream::Subscription> = None;
         let mut poll = interval(Duration::from_millis(100));
         poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -236,10 +247,49 @@ impl Lane {
             }
             let frame = match message {
                 Message::Text(raw) => {
+                    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+                    if let Some(request) = GeneratedWorkspaceRead::decode(raw.as_str()) {
+                        if config.is_none()
+                            || self.startup_catalog.is_none()
+                            || pending.as_ref() == Some(request.id())
+                            || config.as_ref() == Some(request.id())
+                            || lifecycle.contains(request.id())
+                            || sidebar.is_active(request.id())
+                            || device
+                                .as_ref()
+                                .is_some_and(|stream| stream.id() == request.id())
+                            || shell
+                                .as_ref()
+                                .is_some_and(|stream| stream.id() == request.id())
+                        {
+                            return Some("Generated workspace read is not authorized");
+                        }
+                        let workspace = proved_workspace.as_deref()?;
+                        let catalog = self.startup_catalog.as_ref()?;
+                        let reply = request.workspace_exit(workspace, |favicon| {
+                            catalog.favicon_exit(favicon, workspace)
+                        })?;
+                        if !active(expiry, is_live) {
+                            return None;
+                        }
+                        socket
+                            .send(Message::Text(reply.to_string().into()))
+                            .await
+                            .ok()?;
+                        continue;
+                    }
                     if let Some(id) = decode_config_request(raw.as_str()) {
                         Frame::Config(id)
                     } else if let Some(id) = decode_lifecycle_request(raw.as_str()) {
                         Frame::Lifecycle(id)
+                    } else if self.startup.is_some()
+                        && let Some(request) = decode_inert_sidebar_request(raw.as_str())
+                    {
+                        Frame::InertSidebar(Box::new(request))
+                    } else if self.startup.is_some()
+                        && let Some(request) = decode_client_activity_request(raw.as_str())
+                    {
+                        Frame::ClientActivity(Box::new(request))
                     } else if self.startup.is_some()
                         && let Some(id) = decode_device_request(raw.as_str())
                     {
@@ -273,12 +323,15 @@ impl Lane {
                 | Frame::Lifecycle(id)
                 | Frame::Device(id)
                 | Frame::ProjectTitle(id, _) => Some(id),
+                Frame::ClientActivity(request) => Some(request.id()),
+                Frame::InertSidebar(request) => Some(request.id()),
                 _ => None,
             };
             if initial_id.is_some_and(|id| {
                 pending.as_ref() == Some(id)
                     || config.as_ref() == Some(id)
                     || lifecycle.contains(id)
+                    || sidebar.is_active(id)
                     || device.as_ref().is_some_and(|stream| stream.id() == id)
                     || shell.as_ref().is_some_and(|active| active.id() == id)
             }) {
@@ -325,7 +378,22 @@ impl Lane {
                         return Some("Generated server config is unavailable");
                     };
                     config = Some(id);
+                    proved_workspace = project["workspaceRoot"].as_str().map(str::to_owned);
                     reply
+                }
+                Frame::InertSidebar(request) => {
+                    sidebar.start(*request, proved_workspace.as_deref()?)?
+                }
+                Frame::ClientActivity(request) => {
+                    let (environment, _) = self.startup.as_deref()?;
+                    activity.report(
+                        *request,
+                        &environment.environment_id,
+                        Some(self.scope().instance.as_str()),
+                        proved_workspace.as_deref(),
+                        None,
+                        Instant::now(),
+                    )?
                 }
                 Frame::Device(id) => {
                     if device.is_some() {
@@ -424,12 +492,14 @@ impl Lane {
                     }
                 }
                 Frame::Ack(id) if device.as_ref().is_some_and(|stream| stream.ack(&id)) => continue,
+                Frame::Ack(id) if sidebar.ack(&id) => continue,
                 Frame::Ack(id) if lifecycle.contains(&id) => continue,
                 Frame::Interrupt(id)
                     if device.as_ref().is_some_and(|stream| stream.id() == &id) =>
                 {
                     device.take()?.interrupt(&id)?
                 }
+                Frame::Interrupt(id) if sidebar.is_active(&id) => sidebar.interrupt(&id)?,
                 Frame::Interrupt(id) if lifecycle.contains(&id) => {
                     lifecycle.retain(|pending| pending != &id);
                     json!({"_tag":"Exit","requestId":id,
@@ -625,6 +695,8 @@ enum Frame {
     Probe(Value),
     Lifecycle(Value),
     Device(Value),
+    ClientActivity(Box<ClientActivityRequest>),
+    InertSidebar(Box<InertSidebarRequest>),
     Create(Value, ServerCommand),
     Launch(Value, Box<LaunchPayload>),
     ProjectTitle(Value, ProjectTitlePayload),

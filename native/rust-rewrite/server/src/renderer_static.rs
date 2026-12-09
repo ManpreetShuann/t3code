@@ -6,6 +6,7 @@ use std::{
     net::SocketAddr,
     path::Path,
     sync::Arc,
+    time::Duration,
 };
 
 use axum::{
@@ -20,12 +21,15 @@ use rustix::{
     fs::{self, FileType, Mode, OFlags, ResolveFlags},
 };
 use serde::Deserialize;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
 const MAX_HTML: usize = 1024 * 1024;
 const MAX_MANIFEST: usize = 2 * 1024 * 1024;
 const MAX_ASSET: usize = 32 * 1024 * 1024;
 const MAX_ASSETS: usize = 4096;
+const MAX_ACTIVE_READS: usize = 4;
+const MAX_WAITING_READS: usize = 12;
+const READ_QUEUE_TIMEOUT: Duration = Duration::from_secs(1);
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC);
@@ -43,6 +47,23 @@ struct Dist {
     epub: Option<Vec<u8>>,
     assets: BTreeSet<String>,
     reads: Arc<Semaphore>,
+    read_waiters: Semaphore,
+}
+
+impl Dist {
+    async fn admit_read(&self) -> Option<OwnedSemaphorePermit> {
+        match self.reads.clone().try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(TryAcquireError::Closed) => None,
+            Err(TryAcquireError::NoPermits) => {
+                let _waiting = self.read_waiters.try_acquire().ok()?;
+                tokio::time::timeout(READ_QUEUE_TIMEOUT, self.reads.clone().acquire_owned())
+                    .await
+                    .ok()?
+                    .ok()
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -120,7 +141,8 @@ impl RendererDist {
             index,
             epub,
             assets,
-            reads: Arc::new(Semaphore::new(4)),
+            reads: Arc::new(Semaphore::new(MAX_ACTIVE_READS)),
+            read_waiters: Semaphore::new(MAX_WAITING_READS),
         })))
     }
 
@@ -178,7 +200,7 @@ impl RendererDist {
         if self.0.assets.contains(path)
             && let Some(mime) = asset_type(path)
         {
-            let Ok(permit) = self.0.reads.clone().try_acquire_owned() else {
+            let Some(permit) = self.0.admit_read().await else {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             };
             let path = path.to_owned();
@@ -375,6 +397,74 @@ mod tests {
         "<!doctype html><script type=\"module\" src=\"/assets/main-Abcd1234.js\"></script>";
     const MANIFEST: &str =
         r#"{"index.html":{"file":"assets/main-Abcd1234.js","css":["assets/main-Abcd1234.css"]}}"#;
+
+    #[tokio::test]
+    async fn manifest_asset_burst_waits_without_exceeding_the_bounded_queue() {
+        use std::{future::Future, task::Poll};
+        let tree = build_tree();
+        let renderer = RendererDist::open(tree.path()).unwrap();
+        let router = renderer
+            .clone()
+            .mount_for_origin(Router::new(), HOST.parse().unwrap());
+        let active = renderer
+            .0
+            .reads
+            .clone()
+            .try_acquire_many_owned(MAX_ACTIVE_READS as u32)
+            .unwrap();
+        let request = |path, host| {
+            router.clone().oneshot(
+                axum::http::Request::get(path)
+                    .header(header::HOST, host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let mut queued = (0..MAX_WAITING_READS)
+            .map(|_| Box::pin(request("/assets/main-Abcd1234.js", HOST)))
+            .collect::<Vec<_>>();
+        std::future::poll_fn(|cx| {
+            for waiter in &mut queued {
+                assert!(waiter.as_mut().poll(cx).is_pending());
+            }
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(renderer.0.read_waiters.available_permits(), 0);
+        for (path, host) in [
+            ("/assets/private.js", HOST),
+            ("/assets/main-Abcd1234.js", "outer.invalid"),
+        ] {
+            assert_eq!(
+                request(path, host).await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            request("/assets/main-Abcd1234.js", HOST)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let first = queued.remove(0);
+        drop(queued);
+        assert_eq!(
+            renderer.0.read_waiters.available_permits(),
+            MAX_WAITING_READS - 1
+        );
+        drop(active);
+        let response = first.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(response.into_body(), MAX_ASSET).await.unwrap(),
+            BUNDLE.as_bytes()
+        );
+        assert_eq!(
+            renderer.0.read_waiters.available_permits(),
+            MAX_WAITING_READS
+        );
+    }
 
     fn build_tree() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();

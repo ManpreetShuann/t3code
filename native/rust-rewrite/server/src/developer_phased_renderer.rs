@@ -39,6 +39,7 @@ const REOPEN_LIMIT: Duration = Duration::from_secs(5);
 enum Mode {
     Natural,
     GeneratedText,
+    BrowserComposer,
     DiscardedStop,
 }
 
@@ -63,6 +64,11 @@ pub async fn run_stock_cookie_upgrade(bootstrap: &str, renderer_dist: &Path) -> 
 /// Exercise bounded selected text on the authenticated generated-workspace fixture.
 pub async fn run_stock_generated_text(bootstrap: &str, renderer_dist: &Path) -> io::Result<()> {
     run_mode(bootstrap, renderer_dist, Mode::GeneratedText, true).await
+}
+
+/// Exercise one client-allocated stock composer Send on generated local data.
+pub async fn run_stock_browser_composer(bootstrap: &str, renderer_dist: &Path) -> io::Result<()> {
+    run_mode(bootstrap, renderer_dist, Mode::BrowserComposer, true).await
 }
 
 /// Run one generated Stop test, discarding all provisional assistant text.
@@ -134,7 +140,7 @@ async fn serve_once(
     let mut parked_peer = if stock_cookie_upgrade {
         let peer = match mode {
             Mode::Natural => phase_demo_peer::ParkedNatural::start().await?,
-            Mode::GeneratedText => {
+            Mode::GeneratedText | Mode::BrowserComposer => {
                 let workspace = supervisor.verified_generated_fixture_workspace().await?;
                 phase_demo_peer::ParkedNatural::start_generated_text(workspace).await?
             }
@@ -190,7 +196,7 @@ async fn serve_once(
             match mode {
                 Mode::Natural => phase_demo_peer::run(synthetic, eof).await,
                 Mode::DiscardedStop => phase_demo_peer::run_stopped(synthetic, eof).await,
-                Mode::GeneratedText => Err(refused()),
+                Mode::GeneratedText | Mode::BrowserComposer => Err(refused()),
             }
         });
         (stream, closed, peer)
@@ -199,6 +205,10 @@ async fn serve_once(
         match mode {
             Mode::Natural | Mode::GeneratedText => supervisor
                 .activate(stream, closed, false)
+                .await
+                .map(|(bound, reopen)| (bound, Reopen::Natural(reopen))),
+            Mode::BrowserComposer => supervisor
+                .activate_generated_client_send(stream, closed)
                 .await
                 .map(|(bound, reopen)| (bound, Reopen::Natural(reopen))),
             Mode::DiscardedStop => supervisor
@@ -225,7 +235,7 @@ async fn serve_once(
         return Err(refused());
     }
     let stop = match (mode, bound.stop_command()) {
-        (Mode::Natural | Mode::GeneratedText, None) => None,
+        (Mode::Natural | Mode::GeneratedText | Mode::BrowserComposer, None) => None,
         (Mode::DiscardedStop, Some(stop)) if stop != bound.command() => Some(stop),
         _ => return Err(refused()),
     };
@@ -282,10 +292,16 @@ async fn serve_once(
                 Mode::Natural => {
                     turn.text == phase_demo_peer::PROMPT && turn.reply == phase_demo_peer::REPLY
                 }
-                Mode::GeneratedText => turn.reply == format!("Synthetic echo: {}", turn.text),
+                Mode::GeneratedText | Mode::BrowserComposer => {
+                    turn.reply == format!("Synthetic echo: {}", turn.text)
+                }
                 Mode::DiscardedStop => false,
             };
-            if turn.ordinal != 1 || &turn.command_id != bound.command() || !matches {
+            // The opt-in actor's same-store reopen already checks the actual fresh
+            // command receipt; the other modes still require the original offered ID.
+            let offered_id = &turn.command_id == bound.command();
+            if turn.ordinal != 1 || offered_id == matches!(mode, Mode::BrowserComposer) || !matches
+            {
                 return Err(refused());
             }
         }

@@ -14,6 +14,13 @@ use super::{
 };
 use crate::services::orchestration::db::{StoreError, Stored};
 
+#[cfg(all(
+    target_os = "linux",
+    any(test, feature = "private-first-message-fixture")
+))]
+#[path = "bound_acp_client_allocated_send.rs"]
+mod client_allocated_send;
+
 #[derive(Clone)]
 pub(super) struct OriginalDispatchScope {
     pub(super) command: CommandId,

@@ -20,12 +20,36 @@ pub(super) mod original_bound_startup;
 #[cfg(unix)]
 #[path = "rpc/original_bound_thread_replay.rs"]
 mod original_bound_thread_replay;
+#[cfg(unix)]
+#[path = "rpc/original_client_activity.rs"]
+mod original_client_activity;
 #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
 #[path = "rpc/original_cookie_upgrade_query.rs"]
 mod original_cookie_upgrade_query;
 #[cfg(unix)]
 #[path = "rpc/original_device_startup.rs"]
 mod original_device_startup;
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[path = "rpc/original_generated_optional_config.rs"]
+mod original_generated_optional_config;
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[path = "rpc/original_generated_favicon.rs"]
+mod original_generated_favicon;
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[path = "rpc/original_generated_optional_startup.rs"]
+mod original_generated_optional_startup;
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[path = "rpc/original_generated_vcs_refs.rs"]
+mod original_generated_vcs_refs;
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[path = "rpc/original_generated_visit.rs"]
+mod original_generated_visit;
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[path = "rpc/original_generated_workspace_read.rs"]
+mod original_generated_workspace_read;
+#[cfg(unix)]
+#[path = "rpc/original_inert_sidebar.rs"]
+mod original_inert_sidebar;
 #[path = "rpc/search_lane_fixture.rs"]
 mod search_lane_fixture;
 #[path = "rpc/search_lane_socket.rs"]
