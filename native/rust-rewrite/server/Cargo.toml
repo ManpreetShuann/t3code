@@ -46,3 +46,7 @@ rustix = { version = "=1.1.6", features = ["fs", "process", "pty", "termios"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+
+[[example]]
+name = "generated_pairing_fixture"
+required-features = ["private-first-message-fixture"]
