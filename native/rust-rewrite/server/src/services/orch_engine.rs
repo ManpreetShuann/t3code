@@ -132,6 +132,7 @@ pub mod project_session_binding_sqlite;
 pub mod project_text_sqlite;
 pub mod project_thread_lifecycle_sqlite;
 pub mod projector;
+pub mod projection_sqlite;
 pub mod provider;
 pub mod provider_registry;
 pub mod provider_turn_sqlite;

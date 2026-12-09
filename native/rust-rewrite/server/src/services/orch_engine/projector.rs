@@ -152,7 +152,7 @@ fn object_of(record: &Value) -> Map<String, Value> {
 /// read, so four fields only a dedicated command sets survive it. `output` is
 /// stronger than the other three: the previous value always wins, because only
 /// `run.output-submitted` may set it.
-fn preserve_run_recorded_fields(previous: Option<&Value>, next: &Value) -> Value {
+pub(super) fn preserve_run_recorded_fields(previous: Option<&Value>, next: &Value) -> Value {
     let Some(previous) = previous else {
         return next.clone();
     };
@@ -171,14 +171,14 @@ fn preserve_run_recorded_fields(previous: Option<&Value>, next: &Value) -> Value
 }
 
 /// `preserveCompletionDelivery`.
-fn preserve_completion_delivery(previous: Option<&Value>, next: &Value) -> Value {
+pub(super) fn preserve_completion_delivery(previous: Option<&Value>, next: &Value) -> Value {
     let mut merged = object_of(next);
     inherit(&mut merged, previous, "completionDelivery");
     Value::Object(merged)
 }
 
 /// `upsertProviderTurn`: a turn update with no usage keeps the usage it had.
-fn preserve_token_usage(previous: Option<&Value>, next: &Value) -> Value {
+pub(super) fn preserve_token_usage(previous: Option<&Value>, next: &Value) -> Value {
     let mut merged = object_of(next);
     inherit(&mut merged, previous, "tokenUsage");
     Value::Object(merged)
@@ -230,7 +230,7 @@ fn apply_provider_thread(state: &mut ThreadState, event: &DomainEvent) {
 
 /// `isQueuedProviderThreadPlaceholder` (`orchestrationV2.ts` line 1483): a row
 /// a queued run reserved and no adapter has opened yet.
-fn is_queued_placeholder(payload: &Value) -> bool {
+pub(super) fn is_queued_placeholder(payload: &Value) -> bool {
     let null = |name: &str| payload.get(name).is_none_or(Value::is_null);
     field(payload, "status") == Some("not_loaded")
         && null("firstRunOrdinal")
@@ -241,7 +241,7 @@ fn is_queued_placeholder(payload: &Value) -> bool {
 /// `attributePendingBackgroundTasks`: an adapter resends a whole roster with no
 /// run ids, so a task keeps the run it first appeared under, and anything still
 /// unattributed takes the event's run.
-fn attribute_pending_background_tasks(
+pub(super) fn attribute_pending_background_tasks(
     payload: &Value,
     previous: Option<&Value>,
     run_id: Option<&super::ids::RunId>,
@@ -305,7 +305,7 @@ fn attribute_pending_background_tasks(
 }
 
 /// `applyOrchestrationV2ThreadVisit` (`orchestrationV2.ts` line 666).
-fn apply_thread_visit(state: &mut ThreadState, payload: &Value) {
+pub(super) fn apply_thread_visit(state: &mut ThreadState, payload: &Value) {
     let Some(thread) = state.thread.as_mut().and_then(Value::as_object_mut) else {
         return;
     };
@@ -328,7 +328,7 @@ fn apply_thread_visit(state: &mut ThreadState, payload: &Value) {
 /// compared case-insensitively. A link stored under a non-canonical host
 /// therefore would not match. ORCH-THREAD owns the `thread.pull-request.*`
 /// commands and the registry port with them.
-fn apply_pull_request_link(state: &mut ThreadState, payload: &Value) {
+pub(super) fn apply_pull_request_link(state: &mut ThreadState, payload: &Value) {
     let Some(thread) = state.thread.as_mut().and_then(Value::as_object_mut) else {
         return;
     };

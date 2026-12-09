@@ -124,3 +124,10 @@
 124	PullRequestThreadIndex
 125	WorkflowRunReferenceLookup
 126	ScheduledTaskPendingOutcome
+127	ScheduledRunPromptIndex
+128	RunRestartContinuationIndex
+129	PendingSettleScripts
+130	CleanMessageSearchIndex
+131	WorkflowRunResultPreviews
+132	DropCommandReceiptSequenceIndex
+133	StripStoredToolOutputImageBytes
