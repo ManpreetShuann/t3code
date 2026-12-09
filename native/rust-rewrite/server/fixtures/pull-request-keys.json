@@ -1,0 +1,1674 @@
+{
+  "parse": [
+    {
+      "url": "https://github.com/T3Tools/T3Code/pull/42",
+      "link": {
+        "host": "github.com",
+        "repository": "t3tools/t3code",
+        "number": 42
+      }
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pull/42/files?x=1#top",
+      "link": {
+        "host": "github.com",
+        "repository": "t3tools/t3code",
+        "number": 42
+      }
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pull/0",
+      "link": null
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pull/007",
+      "link": {
+        "host": "github.com",
+        "repository": "t3tools/t3code",
+        "number": 7
+      }
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pull/9007199254740991",
+      "link": {
+        "host": "github.com",
+        "repository": "t3tools/t3code",
+        "number": 9007199254740991
+      }
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pull/9007199254740992",
+      "link": null
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pulls/42",
+      "link": {
+        "host": "github.com",
+        "repository": "t3tools/t3code",
+        "number": 42,
+        "authority": "github.com"
+      }
+    },
+    {
+      "url": "https://github.example.com:8443/org/repo/pull/5",
+      "link": {
+        "host": "github.example.com",
+        "repository": "org/repo",
+        "number": 5
+      }
+    },
+    {
+      "url": "https://GHE.Example.COM/Org/Repo/pull/5",
+      "link": {
+        "host": "ghe.example.com",
+        "repository": "org/repo",
+        "number": 5
+      }
+    },
+    {
+      "url": "https://github.com/a%20(b)/c%C3%84/pull/3",
+      "link": {
+        "host": "github.com",
+        "repository": "a%20(b)/c%c3%a4",
+        "number": 3
+      }
+    },
+    {
+      "url": "https://github.com/a%2/c/pull/3",
+      "link": {
+        "host": "github.com",
+        "repository": "a%2/c",
+        "number": 3
+      }
+    },
+    {
+      "url": "https://github.com/a%ZZ/c/pull/3",
+      "link": {
+        "host": "github.com",
+        "repository": "a%zz/c",
+        "number": 3
+      }
+    },
+    {
+      "url": "https://github.com/a b/c/pull/3",
+      "link": {
+        "host": "github.com",
+        "repository": "a%20b/c",
+        "number": 3
+      }
+    },
+    {
+      "url": "https://github.com/@owner/repo/pull/3",
+      "link": {
+        "host": "github.com",
+        "repository": "%40owner/repo",
+        "number": 3
+      }
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pull/42abc",
+      "link": null
+    },
+    {
+      "url": "http://github.com/t3tools/t3code/pull/1",
+      "link": {
+        "host": "github.com",
+        "repository": "t3tools/t3code",
+        "number": 1
+      }
+    },
+    {
+      "url": "ftp://github.com/t3tools/t3code/pull/1",
+      "link": null
+    },
+    {
+      "url": "github.com/t3tools/t3code/pull/1",
+      "link": null
+    },
+    {
+      "url": "not a url",
+      "link": null
+    },
+    {
+      "url": "https://bücher.example/owner/repo/pull/7",
+      "link": {
+        "host": "xn--bcher-kva.example",
+        "repository": "owner/repo",
+        "number": 7
+      }
+    },
+    {
+      "url": "https://[::1]:8080/owner/repo/pull/7",
+      "link": {
+        "host": "[::1]",
+        "repository": "owner/repo",
+        "number": 7
+      }
+    },
+    {
+      "url": "https://user:pw@github.com/owner/repo/pull/7",
+      "link": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 7
+      }
+    },
+    {
+      "url": "https://gitlab.com/group/sub/project/-/merge_requests/12",
+      "link": {
+        "host": "gitlab.com",
+        "repository": "group/sub/project",
+        "number": 12
+      }
+    },
+    {
+      "url": "https://gitlab.example.com:8443/Group/Project/-/merge_requests/12/diffs",
+      "link": {
+        "host": "gitlab.example.com",
+        "repository": "group/project",
+        "number": 12
+      }
+    },
+    {
+      "url": "https://gitlab.com/group/project/-/merge_requests/0",
+      "link": null
+    },
+    {
+      "url": "https://git.cafe/owner/repo/pull/9",
+      "link": {
+        "host": "git.cafe",
+        "repository": "owner/repo",
+        "number": 9
+      }
+    },
+    {
+      "url": "https://git.cafe/Owner/Repo/pulls/9",
+      "link": {
+        "host": "git.cafe",
+        "repository": "owner/repo",
+        "number": 9
+      }
+    },
+    {
+      "url": "https://staging.git.cafe/owner/repo/pulls/9/files",
+      "link": {
+        "host": "staging.git.cafe",
+        "repository": "owner/repo",
+        "number": 9
+      }
+    },
+    {
+      "url": "https://git.cafe/owner/repo/pulls/x",
+      "link": null
+    },
+    {
+      "url": "https://source.tanstack.com/@tanstack/router/pull/11",
+      "link": {
+        "host": "source.tanstack.com",
+        "repository": "tanstack/router",
+        "number": 11
+      }
+    },
+    {
+      "url": "https://source.tanstack.com/%40TanStack/Router.private/pull/11",
+      "link": {
+        "host": "source.tanstack.com",
+        "repository": "tanstack/router",
+        "number": 11
+      }
+    },
+    {
+      "url": "https://source.tanstack.com/tanstack/query/pull/11",
+      "link": {
+        "host": "source.tanstack.com",
+        "repository": "tanstack/query",
+        "number": 11
+      }
+    },
+    {
+      "url": "https://cursor.com/codebase/Owner/Repo/pull/4",
+      "link": {
+        "host": "origin.cursor.com",
+        "repository": "owner/repo",
+        "number": 4
+      }
+    },
+    {
+      "url": "https://www.cursor.com/codebase/owner/repo/pull/4/files",
+      "link": {
+        "host": "origin.cursor.com",
+        "repository": "owner/repo",
+        "number": 4
+      }
+    },
+    {
+      "url": "https://cursor.com/owner/repo/pull/4",
+      "link": {
+        "host": "cursor.com",
+        "repository": "owner/repo",
+        "number": 4
+      }
+    },
+    {
+      "url": "https://dev.azure.com/org/project/_git/repo/pullrequest/77",
+      "link": {
+        "host": "dev.azure.com",
+        "repository": "org/project/_git/repo",
+        "number": 77
+      }
+    },
+    {
+      "url": "https://dev.azure.com/org/_git/repo/pullrequest/77",
+      "link": {
+        "host": "dev.azure.com",
+        "repository": "org/_git/repo",
+        "number": 77
+      }
+    },
+    {
+      "url": "https://org.visualstudio.com/DefaultCollection/project/_git/repo/pullrequest/77",
+      "link": {
+        "host": "org.visualstudio.com",
+        "repository": "defaultcollection/project/_git/repo",
+        "number": 77
+      }
+    },
+    {
+      "url": "https://tfs.example.com:8080/tfs/Collection/Project/_git/Repo/pullrequest/77",
+      "link": {
+        "host": "tfs.example.com",
+        "repository": "tfs/collection/project/_git/repo",
+        "number": 77,
+        "authority": "tfs.example.com:8080"
+      }
+    },
+    {
+      "url": "https://dev.azure.com/org/my%20project/_git/my%20repo/pullrequest/77",
+      "link": {
+        "host": "dev.azure.com",
+        "repository": "org/my%20project/_git/my%20repo",
+        "number": 77
+      }
+    },
+    {
+      "url": "https://codeberg.org/owner/repo/pulls/3",
+      "link": {
+        "host": "codeberg.org",
+        "repository": "owner/repo",
+        "number": 3,
+        "authority": "codeberg.org"
+      }
+    },
+    {
+      "url": "https://gitea.example.com:3000/Owner/Repo/pulls/3",
+      "link": {
+        "host": "gitea.example.com",
+        "repository": "owner/repo",
+        "number": 3,
+        "authority": "gitea.example.com:3000"
+      }
+    },
+    {
+      "url": "https://forge.example.com/sub/path/owner/repo/pulls/3",
+      "link": {
+        "host": "forge.example.com",
+        "repository": "sub/path/owner/repo",
+        "number": 3,
+        "authority": "forge.example.com"
+      }
+    },
+    {
+      "url": "https://bitbucket.org/workspace/repo/pull-requests/8",
+      "link": {
+        "host": "bitbucket.org",
+        "repository": "workspace/repo",
+        "number": 8
+      }
+    },
+    {
+      "url": "https://bitbucket.org/Workspace/Repo/pull-requests/8/overview",
+      "link": {
+        "host": "bitbucket.org",
+        "repository": "workspace/repo",
+        "number": 8
+      }
+    },
+    {
+      "url": "https://bitbucket.example.com/projects/PROJ/repos/Repo/pull-requests/8/overview",
+      "link": {
+        "host": "bitbucket.example.com",
+        "repository": "proj/repo",
+        "number": 8
+      }
+    },
+    {
+      "url": "https://git.example.com:7990/bitbucket/users/Alice/repos/repo/pull-requests/8",
+      "link": {
+        "host": "git.example.com",
+        "authority": "git.example.com:7990",
+        "repository": "~alice/repo",
+        "number": 8
+      }
+    },
+    {
+      "url": "https://bitbucket.example.com/projects/PROJ/repos/repo/pull-requests/0",
+      "link": null
+    },
+    {
+      "url": "https://example.com/owner/repo/pull-requests/8",
+      "link": null
+    },
+    {
+      "url": "https://example.com/owner/repo/pull/8",
+      "link": {
+        "host": "example.com",
+        "repository": "owner/repo",
+        "number": 8
+      }
+    },
+    {
+      "url": "https://example.com/owner/repo/pulls/8",
+      "link": {
+        "host": "example.com",
+        "repository": "owner/repo",
+        "number": 8,
+        "authority": "example.com"
+      }
+    },
+    {
+      "url": "https://example.com/a/b/c/pull/8",
+      "link": null
+    }
+  ],
+  "canonicalRepositoryKey": [
+    {
+      "key": "github.com/t3tools/t3code",
+      "canonical": "github.com/t3tools/t3code"
+    },
+    {
+      "key": "github.com/t3tools/t3code",
+      "canonical": "github.com/t3tools/t3code"
+    },
+    {
+      "key": "github.com/a (b)/cä",
+      "canonical": "github.com/a%20(b)/c%c3%a4"
+    },
+    {
+      "key": "github.com/a%20(b)/c%c3%84",
+      "canonical": "github.com/a%20(b)/c%c3%a4"
+    },
+    {
+      "key": "github.com/a%zz/c",
+      "canonical": "github.com/a%zz/c"
+    },
+    {
+      "key": "gitea.example.com/owner/repo",
+      "canonical": "gitea.example.com/owner/repo"
+    },
+    {
+      "key": "gitea.example.com/owner/other",
+      "canonical": "gitea.example.com/owner/other"
+    },
+    {
+      "key": "gitea.example.com/owner/repo",
+      "canonical": "gitea.example.com/owner/repo"
+    },
+    {
+      "key": "gitea.example.com/owner/repo",
+      "canonical": "gitea.example.com/owner/repo"
+    },
+    {
+      "key": "altssh.gitlab.com/group/project",
+      "canonical": "gitlab.com/group/project"
+    },
+    {
+      "key": "ssh.bitbucket.org/ws/repo",
+      "canonical": "bitbucket.org/ws/repo"
+    },
+    {
+      "key": "altssh.bitbucket.org/ws/repo/extra",
+      "canonical": "altssh.bitbucket.org/ws/repo/extra"
+    },
+    {
+      "key": "ssh.dev.azure.com/v3/org/project/repo",
+      "canonical": "dev.azure.com/org/project/_git/repo"
+    },
+    {
+      "key": "org.visualstudio.com/defaultcollection/project/_git/repo",
+      "canonical": "dev.azure.com/org/project/_git/repo"
+    },
+    {
+      "key": "org.visualstudio.com/_git/repo",
+      "canonical": "dev.azure.com/org/repo/_git/repo"
+    },
+    {
+      "key": "dev.azure.com/org/_git/repo",
+      "canonical": "dev.azure.com/org/repo/_git/repo"
+    },
+    {
+      "key": "dev.azure.com/org/defaultcollection/_git/repo",
+      "canonical": "dev.azure.com/org/repo/_git/repo"
+    },
+    {
+      "key": "source.tanstack.com/@tanstack/router.private",
+      "canonical": "source.tanstack.com/tanstack/router"
+    },
+    {
+      "key": "source.tanstack.com/%40tanstack/router",
+      "canonical": "source.tanstack.com/tanstack/router"
+    },
+    {
+      "key": "origin.cursor.com/owner/repo",
+      "canonical": "origin.cursor.com/owner/repo"
+    },
+    {
+      "key": "bitbucket.example.com/proj/repo",
+      "canonical": "bitbucket.example.com/proj/repo"
+    },
+    {
+      "key": "nohost/single",
+      "canonical": "nohost/single"
+    },
+    {
+      "key": "nohost",
+      "canonical": "nohost"
+    },
+    {
+      "key": "dev.azure.com/org/defaultcollection/_git/repo",
+      "canonical": "dev.azure.com/org/repo/_git/repo"
+    }
+  ],
+  "normalize": [
+    {
+      "source": {
+        "host": "github.com",
+        "repository": "T3Tools/T3Code",
+        "number": 42
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "t3tools/t3code",
+        "number": 42
+      }
+    },
+    {
+      "source": {
+        "host": " GitHub.com ",
+        "repository": " t3tools/t3code ",
+        "number": 42
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "t3tools/t3code",
+        "number": 42
+      }
+    },
+    {
+      "source": {
+        "host": "github.com",
+        "repository": "a (b)/cä",
+        "number": 3
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "a%20(b)/c%c3%a4",
+        "number": 3
+      }
+    },
+    {
+      "source": {
+        "host": "github.com",
+        "repository": "a%20(b)/c%C3%84",
+        "number": 3
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "a%20(b)/c%c3%a4",
+        "number": 3
+      }
+    },
+    {
+      "source": {
+        "host": "github.com",
+        "repository": "a%ZZ/c",
+        "number": 3
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "a%zz/c",
+        "number": 3
+      }
+    },
+    {
+      "source": {
+        "host": "gitea.example.com",
+        "repository": "owner/repo",
+        "number": 3,
+        "url": "https://gitea.example.com:3000/owner/repo/pulls/3"
+      },
+      "key": {
+        "host": "gitea.example.com:3000",
+        "repository": "owner/repo",
+        "number": 3
+      }
+    },
+    {
+      "source": {
+        "host": "gitea.example.com",
+        "repository": "owner/other",
+        "number": 3,
+        "url": "https://gitea.example.com:3000/owner/repo/pulls/3"
+      },
+      "key": {
+        "host": "gitea.example.com",
+        "repository": "owner/other",
+        "number": 3
+      }
+    },
+    {
+      "source": {
+        "host": "gitea.example.com",
+        "repository": "owner/repo",
+        "number": 4,
+        "url": "https://gitea.example.com:3000/owner/repo/pulls/3"
+      },
+      "key": {
+        "host": "gitea.example.com",
+        "repository": "owner/repo",
+        "number": 4
+      }
+    },
+    {
+      "source": {
+        "host": "gitea.example.com",
+        "repository": "owner/repo",
+        "number": 3,
+        "authority": "gitea.example.com:4000",
+        "url": "https://gitea.example.com:3000/owner/repo/pulls/3"
+      },
+      "key": {
+        "host": "gitea.example.com:4000",
+        "repository": "owner/repo",
+        "number": 3
+      }
+    },
+    {
+      "source": {
+        "host": "altssh.gitlab.com",
+        "repository": "group/project",
+        "number": 1
+      },
+      "key": {
+        "host": "gitlab.com",
+        "repository": "group/project",
+        "number": 1
+      }
+    },
+    {
+      "source": {
+        "host": "ssh.bitbucket.org",
+        "repository": "ws/repo",
+        "number": 1
+      },
+      "key": {
+        "host": "bitbucket.org",
+        "repository": "ws/repo",
+        "number": 1
+      }
+    },
+    {
+      "source": {
+        "host": "altssh.bitbucket.org",
+        "repository": "ws/repo/extra",
+        "number": 1
+      },
+      "key": {
+        "host": "altssh.bitbucket.org",
+        "repository": "ws/repo/extra",
+        "number": 1
+      }
+    },
+    {
+      "source": {
+        "host": "ssh.dev.azure.com",
+        "repository": "v3/org/project/repo",
+        "number": 1
+      },
+      "key": {
+        "host": "dev.azure.com",
+        "repository": "org/project/_git/repo",
+        "number": 1
+      }
+    },
+    {
+      "source": {
+        "host": "org.visualstudio.com",
+        "repository": "DefaultCollection/project/_git/repo",
+        "number": 1
+      },
+      "key": {
+        "host": "dev.azure.com",
+        "repository": "org/project/_git/repo",
+        "number": 1
+      }
+    },
+    {
+      "source": {
+        "host": "org.visualstudio.com",
+        "repository": "_git/repo",
+        "number": 1
+      },
+      "key": {
+        "host": "dev.azure.com",
+        "repository": "org/repo/_git/repo",
+        "number": 1
+      }
+    },
+    {
+      "source": {
+        "host": "dev.azure.com",
+        "repository": "org/_git/repo",
+        "number": 1
+      },
+      "key": {
+        "host": "dev.azure.com",
+        "repository": "org/repo/_git/repo",
+        "number": 1
+      }
+    },
+    {
+      "source": {
+        "host": "dev.azure.com",
+        "repository": "org/DefaultCollection/_git/repo",
+        "number": 1
+      },
+      "key": {
+        "host": "dev.azure.com",
+        "repository": "org/repo/_git/repo",
+        "number": 1
+      }
+    },
+    {
+      "source": {
+        "host": "source.tanstack.com",
+        "repository": "@tanstack/router.private",
+        "number": 2
+      },
+      "key": {
+        "host": "source.tanstack.com",
+        "repository": "tanstack/router",
+        "number": 2
+      }
+    },
+    {
+      "source": {
+        "host": "Source.TanStack.com",
+        "repository": "%40TanStack/Router",
+        "number": 2
+      },
+      "key": {
+        "host": "source.tanstack.com",
+        "repository": "tanstack/router",
+        "number": 2
+      }
+    },
+    {
+      "source": {
+        "host": "origin.cursor.com",
+        "repository": "Owner/Repo",
+        "number": 4,
+        "url": "https://cursor.com/codebase/owner/repo/pull/4"
+      },
+      "key": {
+        "host": "origin.cursor.com",
+        "repository": "owner/repo",
+        "number": 4
+      }
+    },
+    {
+      "source": {
+        "host": "bitbucket.example.com",
+        "repository": "proj/repo",
+        "number": 8,
+        "url": "https://bitbucket.example.com:7990/projects/PROJ/repos/repo/pull-requests/8"
+      },
+      "key": {
+        "host": "bitbucket.example.com:7990",
+        "repository": "proj/repo",
+        "number": 8
+      }
+    },
+    {
+      "source": {
+        "host": "nohost",
+        "repository": "single",
+        "number": 1
+      },
+      "key": {
+        "host": "nohost",
+        "repository": "single",
+        "number": 1
+      }
+    }
+  ],
+  "legacy": [
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/T3Tools/T3Code/pull/42"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/t3tools/t3code/pull/42/files?x=1#top"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/t3tools/t3code/pull/0"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/t3tools/t3code/pull/007"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/t3tools/t3code/pull/9007199254740991"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/t3tools/t3code/pull/9007199254740992"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/t3tools/t3code/pulls/42"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "t3tools/t3code",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.example.com:8443/org/repo/pull/5"
+      },
+      "key": {
+        "host": "github.example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://GHE.Example.COM/Org/Repo/pull/5"
+      },
+      "key": {
+        "host": "ghe.example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/a%20(b)/c%C3%84/pull/3"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/a%2/c/pull/3"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/a%ZZ/c/pull/3"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/a b/c/pull/3"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/@owner/repo/pull/3"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://github.com/t3tools/t3code/pull/42abc"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "http://github.com/t3tools/t3code/pull/1"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "ftp://github.com/t3tools/t3code/pull/1"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "github.com/t3tools/t3code/pull/1"
+      },
+      "key": {
+        "host": "unknown",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "not a url"
+      },
+      "key": {
+        "host": "unknown",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://bücher.example/owner/repo/pull/7"
+      },
+      "key": {
+        "host": "xn--bcher-kva.example",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://[::1]:8080/owner/repo/pull/7"
+      },
+      "key": {
+        "host": "[::1]",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://user:pw@github.com/owner/repo/pull/7"
+      },
+      "key": {
+        "host": "github.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://gitlab.com/group/sub/project/-/merge_requests/12"
+      },
+      "key": {
+        "host": "gitlab.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://gitlab.example.com:8443/Group/Project/-/merge_requests/12/diffs"
+      },
+      "key": {
+        "host": "gitlab.example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://gitlab.com/group/project/-/merge_requests/0"
+      },
+      "key": {
+        "host": "gitlab.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://git.cafe/owner/repo/pull/9"
+      },
+      "key": {
+        "host": "git.cafe",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://git.cafe/Owner/Repo/pulls/9"
+      },
+      "key": {
+        "host": "git.cafe",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://staging.git.cafe/owner/repo/pulls/9/files"
+      },
+      "key": {
+        "host": "staging.git.cafe",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://git.cafe/owner/repo/pulls/x"
+      },
+      "key": {
+        "host": "git.cafe",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://source.tanstack.com/@tanstack/router/pull/11"
+      },
+      "key": {
+        "host": "source.tanstack.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://source.tanstack.com/%40TanStack/Router.private/pull/11"
+      },
+      "key": {
+        "host": "source.tanstack.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://source.tanstack.com/tanstack/query/pull/11"
+      },
+      "key": {
+        "host": "source.tanstack.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://cursor.com/codebase/Owner/Repo/pull/4"
+      },
+      "key": {
+        "host": "cursor.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://www.cursor.com/codebase/owner/repo/pull/4/files"
+      },
+      "key": {
+        "host": "www.cursor.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://cursor.com/owner/repo/pull/4"
+      },
+      "key": {
+        "host": "cursor.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://dev.azure.com/org/project/_git/repo/pullrequest/77"
+      },
+      "key": {
+        "host": "dev.azure.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://dev.azure.com/org/_git/repo/pullrequest/77"
+      },
+      "key": {
+        "host": "dev.azure.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://org.visualstudio.com/DefaultCollection/project/_git/repo/pullrequest/77"
+      },
+      "key": {
+        "host": "org.visualstudio.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://tfs.example.com:8080/tfs/Collection/Project/_git/Repo/pullrequest/77"
+      },
+      "key": {
+        "host": "tfs.example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://dev.azure.com/org/my%20project/_git/my%20repo/pullrequest/77"
+      },
+      "key": {
+        "host": "dev.azure.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://codeberg.org/owner/repo/pulls/3"
+      },
+      "key": {
+        "host": "codeberg.org",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://gitea.example.com:3000/Owner/Repo/pulls/3"
+      },
+      "key": {
+        "host": "gitea.example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://forge.example.com/sub/path/owner/repo/pulls/3"
+      },
+      "key": {
+        "host": "forge.example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://bitbucket.org/workspace/repo/pull-requests/8"
+      },
+      "key": {
+        "host": "bitbucket.org",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://bitbucket.org/Workspace/Repo/pull-requests/8/overview"
+      },
+      "key": {
+        "host": "bitbucket.org",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://bitbucket.example.com/projects/PROJ/repos/Repo/pull-requests/8/overview"
+      },
+      "key": {
+        "host": "bitbucket.example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://git.example.com:7990/bitbucket/users/Alice/repos/repo/pull-requests/8"
+      },
+      "key": {
+        "host": "git.example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://bitbucket.example.com/projects/PROJ/repos/repo/pull-requests/0"
+      },
+      "key": {
+        "host": "bitbucket.example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://example.com/owner/repo/pull-requests/8"
+      },
+      "key": {
+        "host": "example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://example.com/owner/repo/pull/8"
+      },
+      "key": {
+        "host": "example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://example.com/owner/repo/pulls/8"
+      },
+      "key": {
+        "host": "example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": "Owner/Repo",
+        "number": 42,
+        "url": "https://example.com/a/b/c/pull/8"
+      },
+      "key": {
+        "host": "example.com",
+        "repository": "owner/repo",
+        "number": 42
+      }
+    },
+    {
+      "linked": {
+        "repository": " Owner/Repo ",
+        "number": 12,
+        "url": "https://gitlab.example.com:8443/Group/Project/-/merge_requests/12/diffs"
+      },
+      "key": {
+        "host": "gitlab.example.com",
+        "repository": "owner/repo",
+        "number": 12
+      }
+    },
+    {
+      "linked": {
+        "repository": "org/project/_git/repo",
+        "number": 77,
+        "url": "https://dev.azure.com/org/project/_git/repo/pullrequest/77"
+      },
+      "key": {
+        "host": "dev.azure.com",
+        "repository": "org/project/_git/repo",
+        "number": 77
+      }
+    },
+    {
+      "linked": {
+        "repository": "project/_git/repo",
+        "number": 77,
+        "url": "https://org.visualstudio.com/DefaultCollection/project/_git/repo/pullrequest/77"
+      },
+      "key": {
+        "host": "dev.azure.com",
+        "repository": "org/project/_git/repo",
+        "number": 77
+      }
+    },
+    {
+      "linked": {
+        "repository": "ws/repo",
+        "number": 8,
+        "url": "https://bitbucket.org/ws/repo/pull-requests/8"
+      },
+      "key": {
+        "host": "bitbucket.org",
+        "repository": "ws/repo",
+        "number": 8
+      }
+    },
+    {
+      "linked": {
+        "repository": "tanstack/router",
+        "number": 11,
+        "url": "https://source.tanstack.com/@tanstack/router.private/pull/11"
+      },
+      "key": {
+        "host": "source.tanstack.com",
+        "repository": "tanstack/router",
+        "number": 11
+      }
+    },
+    {
+      "linked": {
+        "repository": "x/y",
+        "number": 1,
+        "url": "mailto:someone@example.com"
+      },
+      "key": {
+        "host": "unknown",
+        "repository": "x/y",
+        "number": 1
+      }
+    },
+    {
+      "linked": {
+        "repository": "x/y",
+        "number": 1,
+        "url": "file:///tmp/x"
+      },
+      "key": {
+        "host": "unknown",
+        "repository": "x/y",
+        "number": 1
+      }
+    }
+  ],
+  "gitcafe": [
+    {
+      "url": "https://github.com/T3Tools/T3Code/pull/42",
+      "canonical": "https://github.com/T3Tools/T3Code/pull/42"
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pull/42/files?x=1#top",
+      "canonical": "https://github.com/t3tools/t3code/pull/42/files?x=1#top"
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pull/0",
+      "canonical": "https://github.com/t3tools/t3code/pull/0"
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pull/007",
+      "canonical": "https://github.com/t3tools/t3code/pull/007"
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pull/9007199254740991",
+      "canonical": "https://github.com/t3tools/t3code/pull/9007199254740991"
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pull/9007199254740992",
+      "canonical": "https://github.com/t3tools/t3code/pull/9007199254740992"
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pulls/42",
+      "canonical": "https://github.com/t3tools/t3code/pulls/42"
+    },
+    {
+      "url": "https://github.example.com:8443/org/repo/pull/5",
+      "canonical": "https://github.example.com:8443/org/repo/pull/5"
+    },
+    {
+      "url": "https://GHE.Example.COM/Org/Repo/pull/5",
+      "canonical": "https://GHE.Example.COM/Org/Repo/pull/5"
+    },
+    {
+      "url": "https://github.com/a%20(b)/c%C3%84/pull/3",
+      "canonical": "https://github.com/a%20(b)/c%C3%84/pull/3"
+    },
+    {
+      "url": "https://github.com/a%2/c/pull/3",
+      "canonical": "https://github.com/a%2/c/pull/3"
+    },
+    {
+      "url": "https://github.com/a%ZZ/c/pull/3",
+      "canonical": "https://github.com/a%ZZ/c/pull/3"
+    },
+    {
+      "url": "https://github.com/a b/c/pull/3",
+      "canonical": "https://github.com/a b/c/pull/3"
+    },
+    {
+      "url": "https://github.com/@owner/repo/pull/3",
+      "canonical": "https://github.com/@owner/repo/pull/3"
+    },
+    {
+      "url": "https://github.com/t3tools/t3code/pull/42abc",
+      "canonical": "https://github.com/t3tools/t3code/pull/42abc"
+    },
+    {
+      "url": "http://github.com/t3tools/t3code/pull/1",
+      "canonical": "http://github.com/t3tools/t3code/pull/1"
+    },
+    {
+      "url": "ftp://github.com/t3tools/t3code/pull/1",
+      "canonical": "ftp://github.com/t3tools/t3code/pull/1"
+    },
+    {
+      "url": "github.com/t3tools/t3code/pull/1",
+      "canonical": "github.com/t3tools/t3code/pull/1"
+    },
+    {
+      "url": "not a url",
+      "canonical": "not a url"
+    },
+    {
+      "url": "https://bücher.example/owner/repo/pull/7",
+      "canonical": "https://bücher.example/owner/repo/pull/7"
+    },
+    {
+      "url": "https://[::1]:8080/owner/repo/pull/7",
+      "canonical": "https://[::1]:8080/owner/repo/pull/7"
+    },
+    {
+      "url": "https://user:pw@github.com/owner/repo/pull/7",
+      "canonical": "https://user:pw@github.com/owner/repo/pull/7"
+    },
+    {
+      "url": "https://gitlab.com/group/sub/project/-/merge_requests/12",
+      "canonical": "https://gitlab.com/group/sub/project/-/merge_requests/12"
+    },
+    {
+      "url": "https://gitlab.example.com:8443/Group/Project/-/merge_requests/12/diffs",
+      "canonical": "https://gitlab.example.com:8443/Group/Project/-/merge_requests/12/diffs"
+    },
+    {
+      "url": "https://gitlab.com/group/project/-/merge_requests/0",
+      "canonical": "https://gitlab.com/group/project/-/merge_requests/0"
+    },
+    {
+      "url": "https://git.cafe/owner/repo/pull/9",
+      "canonical": "https://git.cafe/owner/repo/pulls/9"
+    },
+    {
+      "url": "https://git.cafe/Owner/Repo/pulls/9",
+      "canonical": "https://git.cafe/owner/repo/pulls/9"
+    },
+    {
+      "url": "https://staging.git.cafe/owner/repo/pulls/9/files",
+      "canonical": "https://staging.git.cafe/owner/repo/pulls/9"
+    },
+    {
+      "url": "https://git.cafe/owner/repo/pulls/x",
+      "canonical": "https://git.cafe/owner/repo/pulls/x"
+    },
+    {
+      "url": "https://source.tanstack.com/@tanstack/router/pull/11",
+      "canonical": "https://source.tanstack.com/@tanstack/router/pull/11"
+    },
+    {
+      "url": "https://source.tanstack.com/%40TanStack/Router.private/pull/11",
+      "canonical": "https://source.tanstack.com/%40TanStack/Router.private/pull/11"
+    },
+    {
+      "url": "https://source.tanstack.com/tanstack/query/pull/11",
+      "canonical": "https://source.tanstack.com/tanstack/query/pull/11"
+    },
+    {
+      "url": "https://cursor.com/codebase/Owner/Repo/pull/4",
+      "canonical": "https://cursor.com/codebase/Owner/Repo/pull/4"
+    },
+    {
+      "url": "https://www.cursor.com/codebase/owner/repo/pull/4/files",
+      "canonical": "https://www.cursor.com/codebase/owner/repo/pull/4/files"
+    },
+    {
+      "url": "https://cursor.com/owner/repo/pull/4",
+      "canonical": "https://cursor.com/owner/repo/pull/4"
+    },
+    {
+      "url": "https://dev.azure.com/org/project/_git/repo/pullrequest/77",
+      "canonical": "https://dev.azure.com/org/project/_git/repo/pullrequest/77"
+    },
+    {
+      "url": "https://dev.azure.com/org/_git/repo/pullrequest/77",
+      "canonical": "https://dev.azure.com/org/_git/repo/pullrequest/77"
+    },
+    {
+      "url": "https://org.visualstudio.com/DefaultCollection/project/_git/repo/pullrequest/77",
+      "canonical": "https://org.visualstudio.com/DefaultCollection/project/_git/repo/pullrequest/77"
+    },
+    {
+      "url": "https://tfs.example.com:8080/tfs/Collection/Project/_git/Repo/pullrequest/77",
+      "canonical": "https://tfs.example.com:8080/tfs/Collection/Project/_git/Repo/pullrequest/77"
+    },
+    {
+      "url": "https://dev.azure.com/org/my%20project/_git/my%20repo/pullrequest/77",
+      "canonical": "https://dev.azure.com/org/my%20project/_git/my%20repo/pullrequest/77"
+    },
+    {
+      "url": "https://codeberg.org/owner/repo/pulls/3",
+      "canonical": "https://codeberg.org/owner/repo/pulls/3"
+    },
+    {
+      "url": "https://gitea.example.com:3000/Owner/Repo/pulls/3",
+      "canonical": "https://gitea.example.com:3000/Owner/Repo/pulls/3"
+    },
+    {
+      "url": "https://forge.example.com/sub/path/owner/repo/pulls/3",
+      "canonical": "https://forge.example.com/sub/path/owner/repo/pulls/3"
+    },
+    {
+      "url": "https://bitbucket.org/workspace/repo/pull-requests/8",
+      "canonical": "https://bitbucket.org/workspace/repo/pull-requests/8"
+    },
+    {
+      "url": "https://bitbucket.org/Workspace/Repo/pull-requests/8/overview",
+      "canonical": "https://bitbucket.org/Workspace/Repo/pull-requests/8/overview"
+    },
+    {
+      "url": "https://bitbucket.example.com/projects/PROJ/repos/Repo/pull-requests/8/overview",
+      "canonical": "https://bitbucket.example.com/projects/PROJ/repos/Repo/pull-requests/8/overview"
+    },
+    {
+      "url": "https://git.example.com:7990/bitbucket/users/Alice/repos/repo/pull-requests/8",
+      "canonical": "https://git.example.com:7990/bitbucket/users/Alice/repos/repo/pull-requests/8"
+    },
+    {
+      "url": "https://bitbucket.example.com/projects/PROJ/repos/repo/pull-requests/0",
+      "canonical": "https://bitbucket.example.com/projects/PROJ/repos/repo/pull-requests/0"
+    },
+    {
+      "url": "https://example.com/owner/repo/pull-requests/8",
+      "canonical": "https://example.com/owner/repo/pull-requests/8"
+    },
+    {
+      "url": "https://example.com/owner/repo/pull/8",
+      "canonical": "https://example.com/owner/repo/pull/8"
+    },
+    {
+      "url": "https://example.com/owner/repo/pulls/8",
+      "canonical": "https://example.com/owner/repo/pulls/8"
+    },
+    {
+      "url": "https://example.com/a/b/c/pull/8",
+      "canonical": "https://example.com/a/b/c/pull/8"
+    }
+  ]
+}
