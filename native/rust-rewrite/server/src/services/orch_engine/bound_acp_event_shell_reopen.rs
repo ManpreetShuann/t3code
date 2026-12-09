@@ -41,6 +41,7 @@ use crate::services::orchestration::{
 #[path = "root_launch_readonly_reopen.rs"]
 pub(in crate::services::orch_engine) mod root_launch_file;
 
+#[cfg(any(test, all(target_os = "linux", feature = "private-first-message-fixture")))]
 #[path = "bound_acp_pristine_bounded.rs"]
 mod pristine_bounded;
 

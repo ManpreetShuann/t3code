@@ -22,8 +22,6 @@ use t3_native_protocol::{AuthDescriptor, EnvironmentDescriptor};
 use tokio::time::{MissedTickBehavior, interval, timeout_at};
 use uuid::{Uuid, Variant, Version};
 
-#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
-use super::original_generated_workspace_read::GeneratedWorkspaceRead;
 use super::{
     chunk, client_create_shell_stream as shell_stream, dormant_shell, failure,
     original_bound_startup::{
@@ -38,6 +36,15 @@ use super::{
         InertSidebarRequest, InertSidebarStreams, decode_inert_sidebar_request,
     },
     success,
+};
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+use super::{
+    original_bound_startup::{
+        original_generated_provider_mode_limits::GeneratedModeLimitsRequest,
+        original_generated_provider_refresh::GeneratedProviderRefreshRequest,
+    },
+    original_generated_optional_startup::GeneratedOptionalStartupRequest,
+    original_generated_workspace_read::GeneratedWorkspaceRead,
 };
 use crate::services::orch_engine::{
     client_thread_create_intake::{ClientThreadCreateIntake, ClientThreadCreateScope},
@@ -206,6 +213,8 @@ impl Lane {
         let mut activity = ClientActivityLeases::default();
         let mut sidebar = InertSidebarStreams::default();
         let mut proved_workspace: Option<String> = None;
+        #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+        let mut generated_config: Option<ConfigFixture> = None;
         let mut shell: Option<shell_stream::Subscription> = None;
         let mut poll = interval(Duration::from_millis(100));
         poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -248,7 +257,7 @@ impl Lane {
             let frame = match message {
                 Message::Text(raw) => {
                     #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
-                    if let Some(request) = GeneratedWorkspaceRead::decode(raw.as_str()) {
+                    if let Some(request) = GeneratedCreateStartupRead::decode(raw.as_str()) {
                         if config.is_none()
                             || self.startup_catalog.is_none()
                             || pending.as_ref() == Some(request.id())
@@ -264,11 +273,13 @@ impl Lane {
                         {
                             return Some("Generated workspace read is not authorized");
                         }
-                        let workspace = proved_workspace.as_deref()?;
-                        let catalog = self.startup_catalog.as_ref()?;
-                        let reply = request.workspace_exit(workspace, |favicon| {
-                            catalog.favicon_exit(favicon, workspace)
-                        })?;
+                        let Some(fixture) = generated_config
+                            .as_ref()
+                            .filter(|fixture| fixture.has_live_synthetic_catalog())
+                        else {
+                            return Some("Generated workspace read is not authorized");
+                        };
+                        let reply = request.exit(fixture)?;
                         if !active(expiry, is_live) {
                             return None;
                         }
@@ -379,6 +390,10 @@ impl Lane {
                     };
                     config = Some(id);
                     proved_workspace = project["workspaceRoot"].as_str().map(str::to_owned);
+                    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+                    if fixture.has_live_synthetic_catalog() {
+                        generated_config = Some(fixture);
+                    }
                     reply
                 }
                 Frame::InertSidebar(request) => {
@@ -687,6 +702,50 @@ fn snapshot_error(id: &Value) -> Value {
             "message":"The disposable client-create catalog snapshot is unavailable.",
         }),
     )
+}
+
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+enum GeneratedCreateStartupRead {
+    Workspace(GeneratedWorkspaceRead),
+    ModeLimits(GeneratedModeLimitsRequest),
+    Refresh(GeneratedProviderRefreshRequest),
+    OptionalUnavailable(GeneratedOptionalStartupRequest),
+}
+
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+impl GeneratedCreateStartupRead {
+    fn decode(raw: &str) -> Option<Self> {
+        if let Some(request) = GeneratedWorkspaceRead::decode(raw) {
+            return Some(Self::Workspace(request));
+        }
+        if let Some(request) = GeneratedModeLimitsRequest::decode(raw) {
+            return Some(Self::ModeLimits(request));
+        }
+        if let Some(request) = GeneratedProviderRefreshRequest::decode(raw) {
+            return Some(Self::Refresh(request));
+        }
+        GeneratedOptionalStartupRequest::decode(raw).map(Self::OptionalUnavailable)
+    }
+
+    fn id(&self) -> &Value {
+        match self {
+            Self::Workspace(request) => request.id(),
+            Self::ModeLimits(request) => request.id(),
+            Self::Refresh(request) => request.id(),
+            Self::OptionalUnavailable(request) => request.id(),
+        }
+    }
+
+    fn exit(&self, fixture: &ConfigFixture) -> Option<Value> {
+        match self {
+            Self::Workspace(request) => request.workspace_exit(fixture.workspace(), |favicon| {
+                fixture.generated_favicon_exit(favicon)
+            }),
+            Self::ModeLimits(request) => request.exit(fixture),
+            Self::Refresh(request) => request.exit(fixture),
+            Self::OptionalUnavailable(request) => Some(request.unavailable_exit()),
+        }
+    }
 }
 
 enum Frame {
