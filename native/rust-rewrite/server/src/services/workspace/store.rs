@@ -225,6 +225,213 @@ pub(super) async fn snapshot(state_dir: &Path) -> Option<Value> {
     .flatten()
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum HttpThreadProjectError {
+    Missing,
+    Unavailable,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn inspect_active_thread_project<T: Send + 'static>(
+    state_dir: &Path,
+    configured_root: &Path,
+    inspect: impl FnOnce(String) -> T + Send + 'static,
+) -> Result<T, HttpThreadProjectError> {
+    use HttpThreadProjectError::{Missing, Unavailable};
+
+    // Do not accumulate waiting requests behind a catalog writer. Moving the
+    // guard into the job keeps it held even if the HTTP caller disconnects.
+    let guard = lock_for(state_dir).try_lock().map_err(|_| Unavailable)?;
+    let state_dir = state_dir.to_owned();
+    let configured_root = configured_root.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let result = read_thread_project_catalog(&state_dir, &configured_root)?;
+        let Some(result) = result else {
+            return Err(Missing);
+        };
+        let (catalog, file_id) = result;
+        let mut candidates = catalog.projects.iter().filter(|row| {
+            row.archived_at.is_none()
+                && row.deleted_at.is_none()
+                && Path::new(&row.workspace_root).as_os_str() == configured_root.as_os_str()
+        });
+        let chosen = candidates.next().ok_or(Missing)?;
+        let project = &chosen.project_id;
+        if candidates.next().is_some()
+            || project.trim().is_empty()
+            || project.trim() != project
+            || project.len() > 256
+            || project.chars().any(char::is_control)
+            || catalog
+                .projects
+                .iter()
+                .filter(|r| r.project_id == *project)
+                .count()
+                != 1
+        {
+            return Err(Unavailable);
+        }
+
+        let response = inspect(project.clone());
+        // In-process updates are serialized; fail closed if a different
+        // process atomically replaced this catalog or moved the directory.
+        if file_id != thread_project_catalog_identity(&state_dir, &configured_root)? {
+            return Err(Unavailable);
+        }
+        Ok(response)
+    })
+    .await
+    .map_err(|_| Unavailable)?
+}
+
+#[cfg(target_os = "linux")]
+type CatalogFileId = (u64, u64, i64, i64, i64, i64);
+
+#[cfg(target_os = "linux")]
+fn open_thread_project_catalog(
+    state_dir: &Path,
+    configured_root: &Path,
+) -> Result<Option<(std::fs::File, CatalogFileId)>, HttpThreadProjectError> {
+    use HttpThreadProjectError::Unavailable;
+    use rustix::{
+        fs::{self, AtFlags, FileType, Mode, OFlags, ResolveFlags},
+        io::Errno,
+    };
+
+    // Use the identical canonical lock key supplied to the normal catalog
+    // writer. Configuration, not URI or persisted path text, picks the root.
+    for directory in [state_dir, configured_root] {
+        if !directory.is_absolute()
+            || directory.parent().is_none()
+            || std::fs::canonicalize(directory)
+                .map_err(|_| Unavailable)?
+                .as_os_str()
+                != directory.as_os_str()
+        {
+            return Err(Unavailable);
+        }
+    }
+    let path_flags = ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    let directory_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let _configured = fs::openat2(
+        fs::CWD,
+        configured_root,
+        directory_flags,
+        Mode::empty(),
+        path_flags,
+    )
+    .map_err(|_| Unavailable)?;
+    let state = fs::openat2(
+        fs::CWD,
+        state_dir,
+        directory_flags,
+        Mode::empty(),
+        path_flags,
+    )
+    .map_err(|_| Unavailable)?;
+    let current_uid = rustix::process::geteuid().as_raw();
+    let state_stat = fs::fstat(&state).map_err(|_| Unavailable)?;
+    if state_stat.st_uid != current_uid || state_stat.st_mode & 0o022 != 0 {
+        return Err(Unavailable);
+    }
+    let child_flags = path_flags | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV;
+    let workspace = match fs::openat2(
+        &state,
+        "workspace",
+        directory_flags,
+        Mode::empty(),
+        child_flags,
+    ) {
+        Ok(dir) => dir,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(Unavailable),
+    };
+    let ws = fs::fstat(&workspace).map_err(|_| Unavailable)?;
+    if ws.st_uid != current_uid || ws.st_mode & 0o022 != 0 {
+        return Err(Unavailable);
+    }
+    let probe = match fs::statat(&workspace, "projects.json", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(Unavailable),
+    };
+    let regular = |stat: &fs::Stat| {
+        FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+            && stat.st_uid == current_uid
+            && stat.st_mode & 0o022 == 0
+            && stat.st_nlink == 1
+    };
+    if !regular(&probe) {
+        return Err(Unavailable);
+    }
+    let file = match fs::openat2(
+        &workspace,
+        "projects.json",
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+        child_flags,
+    ) {
+        Ok(file) => file,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(Unavailable),
+    };
+    let stat = fs::fstat(&file).map_err(|_| Unavailable)?;
+    if !regular(&stat) || probe.st_dev != stat.st_dev || probe.st_ino != stat.st_ino {
+        return Err(Unavailable);
+    }
+    use std::os::unix::fs::MetadataExt;
+    let file = std::fs::File::from(file);
+    let metadata = file.metadata().map_err(|_| Unavailable)?;
+    let file_id = (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    );
+    Ok(Some((file, file_id)))
+}
+
+#[cfg(target_os = "linux")]
+fn thread_project_catalog_identity(
+    state_dir: &Path,
+    configured_root: &Path,
+) -> Result<CatalogFileId, HttpThreadProjectError> {
+    open_thread_project_catalog(state_dir, configured_root)?
+        .map(|(_, file_id)| file_id)
+        .ok_or(HttpThreadProjectError::Unavailable)
+}
+
+#[cfg(target_os = "linux")]
+fn read_thread_project_catalog(
+    state_dir: &Path,
+    configured_root: &Path,
+) -> Result<Option<(Contents, CatalogFileId)>, HttpThreadProjectError> {
+    use HttpThreadProjectError::Unavailable;
+    use std::io::Read;
+
+    const MAX_CATALOG_BYTES: u64 = 16 * 1024 * 1024;
+    let Some((file, file_id)) = open_thread_project_catalog(state_dir, configured_root)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_CATALOG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Unavailable)?;
+    if bytes.len() as u64 > MAX_CATALOG_BYTES {
+        return Err(Unavailable);
+    }
+    let raw: Value = serde_json::from_slice(&bytes).map_err(|_| Unavailable)?;
+    if raw.get("projects").and_then(Value::as_array).is_none() {
+        return Err(Unavailable);
+    }
+    let catalog = serde_json::from_value(raw).map_err(|_| Unavailable)?;
+    Ok(Some((catalog, file_id)))
+}
+
 /// One row by id, including a deleted one.
 pub async fn get(state_dir: &Path, project_id: &str) -> Option<ProjectRow> {
     let _guard = lock_for(state_dir).lock().await;
@@ -806,6 +1013,97 @@ pub async fn delete(
     }
     write_contents(state_dir, &contents)?;
     read_committed(&contents, project_id)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod thread_project_guard_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn http_thread_read_holds_active_owner_and_refuses_catalog_replacement() {
+        let state = tempfile::tempdir().unwrap();
+        let state = state.path().canonicalize().unwrap();
+        let project = state.join("p");
+        std::fs::create_dir(&project).unwrap();
+        let mut catalog = Contents {
+            projects: vec![ProjectRow {
+                project_id: "owned".into(),
+                workspace_root: project.to_str().unwrap().into(),
+                ..ProjectRow::default()
+            }],
+            ..Contents::default()
+        };
+        write_contents(&state, &catalog).unwrap();
+
+        let writer = lock_for(&state);
+        let pending = writer.lock().await;
+        assert_eq!(
+            inspect_active_thread_project(&state, &project, |_| panic!("locked")).await,
+            Err::<(), _>(HttpThreadProjectError::Unavailable),
+        );
+        drop(pending);
+        assert_eq!(
+            inspect_active_thread_project(&state, &project, move |id| {
+                assert!(writer.try_lock().is_err());
+                id
+            })
+            .await
+            .unwrap(),
+            "owned",
+        );
+
+        catalog.projects[0].deleted_at = Some("2026-12-09T00:00:00Z".into());
+        let writer_path = state.clone();
+        assert_eq!(
+            inspect_active_thread_project(&state, &project, move |id| {
+                // Simulate a separate process replacing the catalog on disk.
+                // The normal in-process writer cannot enter this callback.
+                write_contents(&writer_path, &catalog).unwrap();
+                id
+            })
+            .await,
+            Err(HttpThreadProjectError::Unavailable),
+        );
+        assert_eq!(
+            inspect_active_thread_project(&state, &project, |_| panic!("tombstone")).await,
+            Err::<(), _>(HttpThreadProjectError::Missing),
+        );
+    }
+
+    #[tokio::test]
+    async fn http_thread_read_refuses_symlink_and_ambiguous_owner() {
+        let state = tempfile::tempdir().unwrap();
+        let state = state.path().canonicalize().unwrap();
+        let project = state.join("p");
+        std::fs::create_dir(&project).unwrap();
+        write_contents(
+            &state,
+            &Contents {
+                projects: ["one", "two"]
+                    .into_iter()
+                    .map(|id| ProjectRow {
+                        project_id: id.into(),
+                        workspace_root: project.to_str().unwrap().into(),
+                        ..ProjectRow::default()
+                    })
+                    .collect(),
+                ..Contents::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            inspect_active_thread_project(&state, &project, |_| panic!("ambiguous")).await,
+            Err::<(), _>(HttpThreadProjectError::Unavailable),
+        );
+        let catalog = store_file(&state);
+        let moved = state.join("unrelated.json");
+        std::fs::rename(&catalog, &moved).unwrap();
+        std::os::unix::fs::symlink(moved, catalog).unwrap();
+        assert_eq!(
+            inspect_active_thread_project(&state, &project, |_| panic!("symlink")).await,
+            Err::<(), _>(HttpThreadProjectError::Unavailable),
+        );
+    }
 }
 
 #[cfg(test)]

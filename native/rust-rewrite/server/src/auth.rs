@@ -33,6 +33,8 @@ pub use rpc::dormant_shell::EventShellDeltaFixture;
 mod shared_history;
 mod thread_fixture;
 mod workspace_fixture;
+#[cfg(target_os = "linux")]
+mod workspace_thread_reads;
 
 use std::{
     io,
@@ -1878,6 +1880,17 @@ pub fn routes(state: BrowserAuth) -> Router {
             .merge(project_mutation_http::routes())
             .merge(voice_credential_status_http::routes(cfg!(unix)))
             .merge(original_projects::workspace_snapshot_routes())
+    } else {
+        router
+    };
+    // The original thread routes are served by exactly one owner. The
+    // normal workspace-service lane never reads either disposable fixture.
+    #[cfg(target_os = "linux")]
+    let router = if state.workspace_services.is_some()
+        && state.original_projects.is_none()
+        && state.project_rpc_event_shell.is_none()
+    {
+        router.merge(workspace_thread_reads::routes())
     } else {
         router
     };

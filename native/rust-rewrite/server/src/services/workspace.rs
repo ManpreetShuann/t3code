@@ -992,6 +992,21 @@ pub(crate) async fn http_project_snapshot(state_dir: &Path) -> Option<Value> {
     store::snapshot(state_dir).await
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) use store::HttpThreadProjectError;
+
+/// Join the canonical workspace registration and a bounded orchestration read
+/// without allowing our project's JSON writer to move or retire the owner
+/// between them. The callback receives only the one verified project ID.
+#[cfg(target_os = "linux")]
+pub(crate) async fn with_http_thread_project<T: Send + 'static>(
+    state_dir: &Path,
+    configured_root: &Path,
+    inspect: impl FnOnce(String) -> T + Send + 'static,
+) -> Result<T, HttpThreadProjectError> {
+    store::inspect_active_thread_project(state_dir, configured_root, inspect).await
+}
+
 pub(crate) enum HttpProjectMutationError {
     InvalidCommand,
     MissingScope(&'static str),
