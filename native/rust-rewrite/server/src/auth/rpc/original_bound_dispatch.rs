@@ -6,6 +6,10 @@
 #[path = "completed_thread_find.rs"]
 mod completed_thread_find;
 
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[path = "stock_replay_capability_codec.rs"]
+mod stock_replay_capability_codec;
+
 use std::{
     future::Future,
     pin::Pin,
@@ -173,6 +177,26 @@ impl Lane {
             .flatten()
     }
 
+    fn decode_allowed_replay(
+        &self,
+        raw: &str,
+    ) -> Result<super::original_bound_thread_replay::ReplayInput, ReplayError> {
+        let decoded = decode_replay_request(raw);
+        #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+        if decoded.is_err()
+            && self.owner.generated_client_send_enabled()
+            && self
+                .startup_config
+                .as_ref()
+                .is_some_and(ConfigFixture::has_live_synthetic_catalog)
+            && let Some(normalized) =
+                stock_replay_capability_codec::normalize_generated_stock_replay(raw)
+        {
+            return decode_replay_request(&normalized);
+        }
+        decoded
+    }
+
     async fn run(
         &self,
         socket: &mut WebSocket,
@@ -289,7 +313,7 @@ impl Lane {
             let frame = match message {
                 Message::Text(raw) => {
                     if self.owner.original_literal_enabled()
-                        && let Ok(input) = decode_replay_request(raw.as_str())
+                        && let Ok(input) = self.decode_allowed_replay(raw.as_str())
                     {
                         if watch.as_ref().is_some_and(|w| w.id == input.request_id)
                             || replay.as_ref().is_some_and(|r| r.id == input.request_id)
