@@ -409,3 +409,83 @@ async fn pull_requests_link_and_unlink_by_their_key() {
     bad["number"] = json!(0);
     dispatch(&ctx, &bad).await.unwrap_err();
 }
+
+#[tokio::test]
+async fn model_selection_and_provider_switch_follow_the_settings_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    dispatch(&ctx, &create("cmd-create")).await.unwrap();
+    let select = |kind: &str, id: &str, instance: &str, model: &str| {
+        json!({"type": kind, "commandId": id, "threadId": THREAD,
+               "modelSelection": {"instanceId": instance, "model": model}})
+    };
+
+    // The built-in default `codex` instance takes a new model with no session to reach.
+    dispatch(
+        &ctx,
+        &select("thread.model-selection.set", "cmd-model", "codex", "gpt-5"),
+    )
+    .await
+    .unwrap();
+    let thread = projection(&ctx).await["thread"].clone();
+    assert_eq!(
+        thread["modelSelection"],
+        json!({"instanceId": "codex", "model": "gpt-5"})
+    );
+
+    // An instance the settings do not configure has no adapter, and stays refused.
+    let unknown = select("thread.model-selection.set", "cmd-unknown", "nowhere", "m");
+    let refused = dispatch(&ctx, &unknown).await.unwrap_err();
+    assert_eq!(
+        refused["detail"],
+        "No orchestration provider adapter is registered for nowhere."
+    );
+    let again = dispatch(&ctx, &unknown).await.unwrap_err();
+    assert!(
+        again["message"]
+            .as_str()
+            .unwrap()
+            .contains("previously rejected")
+    );
+
+    std::fs::write(
+        dir.path().join("settings.json"),
+        r#"{"providerInstances": {"work": {"driver": "claudeAgent", "displayName": "Work"}}}"#,
+    )
+    .unwrap();
+    // Cursor's default instance is off until enabled.
+    let off = dispatch(&ctx, &select("provider.switch", "cmd-off", "cursor", "m"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        off["detail"],
+        "The target provider instance is unavailable."
+    );
+    dispatch(
+        &ctx,
+        &select("provider.switch", "cmd-switch", "work", "sonnet"),
+    )
+    .await
+    .unwrap();
+    let thread = projection(&ctx).await["thread"].clone();
+    assert_eq!(thread["providerInstanceId"], "work");
+    assert_eq!(thread["modelSelection"]["model"], "sonnet");
+
+    let store = t3_native_server::services::orchestration::db::Store::open(dir.path()).unwrap();
+    let kinds: Vec<String> = store
+        .connection()
+        .prepare(
+            "SELECT event_type FROM orchestration_events
+             WHERE event_type IN ('thread.model-selection-updated', 'thread.provider-switched')
+             ORDER BY sequence",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        kinds,
+        ["thread.model-selection-updated", "thread.provider-switched"]
+    );
+}

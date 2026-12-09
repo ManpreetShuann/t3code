@@ -24,6 +24,25 @@ real T3 user state are not changed by these passes.
   tombstone). With no provider runtime hosted here, session detach and title
   updates settle at once; title generation, device release and attachment
   cleanup are not run yet. `message.dispatch` is not ported.
+- **Provider selection:** `thread.model-selection.set` and `provider.switch`
+  work end to end against a provider instance registry derived from server
+  settings and the built-in defaults (order, enabled state and continuation
+  identity match the original's registry). An unknown, unavailable,
+  disabled or busy target is refused as in the original, with the same wire
+  detail. A change that would have to reach a live provider session
+  (planning a switch inside it, detaching it, or applying the selection to
+  a running turn), and an instance that waits on a secret, is refused as
+  not yet available.
+- **Provider management methods:** the ACP Registry session, provider,
+  logout, URL sign-in and managed-binary uninstall methods, and
+  `provider.install.*`, `provider.auth.*` (except respond), ChatGPT
+  reconnect, reset credit and feedback upload decode and scope-check as in
+  the original. They answer every case the original decides before a live
+  provider: missing projects and instances, install and sign-in refusals,
+  no pending URL sign-in, feedback with no running session, and managed ACP
+  binary uninstall. Anything that needs a live instance, agent, installer,
+  OAuth or vendor API (including `prepareAcpRegistryAgent`,
+  `updateProvider` and `mcpSignIn.*`) is still unsupported.
 - **Native selected-thread Stop preview:** The real desktop launcher can
   stop the second synthetic ACP turn after its running text is visible,
   without removing the completed first reply. The separate natural
