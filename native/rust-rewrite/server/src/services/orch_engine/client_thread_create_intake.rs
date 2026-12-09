@@ -61,6 +61,45 @@ impl ClientThreadCreateSupervisor {
         self.0.scope()
     }
 
+    /// Opaque setup for the in-process synthetic fixture, never a socket or
+    /// filesystem capability. Ask the already-running Create actor for the
+    /// verified original project bound to this exact generated supervisor.
+    #[cfg(all(
+        target_os = "linux",
+        any(test, feature = "private-first-message-fixture")
+    ))]
+    pub(crate) async fn verified_generated_workspace(&self, expiry: Instant) -> Stored<String> {
+        let snapshot = self.0.original_projects(expiry).await?;
+        let project = self.scope().project.as_str();
+        if snapshot.project_id() != project || Instant::now() >= expiry {
+            return Err(refused());
+        }
+        // This typed source contains at most the exact owned active row, or
+        // no rows for a verified tombstone; no untrusted JSON enters here.
+        let snapshot = serde_json::to_value(snapshot).map_err(|_| refused())?;
+        let Some([row]) = snapshot["projects"].as_array().map(Vec::as_slice) else {
+            return Err(refused());
+        };
+        if row["id"].as_str() != Some(project)
+            || row.get("archivedAt") != Some(&Value::Null)
+            || row.get("deletedAt") != Some(&Value::Null)
+        {
+            return Err(refused());
+        }
+        let workspace = row["workspaceRoot"]
+            .as_str()
+            .filter(|cwd| {
+                cwd.len() <= 16 * 1024
+                    && !cwd.contains('\0')
+                    && std::path::Path::new(cwd).is_absolute()
+            })
+            .ok_or_else(refused)?;
+        if Instant::now() >= expiry {
+            return Err(refused());
+        }
+        Ok(workspace.to_owned())
+    }
+
     pub async fn handoff(self, expiry: Instant) -> Stored<ClientThreadHandoff> {
         self.handoff_claim(expiry).await.map_err(|_| refused())
     }
@@ -474,6 +513,87 @@ mod tests {
             "interactionMode":"default", "branch":null, "worktreePath":null,
             "modelSelection":{"instanceId":scope.instance,"model":scope.model},
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn generated_workspace_comes_from_verified_active_actor() {
+        let (intake, actor) = ClientThreadCreateIntake::new().unwrap();
+        let supervisor = ClientThreadCreateSupervisor::new(intake.clone());
+        tokio::join!(actor.run(), async move {
+            let expiry = Instant::now() + Duration::from_secs(2);
+            let before = supervisor
+                .verified_generated_workspace(expiry)
+                .await
+                .unwrap();
+            let witness = intake.snapshot(expiry).await.unwrap();
+            assert_eq!(
+                witness["projects"][0]["id"],
+                supervisor.scope().project.as_str()
+            );
+            assert_eq!(
+                witness["projects"][0]["workspaceRoot"].as_str(),
+                Some(before.as_str())
+            );
+            assert!(std::path::Path::new(&before).is_absolute());
+            assert!(
+                supervisor
+                    .verified_generated_workspace(Instant::now())
+                    .await
+                    .is_err()
+            );
+
+            let body = command(intake.scope());
+            intake
+                .admit(ServerCommand::decode_client(&body).unwrap(), expiry)
+                .await
+                .unwrap();
+            assert_eq!(
+                supervisor
+                    .verified_generated_workspace(expiry)
+                    .await
+                    .unwrap(),
+                before
+            );
+            let handoff = intake.handoff_claim(expiry).await.unwrap();
+            assert_eq!(handoff.owned.cwd().to_str(), Some(before.as_str()));
+            assert!(
+                supervisor
+                    .verified_generated_workspace(expiry)
+                    .await
+                    .is_err()
+            );
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn generated_workspace_will_not_disclose_a_deleted_project() {
+        let (intake, actor) = ClientThreadCreateIntake::new().unwrap();
+        let supervisor = ClientThreadCreateSupervisor::new(intake.clone());
+        tokio::join!(actor.run(), async move {
+            let expiry = Instant::now() + Duration::from_secs(2);
+            assert!(
+                supervisor
+                    .verified_generated_workspace(expiry)
+                    .await
+                    .is_ok()
+            );
+            intake
+                .delete_project(
+                    supervisor.scope().project.clone(),
+                    CommandId::new(Uuid::new_v4().to_string()),
+                    expiry,
+                )
+                .await
+                .unwrap();
+            assert!(
+                supervisor
+                    .verified_generated_workspace(expiry)
+                    .await
+                    .is_err()
+            );
+        });
     }
 
     #[tokio::test]

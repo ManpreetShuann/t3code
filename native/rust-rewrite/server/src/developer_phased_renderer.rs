@@ -38,6 +38,7 @@ const REOPEN_LIMIT: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy)]
 enum Mode {
     Natural,
+    GeneratedText,
     DiscardedStop,
 }
 
@@ -57,6 +58,11 @@ pub async fn run(bootstrap: &str, renderer_dist: &Path) -> io::Result<()> {
 /// this generated session. The regular runner still requires signed tickets.
 pub async fn run_stock_cookie_upgrade(bootstrap: &str, renderer_dist: &Path) -> io::Result<()> {
     run_mode(bootstrap, renderer_dist, Mode::Natural, true).await
+}
+
+/// Exercise bounded selected text on the authenticated generated-workspace fixture.
+pub async fn run_stock_generated_text(bootstrap: &str, renderer_dist: &Path) -> io::Result<()> {
+    run_mode(bootstrap, renderer_dist, Mode::GeneratedText, true).await
 }
 
 /// Run one generated Stop test, discarding all provisional assistant text.
@@ -124,17 +130,21 @@ async fn serve_once(
     // Only this explicit stock-cookie mode proves an actually started
     // in-process driver before announcing the offer. It is not an ACP session
     // until activation after Create.
+    let actor = spawn_local(actor.run());
     let mut parked_peer = if stock_cookie_upgrade {
-        if !matches!(mode, Mode::Natural) {
-            return Err(refused());
-        }
-        let peer = phase_demo_peer::ParkedNatural::start().await?;
+        let peer = match mode {
+            Mode::Natural => phase_demo_peer::ParkedNatural::start().await?,
+            Mode::GeneratedText => {
+                let workspace = supervisor.verified_generated_fixture_workspace().await?;
+                phase_demo_peer::ParkedNatural::start_generated_text(workspace).await?
+            }
+            Mode::DiscardedStop => return Err(refused()),
+        };
         supervisor.register_parked_synthetic_catalog(peer.readiness())?;
         Some(peer)
     } else {
         None
     };
-    let actor = spawn_local(actor.run());
     let router = renderer.mount_for_origin(auth::routes(auth), address);
     let (shutdown, stop) = oneshot::channel::<()>();
     let mut server = Box::pin(
@@ -180,13 +190,14 @@ async fn serve_once(
             match mode {
                 Mode::Natural => phase_demo_peer::run(synthetic, eof).await,
                 Mode::DiscardedStop => phase_demo_peer::run_stopped(synthetic, eof).await,
+                Mode::GeneratedText => Err(refused()),
             }
         });
         (stream, closed, peer)
     };
     let activation = async {
         match mode {
-            Mode::Natural => supervisor
+            Mode::Natural | Mode::GeneratedText => supervisor
                 .activate(stream, closed, false)
                 .await
                 .map(|(bound, reopen)| (bound, Reopen::Natural(reopen))),
@@ -214,7 +225,7 @@ async fn serve_once(
         return Err(refused());
     }
     let stop = match (mode, bound.stop_command()) {
-        (Mode::Natural, None) => None,
+        (Mode::Natural | Mode::GeneratedText, None) => None,
         (Mode::DiscardedStop, Some(stop)) if stop != bound.command() => Some(stop),
         _ => return Err(refused()),
     };
@@ -267,11 +278,14 @@ async fn serve_once(
     match (verified, stop) {
         (Reopened::Natural(verified), None) => {
             let turn = verified.turn();
-            if turn.ordinal != 1
-                || &turn.command_id != bound.command()
-                || turn.text != phase_demo_peer::PROMPT
-                || turn.reply != phase_demo_peer::REPLY
-            {
+            let matches = match mode {
+                Mode::Natural => {
+                    turn.text == phase_demo_peer::PROMPT && turn.reply == phase_demo_peer::REPLY
+                }
+                Mode::GeneratedText => turn.reply == format!("Synthetic echo: {}", turn.text),
+                Mode::DiscardedStop => false,
+            };
+            if turn.ordinal != 1 || &turn.command_id != bound.command() || !matches {
                 return Err(refused());
             }
         }

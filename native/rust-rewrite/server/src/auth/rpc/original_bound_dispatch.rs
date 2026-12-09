@@ -25,6 +25,7 @@ use super::{
         probe_exit,
     },
     original_bound_thread_replay::{ReplayError, ThreadReplay, decode_replay_request},
+    original_device_startup::{DisabledDeviceSubscription, decode_device_request},
     search_lane_state::{Reservation, SearchLaneState},
     success,
 };
@@ -137,6 +138,7 @@ impl Lane {
         let mut shell: Option<shell_stream::Subscription> = None;
         let mut config: Option<ConfigSubscription> = None;
         let mut lifecycle = Vec::new();
+        let mut device: Option<DisabledDeviceSubscription> = None;
         let mut replay: Option<ActiveReplay> = None;
         let mut find = SearchLaneState::default();
         let mut pending_find: Option<PendingFind<'_>> = None;
@@ -247,6 +249,9 @@ impl Lane {
                             || config.as_ref().is_some_and(|c| c.id == input.request_id)
                             || find.has_id(&input.request_id)
                             || lifecycle.contains(&input.request_id)
+                            || device
+                                .as_ref()
+                                .is_some_and(|stream| stream.id() == &input.request_id)
                             || shell.as_ref().is_some_and(|s| s.id() == &input.request_id)
                         {
                             return Some("RPC request ID is already active");
@@ -277,6 +282,11 @@ impl Lane {
                     }
                     if self.startup_shell.is_some()
                         && self.has_startup_config()
+                        && let Some(id) = decode_device_request(raw.as_str())
+                    {
+                        Frame::Device(id)
+                    } else if self.startup_shell.is_some()
+                        && self.has_startup_config()
                         && let Some((id, input)) = shell_stream::decode(raw.as_str())
                     {
                         Frame::Shell(id, input)
@@ -297,6 +307,7 @@ impl Lane {
                     || replay.as_ref().is_some_and(|pending| &pending.id == id)
                     || find.has_id(id)
                     || lifecycle.contains(id)
+                    || device.as_ref().is_some_and(|stream| stream.id() == id)
                     || shell.as_ref().is_some_and(|active| active.id() == id)
             }) {
                 return Some("RPC request ID is already active");
@@ -319,6 +330,14 @@ impl Lane {
                         id,
                         awaiting_ack: true,
                     });
+                    reply
+                }
+                Frame::Device(id) => {
+                    if device.is_some() {
+                        return Some("A device-state subscription is already active");
+                    }
+                    let (stream, reply) = DisabledDeviceSubscription::start(id);
+                    device = Some(stream);
                     reply
                 }
                 Frame::Lifecycle(id) => {
@@ -400,6 +419,7 @@ impl Lane {
                     };
                     reply
                 }
+                Frame::Ack(id) if device.as_ref().is_some_and(|stream| stream.ack(&id)) => continue,
                 Frame::Ack(id) if lifecycle.contains(&id) => continue,
                 Frame::Ack(id) if shell.as_ref().is_some_and(|active| active.id() == &id) => {
                     let Some(reply) = shell_stream::ack(&mut shell, &id) else {
@@ -428,6 +448,11 @@ impl Lane {
                 }
                 Frame::Interrupt(id) if shell.as_ref().is_some_and(|active| active.id() == &id) => {
                     shell_stream::interrupt(&mut shell, &id)?
+                }
+                Frame::Interrupt(id)
+                    if device.as_ref().is_some_and(|stream| stream.id() == &id) =>
+                {
+                    device.take()?.interrupt(&id)?
                 }
                 Frame::Interrupt(id) if lifecycle.contains(&id) => {
                     lifecycle.retain(|pending| pending != &id);
@@ -874,6 +899,7 @@ enum Frame {
     Config(Value),
     Probe(Value),
     Lifecycle(Value),
+    Device(Value),
     Dispatch(Value, ServerCommand),
     Stop(Value, ServerCommand),
     Projection(Value, ThreadId),
@@ -899,6 +925,7 @@ impl Frame {
             | Self::Shell(id, _)
             | Self::Probe(id)
             | Self::Lifecycle(id)
+            | Self::Device(id)
             | Self::Dispatch(id, _)
             | Self::Stop(id, _)
             | Self::Find(id, _)

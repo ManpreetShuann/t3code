@@ -15,16 +15,17 @@ pub(super) mod native_shell;
 #[cfg(unix)]
 pub(super) mod original_bound_dispatch;
 #[cfg(unix)]
-mod thread_labels;
-#[cfg(unix)]
 #[path = "rpc/original_bound_startup.rs"]
 pub(super) mod original_bound_startup;
+#[cfg(unix)]
+#[path = "rpc/original_bound_thread_replay.rs"]
+mod original_bound_thread_replay;
 #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
 #[path = "rpc/original_cookie_upgrade_query.rs"]
 mod original_cookie_upgrade_query;
 #[cfg(unix)]
-#[path = "rpc/original_bound_thread_replay.rs"]
-mod original_bound_thread_replay;
+#[path = "rpc/original_device_startup.rs"]
+mod original_device_startup;
 #[path = "rpc/search_lane_fixture.rs"]
 mod search_lane_fixture;
 #[path = "rpc/search_lane_socket.rs"]
@@ -33,6 +34,8 @@ mod search_lane_socket;
 mod search_lane_state;
 #[path = "rpc/service_lane.rs"]
 mod service_lane;
+#[cfg(unix)]
+mod thread_labels;
 
 pub(super) fn search_lane_routes(authored: bool) -> Router<BrowserAuth> {
     search_lane_socket::routes(authored)
@@ -720,7 +723,9 @@ async fn upgrade(
                             tokio::time::timeout_at(
                                 expiry.into(),
                                 client_create_lane::first_message_fixture_socket::serve(
-                                    first, &mut socket, active,
+                                    first,
+                                    &mut socket,
+                                    active,
                                 ),
                             )
                             .await

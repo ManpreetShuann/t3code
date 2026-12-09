@@ -9,7 +9,7 @@ async fn main() -> std::process::ExitCode {
     use std::{path::PathBuf, process::ExitCode};
 
     let mut args = std::env::args_os().skip(1);
-    const USAGE: &str = "Usage: phased_renderer_session --renderer-dist /absolute/dist [--discarded-stop | --stock-cookie-upgrade]";
+    const USAGE: &str = "Usage: phased_renderer_session --renderer-dist /absolute/dist [--discarded-stop | --stock-cookie-upgrade | --stock-generated-text]";
     let (Some(flag), Some(renderer_dist)) = (args.next(), args.next()) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -19,12 +19,16 @@ async fn main() -> std::process::ExitCode {
         Signed,
         DiscardedStop,
         StockCookieUpgrade,
+        StockGeneratedText,
     }
     let mode = match args.next() {
         None => Mode::Signed,
         Some(arg) if arg == "--discarded-stop" && args.next().is_none() => Mode::DiscardedStop,
         Some(arg) if arg == "--stock-cookie-upgrade" && args.next().is_none() => {
             Mode::StockCookieUpgrade
+        }
+        Some(arg) if arg == "--stock-generated-text" && args.next().is_none() => {
+            Mode::StockGeneratedText
         }
         _ => {
             eprintln!("{USAGE}");
@@ -45,6 +49,9 @@ async fn main() -> std::process::ExitCode {
         Mode::DiscardedStop => demo::run_discarded_stop(&bootstrap, &renderer_dist).await,
         Mode::StockCookieUpgrade => {
             demo::run_stock_cookie_upgrade(&bootstrap, &renderer_dist).await
+        }
+        Mode::StockGeneratedText => {
+            demo::run_stock_generated_text(&bootstrap, &renderer_dist).await
         }
     };
     if result.is_err() {

@@ -378,6 +378,17 @@ impl PhasedClientCreateSupervisor {
     }
 
     #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+    pub(crate) async fn verified_generated_fixture_workspace(&self) -> io::Result<String> {
+        if self.startup_catalog.is_none() {
+            return Err(BrowserAuth::event_shell_refused());
+        }
+        self.inner
+            .verified_generated_workspace(Instant::now() + Duration::from_secs(2))
+            .await
+            .map_err(|_| BrowserAuth::event_shell_refused())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
     pub(crate) fn register_parked_synthetic_catalog(
         &self,
         alive: std::sync::Weak<()>,

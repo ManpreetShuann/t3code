@@ -1,4 +1,4 @@
-//! The fixed, one-turn ACP V2 peer for an explicitly opted-in Rust demo.
+//! One-turn ACP V2 peers for explicitly opted-in Rust demos.
 //! This peer only speaks over an injected in-memory duplex stream. It opens
 //! no paths, processes, sockets, provider accounts, or credentials.
 
@@ -22,6 +22,64 @@ pub(crate) const STOPPED_PREFIX: &str = "This provisional reply must be discarde
 const SESSION: &str = "signed-original-dispatch-peer";
 const HANDSHAKE: Duration = Duration::from_secs(5);
 const WAIT_FOR_CLIENT: Duration = Duration::from_secs(90);
+const MAX_FIXTURE_TEXT_BYTES: usize = 2 * 1024;
+
+enum ReplyMode {
+    Fixed,
+    Stopped,
+    Echo { generated_workspace: String },
+}
+
+impl ReplyMode {
+    fn validate_workspace(&self, cwd: &str) -> bool {
+        match self {
+            Self::Echo {
+                generated_workspace,
+            } => cwd == generated_workspace,
+            Self::Fixed | Self::Stopped => true,
+        }
+    }
+
+    fn reply(&self, prompt: &Value) -> Option<(&'static str, String)> {
+        match self {
+            Self::Fixed | Self::Stopped
+                if prompt
+                    == &json!({
+                        "sessionId": SESSION, "prompt": [{"type":"text","text":PROMPT}]
+                    }) =>
+            {
+                Some(match self {
+                    Self::Stopped => ("interrupted-fixture-prefix", STOPPED_PREFIX.to_owned()),
+                    _ => ("authored-fixture-reply", REPLY.to_owned()),
+                })
+            }
+            Self::Echo { .. } => {
+                let text = fixture_text(prompt)?;
+                Some(("authored-fixture-reply", format!("Synthetic echo: {text}")))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn fixture_text(request: &Value) -> Option<&str> {
+    let [content] = request.get("prompt")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let text = content.get("text")?.as_str()?;
+    let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    (text.len() <= MAX_FIXTURE_TEXT_BYTES
+        && !trimmed.is_empty()
+        && !trimmed.starts_with('/')
+        && !text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        && request
+            == &json!({
+                "sessionId":SESSION,"prompt":[{"type":"text","text":text}]
+            }))
+        .then_some(text)
+}
 
 type Wire = AcpTransport<BufReader<ReadHalf<DuplexStream>>, WriteHalf<DuplexStream>>;
 
@@ -36,6 +94,26 @@ pub(crate) struct ParkedNatural {
 
 impl ParkedNatural {
     pub(crate) async fn start() -> io::Result<Self> {
+        Self::start_for(ReplyMode::Fixed).await
+    }
+
+    /// Explicit developer-only mode. The trusted host must supply the exact
+    /// workspace already admitted by its generated owner, never a client's
+    /// requested CWD. The peer only compares the string; it opens no path.
+    pub(crate) async fn start_generated_text(generated_workspace: String) -> io::Result<Self> {
+        if generated_workspace.len() > 16 * 1024
+            || generated_workspace.contains('\0')
+            || !Path::new(&generated_workspace).is_absolute()
+        {
+            return Err(refused());
+        }
+        Self::start_for(ReplyMode::Echo {
+            generated_workspace,
+        })
+        .await
+    }
+
+    async fn start_for(mode: ReplyMode) -> io::Result<Self> {
         let (stream, synthetic) = duplex(4096);
         let (eof, closed) = oneshot::channel();
         let (ready, announced) = oneshot::channel();
@@ -49,7 +127,7 @@ impl ParkedNatural {
             // Dropping the host-side start gate retires a parked peer without
             // opening any ACP phase or consuming its handshake deadline.
             activated.await.map_err(|_| refused())?;
-            let result = run(synthetic, eof).await;
+            let result = run_one(synthetic, eof, mode).await;
             drop(alive);
             result
         });
@@ -87,14 +165,18 @@ impl ParkedNatural {
 }
 
 pub(crate) async fn run(stream: DuplexStream, eof: oneshot::Sender<()>) -> io::Result<()> {
-    run_one(stream, eof, false).await
+    run_one(stream, eof, ReplyMode::Fixed).await
 }
 
 pub(crate) async fn run_stopped(stream: DuplexStream, eof: oneshot::Sender<()>) -> io::Result<()> {
-    run_one(stream, eof, true).await
+    run_one(stream, eof, ReplyMode::Stopped).await
 }
 
-async fn run_one(stream: DuplexStream, eof: oneshot::Sender<()>, stopped: bool) -> io::Result<()> {
+async fn run_one(
+    stream: DuplexStream,
+    eof: oneshot::Sender<()>,
+    mode: ReplyMode,
+) -> io::Result<()> {
     let (reader, writer) = split(stream);
     let mut wire = AcpTransport::new(BufReader::new(reader), writer);
 
@@ -136,6 +218,7 @@ async fn run_one(stream: DuplexStream, eof: oneshot::Sender<()>, stopped: bool) 
         || cwd.len() > 16 * 1024
         || cwd.contains('\0')
         || !Path::new(cwd).is_absolute()
+        || !mode.validate_workspace(cwd)
         || request != json!({"cwd":cwd,"mcpServers":[]})
     {
         return Err(refused());
@@ -154,12 +237,10 @@ async fn run_one(stream: DuplexStream, eof: oneshot::Sender<()>, stopped: bool) 
     .await?;
 
     let (prompt_id, request) = read_request(&mut wire, "session/prompt", WAIT_FOR_CLIENT).await?;
-    if prompt_id == init_id
-        || prompt_id == session_id
-        || request != json!({"sessionId":SESSION,"prompt":[{"type":"text","text":PROMPT}]})
-    {
+    if prompt_id == init_id || prompt_id == session_id {
         return Err(refused());
     }
+    let (message_id, text) = mode.reply(&request).ok_or_else(refused)?;
     // The phased responder acknowledges prompt admission before emitting the
     // text and V2 terminal update. No second prompt is accepted.
     send(
@@ -170,11 +251,6 @@ async fn run_one(stream: DuplexStream, eof: oneshot::Sender<()>, stopped: bool) 
         },
     )
     .await?;
-    let (message_id, text) = if stopped {
-        ("interrupted-fixture-prefix", STOPPED_PREFIX)
-    } else {
-        ("authored-fixture-reply", REPLY)
-    };
     update(
         &mut wire,
         json!({"sessionUpdate":"agent_message_chunk","messageId":message_id,
@@ -182,7 +258,7 @@ async fn run_one(stream: DuplexStream, eof: oneshot::Sender<()>, stopped: bool) 
     )
     .await?;
 
-    let stop_reason = if stopped {
+    let stop_reason = if matches!(mode, ReplyMode::Stopped) {
         // The provisional chunk is not a committed reply. Only the exact ACP
         // cancellation notification from the same session can end this turn.
         match read(&mut wire, WAIT_FOR_CLIENT).await? {
@@ -249,4 +325,99 @@ async fn send(wire: &mut Wire, frame: Frame) -> io::Result<()> {
 
 fn refused() -> io::Error {
     io::Error::other("The in-process ACP demo did not complete its one authorized turn.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(text: &str) -> Value {
+        json!({"sessionId":SESSION,"prompt":[{"type":"text","text":text}]})
+    }
+
+    #[test]
+    fn generated_plain_text_echo_is_deterministic_and_pinned_to_workspace() {
+        let mode = ReplyMode::Echo {
+            generated_workspace: "/tmp/generated/workspace".into(),
+        };
+        assert!(mode.validate_workspace("/tmp/generated/workspace"));
+        assert!(!mode.validate_workspace("/tmp/generated/other"));
+        assert!(!mode.validate_workspace("/tmp/generated/workspace/../workspace"));
+        let prompt = request(
+            "  Two lines
+Δ tide chart",
+        );
+        assert_eq!(
+            mode.reply(&prompt),
+            Some((
+                "authored-fixture-reply",
+                "Synthetic echo:   Two lines
+Δ tide chart"
+                    .into()
+            ))
+        );
+        assert_eq!(mode.reply(&prompt), mode.reply(&prompt));
+        assert!(
+            !mode
+                .reply(&request(&"a".repeat(MAX_FIXTURE_TEXT_BYTES)))
+                .unwrap()
+                .1
+                .is_empty()
+        );
+        assert!(
+            mode.reply(&request(&"é".repeat(MAX_FIXTURE_TEXT_BYTES / 2 + 1)))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn generated_plain_text_rejects_unsupported_parts_and_metadata() {
+        for bad_text in [
+            "",
+            " \u{feff}
+",
+            "  /plan later",
+            "a\0b",
+            "a\u{001b}b",
+        ] {
+            assert!(fixture_text(&request(bad_text)).is_none());
+        }
+        let mut metadata = request("hello");
+        metadata["prompt"][0]["_meta"] = json!({"attachment":"no"});
+        let mut extra_root = request("hello");
+        extra_root["_meta"] = json!({});
+        let mut foreign = request("hello");
+        foreign["sessionId"] = json!("foreign");
+        for malformed in [
+            metadata,
+            extra_root,
+            foreign,
+            json!({"sessionId":SESSION,"prompt":[{"type":"image","text":"hello"}]}),
+            json!({"sessionId":SESSION,"prompt":[{"type":"text","text":"hello"},{"type":"text","text":"again"}]}),
+        ] {
+            assert!(fixture_text(&malformed).is_none());
+        }
+    }
+
+    #[test]
+    fn old_natural_and_stopped_modes_still_require_the_exact_prompt() {
+        assert_eq!(
+            ReplyMode::Fixed.reply(&request(PROMPT)),
+            Some(("authored-fixture-reply", REPLY.into()))
+        );
+        assert_eq!(
+            ReplyMode::Stopped.reply(&request(PROMPT)),
+            Some(("interrupted-fixture-prefix", STOPPED_PREFIX.into()))
+        );
+        assert!(
+            ReplyMode::Fixed
+                .reply(&request("different prompt"))
+                .is_none()
+        );
+        assert!(
+            ReplyMode::Stopped
+                .reply(&request("different prompt"))
+                .is_none()
+        );
+    }
 }

@@ -28,6 +28,7 @@ use super::{
         ConfigFixture, decode_config_request, decode_lifecycle_request, decode_probe_request,
         probe_exit,
     },
+    original_device_startup::{DisabledDeviceSubscription, decode_device_request},
     success,
 };
 use crate::services::orch_engine::{
@@ -193,6 +194,7 @@ impl Lane {
         let mut pending: Option<Value> = None;
         let mut config: Option<Value> = None;
         let mut lifecycle = Vec::new();
+        let mut device: Option<DisabledDeviceSubscription> = None;
         let mut shell: Option<shell_stream::Subscription> = None;
         let mut poll = interval(Duration::from_millis(100));
         poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -238,6 +240,10 @@ impl Lane {
                         Frame::Config(id)
                     } else if let Some(id) = decode_lifecycle_request(raw.as_str()) {
                         Frame::Lifecycle(id)
+                    } else if self.startup.is_some()
+                        && let Some(id) = decode_device_request(raw.as_str())
+                    {
+                        Frame::Device(id)
                     } else if let Some(id) = decode_probe_request(raw.as_str()) {
                         Frame::Probe(id)
                     } else if let Some((id, input)) = self
@@ -265,6 +271,7 @@ impl Lane {
                 | Frame::Config(id)
                 | Frame::Probe(id)
                 | Frame::Lifecycle(id)
+                | Frame::Device(id)
                 | Frame::ProjectTitle(id, _) => Some(id),
                 _ => None,
             };
@@ -272,6 +279,7 @@ impl Lane {
                 pending.as_ref() == Some(id)
                     || config.as_ref() == Some(id)
                     || lifecycle.contains(id)
+                    || device.as_ref().is_some_and(|stream| stream.id() == id)
                     || shell.as_ref().is_some_and(|active| active.id() == id)
             }) {
                 return Some("RPC request ID is already active");
@@ -317,6 +325,14 @@ impl Lane {
                         return Some("Generated server config is unavailable");
                     };
                     config = Some(id);
+                    reply
+                }
+                Frame::Device(id) => {
+                    if device.is_some() {
+                        return Some("A device-state subscription is already active");
+                    }
+                    let (stream, reply) = DisabledDeviceSubscription::start(id);
+                    device = Some(stream);
                     reply
                 }
                 Frame::Lifecycle(id) => {
@@ -407,7 +423,13 @@ impl Lane {
                         None => snapshot_error(&id),
                     }
                 }
+                Frame::Ack(id) if device.as_ref().is_some_and(|stream| stream.ack(&id)) => continue,
                 Frame::Ack(id) if lifecycle.contains(&id) => continue,
+                Frame::Interrupt(id)
+                    if device.as_ref().is_some_and(|stream| stream.id() == &id) =>
+                {
+                    device.take()?.interrupt(&id)?
+                }
                 Frame::Interrupt(id) if lifecycle.contains(&id) => {
                     lifecycle.retain(|pending| pending != &id);
                     json!({"_tag":"Exit","requestId":id,
@@ -602,6 +624,7 @@ enum Frame {
     Config(Value),
     Probe(Value),
     Lifecycle(Value),
+    Device(Value),
     Create(Value, ServerCommand),
     Launch(Value, Box<LaunchPayload>),
     ProjectTitle(Value, ProjectTitlePayload),
