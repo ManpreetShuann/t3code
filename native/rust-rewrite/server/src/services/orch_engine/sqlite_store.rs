@@ -273,7 +273,22 @@ pub fn load_state(
         latest_run_completed_at: crate::services::orchestration::shell::latest_run_completed_at(
             sql, id,
         )?,
+        pending_restart_continuations: pending_restart_continuations(sql, id)?,
     })
+}
+
+/// The runs `awaitsRestartContinuation` holds Stop for: the original reads
+/// `effectOutbox.get("effect:restart-continuation:<run>")` per run.
+fn pending_restart_continuations(sql: &Connection, id: &str) -> DbStored<Vec<String>> {
+    let mut statement = sql.prepare(
+        "SELECT run.run_id FROM orchestration_v2_projection_runs AS run
+         JOIN orchestration_v2_effect_outbox AS effect
+           ON effect.effect_id = 'effect:restart-continuation:' || run.run_id
+         WHERE run.thread_id = ?1 AND effect.status IN ('pending', 'running')
+         ORDER BY run.ordinal",
+    )?;
+    let rows = statement.query_map([id], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn cascade(sql: &Connection, id: &str) -> DbStored<super::state::Cascade> {

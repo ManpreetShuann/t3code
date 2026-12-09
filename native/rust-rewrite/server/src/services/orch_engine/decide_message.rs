@@ -12,11 +12,19 @@ use super::ids::{NodeId, ProviderInstanceId, RunId};
 use super::plan::{Decided, Plan};
 use super::state::{field, record_id};
 
+#[path = "queue_control.rs"]
+mod queue_control;
+
 pub const OWNED_COMMANDS: &[&str] = &[
     "queued-run.reorder",
     "queued-run.edit",
     "queued-run.cancel",
     "thread.create",
+    "notification.delivery.accept",
+    "queue.resume",
+    "queued-message.promote-to-steer",
+    "queued-run.start",
+    "thread.user-input.dismiss",
 ];
 
 pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
@@ -33,7 +41,7 @@ pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
         "queued-run.reorder" => Some(reorder(input)),
         "queued-run.edit" => Some(edit(input)),
         "queued-run.cancel" => Some(cancel(input)),
-        _ => None,
+        _ => queue_control::decide(input),
     }
 }
 

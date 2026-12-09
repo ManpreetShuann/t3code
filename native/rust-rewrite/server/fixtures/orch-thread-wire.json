@@ -1741,5 +1741,182 @@
       "occurredAt": "2026-01-04T00:00:00.000Z",
       "payload": {}
     }
+  },
+  {
+    "label": "change the model on the same instance",
+    "command": {
+      "type": "thread.model-selection.set",
+      "modelSelection": {
+        "instanceId": "i1",
+        "model": "opus"
+      },
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.model-selection-updated",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "providerInstanceId": "i1",
+        "modelSelection": {
+          "instanceId": "i1",
+          "model": "opus"
+        },
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    },
+    "policy": {
+      "settings": "{\"providerInstances\":{\"i1\":{\"driver\":\"claudeAgent\"},\"i2\":{\"driver\":\"codex\"},\"off\":{\"driver\":\"cursor\"}}}"
+    }
+  },
+  {
+    "label": "select a model on another instance",
+    "command": {
+      "type": "thread.model-selection.set",
+      "modelSelection": {
+        "instanceId": "i2",
+        "model": "gpt-5",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "high"
+          },
+          {
+            "id": "fastMode",
+            "value": true
+          }
+        ]
+      },
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.provider-switched",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i2",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "providerInstanceId": "i2",
+        "modelSelection": {
+          "instanceId": "i2",
+          "model": "gpt-5",
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "value": "high"
+            },
+            {
+              "id": "fastMode",
+              "value": true
+            }
+          ]
+        },
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    },
+    "policy": {
+      "settings": "{\"providerInstances\":{\"i1\":{\"driver\":\"claudeAgent\"},\"i2\":{\"driver\":\"codex\"},\"off\":{\"driver\":\"cursor\"}}}"
+    }
+  },
+  {
+    "label": "a thread whose provider differs from its selection switches",
+    "command": {
+      "type": "thread.model-selection.set",
+      "modelSelection": {
+        "instanceId": "i1",
+        "model": "sonnet"
+      },
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {
+      "providerInstanceId": "i2"
+    },
+    "event": {
+      "type": "thread.provider-switched",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "providerInstanceId": "i1",
+        "modelSelection": {
+          "instanceId": "i1",
+          "model": "sonnet"
+        },
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    },
+    "policy": {
+      "settings": "{\"providerInstances\":{\"i1\":{\"driver\":\"claudeAgent\"},\"i2\":{\"driver\":\"codex\"},\"off\":{\"driver\":\"cursor\"}}}"
+    }
+  },
+  {
+    "label": "switch provider to another instance",
+    "command": {
+      "type": "provider.switch",
+      "modelSelection": {
+        "instanceId": "i2",
+        "model": "gpt-5"
+      },
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.provider-switched",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i2",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "providerInstanceId": "i2",
+        "modelSelection": {
+          "instanceId": "i2",
+          "model": "gpt-5"
+        },
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    },
+    "policy": {
+      "settings": "{\"providerInstances\":{\"i1\":{\"driver\":\"claudeAgent\"},\"i2\":{\"driver\":\"codex\"},\"off\":{\"driver\":\"cursor\"}}}"
+    }
+  },
+  {
+    "label": "switching to the current selection still reports a switch",
+    "command": {
+      "type": "provider.switch",
+      "modelSelection": {
+        "instanceId": "i1",
+        "model": "sonnet"
+      },
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.provider-switched",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "providerInstanceId": "i1",
+        "modelSelection": {
+          "instanceId": "i1",
+          "model": "sonnet"
+        },
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    },
+    "policy": {
+      "settings": "{\"providerInstances\":{\"i1\":{\"driver\":\"claudeAgent\"},\"i2\":{\"driver\":\"codex\"},\"off\":{\"driver\":\"cursor\"}}}"
+    }
   }
 ]

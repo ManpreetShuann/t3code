@@ -12,6 +12,7 @@ pub mod orch_engine;
 pub mod orchestration;
 pub mod peer_links;
 pub mod preview;
+pub mod provider_instances;
 pub mod provider_management;
 pub mod pull_request_keys;
 pub mod pull_requests;
