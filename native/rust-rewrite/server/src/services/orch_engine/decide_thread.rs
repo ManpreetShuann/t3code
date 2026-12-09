@@ -12,6 +12,7 @@ use super::errors::{InteractionMode, Rejection, RuntimeMode};
 use super::event::{DomainEvent, EventKind};
 use super::ids::{EffectId, NodeId, ProviderInstanceId, RunId, Timestamp};
 use super::plan::{Decided, Plan};
+use super::provider_switch;
 use super::state::{ThreadState, field, record_id};
 
 /// The complete subset wired through this slice. Adding a command here must
@@ -27,6 +28,7 @@ pub const OWNED_COMMANDS: &[&str] = &[
     "thread.issue.unlink",
     "thread.mark-unread",
     "thread.metadata.update",
+    "thread.model-selection.set",
     "thread.pin",
     "thread.pin.reorder",
     "thread.pull-request.link",
@@ -64,6 +66,13 @@ pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
         return None;
     }
     Some(decide_owned(input))
+}
+
+/// `provider.switch`, which `dispatch.rs` routes to the handoff slice but the
+/// original carries out in `dispatchThreadMutation`, sharing the plan of
+/// `thread.model-selection.set`.
+pub fn decide_provider_switch(input: DecideInput<'_>) -> Decided {
+    decide_owned(input)
 }
 
 /// The parts of `thread.metadata.update` whose seams are not ported yet: limit
@@ -512,6 +521,29 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
             thread.insert("interactionMode".into(), json!(mode.as_str()));
             touch(&mut thread, &now);
             "thread.interaction-mode-updated"
+        }
+        "thread.model-selection.set" | "provider.switch" => {
+            let selection = command
+                .field("modelSelection")
+                .and_then(provider_switch::decode_selection)
+                .ok_or_else(refused)?;
+            provider_switch::plan(
+                command,
+                state,
+                &thread,
+                &selection,
+                &input.policy.provider_instances,
+            )?;
+            let switched = tag == "provider.switch"
+                || thread.get("providerInstanceId") != selection.get("instanceId");
+            thread.insert("providerInstanceId".into(), selection["instanceId"].clone());
+            thread.insert("modelSelection".into(), selection);
+            touch(&mut thread, &now);
+            if switched {
+                "thread.provider-switched"
+            } else {
+                "thread.model-selection-updated"
+            }
         }
         "thread.pull-request.link" | "thread.pull-request.unlink" => {
             let read = |key| {

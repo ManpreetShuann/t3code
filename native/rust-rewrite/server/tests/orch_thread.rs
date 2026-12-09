@@ -7,10 +7,12 @@ use t3_native_server::services::orch_engine::{
     decider::{DecideInput, RuntimePolicy},
     dispatch,
     errors::Rejection,
+    handoff,
     ids::{IdAllocator, Timestamp},
     plan::Decided,
     state::ThreadState,
 };
+use t3_native_server::services::provider_instances::{Host, ProviderInstances, from_settings_text};
 
 const NOW: &str = "2026-01-04T00:00:00.000Z";
 fn cases() -> Vec<Value> {
@@ -30,6 +32,16 @@ fn cases() -> Vec<Value> {
         row["event"]["payload"] = Value::Object(expected);
     }
     cases
+}
+
+/// The registry a settings document configures, on a fixed host.
+fn registry(settings: &str) -> ProviderInstances {
+    let host = Host {
+        home: "/home/tester".into(),
+        cwd: "/".into(),
+        env: Default::default(),
+    };
+    from_settings_text(settings, &host)
 }
 
 fn decide(command: &Value, thread: Option<Value>, event_id: &str) -> (Option<Decided>, usize) {
@@ -69,6 +81,10 @@ fn thread_matrix_matches_full_wire_events_for_each_claimed_command() {
         covered.insert(command["type"].as_str().unwrap().to_owned());
         let policy = RuntimePolicy {
             thread_groups_enabled: case["policy"]["threadGroupsEnabled"] == true,
+            provider_instances: case["policy"]["settings"]
+                .as_str()
+                .map(registry)
+                .unwrap_or_default(),
             ..RuntimePolicy::default()
         };
         let (decision, identifiers) = decide_with(
@@ -105,7 +121,11 @@ fn thread_matrix_matches_full_wire_events_for_each_claimed_command() {
     covered.extend(["thread.delete".to_owned(), "thread.visit".to_owned()]);
     assert_eq!(
         covered,
-        OWNED_COMMANDS.iter().map(|s| s.to_string()).collect()
+        OWNED_COMMANDS
+            .iter()
+            .chain(handoff::OWNED_COMMANDS)
+            .map(|s| s.to_string())
+            .collect()
     );
 }
 
@@ -221,7 +241,7 @@ fn issue_commands_refuse_invalid_keys_and_deleted_threads() {
 #[test]
 fn unimplemented_commands_remain_unclaimed() {
     let (answer, allocations) = decide(
-        &json!({"type":"thread.model-selection.set","commandId":"later","threadId":"t1","modelSelection":{"instanceId":"codex","model":"gpt-5"}}),
+        &json!({"type":"thread.workspace.move","commandId":"later","threadId":"t1","projectId":"p2","worktreePath":null,"expectedProjectId":"p1","expectedWorktreePath":"/work/demo"}),
         Some(cases()[0]["thread"].clone()),
         "unused",
     );
@@ -454,4 +474,279 @@ fn watching_refuses_threads_that_cannot_watch() {
         decide_state(vec![stop_request("cancelled")]),
         Some(Ok(_))
     ));
+}
+
+/// A provider selection command against `state`, with the registry `settings` configures.
+fn select(command: Value, state: ThreadState, settings: &str) -> (Decided, usize) {
+    let command = ServerCommand::decode_client(&command).unwrap();
+    let mut ids = IdAllocator::seeded(["event-1", "event-2"]);
+    let decided = dispatch::decide(DecideInput {
+        state: &state,
+        command: &command,
+        now: Timestamp::new(NOW),
+        ids: &mut ids,
+        policy: &RuntimePolicy {
+            provider_instances: registry(settings),
+            ..RuntimePolicy::default()
+        },
+    })
+    .expect("provider selection commands are claimed");
+    (decided, ids.issued())
+}
+
+fn selection(kind: &str, instance: &str, model: &str) -> Value {
+    json!({"type": kind, "commandId": "cmd-1", "threadId": "t1",
+           "modelSelection": {"instanceId": instance, "model": model}})
+}
+
+fn on_thread(extra: ThreadState) -> ThreadState {
+    ThreadState {
+        thread: Some(cases()[0]["thread"].clone()),
+        ..extra
+    }
+}
+
+const CLAUDE_AND_CODEX: &str = r#"{"providerInstances":{"i1":{"driver":"claudeAgent"},"i2":{"driver":"codex"},"off":{"driver":"claudeAgent","enabled":false},"vaulted":{"driver":"acpRegistry","environment":[{"name":"KEY","value":"","secret":{"provider":"vault","reference":"op://k"}}]},"future":{"driver":"warpDrive"}}}"#;
+const TWO_CODEX: &str =
+    r#"{"providerInstances":{"i1":{"driver":"codex"},"i2":{"driver":"codex"}}}"#;
+
+fn session(id: &str, instance: &str, status: &str) -> Value {
+    json!({"id": id, "status": status, "driver": "codex", "providerInstanceId": instance,
+           "updatedAt": "2026-01-02T00:00:00.000Z", "capabilities": {"sessions": {}}})
+}
+
+#[test]
+fn an_unknown_or_unavailable_target_has_no_adapter() {
+    for (target, detail) in [
+        (
+            "i9",
+            "No orchestration provider adapter is registered for i9.",
+        ),
+        (
+            "future",
+            "No orchestration provider adapter is registered for future.",
+        ),
+        (
+            "grok",
+            "The legacy Grok Build ACP integration was retired. Choose another provider to continue.",
+        ),
+    ] {
+        let (answer, allocations) = select(
+            selection("thread.model-selection.set", target, "m"),
+            on_thread(ThreadState::default()),
+            CLAUDE_AND_CODEX,
+        );
+        let rejection = answer.unwrap_err();
+        assert_eq!(
+            rejection.to_wire(),
+            json!({"_tag": "OrchestratorProviderAdapterError", "commandId": "cmd-1",
+                   "providerInstanceId": target})
+        );
+        let error = rejection.to_dispatch_error(&"cmd-1".into(), "thread.model-selection.set");
+        assert_eq!(error["detail"], detail);
+        assert_eq!(allocations, 0);
+    }
+    // No settings were loaded: the registry is empty.
+    let (answer, _) = select(
+        selection("provider.switch", "i1", "m"),
+        on_thread(ThreadState::default()),
+        "",
+    );
+    assert!(matches!(answer, Err(Rejection::Caused { .. })));
+}
+
+#[test]
+fn a_disabled_target_is_refused_with_its_reason() {
+    let (answer, allocations) = select(
+        selection("thread.model-selection.set", "off", "sonnet"),
+        on_thread(ThreadState::default()),
+        CLAUDE_AND_CODEX,
+    );
+    let rejection = answer.unwrap_err();
+    assert_eq!(rejection.tag(), "OrchestratorDispatchError");
+    let error = rejection.to_dispatch_error(&"cmd-1".into(), "thread.model-selection.set");
+    assert_eq!(
+        error["detail"],
+        "The target provider instance is unavailable."
+    );
+    assert_eq!(
+        error["message"],
+        "The target provider instance is unavailable."
+    );
+    assert_eq!(allocations, 0);
+    // A target waiting on its vault cannot be judged here.
+    let (answer, _) = select(
+        selection("thread.model-selection.set", "vaulted", "m"),
+        on_thread(ThreadState::default()),
+        CLAUDE_AND_CODEX,
+    );
+    assert!(matches!(answer, Err(Rejection::Unsupported { .. })));
+}
+
+#[test]
+fn an_instance_change_waits_for_the_active_run() {
+    let running = ThreadState {
+        runs: vec![json!({"id": "run-1", "status": "waiting", "ordinal": 1})],
+        ..ThreadState::default()
+    };
+    let (answer, allocations) = select(
+        selection("provider.switch", "i2", "gpt-5"),
+        on_thread(running.clone()),
+        CLAUDE_AND_CODEX,
+    );
+    assert_eq!(
+        answer.unwrap_err(),
+        Rejection::ProviderSelectionBusy {
+            command_id: "cmd-1".into(),
+            thread_id: "t1".into(),
+        }
+    );
+    assert_eq!(allocations, 0);
+    // The same instance with no session to replace does not wait.
+    let (answer, _) = select(
+        selection("provider.switch", "i1", "opus"),
+        on_thread(running),
+        CLAUDE_AND_CODEX,
+    );
+    assert_eq!(
+        answer.unwrap().events[0].to_wire()["type"],
+        "thread.provider-switched"
+    );
+}
+
+#[test]
+fn work_that_needs_a_live_session_is_not_available_yet() {
+    let unported = |command: Value, state: ThreadState, settings: &str| {
+        let (answer, allocations) = select(command, on_thread(state), settings);
+        assert!(
+            matches!(answer, Err(Rejection::Unsupported { .. })),
+            "{answer:?}"
+        );
+        assert_eq!(allocations, 0);
+    };
+    let live = |instance: &str| ThreadState {
+        provider_sessions: vec![session("ps-1", instance, "ready")],
+        ..ThreadState::default()
+    };
+    // The adapter classifies a model change inside a session it negotiated.
+    unported(
+        selection("thread.model-selection.set", "i1", "opus"),
+        live("i1"),
+        CLAUDE_AND_CODEX,
+    );
+    // Moving to another instance detaches the live session.
+    unported(
+        selection("thread.model-selection.set", "i2", "gpt-5"),
+        live("i1"),
+        CLAUDE_AND_CODEX,
+    );
+    // A shared Codex home resumes in place, replacing the current session.
+    unported(
+        selection("provider.switch", "i2", "gpt-5"),
+        live("i1"),
+        TWO_CODEX,
+    );
+    // A running turn takes the new selection through its session.
+    let turning = ThreadState {
+        runs: vec![json!({"id": "run-1", "status": "running", "ordinal": 1,
+                          "providerThreadId": "pt-1", "activeAttemptId": "a-1",
+                          "rootNodeId": "n-1"})],
+        provider_threads: vec![json!({"id": "pt-1", "providerInstanceId": "i9",
+                                      "providerSessionId": "ps-9", "nativeThreadRef": null})],
+        provider_turns: vec![json!({"id": "turn-1", "providerThreadId": "pt-1",
+                                    "runAttemptId": "a-1", "nodeId": "n-1",
+                                    "status": "running"})],
+        ..ThreadState::default()
+    };
+    unported(
+        selection("thread.model-selection.set", "i1", "sonnet"),
+        turning.clone(),
+        CLAUDE_AND_CODEX,
+    );
+    // `provider.switch` applies nothing to a running turn.
+    let (answer, _) = select(
+        selection("provider.switch", "i1", "sonnet"),
+        on_thread(turning),
+        CLAUDE_AND_CODEX,
+    );
+    assert!(answer.is_ok());
+}
+
+#[test]
+fn a_switch_with_no_live_session_commits_at_once() {
+    // A stopped session on the old instance is not released.
+    let stopped = ThreadState {
+        provider_sessions: vec![session("ps-old", "i1", "stopped")],
+        ..ThreadState::default()
+    };
+    let (answer, allocations) = select(
+        selection("thread.model-selection.set", "i2", "gpt-5"),
+        on_thread(stopped),
+        CLAUDE_AND_CODEX,
+    );
+    let plan = answer.unwrap();
+    assert_eq!(allocations, 1);
+    assert!(plan.effects.is_empty());
+    let event = plan.events[0].to_wire();
+    assert_eq!(event["type"], "thread.provider-switched");
+    assert_eq!(event["providerInstanceId"], "i2");
+    assert_eq!(event["payload"]["providerInstanceId"], "i2");
+
+    // Only a provider thread is left: the next turn applies the model.
+    let resumable = ThreadState {
+        thread: Some({
+            let mut thread = cases()[0]["thread"].clone();
+            thread["activeProviderThreadId"] = json!("pt-1");
+            thread
+        }),
+        provider_threads: vec![json!({"id": "pt-1", "providerInstanceId": "i1",
+                                      "nativeThreadRef": {"id": "native-1"}})],
+        ..ThreadState::default()
+    };
+    let (answer, _) = select(
+        selection("thread.model-selection.set", "i1", "opus"),
+        resumable,
+        CLAUDE_AND_CODEX,
+    );
+    let event = answer.unwrap().events[0].to_wire();
+    assert_eq!(event["type"], "thread.model-selection-updated");
+    assert_eq!(
+        event["payload"]["modelSelection"],
+        json!({"instanceId": "i1", "model": "opus"})
+    );
+}
+
+#[test]
+fn a_selection_decodes_as_the_original_schema_does() {
+    let legacy = json!({"type": "thread.model-selection.set", "commandId": "cmd-1", "threadId": "t1",
+        "modelSelection": {"provider": " i2 ", "model": " gpt-5 ",
+                           "options": {"fastMode": true, "blank": "  ", "n": 1}}});
+    let (answer, _) = select(legacy, on_thread(ThreadState::default()), CLAUDE_AND_CODEX);
+    let event = answer.unwrap().events[0].to_wire();
+    assert_eq!(
+        event["payload"]["modelSelection"],
+        json!({"instanceId": "i2", "model": "gpt-5", "options": [{"id": "fastMode", "value": true}]})
+    );
+    for bad in [
+        json!({"instanceId": "i1", "model": "   "}),
+        json!({"instanceId": "1abc", "model": "m"}),
+        json!({"instanceId": "i1", "model": "m", "options": "fast"}),
+    ] {
+        let command = json!({"type": "provider.switch", "commandId": "cmd-1", "threadId": "t1",
+                             "modelSelection": bad});
+        let (answer, _) = select(command, on_thread(ThreadState::default()), CLAUDE_AND_CODEX);
+        assert!(matches!(answer, Err(Rejection::Dispatch { .. })));
+    }
+    // A deleted thread refuses before any provider lookup.
+    let mut deleted = cases()[0]["thread"].clone();
+    deleted["deletedAt"] = json!(NOW);
+    let (answer, _) = select(
+        selection("thread.model-selection.set", "i9", "m"),
+        ThreadState {
+            thread: Some(deleted),
+            ..ThreadState::default()
+        },
+        CLAUDE_AND_CODEX,
+    );
+    assert!(matches!(answer, Err(Rejection::Dispatch { .. })));
 }

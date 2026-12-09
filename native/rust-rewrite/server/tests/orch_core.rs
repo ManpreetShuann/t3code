@@ -1255,7 +1255,7 @@ async fn dispatch_command_is_owned_and_unported_commands_are_refused() {
                     | dispatch::Slice::Fork
                     | dispatch::Slice::Guest
             )
-        )
+        ) && !orch_engine::handoff::OWNED_COMMANDS.contains(&variant.tag)
     }) {
         let command = seeded_command(variant.tag, "command-1");
         let mut allocator = ids::IdAllocator::random();

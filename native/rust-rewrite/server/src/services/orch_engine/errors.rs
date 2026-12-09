@@ -233,6 +233,13 @@ pub enum Rejection {
         command_type: String,
         detail: String,
     },
+    /// A rejection whose `cause` chain ends in a message of its own, which
+    /// `userFacingDispatchErrorMessage` reports. Only the wire `detail`
+    /// changes; the tag, fields and receipt message are the inner one's.
+    Caused {
+        rejection: Box<Rejection>,
+        cause: String,
+    },
 }
 
 impl Rejection {
@@ -246,10 +253,19 @@ impl Rejection {
         }
     }
 
+    /// This rejection with the message its `cause` chain ends in.
+    pub fn caused(self, cause: impl Into<String>) -> Self {
+        Self::Caused {
+            rejection: Box::new(self),
+            cause: cause.into(),
+        }
+    }
+
     /// The tag the client sees. `Unsupported` borrows the rejected-command tag
     /// so a client that only decodes `OrchestratorV2Error` still reads it.
     pub fn tag(&self) -> &'static str {
         match self {
+            Self::Caused { rejection, .. } => rejection.tag(),
             Self::Dispatch { .. } => "OrchestratorDispatchError",
             Self::ThreadAlreadyExists { .. } => "OrchestratorThreadAlreadyExistsError",
             Self::CommandRejected { .. } | Self::Unsupported { .. } => {
@@ -272,6 +288,7 @@ impl Rejection {
     pub fn to_wire(&self) -> Value {
         let tag = self.tag();
         match self {
+            Self::Caused { rejection, .. } => rejection.to_wire(),
             Self::Dispatch {
                 command_id,
                 command_type,
@@ -378,6 +395,7 @@ impl Rejection {
     /// for a server log and a test's failure output.
     pub fn message(&self) -> String {
         match self {
+            Self::Caused { rejection, .. } => rejection.message(),
             Self::Dispatch {
                 command_id,
                 command_type,
@@ -469,6 +487,16 @@ impl Rejection {
     /// so the chain is one value long: its own message, unless that message is
     /// one of the generic ones.
     pub fn user_facing_detail(&self) -> Option<String> {
+        if let Self::Caused { rejection, cause } = self {
+            return if GENERIC_PREFIXES
+                .iter()
+                .any(|prefix| cause.starts_with(prefix))
+            {
+                rejection.user_facing_detail()
+            } else {
+                Some(cause.clone())
+            };
+        }
         // The two getters that start with a `GENERIC_ERROR_PREFIXES` entry.
         if matches!(self, Self::Dispatch { .. } | Self::ProviderAdapter { .. }) {
             return None;
@@ -502,6 +530,13 @@ impl Rejection {
         error
     }
 }
+
+/// `GENERIC_ERROR_PREFIXES` (`UserFacingErrors.ts` line 5).
+const GENERIC_PREFIXES: &[&str] = &[
+    DISPATCH_FALLBACK_MESSAGE,
+    "Failed to dispatch orchestration command ",
+    "Provider adapter failed while dispatching orchestration command ",
+];
 
 /// `ws.ts`'s message when `userFacingDispatchErrorMessage` finds no detail.
 /// Also the first of `UserFacingErrors.ts`'s generic prefixes, so a message
