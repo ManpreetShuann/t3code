@@ -32,6 +32,29 @@ const ENVIRONMENT_MAINTAIN: &str = "environment:maintain";
 pub use store::SECRET_REDACTED;
 pub(crate) use store::read_cloud_voice_key_flags;
 
+/// `ServerSettingsService.updateSettings({ cloudSpeechCredentials: { [field]: value } })`,
+/// as `CloudSpeech.setKey` saves a key: a typed key goes to the secret store,
+/// `""` removes it, and a reference stays in the file.
+pub(crate) async fn set_cloud_speech_credential(
+    state_dir: &std::path::Path,
+    field: &str,
+    value: Value,
+) -> Result<(), store::SettingsError> {
+    let mut credentials = serde_json::Map::new();
+    credentials.insert(field.to_owned(), value);
+    let mut patch = serde_json::Map::new();
+    patch.insert("cloudSpeechCredentials".into(), Value::Object(credentials));
+    update::update(
+        state_dir,
+        &update::Request {
+            patch,
+            has_mutation: false,
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
 pub async fn dispatch(ctx: &ServiceContext, tag: &str, payload: &Value) -> Option<Dispatch> {
     let dispatch = match tag {
         "server.getSettings" => get_settings(ctx, payload),

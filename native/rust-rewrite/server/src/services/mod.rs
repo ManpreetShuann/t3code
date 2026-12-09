@@ -4,6 +4,7 @@
 //! returns `None` for a tag it does not own, so the RPC connection can try
 //! families in turn without a central method table that every family edits.
 
+pub mod cloud_speech;
 pub mod device;
 pub mod files;
 pub mod misc_ops;

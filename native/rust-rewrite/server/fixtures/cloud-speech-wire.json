@@ -1,0 +1,3412 @@
+{
+  "transcribe": [
+    {
+      "name": "openai_words_hints_and_cleanup",
+      "provider": "openai",
+      "credentials": {
+        "openai": "sk-openai-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAAAAAD8AAAC/AACAPwAAgL8=",
+      "options": {
+        "speechLanguage": "en",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [
+          {
+            "term": "T3 Code",
+            "aliases": [
+              "tee three code"
+            ]
+          },
+          {
+            "term": "a<b",
+            "aliases": []
+          },
+          {
+            "term": "line\nbreak",
+            "aliases": []
+          }
+        ],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true,
+        "speechHints": [
+          "Server"
+        ]
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"text\":\"  Um, tee three code is great uh.  Really   good  \"}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.openai.com/v1/audio/transcriptions",
+          "headers": [
+            [
+              "authorization",
+              "Bearer sk-openai-fixture"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model",
+                "gpt-transcribe"
+              ],
+              [
+                "languages[]",
+                "en"
+              ],
+              [
+                "keywords[]",
+                "Server"
+              ],
+              [
+                "keywords[]",
+                "T3 Code"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 54,
+                  "sha256": "bd02b998073bc5eda7740d811c9ac69ea14c764f618452448098e212aba47186"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": "T3 Code is great Really good"
+      }
+    },
+    {
+      "name": "xai_auto_keeps_fillers_without_silence_filter",
+      "provider": "xai",
+      "credentials": {
+        "xai": "xai-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AACAPg==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [
+          {
+            "term": "Grok",
+            "aliases": []
+          }
+        ],
+        "speechRemoveFillerWords": false,
+        "speechSilenceFiltering": false
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"text\":\"uh grock works um\"}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.x.ai/v1/stt",
+          "headers": [
+            [
+              "authorization",
+              "Bearer xai-fixture"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model",
+                "grok-voice-transcribe-2.0"
+              ],
+              [
+                "keyterm",
+                "Grok"
+              ],
+              [
+                "filler_words",
+                "true"
+              ],
+              [
+                "vad_threshold",
+                "0"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 46,
+                  "sha256": "b8cd1adddb107ece863520c99f249a0b8c5600a6695b7c189ba58c4db2809a75"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": "uh grock works um"
+      }
+    },
+    {
+      "name": "xai_german_with_correction_cue",
+      "provider": "xai",
+      "credentials": {
+        "xai": "xai-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "zczMPc3MTD4=",
+      "options": {
+        "speechLanguage": "de",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true,
+        "speechCorrectionWord": "sorry",
+        "speechHints": [
+          "Äh"
+        ]
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"text\":\"Äh das ist, sorry, gut ähm. Hmm\\n  neue   Zeile  \"}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.x.ai/v1/stt",
+          "headers": [
+            [
+              "authorization",
+              "Bearer xai-fixture"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model",
+                "grok-voice-transcribe-2.0"
+              ],
+              [
+                "language",
+                "de"
+              ],
+              [
+                "keyterm",
+                "Äh"
+              ],
+              [
+                "format",
+                "true"
+              ],
+              [
+                "filler_words",
+                "true"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 48,
+                  "sha256": "1d60622c2e4ece9d86d66b629683e5093413676cade9bf30d831d3d0fda268dd"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": "das ist, sorry, gut\nneue Zeile"
+      }
+    },
+    {
+      "name": "elevenlabs_french_keyterm_limits",
+      "provider": "elevenlabs",
+      "credentials": {
+        "elevenlabs": "el-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "fr",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [
+          {
+            "term": "one two three four five",
+            "aliases": []
+          },
+          {
+            "term": "one two three four five six",
+            "aliases": []
+          },
+          {
+            "term": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "aliases": []
+          },
+          {
+            "term": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "aliases": []
+          },
+          {
+            "term": " a  b ",
+            "aliases": []
+          }
+        ],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"text\":\"euh bonjour\"}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.elevenlabs.io/v1/speech-to-text",
+          "headers": [
+            [
+              "xi-api-key",
+              "el-fixture"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model_id",
+                "scribe_v3"
+              ],
+              [
+                "language_code",
+                "fr"
+              ],
+              [
+                "keyterms",
+                "one two three four five"
+              ],
+              [
+                "keyterms",
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "keyterms",
+                "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+              ],
+              [
+                "keyterms",
+                " a  b "
+              ],
+              [
+                "tag_audio_events",
+                "false"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 46,
+                  "sha256": "156075e2635b9b2c186258f4db987ed9fbdfb727f49e5eac4b9a126aefbdf727"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": "bonjour"
+      }
+    },
+    {
+      "name": "openrouter_model_in_catalog",
+      "provider": "openrouter",
+      "model": "openai/whisper-large-v3-turbo",
+      "credentials": {
+        "openrouter": "or-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAPw==",
+      "options": {
+        "speechLanguage": "ja",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [
+          {
+            "term": "Claude",
+            "aliases": [
+              "clawed"
+            ]
+          }
+        ],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"data\":[{\"id\":\"openai/whisper-large-v3-turbo\",\"name\":\" Whisper Turbo \"},{\"id\":\"mistral/voxtral-small\"},{\"id\":\"openrouter/auto\",\"name\":\"Auto\"}]}"
+        },
+        {
+          "status": 200,
+          "body": "{\"text\":\"clawed CLAWED Clawed's clawedx\"}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        },
+        {
+          "method": "POST",
+          "url": "https://openrouter.ai/api/v1/audio/transcriptions",
+          "headers": [
+            [
+              "authorization",
+              "Bearer or-fixture"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "json": {
+              "model": "openai/whisper-large-v3-turbo",
+              "input_audio": {
+                "data": "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAQA==",
+                "format": "wav"
+              },
+              "language": "ja",
+              "provider": {
+                "zdr": true
+              }
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": "Claude Claude Claude's clawedx"
+      }
+    },
+    {
+      "name": "openrouter_model_not_in_catalog",
+      "provider": "openrouter",
+      "model": "mistral/voxtral-mini",
+      "credentials": {
+        "openrouter": "or-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAPw==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"data\":[{\"id\":\"openai/whisper-large-v3-turbo\",\"name\":\" Whisper Turbo \"},{\"id\":\"mistral/voxtral-small\"},{\"id\":\"openrouter/auto\",\"name\":\"Auto\"}]}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openrouter",
+          "reason": "model-unavailable"
+        }
+      }
+    },
+    {
+      "name": "openrouter_catalog_unavailable",
+      "provider": "openrouter",
+      "model": "mistral/voxtral-small",
+      "credentials": {
+        "openrouter": "or-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAPw==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 500,
+          "body": "down"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openrouter",
+          "reason": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "openrouter_without_model",
+      "provider": "openrouter",
+      "credentials": {
+        "openrouter": "or-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openrouter",
+          "reason": "model-unavailable"
+        }
+      }
+    },
+    {
+      "name": "openrouter_router_shortcut",
+      "provider": "openrouter",
+      "model": "openrouter/auto",
+      "credentials": {
+        "openrouter": "or-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openrouter",
+          "reason": "model-unavailable"
+        }
+      }
+    },
+    {
+      "name": "missing_key",
+      "provider": "openai",
+      "credentials": {
+        "xai": "xai-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openai",
+          "reason": "missing-key"
+        }
+      }
+    },
+    {
+      "name": "missing_key_before_bad_audio",
+      "provider": "elevenlabs",
+      "credentials": {},
+      "resolved": null,
+      "pcmBase64": "AQID",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "elevenlabs",
+          "reason": "missing-key"
+        }
+      }
+    },
+    {
+      "name": "odd_byte_audio",
+      "provider": "openai",
+      "credentials": {
+        "openai": "sk-openai-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AQID",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "error": {
+          "_tag": "SpeechInvalidAudioError"
+        }
+      }
+    },
+    {
+      "name": "loud_sample",
+      "provider": "openai",
+      "credentials": {
+        "openai": "sk-openai-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAAAAwD8=",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "error": {
+          "_tag": "SpeechInvalidAudioError"
+        }
+      }
+    },
+    {
+      "name": "nan_sample",
+      "provider": "xai",
+      "credentials": {
+        "xai": "xai-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AADAfw==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "error": {
+          "_tag": "SpeechInvalidAudioError"
+        }
+      }
+    },
+    {
+      "name": "key_with_space",
+      "provider": "openai",
+      "credentials": {
+        "openai": "has space"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openai",
+          "reason": "unreadable-key"
+        }
+      }
+    },
+    {
+      "name": "key_that_is_url",
+      "provider": "xai",
+      "credentials": {
+        "xai": "https://example.invalid/key"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "xai",
+          "reason": "unreadable-key"
+        }
+      }
+    },
+    {
+      "name": "reference_resolves",
+      "provider": "elevenlabs",
+      "credentials": {
+        "elevenlabs": {
+          "provider": "work",
+          "reference": "op://Work/Voice/key"
+        }
+      },
+      "resolved": "resolved-fixture",
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "xx",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"text\":\"ok\"}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.elevenlabs.io/v1/speech-to-text",
+          "headers": [
+            [
+              "xi-api-key",
+              "resolved-fixture"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model_id",
+                "scribe_v3"
+              ],
+              [
+                "tag_audio_events",
+                "false"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 46,
+                  "sha256": "156075e2635b9b2c186258f4db987ed9fbdfb727f49e5eac4b9a126aefbdf727"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": "ok"
+      }
+    },
+    {
+      "name": "reference_unreadable",
+      "provider": "openai",
+      "credentials": {
+        "openai": {
+          "provider": "work",
+          "reference": "op://Work/Voice/key"
+        }
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openai",
+          "reason": "unreadable-key"
+        }
+      }
+    },
+    {
+      "name": "status_401",
+      "provider": "openai",
+      "credentials": {
+        "openai": "key-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 401,
+          "body": "upstream detail"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.openai.com/v1/audio/transcriptions",
+          "headers": [
+            [
+              "authorization",
+              "Bearer key-fixture"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model",
+                "gpt-transcribe"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 46,
+                  "sha256": "156075e2635b9b2c186258f4db987ed9fbdfb727f49e5eac4b9a126aefbdf727"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openai",
+          "reason": "rejected-key"
+        }
+      }
+    },
+    {
+      "name": "status_402",
+      "provider": "xai",
+      "credentials": {
+        "xai": "key-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 402,
+          "body": "upstream detail"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.x.ai/v1/stt",
+          "headers": [
+            [
+              "authorization",
+              "Bearer key-fixture"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model",
+                "grok-voice-transcribe-2.0"
+              ],
+              [
+                "filler_words",
+                "false"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 46,
+                  "sha256": "156075e2635b9b2c186258f4db987ed9fbdfb727f49e5eac4b9a126aefbdf727"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "xai",
+          "reason": "rejected-key"
+        }
+      }
+    },
+    {
+      "name": "status_403",
+      "provider": "elevenlabs",
+      "credentials": {
+        "elevenlabs": "key-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 403,
+          "body": "upstream detail"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.elevenlabs.io/v1/speech-to-text",
+          "headers": [
+            [
+              "xi-api-key",
+              "key-fixture"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model_id",
+                "scribe_v3"
+              ],
+              [
+                "tag_audio_events",
+                "false"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 46,
+                  "sha256": "156075e2635b9b2c186258f4db987ed9fbdfb727f49e5eac4b9a126aefbdf727"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "elevenlabs",
+          "reason": "rejected-key"
+        }
+      }
+    },
+    {
+      "name": "status_429",
+      "provider": "openai",
+      "credentials": {
+        "openai": "key-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 429,
+          "body": "upstream detail"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.openai.com/v1/audio/transcriptions",
+          "headers": [
+            [
+              "authorization",
+              "Bearer key-fixture"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model",
+                "gpt-transcribe"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 46,
+                  "sha256": "156075e2635b9b2c186258f4db987ed9fbdfb727f49e5eac4b9a126aefbdf727"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openai",
+          "reason": "rate-limit"
+        }
+      }
+    },
+    {
+      "name": "status_404_openai",
+      "provider": "openai",
+      "credentials": {
+        "openai": "key-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 404,
+          "body": "upstream detail"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.openai.com/v1/audio/transcriptions",
+          "headers": [
+            [
+              "authorization",
+              "Bearer key-fixture"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model",
+                "gpt-transcribe"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 46,
+                  "sha256": "156075e2635b9b2c186258f4db987ed9fbdfb727f49e5eac4b9a126aefbdf727"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openai",
+          "reason": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "status_500",
+      "provider": "xai",
+      "credentials": {
+        "xai": "key-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 500,
+          "body": "upstream detail"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.x.ai/v1/stt",
+          "headers": [
+            [
+              "authorization",
+              "Bearer key-fixture"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model",
+                "grok-voice-transcribe-2.0"
+              ],
+              [
+                "filler_words",
+                "false"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 46,
+                  "sha256": "156075e2635b9b2c186258f4db987ed9fbdfb727f49e5eac4b9a126aefbdf727"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "xai",
+          "reason": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "status_302",
+      "provider": "openai",
+      "credentials": {
+        "openai": "key-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 302,
+          "body": "upstream detail"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.openai.com/v1/audio/transcriptions",
+          "headers": [
+            [
+              "authorization",
+              "Bearer key-fixture"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model",
+                "gpt-transcribe"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 46,
+                  "sha256": "156075e2635b9b2c186258f4db987ed9fbdfb727f49e5eac4b9a126aefbdf727"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openai",
+          "reason": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "status_404_openrouter",
+      "provider": "openrouter",
+      "model": "openai/whisper-large-v3-turbo",
+      "credentials": {
+        "openrouter": "or-fixture"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"data\":[{\"id\":\"openai/whisper-large-v3-turbo\",\"name\":\" Whisper Turbo \"},{\"id\":\"mistral/voxtral-small\"},{\"id\":\"openrouter/auto\",\"name\":\"Auto\"}]}"
+        },
+        {
+          "status": 404,
+          "body": "gone"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        },
+        {
+          "method": "POST",
+          "url": "https://openrouter.ai/api/v1/audio/transcriptions",
+          "headers": [
+            [
+              "authorization",
+              "Bearer or-fixture"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "json": {
+              "model": "openai/whisper-large-v3-turbo",
+              "input_audio": {
+                "data": "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==",
+                "format": "wav"
+              },
+              "provider": {
+                "zdr": true
+              }
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openrouter",
+          "reason": "model-unavailable"
+        }
+      }
+    },
+    {
+      "name": "reply_without_text",
+      "provider": "openai",
+      "credentials": {
+        "openai": "k"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"txt\":\"x\"}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.openai.com/v1/audio/transcriptions",
+          "headers": [
+            [
+              "authorization",
+              "Bearer k"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model",
+                "gpt-transcribe"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 46,
+                  "sha256": "156075e2635b9b2c186258f4db987ed9fbdfb727f49e5eac4b9a126aefbdf727"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openai",
+          "reason": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "reply_not_json",
+      "provider": "openai",
+      "credentials": {
+        "openai": "k"
+      },
+      "resolved": null,
+      "pcmBase64": "AAAAAA==",
+      "options": {
+        "speechLanguage": "auto",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "<html>"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.openai.com/v1/audio/transcriptions",
+          "headers": [
+            [
+              "authorization",
+              "Bearer k"
+            ]
+          ],
+          "body": {
+            "form": [
+              [
+                "model",
+                "gpt-transcribe"
+              ],
+              [
+                "file",
+                {
+                  "file": "dictation.wav",
+                  "type": "audio/wav",
+                  "size": 46,
+                  "sha256": "156075e2635b9b2c186258f4db987ed9fbdfb727f49e5eac4b9a126aefbdf727"
+                }
+              ]
+            ]
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openai",
+          "reason": "unavailable"
+        }
+      }
+    }
+  ],
+  "catalog": [
+    {
+      "name": "filters_and_names",
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"data\":[{\"id\":\"openai/whisper-large-v3-turbo\",\"name\":\" Whisper Turbo \"},{\"id\":\"mistral/voxtral-small\"},{\"id\":\"openrouter/auto\",\"name\":\"Auto\"}]}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": [
+          {
+            "id": "openai/whisper-large-v3-turbo",
+            "name": "Whisper Turbo"
+          },
+          {
+            "id": "mistral/voxtral-small",
+            "name": "mistral/voxtral-small"
+          }
+        ]
+      }
+    },
+    {
+      "name": "null_name_fails",
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"data\":[{\"id\":\"a/b\",\"name\":null}]}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openrouter",
+          "reason": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "status_503",
+      "replies": [
+        {
+          "status": 503,
+          "body": "x"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "CloudSpeechError",
+          "provider": "openrouter",
+          "reason": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "empty",
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"data\":[]}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": []
+      }
+    }
+  ],
+  "synthesisCatalogs": [
+    {
+      "name": "xai",
+      "provider": "xai",
+      "credentials": {
+        "xai": "xai-fixture"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"voices\":[{\"voice_id\":\"eve\"},{\"voice_id\":\"ara\"}]}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://api.x.ai/v1/tts/voices",
+          "headers": [
+            [
+              "authorization",
+              "Bearer xai-fixture"
+            ]
+          ],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "defaultModel": "grok-tts",
+          "apiKeyProvider": "xai",
+          "supportsModelSelection": true,
+          "supportsVoiceSelection": true,
+          "speedAppliedByProvider": true,
+          "models": [
+            {
+              "id": "grok-tts",
+              "name": "Grok TTS",
+              "voices": [
+                "eve",
+                "ara"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "xai_missing_key",
+      "provider": "xai",
+      "credentials": {},
+      "replies": [],
+      "requests": [],
+      "result": {
+        "ok": {
+          "defaultModel": "grok-tts",
+          "apiKeyProvider": "xai",
+          "supportsModelSelection": true,
+          "supportsVoiceSelection": true,
+          "speedAppliedByProvider": true,
+          "models": [],
+          "error": "Add your Grok TTS API key in Settings → Voice."
+        }
+      }
+    },
+    {
+      "name": "xai_rejected",
+      "provider": "xai",
+      "credentials": {
+        "xai": "xai-fixture"
+      },
+      "replies": [
+        {
+          "status": 401,
+          "body": "no"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://api.x.ai/v1/tts/voices",
+          "headers": [
+            [
+              "authorization",
+              "Bearer xai-fixture"
+            ]
+          ],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "defaultModel": "grok-tts",
+          "apiKeyProvider": "xai",
+          "supportsModelSelection": true,
+          "supportsVoiceSelection": true,
+          "speedAppliedByProvider": true,
+          "models": [],
+          "error": "Grok TTS could not generate speech. Try again later."
+        }
+      }
+    },
+    {
+      "name": "elevenlabs",
+      "provider": "elevenlabs",
+      "credentials": {
+        "elevenlabs": "el-fixture"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "[{\"model_id\":\"eleven_multilingual_v2\",\"name\":\"Multilingual v2\"},{\"model_id\":\"eleven_v3\",\"name\":\"\"},{\"model_id\":\"scribe_v1\",\"name\":\"Scribe\",\"can_do_text_to_speech\":false},{\"model_id\":\"eleven_flash\",\"can_do_text_to_speech\":true}]"
+        },
+        {
+          "status": 200,
+          "body": "{\"voices\":[{\"voice_id\":\"JBFqnCBsd6RMkjVDRZzb\",\"name\":\"George\"},{\"voice_id\":\"v2\",\"name\":\"Aria\"}]}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://api.elevenlabs.io/v1/models",
+          "headers": [
+            [
+              "xi-api-key",
+              "el-fixture"
+            ]
+          ],
+          "body": null,
+          "redirect": "error"
+        },
+        {
+          "method": "GET",
+          "url": "https://api.elevenlabs.io/v2/voices?page_size=100",
+          "headers": [
+            [
+              "xi-api-key",
+              "el-fixture"
+            ]
+          ],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "defaultModel": "eleven_multilingual_v2",
+          "apiKeyProvider": "elevenlabs",
+          "supportsModelSelection": true,
+          "supportsVoiceSelection": true,
+          "speedAppliedByProvider": false,
+          "wordTimings": "provider",
+          "models": [
+            {
+              "id": "eleven_multilingual_v2",
+              "name": "Multilingual v2",
+              "voices": [
+                "JBFqnCBsd6RMkjVDRZzb",
+                "v2"
+              ],
+              "voiceNames": {
+                "JBFqnCBsd6RMkjVDRZzb": "George",
+                "v2": "Aria"
+              }
+            },
+            {
+              "id": "eleven_v3",
+              "name": "eleven_v3",
+              "voices": [
+                "JBFqnCBsd6RMkjVDRZzb",
+                "v2"
+              ],
+              "voiceNames": {
+                "JBFqnCBsd6RMkjVDRZzb": "George",
+                "v2": "Aria"
+              }
+            },
+            {
+              "id": "eleven_flash",
+              "name": "eleven_flash",
+              "voices": [
+                "JBFqnCBsd6RMkjVDRZzb",
+                "v2"
+              ],
+              "voiceNames": {
+                "JBFqnCBsd6RMkjVDRZzb": "George",
+                "v2": "Aria"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "elevenlabs_rejected",
+      "provider": "elevenlabs",
+      "credentials": {
+        "elevenlabs": "el-fixture"
+      },
+      "replies": [
+        {
+          "status": 403,
+          "body": "no"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://api.elevenlabs.io/v1/models",
+          "headers": [
+            [
+              "xi-api-key",
+              "el-fixture"
+            ]
+          ],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "defaultModel": "eleven_multilingual_v2",
+          "apiKeyProvider": "elevenlabs",
+          "supportsModelSelection": true,
+          "supportsVoiceSelection": true,
+          "speedAppliedByProvider": false,
+          "wordTimings": "provider",
+          "models": [],
+          "error": "ElevenLabs rejected the API key. Check its permissions and billing."
+        }
+      }
+    },
+    {
+      "name": "elevenlabs_rate_limited_voices",
+      "provider": "elevenlabs",
+      "credentials": {
+        "elevenlabs": "el-fixture"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "[{\"model_id\":\"eleven_multilingual_v2\",\"name\":\"Multilingual v2\"},{\"model_id\":\"eleven_v3\",\"name\":\"\"},{\"model_id\":\"scribe_v1\",\"name\":\"Scribe\",\"can_do_text_to_speech\":false},{\"model_id\":\"eleven_flash\",\"can_do_text_to_speech\":true}]"
+        },
+        {
+          "status": 429,
+          "body": "slow"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://api.elevenlabs.io/v1/models",
+          "headers": [
+            [
+              "xi-api-key",
+              "el-fixture"
+            ]
+          ],
+          "body": null,
+          "redirect": "error"
+        },
+        {
+          "method": "GET",
+          "url": "https://api.elevenlabs.io/v2/voices?page_size=100",
+          "headers": [
+            [
+              "xi-api-key",
+              "el-fixture"
+            ]
+          ],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "defaultModel": "eleven_multilingual_v2",
+          "apiKeyProvider": "elevenlabs",
+          "supportsModelSelection": true,
+          "supportsVoiceSelection": true,
+          "speedAppliedByProvider": false,
+          "wordTimings": "provider",
+          "models": [],
+          "error": "ElevenLabs reached a usage limit. Try again later."
+        }
+      }
+    },
+    {
+      "name": "elevenlabs_unreadable",
+      "provider": "elevenlabs",
+      "credentials": {
+        "elevenlabs": "bad key"
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "ok": {
+          "defaultModel": "eleven_multilingual_v2",
+          "apiKeyProvider": "elevenlabs",
+          "supportsModelSelection": true,
+          "supportsVoiceSelection": true,
+          "speedAppliedByProvider": false,
+          "wordTimings": "provider",
+          "models": [],
+          "error": "Unlock the API key vault on the selected environment. No text was sent to ElevenLabs."
+        }
+      }
+    },
+    {
+      "name": "openrouter_default_present",
+      "provider": "openrouter",
+      "credentials": {},
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"data\":[{\"id\":\"x/tts\",\"supported_voices\":null},{\"id\":\"qwen/qwen-audio-3.0-tts-flash\",\"name\":\"Qwen\",\"supported_voices\":[\"Cherry\"]}]}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=speech",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "defaultModel": "qwen/qwen-audio-3.0-tts-flash",
+          "apiKeyProvider": "openrouter",
+          "supportsModelSelection": true,
+          "supportsVoiceSelection": true,
+          "speedAppliedByProvider": false,
+          "models": [
+            {
+              "id": "x/tts",
+              "name": "x/tts",
+              "voices": []
+            },
+            {
+              "id": "qwen/qwen-audio-3.0-tts-flash",
+              "name": "Qwen",
+              "voices": [
+                "Cherry"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "openrouter_first_model",
+      "provider": "openrouter",
+      "credentials": {},
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"data\":[{\"id\":\"x/tts\",\"name\":\"\",\"supported_voices\":[\"a\",\"b\"]}]}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=speech",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "defaultModel": "x/tts",
+          "apiKeyProvider": "openrouter",
+          "supportsModelSelection": true,
+          "supportsVoiceSelection": true,
+          "speedAppliedByProvider": false,
+          "models": [
+            {
+              "id": "x/tts",
+              "name": "x/tts",
+              "voices": [
+                "a",
+                "b"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "openrouter_empty",
+      "provider": "openrouter",
+      "credentials": {},
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"data\":[]}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=speech",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "defaultModel": "",
+          "apiKeyProvider": "openrouter",
+          "supportsModelSelection": true,
+          "supportsVoiceSelection": true,
+          "speedAppliedByProvider": false,
+          "models": []
+        }
+      }
+    },
+    {
+      "name": "openrouter_down",
+      "provider": "openrouter",
+      "credentials": {},
+      "replies": [
+        {
+          "status": 500,
+          "body": "x"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=speech",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "defaultModel": "",
+          "apiKeyProvider": "openrouter",
+          "supportsModelSelection": true,
+          "supportsVoiceSelection": true,
+          "speedAppliedByProvider": false,
+          "models": [],
+          "error": "OpenRouter could not generate speech. Try again later."
+        }
+      }
+    }
+  ],
+  "synthesisRequests": [
+    {
+      "name": "xai_default_voice",
+      "provider": "xai",
+      "credentials": {
+        "xai": "xai-fixture"
+      },
+      "input": {
+        "text": "Read this.",
+        "model": "",
+        "voice": "",
+        "speed": 1.25,
+        "language": "en"
+      },
+      "replies": [
+        {
+          "status": 500,
+          "body": "x"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.x.ai/v1/tts",
+          "headers": [
+            [
+              "authorization",
+              "Bearer xai-fixture"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "json": {
+              "text": "Read this.",
+              "voice_id": "eve",
+              "language": "en",
+              "speed": 1.25,
+              "output_format": {
+                "codec": "pcm",
+                "sample_rate": 24000
+              }
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "SpeechSynthesisError",
+          "provider": "xai",
+          "reason": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "xai_named_voice",
+      "provider": "xai",
+      "credentials": {
+        "xai": "xai-fixture"
+      },
+      "input": {
+        "text": "Read this.",
+        "model": "",
+        "voice": "ara",
+        "speed": 0.7,
+        "language": "auto"
+      },
+      "replies": [
+        {
+          "status": 401,
+          "body": "x"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.x.ai/v1/tts",
+          "headers": [
+            [
+              "authorization",
+              "Bearer xai-fixture"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "json": {
+              "text": "Read this.",
+              "voice_id": "ara",
+              "language": "auto",
+              "speed": 0.7,
+              "output_format": {
+                "codec": "pcm",
+                "sample_rate": 24000
+              }
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "SpeechSynthesisError",
+          "provider": "xai",
+          "reason": "rejected-key"
+        }
+      }
+    },
+    {
+      "name": "openrouter_without_model",
+      "provider": "openrouter",
+      "credentials": {
+        "openrouter": "or-fixture"
+      },
+      "input": {
+        "text": "Read this.",
+        "model": "",
+        "voice": "",
+        "speed": 1.25,
+        "language": "en"
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "error": {
+          "_tag": "SpeechSynthesisError",
+          "provider": "openrouter",
+          "reason": "model-unavailable"
+        }
+      }
+    },
+    {
+      "name": "openrouter_catalog_voice",
+      "provider": "openrouter",
+      "credentials": {
+        "openrouter": "or-fixture"
+      },
+      "input": {
+        "text": "Read this.",
+        "model": "qwen/qwen-audio-3.0-tts-flash",
+        "voice": "",
+        "speed": 1.25,
+        "language": "en"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"data\":[{\"id\":\"qwen/qwen-audio-3.0-tts-flash\",\"supported_voices\":[\"Cherry\",\"Ethan\"]}]}"
+        },
+        {
+          "status": 429,
+          "body": "x"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=speech",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        },
+        {
+          "method": "POST",
+          "url": "https://openrouter.ai/api/v1/audio/speech",
+          "headers": [
+            [
+              "authorization",
+              "Bearer or-fixture"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "json": {
+              "input": "Read this.",
+              "model": "qwen/qwen-audio-3.0-tts-flash",
+              "voice": "Cherry",
+              "response_format": "pcm"
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "SpeechSynthesisError",
+          "provider": "openrouter",
+          "reason": "rate-limit"
+        }
+      }
+    },
+    {
+      "name": "openrouter_no_catalog_voice",
+      "provider": "openrouter",
+      "credentials": {
+        "openrouter": "or-fixture"
+      },
+      "input": {
+        "text": "Read this.",
+        "model": "x/tts",
+        "voice": "",
+        "speed": 1.25,
+        "language": "en"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"data\":[]}"
+        },
+        {
+          "status": 500,
+          "body": "x"
+        }
+      ],
+      "requests": [
+        {
+          "method": "GET",
+          "url": "https://openrouter.ai/api/v1/models?output_modalities=speech",
+          "headers": [],
+          "body": null,
+          "redirect": "error"
+        },
+        {
+          "method": "POST",
+          "url": "https://openrouter.ai/api/v1/audio/speech",
+          "headers": [
+            [
+              "authorization",
+              "Bearer or-fixture"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "json": {
+              "input": "Read this.",
+              "model": "x/tts",
+              "response_format": "pcm"
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "SpeechSynthesisError",
+          "provider": "openrouter",
+          "reason": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "openrouter_named_voice",
+      "provider": "openrouter",
+      "credentials": {
+        "openrouter": "or-fixture"
+      },
+      "input": {
+        "text": "Read this.",
+        "model": "x/tts",
+        "voice": "Ethan",
+        "speed": 1.25,
+        "language": "en"
+      },
+      "replies": [
+        {
+          "status": 403,
+          "body": "x"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://openrouter.ai/api/v1/audio/speech",
+          "headers": [
+            [
+              "authorization",
+              "Bearer or-fixture"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "json": {
+              "input": "Read this.",
+              "model": "x/tts",
+              "voice": "Ethan",
+              "response_format": "pcm"
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "SpeechSynthesisError",
+          "provider": "openrouter",
+          "reason": "rejected-key"
+        }
+      }
+    },
+    {
+      "name": "elevenlabs_defaults",
+      "provider": "elevenlabs",
+      "credentials": {
+        "elevenlabs": "el-fixture"
+      },
+      "input": {
+        "text": "Read this.",
+        "model": "",
+        "voice": "",
+        "speed": 1.25,
+        "language": "en"
+      },
+      "replies": [
+        {
+          "status": 500,
+          "body": "x"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.elevenlabs.io/v1/text-to-speech/JBFqnCBsd6RMkjVDRZzb/stream/with-timestamps?output_format=mp3_44100_64",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "xi-api-key",
+              "el-fixture"
+            ]
+          ],
+          "body": {
+            "json": {
+              "text": "Read this.",
+              "model_id": "eleven_multilingual_v2"
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "SpeechSynthesisError",
+          "provider": "elevenlabs",
+          "reason": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "elevenlabs_encoded_voice",
+      "provider": "elevenlabs",
+      "credentials": {
+        "elevenlabs": "el-fixture"
+      },
+      "input": {
+        "text": "Read this.",
+        "model": "eleven_v3",
+        "voice": "a b/c?ü",
+        "speed": 1.25,
+        "language": "en"
+      },
+      "replies": [
+        {
+          "status": 500,
+          "body": "x"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.elevenlabs.io/v1/text-to-speech/a%20b%2Fc%3F%C3%BC/stream/with-timestamps?output_format=mp3_44100_64",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "xi-api-key",
+              "el-fixture"
+            ]
+          ],
+          "body": {
+            "json": {
+              "text": "Read this.",
+              "model_id": "eleven_v3"
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "error": {
+          "_tag": "SpeechSynthesisError",
+          "provider": "elevenlabs",
+          "reason": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "elevenlabs_missing_key",
+      "provider": "elevenlabs",
+      "credentials": {},
+      "input": {
+        "text": "Read this.",
+        "model": "",
+        "voice": "",
+        "speed": 1.25,
+        "language": "en"
+      },
+      "replies": [],
+      "requests": [],
+      "result": {
+        "error": {
+          "_tag": "SpeechSynthesisError",
+          "provider": "elevenlabs",
+          "cause": null,
+          "reason": "missing-key"
+        }
+      }
+    }
+  ],
+  "signIns": [
+    {
+      "name": "callback_signed_in",
+      "callbackUrl": "https://example.invalid/api/voice/cloud/openrouter/callback",
+      "state": null,
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"key\":\"or-created\"}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://openrouter.ai/api/v1/auth/keys",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "json": {
+              "code": "code-fixture",
+              "code_verifier": "QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O_2_QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy-Q",
+              "code_challenge_method": "S256"
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "started": {
+            "authorizationUrl": "https://openrouter.ai/auth?callback_url=https%3A%2F%2Fexample.invalid%2Fapi%2Fvoice%2Fcloud%2Fopenrouter%2Fcallback&code_challenge=EioT2Zx24h55wPyNl_w5poRISvH1dNk-Sla1zkX3U4s&code_challenge_method=S256&key_label=T3+Code+%28Fixture+Mac%29&state=ICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM_W3eTr8vk",
+            "state": "ICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM_W3eTr8vk"
+          },
+          "pending": "pending",
+          "finished": null,
+          "replay": {
+            "_tag": "OpenRouterSignInError",
+            "reason": "expired"
+          },
+          "status": "signed-in",
+          "configured": true
+        }
+      }
+    },
+    {
+      "name": "pasted_code_rejected",
+      "callbackUrl": null,
+      "state": null,
+      "replies": [
+        {
+          "status": 403,
+          "body": "x"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://openrouter.ai/api/v1/auth/keys",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "json": {
+              "code": "code-fixture",
+              "code_verifier": "QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O_2_QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy-Q",
+              "code_challenge_method": "S256"
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "started": {
+            "authorizationUrl": "https://openrouter.ai/auth?code_challenge=EioT2Zx24h55wPyNl_w5poRISvH1dNk-Sla1zkX3U4s&code_challenge_method=S256&key_label=T3+Code+%28Fixture+Mac%29&state=ICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM_W3eTr8vk",
+            "state": "ICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM_W3eTr8vk"
+          },
+          "pending": "pending",
+          "finished": {
+            "_tag": "OpenRouterSignInError",
+            "reason": "rejected"
+          },
+          "replay": {
+            "_tag": "OpenRouterSignInError",
+            "reason": "expired"
+          },
+          "status": "rejected",
+          "configured": false
+        }
+      }
+    },
+    {
+      "name": "bad_request_rejected",
+      "callbackUrl": null,
+      "state": null,
+      "replies": [
+        {
+          "status": 400,
+          "body": "x"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://openrouter.ai/api/v1/auth/keys",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "json": {
+              "code": "code-fixture",
+              "code_verifier": "QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O_2_QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy-Q",
+              "code_challenge_method": "S256"
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "started": {
+            "authorizationUrl": "https://openrouter.ai/auth?code_challenge=EioT2Zx24h55wPyNl_w5poRISvH1dNk-Sla1zkX3U4s&code_challenge_method=S256&key_label=T3+Code+%28Fixture+Mac%29&state=ICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM_W3eTr8vk",
+            "state": "ICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM_W3eTr8vk"
+          },
+          "pending": "pending",
+          "finished": {
+            "_tag": "OpenRouterSignInError",
+            "reason": "rejected"
+          },
+          "replay": {
+            "_tag": "OpenRouterSignInError",
+            "reason": "expired"
+          },
+          "status": "rejected",
+          "configured": false
+        }
+      }
+    },
+    {
+      "name": "server_error",
+      "callbackUrl": null,
+      "state": null,
+      "replies": [
+        {
+          "status": 502,
+          "body": "x"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://openrouter.ai/api/v1/auth/keys",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "json": {
+              "code": "code-fixture",
+              "code_verifier": "QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O_2_QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy-Q",
+              "code_challenge_method": "S256"
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "started": {
+            "authorizationUrl": "https://openrouter.ai/auth?code_challenge=EioT2Zx24h55wPyNl_w5poRISvH1dNk-Sla1zkX3U4s&code_challenge_method=S256&key_label=T3+Code+%28Fixture+Mac%29&state=ICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM_W3eTr8vk",
+            "state": "ICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM_W3eTr8vk"
+          },
+          "pending": "pending",
+          "finished": {
+            "_tag": "OpenRouterSignInError",
+            "reason": "unavailable"
+          },
+          "replay": {
+            "_tag": "OpenRouterSignInError",
+            "reason": "expired"
+          },
+          "status": "unavailable",
+          "configured": false
+        }
+      }
+    },
+    {
+      "name": "reply_without_key",
+      "callbackUrl": null,
+      "state": null,
+      "replies": [
+        {
+          "status": 200,
+          "body": "{\"token\":\"x\"}"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://openrouter.ai/api/v1/auth/keys",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "json": {
+              "code": "code-fixture",
+              "code_verifier": "QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O_2_QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy-Q",
+              "code_challenge_method": "S256"
+            }
+          },
+          "redirect": "error"
+        }
+      ],
+      "result": {
+        "ok": {
+          "started": {
+            "authorizationUrl": "https://openrouter.ai/auth?code_challenge=EioT2Zx24h55wPyNl_w5poRISvH1dNk-Sla1zkX3U4s&code_challenge_method=S256&key_label=T3+Code+%28Fixture+Mac%29&state=ICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM_W3eTr8vk",
+            "state": "ICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM_W3eTr8vk"
+          },
+          "pending": "pending",
+          "finished": {
+            "_tag": "OpenRouterSignInError",
+            "reason": "unavailable"
+          },
+          "replay": {
+            "_tag": "OpenRouterSignInError",
+            "reason": "expired"
+          },
+          "status": "unavailable",
+          "configured": false
+        }
+      }
+    },
+    {
+      "name": "unknown_state",
+      "callbackUrl": null,
+      "state": "not-a-started-state",
+      "replies": [],
+      "requests": [],
+      "result": {
+        "ok": {
+          "started": {
+            "authorizationUrl": "https://openrouter.ai/auth?code_challenge=EioT2Zx24h55wPyNl_w5poRISvH1dNk-Sla1zkX3U4s&code_challenge_method=S256&key_label=T3+Code+%28Fixture+Mac%29&state=ICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM_W3eTr8vk",
+            "state": "ICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM_W3eTr8vk"
+          },
+          "pending": "pending",
+          "finished": {
+            "_tag": "OpenRouterSignInError",
+            "reason": "expired"
+          },
+          "replay": {
+            "_tag": "OpenRouterSignInError",
+            "reason": "expired"
+          },
+          "status": "expired",
+          "configured": false
+        }
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "name": "empty",
+      "bodyBase64": "",
+      "valid": false
+    },
+    {
+      "name": "three_bytes",
+      "bodyBase64": "AAAA",
+      "valid": false
+    },
+    {
+      "name": "no_pcm",
+      "bodyBase64": "bgAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbXSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWV9",
+      "valid": false
+    },
+    {
+      "name": "length_past_end",
+      "bodyBase64": "oA8AAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbXSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWV9AAAAAA==",
+      "valid": false
+    },
+    {
+      "name": "length_over_limit",
+      "bodyBase64": "4ZMEAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbXSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWV9AAAAAA==",
+      "valid": false
+    },
+    {
+      "name": "minimal_defaults_silence_filter",
+      "bodyBase64": "bgAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbXSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWV9AQIDBA==",
+      "valid": true,
+      "options": {
+        "speechLanguage": "en",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "pcmBase64": "AQIDBA=="
+    },
+    {
+      "name": "extra_keys_ignored",
+      "bodyBase64": "lwAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbXSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWUsImV4dHJhIjoxLCJzcGVlY2hTaWxlbmNlRmlsdGVyaW5nIjpmYWxzZX0BAgMEBQ==",
+      "valid": true,
+      "options": {
+        "speechLanguage": "en",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": false
+      },
+      "pcmBase64": "AQIDBAU="
+    },
+    {
+      "name": "bad_utf8",
+      "bodyBase64": "AgAAAP/+AQ==",
+      "valid": false
+    },
+    {
+      "name": "not_json",
+      "bodyBase64": "AQAAAHsB",
+      "valid": false
+    },
+    {
+      "name": "short_language",
+      "bodyBase64": "bQAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlIiwic3BlZWNoVHJhbnNsYXRlVG9FbmdsaXNoIjpmYWxzZSwic3BlZWNoQ3VzdG9tV29yZHMiOltdLCJzcGVlY2hSZW1vdmVGaWxsZXJXb3JkcyI6dHJ1ZX0B",
+      "valid": false
+    },
+    {
+      "name": "long_language",
+      "bodyBase64": "fQAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJ4eHh4eHh4eHh4eHh4eHh4eCIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbXSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWV9AQ==",
+      "valid": false
+    },
+    {
+      "name": "missing_field",
+      "bodyBase64": "FwAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiJ9AQ==",
+      "valid": false
+    },
+    {
+      "name": "duplicate_words",
+      "bodyBase64": "rAAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbeyJ0ZXJtIjoiRm9vIiwiYWxpYXNlcyI6W119LHsidGVybSI6ImJhciIsImFsaWFzZXMiOlsiIGZvbyAiXX1dLCJzcGVlY2hSZW1vdmVGaWxsZXJXb3JkcyI6dHJ1ZX0B",
+      "valid": false
+    },
+    {
+      "name": "blank_word",
+      "bodyBase64": "iAAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbeyJ0ZXJtIjoiICAiLCJhbGlhc2VzIjpbXX1dLCJzcGVlY2hSZW1vdmVGaWxsZXJXb3JkcyI6dHJ1ZX0B",
+      "valid": false
+    },
+    {
+      "name": "too_many_aliases",
+      "bodyBase64": "qgAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbeyJ0ZXJtIjoiYSIsImFsaWFzZXMiOlsiYiIsImMiLCJkIiwiZSIsImYiLCJnIiwiaCIsImkiLCJqIl19XSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWV9AQ==",
+      "valid": false
+    },
+    {
+      "name": "long_term",
+      "bodyBase64": "uQAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbeyJ0ZXJtIjoieHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4IiwiYWxpYXNlcyI6W119XSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWV9AQ==",
+      "valid": false
+    },
+    {
+      "name": "too_many_hints",
+      "bodyBase64": "ogAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbXSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWUsInNwZWVjaEhpbnRzIjpbImEiLCJiIiwiYyIsImQiLCJlIiwiZiIsImciLCJoIiwiaSJdfQE=",
+      "valid": false
+    },
+    {
+      "name": "empty_hint",
+      "bodyBase64": "gQAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbXSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWUsInNwZWVjaEhpbnRzIjpbIiJdfQE=",
+      "valid": false
+    },
+    {
+      "name": "long_cue",
+      "bodyBase64": "uwAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbXSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWUsInNwZWVjaENvcnJlY3Rpb25Xb3JkIjoieHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4In0B",
+      "valid": false
+    },
+    {
+      "name": "empty_cue",
+      "bodyBase64": "nwAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbXSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWUsInNwZWVjaENvcnJlY3Rpb25Xb3JkIjoiIiwic3BlZWNoSGludHMiOlsiSGludCJdfQE=",
+      "valid": true,
+      "options": {
+        "speechLanguage": "en",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [],
+        "speechHints": [
+          "Hint"
+        ],
+        "speechRemoveFillerWords": true,
+        "speechCorrectionWord": "",
+        "speechSilenceFiltering": true
+      },
+      "pcmBase64": "AQ=="
+    },
+    {
+      "name": "null_hints",
+      "bodyBase64": "gQAAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbXSwic3BlZWNoUmVtb3ZlRmlsbGVyV29yZHMiOnRydWUsInNwZWVjaEhpbnRzIjpudWxsfQE=",
+      "valid": false
+    },
+    {
+      "name": "full_vocabulary",
+      "bodyBase64": "UwsAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbeyJ0ZXJtIjoidzAiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzEiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzIiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzMiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzQiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzUiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzYiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzciLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzgiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzkiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzEwIiwiYWxpYXNlcyI6W119LHsidGVybSI6IncxMSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MTIiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzEzIiwiYWxpYXNlcyI6W119LHsidGVybSI6IncxNCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MTUiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzE2IiwiYWxpYXNlcyI6W119LHsidGVybSI6IncxNyIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MTgiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzE5IiwiYWxpYXNlcyI6W119LHsidGVybSI6IncyMCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MjEiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzIyIiwiYWxpYXNlcyI6W119LHsidGVybSI6IncyMyIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MjQiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzI1IiwiYWxpYXNlcyI6W119LHsidGVybSI6IncyNiIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MjciLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzI4IiwiYWxpYXNlcyI6W119LHsidGVybSI6IncyOSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MzAiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzMxIiwiYWxpYXNlcyI6W119LHsidGVybSI6InczMiIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MzMiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzM0IiwiYWxpYXNlcyI6W119LHsidGVybSI6InczNSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MzYiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzM3IiwiYWxpYXNlcyI6W119LHsidGVybSI6InczOCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MzkiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzQwIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc0MSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NDIiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzQzIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc0NCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NDUiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzQ2IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc0NyIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NDgiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzQ5IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc1MCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NTEiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzUyIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc1MyIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NTQiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzU1IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc1NiIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NTciLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzU4IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc1OSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NjAiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzYxIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc2MiIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NjMiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzY0IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc2NSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NjYiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzY3IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc2OCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NjkiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzcwIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc3MSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NzIiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzczIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc3NCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NzUiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzc2IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc3NyIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NzgiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzc5IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc4MCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3ODEiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzgyIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc4MyIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3ODQiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzg1IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc4NiIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3ODciLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzg4IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc4OSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3OTAiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzkxIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc5MiIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3OTMiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzk0IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc5NSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3OTYiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzk3IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc5OCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3OTkiLCJhbGlhc2VzIjpbXX1dLCJzcGVlY2hSZW1vdmVGaWxsZXJXb3JkcyI6dHJ1ZX0B",
+      "valid": true,
+      "options": {
+        "speechLanguage": "en",
+        "speechTranslateToEnglish": false,
+        "speechCustomWords": [
+          {
+            "term": "w0",
+            "aliases": []
+          },
+          {
+            "term": "w1",
+            "aliases": []
+          },
+          {
+            "term": "w2",
+            "aliases": []
+          },
+          {
+            "term": "w3",
+            "aliases": []
+          },
+          {
+            "term": "w4",
+            "aliases": []
+          },
+          {
+            "term": "w5",
+            "aliases": []
+          },
+          {
+            "term": "w6",
+            "aliases": []
+          },
+          {
+            "term": "w7",
+            "aliases": []
+          },
+          {
+            "term": "w8",
+            "aliases": []
+          },
+          {
+            "term": "w9",
+            "aliases": []
+          },
+          {
+            "term": "w10",
+            "aliases": []
+          },
+          {
+            "term": "w11",
+            "aliases": []
+          },
+          {
+            "term": "w12",
+            "aliases": []
+          },
+          {
+            "term": "w13",
+            "aliases": []
+          },
+          {
+            "term": "w14",
+            "aliases": []
+          },
+          {
+            "term": "w15",
+            "aliases": []
+          },
+          {
+            "term": "w16",
+            "aliases": []
+          },
+          {
+            "term": "w17",
+            "aliases": []
+          },
+          {
+            "term": "w18",
+            "aliases": []
+          },
+          {
+            "term": "w19",
+            "aliases": []
+          },
+          {
+            "term": "w20",
+            "aliases": []
+          },
+          {
+            "term": "w21",
+            "aliases": []
+          },
+          {
+            "term": "w22",
+            "aliases": []
+          },
+          {
+            "term": "w23",
+            "aliases": []
+          },
+          {
+            "term": "w24",
+            "aliases": []
+          },
+          {
+            "term": "w25",
+            "aliases": []
+          },
+          {
+            "term": "w26",
+            "aliases": []
+          },
+          {
+            "term": "w27",
+            "aliases": []
+          },
+          {
+            "term": "w28",
+            "aliases": []
+          },
+          {
+            "term": "w29",
+            "aliases": []
+          },
+          {
+            "term": "w30",
+            "aliases": []
+          },
+          {
+            "term": "w31",
+            "aliases": []
+          },
+          {
+            "term": "w32",
+            "aliases": []
+          },
+          {
+            "term": "w33",
+            "aliases": []
+          },
+          {
+            "term": "w34",
+            "aliases": []
+          },
+          {
+            "term": "w35",
+            "aliases": []
+          },
+          {
+            "term": "w36",
+            "aliases": []
+          },
+          {
+            "term": "w37",
+            "aliases": []
+          },
+          {
+            "term": "w38",
+            "aliases": []
+          },
+          {
+            "term": "w39",
+            "aliases": []
+          },
+          {
+            "term": "w40",
+            "aliases": []
+          },
+          {
+            "term": "w41",
+            "aliases": []
+          },
+          {
+            "term": "w42",
+            "aliases": []
+          },
+          {
+            "term": "w43",
+            "aliases": []
+          },
+          {
+            "term": "w44",
+            "aliases": []
+          },
+          {
+            "term": "w45",
+            "aliases": []
+          },
+          {
+            "term": "w46",
+            "aliases": []
+          },
+          {
+            "term": "w47",
+            "aliases": []
+          },
+          {
+            "term": "w48",
+            "aliases": []
+          },
+          {
+            "term": "w49",
+            "aliases": []
+          },
+          {
+            "term": "w50",
+            "aliases": []
+          },
+          {
+            "term": "w51",
+            "aliases": []
+          },
+          {
+            "term": "w52",
+            "aliases": []
+          },
+          {
+            "term": "w53",
+            "aliases": []
+          },
+          {
+            "term": "w54",
+            "aliases": []
+          },
+          {
+            "term": "w55",
+            "aliases": []
+          },
+          {
+            "term": "w56",
+            "aliases": []
+          },
+          {
+            "term": "w57",
+            "aliases": []
+          },
+          {
+            "term": "w58",
+            "aliases": []
+          },
+          {
+            "term": "w59",
+            "aliases": []
+          },
+          {
+            "term": "w60",
+            "aliases": []
+          },
+          {
+            "term": "w61",
+            "aliases": []
+          },
+          {
+            "term": "w62",
+            "aliases": []
+          },
+          {
+            "term": "w63",
+            "aliases": []
+          },
+          {
+            "term": "w64",
+            "aliases": []
+          },
+          {
+            "term": "w65",
+            "aliases": []
+          },
+          {
+            "term": "w66",
+            "aliases": []
+          },
+          {
+            "term": "w67",
+            "aliases": []
+          },
+          {
+            "term": "w68",
+            "aliases": []
+          },
+          {
+            "term": "w69",
+            "aliases": []
+          },
+          {
+            "term": "w70",
+            "aliases": []
+          },
+          {
+            "term": "w71",
+            "aliases": []
+          },
+          {
+            "term": "w72",
+            "aliases": []
+          },
+          {
+            "term": "w73",
+            "aliases": []
+          },
+          {
+            "term": "w74",
+            "aliases": []
+          },
+          {
+            "term": "w75",
+            "aliases": []
+          },
+          {
+            "term": "w76",
+            "aliases": []
+          },
+          {
+            "term": "w77",
+            "aliases": []
+          },
+          {
+            "term": "w78",
+            "aliases": []
+          },
+          {
+            "term": "w79",
+            "aliases": []
+          },
+          {
+            "term": "w80",
+            "aliases": []
+          },
+          {
+            "term": "w81",
+            "aliases": []
+          },
+          {
+            "term": "w82",
+            "aliases": []
+          },
+          {
+            "term": "w83",
+            "aliases": []
+          },
+          {
+            "term": "w84",
+            "aliases": []
+          },
+          {
+            "term": "w85",
+            "aliases": []
+          },
+          {
+            "term": "w86",
+            "aliases": []
+          },
+          {
+            "term": "w87",
+            "aliases": []
+          },
+          {
+            "term": "w88",
+            "aliases": []
+          },
+          {
+            "term": "w89",
+            "aliases": []
+          },
+          {
+            "term": "w90",
+            "aliases": []
+          },
+          {
+            "term": "w91",
+            "aliases": []
+          },
+          {
+            "term": "w92",
+            "aliases": []
+          },
+          {
+            "term": "w93",
+            "aliases": []
+          },
+          {
+            "term": "w94",
+            "aliases": []
+          },
+          {
+            "term": "w95",
+            "aliases": []
+          },
+          {
+            "term": "w96",
+            "aliases": []
+          },
+          {
+            "term": "w97",
+            "aliases": []
+          },
+          {
+            "term": "w98",
+            "aliases": []
+          },
+          {
+            "term": "w99",
+            "aliases": []
+          }
+        ],
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true
+      },
+      "pcmBase64": "AQ=="
+    },
+    {
+      "name": "too_much_vocabulary",
+      "bodyBase64": "cAsAAHsic3BlZWNoTGFuZ3VhZ2UiOiJlbiIsInNwZWVjaFRyYW5zbGF0ZVRvRW5nbGlzaCI6ZmFsc2UsInNwZWVjaEN1c3RvbVdvcmRzIjpbeyJ0ZXJtIjoidzAiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzEiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzIiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzMiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzQiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzUiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzYiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzciLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzgiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzkiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzEwIiwiYWxpYXNlcyI6W119LHsidGVybSI6IncxMSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MTIiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzEzIiwiYWxpYXNlcyI6W119LHsidGVybSI6IncxNCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MTUiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzE2IiwiYWxpYXNlcyI6W119LHsidGVybSI6IncxNyIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MTgiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzE5IiwiYWxpYXNlcyI6W119LHsidGVybSI6IncyMCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MjEiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzIyIiwiYWxpYXNlcyI6W119LHsidGVybSI6IncyMyIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MjQiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzI1IiwiYWxpYXNlcyI6W119LHsidGVybSI6IncyNiIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MjciLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzI4IiwiYWxpYXNlcyI6W119LHsidGVybSI6IncyOSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MzAiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzMxIiwiYWxpYXNlcyI6W119LHsidGVybSI6InczMiIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MzMiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzM0IiwiYWxpYXNlcyI6W119LHsidGVybSI6InczNSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MzYiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzM3IiwiYWxpYXNlcyI6W119LHsidGVybSI6InczOCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3MzkiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzQwIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc0MSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NDIiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzQzIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc0NCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NDUiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzQ2IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc0NyIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NDgiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzQ5IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc1MCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NTEiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzUyIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc1MyIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NTQiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzU1IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc1NiIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NTciLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzU4IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc1OSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NjAiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzYxIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc2MiIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NjMiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzY0IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc2NSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NjYiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzY3IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc2OCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NjkiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzcwIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc3MSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NzIiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzczIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc3NCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NzUiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzc2IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc3NyIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3NzgiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzc5IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc4MCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3ODEiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzgyIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc4MyIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3ODQiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzg1IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc4NiIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3ODciLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzg4IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc4OSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3OTAiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzkxIiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc5MiIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3OTMiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzk0IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc5NSIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3OTYiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzk3IiwiYWxpYXNlcyI6W119LHsidGVybSI6Inc5OCIsImFsaWFzZXMiOltdfSx7InRlcm0iOiJ3OTkiLCJhbGlhc2VzIjpbXX0seyJ0ZXJtIjoidzEwMCIsImFsaWFzZXMiOltdfV0sInNwZWVjaFJlbW92ZUZpbGxlcldvcmRzIjp0cnVlfQE=",
+      "valid": false
+    }
+  ],
+  "text": {
+    "aliases": [
+      {
+        "text": "hello tee three code and TEE THREE CODE",
+        "words": [
+          {
+            "term": "T3 Code",
+            "aliases": [
+              "tee three code"
+            ]
+          }
+        ],
+        "out": "hello T3 Code and T3 Code"
+      },
+      {
+        "text": "Tee three coder tee three code_x tee-three code",
+        "words": [
+          {
+            "term": "T3 Code",
+            "aliases": [
+              "tee three code",
+              "tee-three code"
+            ]
+          }
+        ],
+        "out": "Tee three coder tee three code_x T3 Code"
+      },
+      {
+        "text": "go to see sharp, c#, C# now",
+        "words": [
+          {
+            "term": "C#",
+            "aliases": [
+              "see sharp"
+            ]
+          }
+        ],
+        "out": "go to C#, C#, C# now"
+      },
+      {
+        "text": "k8s and kubernetes and K8S",
+        "words": [
+          {
+            "term": "Kubernetes",
+            "aliases": [
+              "k8s"
+            ]
+          }
+        ],
+        "out": "Kubernetes and Kubernetes and Kubernetes"
+      },
+      {
+        "text": "漢字foo漢字 éfoo foo",
+        "words": [
+          {
+            "term": "foo",
+            "aliases": []
+          },
+          {
+            "term": "Foo",
+            "aliases": [
+              "fOO"
+            ]
+          }
+        ],
+        "out": "漢字Foo漢字 éfoo Foo"
+      },
+      {
+        "text": "nothing to see",
+        "words": [],
+        "out": "nothing to see"
+      },
+      {
+        "text": "ab abc abcd",
+        "words": [
+          {
+            "term": "X",
+            "aliases": [
+              "ab",
+              "abc"
+            ]
+          },
+          {
+            "term": "Y",
+            "aliases": [
+              "abcd"
+            ]
+          }
+        ],
+        "out": "X X Y"
+      },
+      {
+        "text": "straße STRASSE",
+        "words": [
+          {
+            "term": "Street",
+            "aliases": [
+              "straße"
+            ]
+          }
+        ],
+        "out": "Street STRASSE"
+      }
+    ],
+    "fillers": [
+      {
+        "text": "Um, so uh, I think hmm we should. Uhm ok",
+        "language": "en",
+        "out": "so I think we should. ok"
+      },
+      {
+        "text": "umbrella uh-huh uhh, mmm. Ah eh",
+        "language": "en",
+        "out": "umbrella -huh"
+      },
+      {
+        "text": "Um this stays in auto",
+        "language": "auto",
+        "out": "Um this stays in auto"
+      },
+      {
+        "text": "Äh das ist ähm gut, euh",
+        "language": "de",
+        "out": "das ist gut, euh"
+      },
+      {
+        "text": "Euh bonjour, um",
+        "language": "fr-CA",
+        "out": "bonjour, um"
+      },
+      {
+        "text": "Make it 42, sorry, 24 uh",
+        "language": "en",
+        "cue": "sorry",
+        "out": "Make it 42, sorry, 24"
+      },
+      {
+        "text": "I mean, wait no I mean  the other",
+        "language": "en",
+        "cue": "I  mean",
+        "out": "I mean, wait no I mean the other"
+      },
+      {
+        "text": "a.b uh. c\t\t d \n  uh  \r\n e",
+        "language": "en",
+        "out": "a.b c d\n\r\ne"
+      },
+      {
+        "text": "хм ммм привет",
+        "language": "ru",
+        "out": "привет"
+      },
+      {
+        "text": "  uh  ",
+        "language": "en",
+        "cue": "",
+        "out": ""
+      },
+      {
+        "text": "regex (a+) um",
+        "language": "en",
+        "cue": "(a+)",
+        "out": "regex (a+)"
+      }
+    ]
+  },
+  "errors": {
+    "cloudSpeechError": {
+      "_tag": "CloudSpeechError",
+      "provider": "xai",
+      "reason": "rate-limit"
+    },
+    "synthesisError": {
+      "_tag": "SpeechSynthesisError",
+      "provider": "elevenlabs",
+      "reason": "unavailable"
+    },
+    "signInError": {
+      "_tag": "OpenRouterSignInError",
+      "reason": "expired"
+    }
+  }
+}
