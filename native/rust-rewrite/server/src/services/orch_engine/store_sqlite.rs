@@ -29,6 +29,22 @@ pub fn commit_single_thread(
     input: CommitInput<'_>,
     apply_projection: impl FnOnce(&Transaction<'_>, &[StoredEvent]) -> Stored<()>,
 ) -> Stored<SqliteCommitted> {
+    commit_inner(store, input, false, apply_projection)
+}
+
+/// The engine's ordinary commit: turn-item positions are normalized before the
+/// append (`EventSink.normalizeEvents`) and every event is folded into the
+/// projection rows in the same transaction.
+pub fn commit_projected(store: &Store, input: CommitInput<'_>) -> Stored<SqliteCommitted> {
+    commit_inner(store, input, true, super::projection_sqlite::apply_stored)
+}
+
+fn commit_inner(
+    store: &Store,
+    input: CommitInput<'_>,
+    normalize: bool,
+    apply_projection: impl FnOnce(&Transaction<'_>, &[StoredEvent]) -> Stored<()>,
+) -> Stored<SqliteCommitted> {
     let thread = input.command.thread_id();
     let id = input.command.command_id();
     if matches!(
@@ -76,11 +92,15 @@ pub fn commit_single_thread(
             cancelled_effect_ids: Vec::new(),
         });
     }
-    let rows: Vec<_> = input.events.iter().map(agent_event).collect();
+    let mut events = input.events.to_vec();
+    if normalize {
+        super::projection_sqlite::normalize_turn_items(&tx, &mut events)?;
+    }
+    let rows: Vec<_> = events.iter().map(agent_event).collect();
     let appended = EventStore::append_in_transaction(&tx, Some(id.as_str()), &rows)?;
     let stored_events: Vec<_> = appended
         .iter()
-        .zip(input.events)
+        .zip(&events)
         .map(|(row, event)| {
             Ok(StoredEvent {
                 sequence: sequence_number(row.sequence)?,

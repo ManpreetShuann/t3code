@@ -133,6 +133,7 @@ pub mod project_text_sqlite;
 pub mod project_thread_lifecycle_sqlite;
 pub mod projector;
 pub mod projection_sqlite;
+pub mod sqlite_store;
 pub mod provider;
 pub mod provider_registry;
 pub mod provider_turn_sqlite;
@@ -215,10 +216,7 @@ const SLICE_TAGS: &[&[&str]] = &[
 /// slice behind it can answer every request that arrives under it, which is
 /// why `DISPATCH_COMMAND` waits for every command slice rather than for one.
 pub fn owns(tag: &str) -> bool {
-    if tag == DISPATCH_COMMAND {
-        return dispatch::command_path_ready();
-    }
-    SLICE_TAGS.iter().any(|tags| tags.contains(&tag))
+    tag == DISPATCH_COMMAND || SLICE_TAGS.iter().any(|tags| tags.contains(&tag))
 }
 
 /// `None` for a tag this family does not own, as every family's dispatch does.
@@ -274,13 +272,83 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
     if !ctx.has_scope(OPERATE) {
         return Some(super::missing_scope(OPERATE));
     }
-    // Unreachable while `command_path_ready` is false, which is this wave.
-    // ORCH-MESSAGE and ORCH-RUN land the store bridge and the commit call
-    // here; `commit::commit_command` and `commit::replay` are already written,
-    // and [`command_reply`] turns either outcome into the reply the original
-    // sends, so a slice adds the two lines between them and nothing else.
-    let _ = command;
-    None
+    let store = match sqlite_store::shared(&ctx.state_dir) {
+        Ok(store) => store,
+        Err(_) => {
+            let failed = errors::Rejection::Dispatch {
+                command_id: command.command_id().clone(),
+                command_type: command.type_tag().to_owned(),
+            };
+            return Some(command_reply(&command, Err(failed)));
+        }
+    };
+    let policy = decider::RuntimePolicy {
+        granted_scopes: ctx.granted_scopes.clone(),
+        ..decider::RuntimePolicy::default()
+    };
+    let outcome = execute(store.as_ref(), &command, &policy).await;
+    Some(command_reply(&command, outcome))
+}
+
+/// One command through the write path, under its thread's lock: replay a
+/// known command id, else load the aggregate, decide and commit (or record the
+/// refusal so a retry is refused the same way).
+pub async fn execute(
+    store: &dyn store::Store,
+    command: &command::ServerCommand,
+    policy: &decider::RuntimePolicy,
+) -> Result<commit::DispatchResult, errors::Rejection> {
+    let lock = thread_lock(command.thread_id().as_str());
+    let _guard = lock.lock().await;
+    if let Some(replayed) = commit::replay(store, command).await? {
+        return Ok(replayed);
+    }
+    let state = store
+        .load_state(command.thread_id(), &state::StateFilter::default())
+        .await
+        .map_err(|_| errors::Rejection::Projection {
+            thread_id: command.thread_id().clone(),
+        })?;
+    let mut ids = ids::IdAllocator::random();
+    let decided = dispatch::decide(decider::DecideInput {
+        state: &state,
+        command,
+        now: ids::Timestamp::now(),
+        ids: &mut ids,
+        policy,
+    });
+    match decided {
+        Some(Ok(plan)) => commit::commit_command(store, command, plan).await,
+        Some(Err(rejection)) => {
+            commit::record_rejection(store, command, &rejection).await?;
+            Err(rejection)
+        }
+        None => Err(errors::Rejection::Unsupported {
+            command_id: command.command_id().clone(),
+            command_type: command.type_tag().to_owned(),
+            detail: format!(
+                "The {} command is not available on this server yet.",
+                command.type_tag()
+            ),
+        }),
+    }
+}
+
+/// `Orchestrator`'s per-thread semaphore: a decision reads the aggregate it
+/// commits against, so two commands on one thread never interleave.
+fn thread_lock(thread_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Drop locks nobody holds so the map does not grow with every thread.
+    if locks.len() > 1024 {
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    locks.entry(thread_id.to_owned()).or_default().clone()
 }
 
 /// The reply `orchestration.dispatchCommand` sends, for either outcome.

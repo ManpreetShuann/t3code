@@ -194,7 +194,7 @@ fn deleted_thread_stop_is_receipt_only_without_claiming_rpc() {
     assert_eq!(ids.issued(), 0);
     state.thread.as_mut().unwrap()["deletedAt"] = serde_json::Value::Null;
     assert!(orch_engine::dispatch::decide(input(&state, &cmd, &mut ids, &policy)).is_none());
-    assert!(!orch_engine::owns("orchestration.dispatchCommand"));
+    assert!(orch_engine::owns("orchestration.dispatchCommand"));
     assert!(!orch_engine::owns("orchestration.forceStopThread"));
 }
 

@@ -21,7 +21,7 @@ use t3_native_server::services::orch_engine::{
     self, command, commit, decider, dispatch, effect, errors, event, fake, ids, plan, projector,
     provider, provider_registry, state, store, turn_item,
 };
-use t3_native_server::services::{Dispatch, Lane, ServiceContext};
+use t3_native_server::services::{Dispatch, Lane};
 
 const THREAD: &str = "thread-1";
 const NOW: &str = "2026-03-01T12:00:00.000Z";
@@ -55,9 +55,9 @@ fn the_catalogs_hold_the_contract_surface() {
         .variants()
         .filter(|variant| variant.origin == command::Origin::Internal)
         .count();
-    assert_eq!(client, 59, "client commands");
-    assert_eq!(internal, 21, "server-only commands");
-    assert_eq!(command::catalog().len(), 80, "commands in all");
+    assert_eq!(client, 60, "client commands");
+    assert_eq!(internal, 22, "server-only commands");
+    assert_eq!(command::catalog().len(), 82, "commands in all");
     assert_eq!(event::kinds().len(), 50, "domain event types");
     assert_eq!(effect::kinds().len(), 18, "effect requests");
     assert_eq!(turn_item::kinds().len(), 27, "turn item types");
@@ -242,6 +242,7 @@ fn the_aggregate_keying_matches_the_original_switch() {
         "delegated_task.completion-delivery.dispose",
         "delegated_task.remote.complete",
         "delegated_task.remote.request",
+        "delegated_task.remote.start",
         "delegated_task.remote.stop",
         "delegated_task.request",
         "delegated_task.wake-policy",
@@ -1199,14 +1200,13 @@ fn the_routing_table_covers_the_command_catalog_exactly() {
     assert_eq!(dispatch::owner("thread.explode"), None);
 }
 
-/// The scaffold answers nothing, which is the point: a Stage-B slice turns its
-/// own tag on by filling in its own file's list, and until the last command
-/// slice lands the engine does not claim `orchestration.dispatchCommand` at
-/// all. So the server's behaviour and the existing suite are untouched.
+/// The engine owns `orchestration.dispatchCommand` outright: a command whose
+/// slice is not ported is refused with `Unsupported` instead of falling
+/// through to a lane that never answers. The other slice tags stay unclaimed
+/// until their slice lands.
 #[tokio::test]
-async fn incomplete_command_slices_do_not_activate_the_rpc() {
-    assert!(!dispatch::command_path_ready());
-    assert!(!orch_engine::owns(orch_engine::DISPATCH_COMMAND));
+async fn dispatch_command_is_owned_and_unported_commands_are_refused() {
+    assert!(orch_engine::owns(orch_engine::DISPATCH_COMMAND));
     for tag in [
         "orchestration.launchThread",
         "orchestration.forceStopThread",
@@ -1223,16 +1223,25 @@ async fn incomplete_command_slices_do_not_activate_the_rpc() {
         assert!(!orch_engine::owns(tag), "{tag} is claimed");
     }
 
-    let context = context();
-    for tag in [orch_engine::DISPATCH_COMMAND, "orchestration.launchThread"] {
-        let payload = json!({"type": "thread.archive", "commandId": "c", "threadId": THREAD});
-        assert!(
-            orch_engine::dispatch(&context, tag, &payload)
-                .await
-                .is_none(),
-            "{tag} answered"
-        );
+    let dir = tempfile::tempdir().unwrap();
+    let context = Lane {
+        state_dir: dir.path().to_owned(),
+        workspace_root: std::env::temp_dir(),
     }
+    .context(&["orchestration:operate", "orchestration:read"]);
+    let payload = json!({"type": "thread.archive", "commandId": "c", "threadId": THREAD});
+    assert!(
+        orch_engine::dispatch(&context, "orchestration.launchThread", &payload)
+            .await
+            .is_none()
+    );
+    let Some(Dispatch::Failure(error)) =
+        orch_engine::dispatch(&context, orch_engine::DISPATCH_COMMAND, &payload).await
+    else {
+        panic!("dispatchCommand must answer");
+    };
+    assert_eq!(error["_tag"], "OrchestrationV2DispatchCommandError");
+    assert_eq!(error["commandType"], "thread.archive");
 
     // The not-yet-implemented slices remain inert. Implemented pure decisions
     // are tested separately; their presence must not activate the RPC above.
@@ -1263,13 +1272,6 @@ async fn incomplete_command_slices_do_not_activate_the_rpc() {
     }
 }
 
-fn context() -> ServiceContext {
-    Lane {
-        state_dir: std::env::temp_dir().join("orch-core-no-state"),
-        workspace_root: std::env::temp_dir(),
-    }
-    .context(&["orchestration:operate", "orchestration:read"])
-}
 
 /// An id allocator is how a decider stays pure, and a seeded one is how a
 /// slice's test pins a full event sequence.
