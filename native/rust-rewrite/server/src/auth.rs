@@ -2,6 +2,9 @@ mod acp_chat;
 mod acp_fixture;
 #[cfg(target_os = "linux")]
 mod browser_trace_ingest;
+#[cfg(test)]
+#[path = "auth/local_pairing_sqlite.rs"]
+mod local_pairing_sqlite;
 #[cfg(all(test, unix))]
 mod original_bound_dispatch_tests;
 #[cfg(all(test, unix))]

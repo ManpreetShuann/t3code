@@ -5,8 +5,8 @@ use crate::services::orch_engine::root_launch_title_outbox::claim_fresh_initial_
 
 impl DormantShellOwner {
     /// Complete one proved fixture title effect. The generator must be pure and
-    /// bounded; None records a legitimate generation failure. Already completed
-    /// requests currently fail closed without invoking the generator again.
+    /// bounded; None records a legitimate generation failure. Exact completed
+    /// retries reprove the receipt and current state without rerunning generation.
     pub(in crate::services::orch_engine) fn complete_private_titled_root_launch(
         &self,
         create: &ServerCommand,
@@ -32,7 +32,11 @@ impl DormantShellOwner {
         let thread = create.thread_id().as_str();
         let completion_id = format!("{launch_id}:title-complete");
         if receipts.get(&completion_id)?.is_some() {
-            return Err(refused());
+            let witness = root_launch_title_completed_replay::prove_completed_titled_launch(
+                &tx, self, create, message, text,
+            )?;
+            tx.commit()?;
+            return Ok(witness.completion_sequence);
         }
         let launch = receipts.get(launch_id)?.ok_or_else(refused)?;
         let admitted =
@@ -211,11 +215,36 @@ fn titled_root_completion_is_atomic_and_retries_never_generate_twice() {
         })
         .unwrap();
     assert!(sequence > pending.sequence);
+    assert_eq!(
+        owner
+            .complete_private_titled_root_launch(&create, &message, prompt, |_| {
+                panic!("completed retry invoked generator")
+            })
+            .unwrap(),
+        sequence
+    );
+    let replay = admit().unwrap();
+    assert!(replay.resumed);
+    assert_eq!(replay.sequence, pending.sequence);
+    assert_eq!(replay.run, pending.run);
+    assert_eq!(replay.provider_session_id, pending.provider_session_id);
+    assert_eq!(replay.projection["thread"]["title"], "Clearer tide chart");
+    assert_eq!(
+        replay.projection["thread"]["titleRegeneration"],
+        Value::Null
+    );
+    assert_eq!(
+        replay.projection["messages"],
+        pending.projection["messages"]
+    );
     assert!(
         owner
-            .complete_private_titled_root_launch(&create, &message, prompt, |_| panic!(
-                "completed retry invoked generator"
-            ),)
+            .admit_private_root_launch(&thread, &command, &create, &message, prompt)
+            .is_err()
+    );
+    assert!(
+        owner
+            .admit_private_titled_root_launch(&thread, &command, &create, &message, "altered input")
             .is_err()
     );
 

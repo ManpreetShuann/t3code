@@ -22,6 +22,9 @@ use crate::services::{
 mod root_launch_title;
 use root_launch_title::InitialTitle;
 #[cfg(test)]
+#[path = "root_launch_title_completed_replay.rs"]
+mod root_launch_title_completed_replay;
+#[cfg(test)]
 #[path = "root_launch_title_completion.rs"]
 mod root_launch_title_completion;
 
@@ -141,6 +144,18 @@ impl DormantShellOwner {
         }
         let receipts = ReceiptStore::on_connection(&tx);
         if let Some(receipt) = receipts.get(offered_launch.as_str())? {
+            #[cfg(test)]
+            if generate_title
+                && receipts
+                    .get(&format!("{offered_launch}:title-complete"))?
+                    .is_some()
+            {
+                let witness = root_launch_title_completed_replay::prove_completed_titled_launch(
+                    &tx, self, create, message, text,
+                )?;
+                tx.commit()?;
+                return Ok(witness.admission);
+            }
             let admitted = prove_replay_policy(
                 &tx,
                 self,
@@ -527,6 +542,28 @@ impl Plan {
         if let Some(title) = title {
             title.verify_exact_pending_outbox(tx)?;
         }
+        let thread_payload = title.map_or(&self.events[0].payload, |title| &title.event.payload);
+        self.read_projection_at(
+            tx,
+            owner,
+            terminal_sequence,
+            thread_payload,
+            title.is_some(),
+        )
+    }
+
+    // Only the original no-effect/pending verifier above, or a completed-title
+    // witness that has already checked the entire outbox, may use this reader.
+    // Everything except the verified thread title/head retains its original
+    // created identity and Preparing projection checks.
+    fn read_projection_at(
+        &self,
+        tx: &Transaction<'_>,
+        owner: &DormantShellOwner,
+        terminal_sequence: i64,
+        thread_payload: &Value,
+        verified_title_effect: bool,
+    ) -> Stored<Value> {
         let thread = &self.events[0].thread_id;
         let id = |i: usize| self.events[i].payload["id"].as_str().ok_or_else(refused);
         let now = self.events[0].occurred_at.as_str();
@@ -558,7 +595,7 @@ impl Plan {
                 FIRST_USER_ORDINAL,
                 id(7)?,
                 PREPARATION_ORDINAL,
-                title.is_some()
+                verified_title_effect
             ],
             |row| row.get(0),
         )?;
@@ -587,22 +624,24 @@ impl Plan {
             }
         }
 
+        let thread_updated_at = thread_payload["updatedAt"].as_str().ok_or_else(refused)?;
         let app = Self::read_fact_exact(
             tx,
-            title.map_or(&self.events[0].payload, |title| &title.event.payload),
+            thread_payload,
             "FROM orchestration_v2_projection_threads WHERE thread_id=?2 AND project_id=?3
               AND title=?4 AND provider_instance_id=?5 AND default_provider=?5
               AND runtime_mode='approval-required' AND interaction_mode=?6
               AND active_provider_thread_id IS NULL AND archived_at IS NULL AND deleted_at IS NULL
-              AND fork_run_ids_json IS NULL AND created_at=?7 AND updated_at=?7",
+              AND fork_run_ids_json IS NULL AND created_at=?7 AND updated_at=?8",
             params![
                 MAX_FACT_BYTES,
                 thread,
                 owner.project.as_str(),
-                self.events[0].payload["title"].as_str(),
+                thread_payload["title"].as_str(),
                 instance,
                 self.events[0].payload["interactionMode"].as_str(),
-                now
+                now,
+                thread_updated_at
             ],
         )?;
         let peer = self.read_fact(
@@ -671,7 +710,7 @@ impl Plan {
         let user = read_item(6, FIRST_USER_ORDINAL, "user_message", "completed")?;
         let preparation = read_item(7, PREPARATION_ORDINAL, "command_execution", "running")?;
         let projection = json!({
-            "thread": app, "updatedAt": now,
+            "thread": app, "updatedAt": thread_updated_at,
             "runs": [run], "attempts": [attempt], "nodes": [node], "providerThreads": [peer],
             "messages": [message], "turnItems": [&user, &preparation],
             "visibleTurnItems": [

@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use regex::Regex;
 use rusqlite::{Connection, Row, types::ValueRef};
 use serde_json::{Map, Value, json};
-use std::sync::LazyLock;
+use std::{collections::HashSet, sync::LazyLock};
 
 use super::db::{StoreError, Stored};
 
@@ -26,11 +26,77 @@ const SELECT: &str = "
     ORDER BY created_at ASC, project_id ASC
     LIMIT ?1";
 
+const SELECT_OWNED: &str = "
+    SELECT project_id, title, workspace_root, has_custom_title,
+           default_model_selection_json, default_thread_env_mode, auto_pull,
+           favicon_path, project_icon_json, scripts_json, tracked_folders_json,
+           pinned_at, archived_at, created_at, updated_at
+    FROM main.projection_projects
+    WHERE deleted_at IS NULL AND workspace_root COLLATE BINARY = ?1
+      AND project_id COLLATE BINARY IN (SELECT value FROM json_each(?2))
+    ORDER BY created_at ASC, project_id ASC
+    LIMIT ?3";
+
+/// An already-authorized read boundary for a held connection to a copied
+/// original store. Exact stored text is compared, never a resolved path. This
+/// does not authenticate callers or assert that a stored path is trustworthy.
+pub struct PersistedProjectScope {
+    workspace_root: String,
+    approved_projects: String,
+}
+
+impl PersistedProjectScope {
+    /// Supply the workspace and IDs established by the owner, not request
+    /// parameters. An empty authorized set is valid and cannot expose rows.
+    pub fn new(workspace_root: &str, approved_ids: &[&str]) -> Stored<Self> {
+        if workspace_root.len() > 4096
+            || clean(workspace_root)? != workspace_root
+            || workspace_root.chars().any(char::is_control)
+            || approved_ids.len() > MAX_ROWS
+        {
+            return Err(invalid());
+        }
+        let mut unique = HashSet::new();
+        for &id in approved_ids {
+            if id.len() > 256
+                || clean(id)? != id
+                || id.chars().any(char::is_control)
+                || !unique.insert(id)
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(Self {
+            workspace_root: workspace_root.to_owned(),
+            approved_projects: serde_json::to_string(approved_ids).map_err(|_| invalid())?,
+        })
+    }
+}
+
+/// Read several approved projects from one exact workspace, retaining the
+/// original DTO and creation/ID ordering. Authorization filters in SQLite
+/// before row decoding, so unauthorized bytes cannot affect the response.
+pub fn read_scoped_persisted_project_snapshot(
+    sql: &Connection,
+    scope: &PersistedProjectScope,
+    observed_at: Timestamp,
+) -> Stored<Value> {
+    read_snapshot(sql, Some(scope), observed_at)
+}
+
 /// Implements ProjectStoreV2.list()'s filter and ordering, and
 /// ProjectService.toProject's persisted fields at the pinned baseline.
 /// Repository identity and discovered favicon are null unless a favicon
 /// override was stored. Legacy unordered model options are unsupported.
 pub fn read_persisted_project_snapshot(sql: &Connection, observed_at: Timestamp) -> Stored<Value> {
+    read_snapshot(sql, None, observed_at)
+}
+
+fn read_snapshot(
+    sql: &Connection,
+    scope: Option<&PersistedProjectScope>,
+    observed_at: Timestamp,
+) -> Stored<Value> {
     if !sql.is_readonly("main").map_err(unavailable)? {
         return Err(invalid());
     }
@@ -49,10 +115,23 @@ pub fn read_persisted_project_snapshot(sql: &Connection, observed_at: Timestamp)
         return Err(invalid());
     }
     let projects = {
-        let mut statement = tx.prepare(SELECT).map_err(unavailable)?;
-        let mut rows = statement
-            .query([(MAX_ROWS + 1) as i64])
+        let mut statement = tx
+            .prepare(if scope.is_some() {
+                SELECT_OWNED
+            } else {
+                SELECT
+            })
             .map_err(unavailable)?;
+        let row_limit = (MAX_ROWS + 1) as i64;
+        let mut rows = match scope {
+            Some(scope) => statement.query(rusqlite::params![
+                scope.workspace_root,
+                scope.approved_projects,
+                row_limit
+            ]),
+            None => statement.query([row_limit]),
+        }
+        .map_err(unavailable)?;
         let mut projects = Vec::new();
         let mut limit = MAX_SNAPSHOT_BYTES;
         while let Some(row) = rows.next().map_err(unavailable)? {
@@ -462,6 +541,83 @@ mod tests {
         assert_eq!(rows[2]["defaultModelSelection"], Value::Null);
         assert_eq!(rows[2]["scripts"], json!([]));
         assert_eq!(read(&path).unwrap(), snapshot);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn scoped_persisted_project_snapshot_filters_before_decode_and_preserves_order() {
+        const ROOT: &str = "/generated-workspace/exact";
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("statev2.sqlite");
+        let sql = fixture(&path);
+        for (id, root, created, deleted, scripts) in [
+            ("at-b", ROOT, D1, None, "[]"),
+            ("at-a", ROOT, D1, None, "[]"),
+            ("later", ROOT, D2, None, "[]"),
+            ("removed", ROOT, D1, Some(D2), "[]"),
+            ("unapproved", ROOT, D1, None, "malformed unauthorized row"),
+            (
+                "other-root",
+                "/generated-workspace/exact/",
+                D1,
+                None,
+                "malformed row",
+            ),
+        ] {
+            sql.execute(
+                "INSERT INTO projection_projects
+                 (project_id,title,workspace_root,scripts_json,created_at,updated_at,deleted_at)
+                 VALUES(?1,?1,?2,?3,?4,?5,?6)",
+                params![id, root, scripts, created, D2, deleted],
+            )
+            .unwrap();
+        }
+        sql.execute(
+            "UPDATE projection_projects SET archived_at=?1 WHERE project_id='at-a'",
+            [D2],
+        )
+        .unwrap();
+        sql.execute(
+            "UPDATE projection_projects SET pinned_at=?1, favicon_path='icon.svg'
+             WHERE project_id='at-b'",
+            [D2],
+        )
+        .unwrap();
+        let scope =
+            PersistedProjectScope::new(ROOT, &["other-root", "later", "removed", "at-b", "at-a"])
+                .unwrap();
+        let at = OBSERVED.parse().unwrap();
+        assert!(read_scoped_persisted_project_snapshot(&sql, &scope, at).is_err());
+        drop(sql);
+        let before = fs::read(&path).unwrap();
+        let reader = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .unwrap();
+        reader.pragma_update(None, "trusted_schema", false).unwrap();
+        let snapshot = read_scoped_persisted_project_snapshot(&reader, &scope, at).unwrap();
+        let rows = snapshot["projects"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["at-a", "at-b", "later"]
+        );
+        assert_eq!(rows[0]["archivedAt"], D2);
+        assert_eq!(rows[1]["pinnedAt"], D2);
+        assert_eq!(rows[1]["faviconPath"], "icon.svg");
+        assert_eq!(snapshot["updatedAt"], OBSERVED);
+        let empty = PersistedProjectScope::new(ROOT, &[]).unwrap();
+        assert_eq!(
+            read_scoped_persisted_project_snapshot(&reader, &empty, at).unwrap(),
+            json!({"projects":[],"updatedAt":OBSERVED})
+        );
+        let damaged = PersistedProjectScope::new(ROOT, &["at-a", "unapproved"]).unwrap();
+        assert!(read_scoped_persisted_project_snapshot(&reader, &damaged, at).is_err());
+        assert!(PersistedProjectScope::new(ROOT, &["at-a", "at-a"]).is_err());
+        assert!(PersistedProjectScope::new(ROOT, &[" at-a"]).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     }
