@@ -380,3 +380,32 @@ async fn mark_unread_rewinds_the_visit_to_the_presented_run() {
     let thread = projection(&ctx).await["thread"].clone();
     assert_eq!(thread["lastVisitedAt"], "2026-06-01T09:59:59.999Z");
 }
+
+#[tokio::test]
+async fn pull_requests_link_and_unlink_by_their_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    dispatch(&ctx, &create("cmd-create")).await.unwrap();
+    let link = json!({
+        "type": "thread.pull-request.link", "commandId": "cmd-link", "threadId": THREAD,
+        "host": "github.com", "repository": "T3Tools/T3Code", "number": 42,
+        "url": "https://github.com/T3Tools/T3Code/pull/42", "source": "manual",
+    });
+    dispatch(&ctx, &link).await.unwrap();
+    let links = projection(&ctx).await["thread"]["pullRequests"].clone();
+    assert_eq!(links.as_array().unwrap().len(), 1);
+    assert_eq!(links[0]["repository"], "t3tools/t3code");
+
+    // Another spelling of the same key finds the link.
+    let unlink = json!({
+        "type": "thread.pull-request.unlink", "commandId": "cmd-unlink", "threadId": THREAD,
+        "host": " GitHub.com ", "repository": "t3tools/T3CODE", "number": 42,
+    });
+    dispatch(&ctx, &unlink).await.unwrap();
+    assert_eq!(projection(&ctx).await["thread"]["pullRequests"], json!([]));
+
+    let mut bad = link.clone();
+    bad["commandId"] = json!("cmd-bad");
+    bad["number"] = json!(0);
+    dispatch(&ctx, &bad).await.unwrap_err();
+}

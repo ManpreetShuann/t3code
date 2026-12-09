@@ -29,6 +29,8 @@ pub const OWNED_COMMANDS: &[&str] = &[
     "thread.metadata.update",
     "thread.pin",
     "thread.pin.reorder",
+    "thread.pull-request.link",
+    "thread.pull-request.unlink",
     "thread.runtime-mode.set",
     "thread.settle",
     "thread.snooze",
@@ -509,6 +511,49 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
             thread.insert("interactionMode".into(), json!(mode.as_str()));
             touch(&mut thread, &now);
             "thread.interaction-mode-updated"
+        }
+        "thread.pull-request.link" | "thread.pull-request.unlink" => {
+            let read = |key| {
+                command
+                    .field(key)
+                    .and_then(nonempty_trimmed)
+                    .ok_or_else(refused)
+            };
+            let number = command
+                .field("number")
+                .and_then(Value::as_u64)
+                .filter(|number| (1..=MAX_SAFE_INTEGER).contains(number))
+                .ok_or_else(refused)?;
+            let link = if tag == "thread.pull-request.link" {
+                let source = command
+                    .field("source")
+                    .and_then(Value::as_str)
+                    .filter(|source| {
+                        matches!(
+                            *source,
+                            "manual" | "created" | "agent" | "stack" | "stack-dismissed"
+                        )
+                    })
+                    .ok_or_else(refused)?;
+                let web = match command.field("repositoryWebUrl") {
+                    None => None,
+                    Some(web) => Some(nonempty_trimmed(web).ok_or_else(refused)?),
+                };
+                Some((read("url")?, source, web))
+            } else {
+                None
+            };
+            super::thread_pull_requests::apply(
+                &mut thread,
+                &super::thread_pull_requests::LinkRequest {
+                    host: read("host")?,
+                    repository: read("repository")?,
+                    number,
+                    link,
+                },
+                &now,
+            );
+            "thread.pull-request-synced"
         }
         "thread.issue.link" | "thread.issue.unlink" => {
             let issue = IssueKey::read(command.body()).ok_or_else(refused)?;
@@ -1331,6 +1376,9 @@ fn group_part<'a>(group: Option<&'a Value>, key: &str) -> Option<&'a Value> {
 fn present(thread: &Map<String, Value>, field: &str) -> bool {
     thread.get(field).is_some_and(|v| !v.is_null())
 }
+
+/// `Number.MAX_SAFE_INTEGER`, the bound of an Effect `Int`.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 fn touch(thread: &mut Map<String, Value>, now: &Value) {
     thread.insert("updatedAt".into(), now.clone());

@@ -1028,5 +1028,332 @@
         "lastSnoozeWakeAt": "2026-01-04T00:00:00.000Z"
       }
     }
+  },
+  {
+    "label": "link a pull request by hand",
+    "command": {
+      "type": "thread.pull-request.link",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "github.com",
+      "repository": "T3Tools/T3Code",
+      "number": 42,
+      "url": "https://github.com/T3Tools/T3Code/pull/42",
+      "source": "manual"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "t3tools/t3code",
+            "number": 42,
+            "url": "https://github.com/T3Tools/T3Code/pull/42",
+            "source": "manual",
+            "linkedAt": "2026-01-04T00:00:00.000Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ],
+        "linkedPullRequest": null,
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "a manual link keeps the branch pull request ahead of it",
+    "command": {
+      "type": "thread.pull-request.link",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "github.com",
+      "repository": "T3Tools/T3Code",
+      "number": 42,
+      "url": "https://github.com/T3Tools/T3Code/pull/42",
+      "source": "manual"
+    },
+    "thread": {
+      "branchPullRequest": {
+        "projectId": "p1",
+        "repository": "acme/app",
+        "number": 7,
+        "url": "https://github.com/acme/app/pull/7"
+      }
+    },
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-01-04T00:00:00.000Z",
+            "snapshot": null,
+            "stack": null
+          },
+          {
+            "host": "github.com",
+            "repository": "t3tools/t3code",
+            "number": 42,
+            "url": "https://github.com/T3Tools/T3Code/pull/42",
+            "source": "manual",
+            "linkedAt": "2026-01-04T00:00:00.000Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ],
+        "linkedPullRequest": null,
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "linking a linked pull request again changes nothing",
+    "command": {
+      "type": "thread.pull-request.link",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "github.com",
+      "repository": "T3Tools/T3Code",
+      "number": 42,
+      "url": "https://github.com/T3Tools/T3Code/pull/42",
+      "source": "agent"
+    },
+    "thread": {
+      "pullRequests": [
+        {
+          "host": "github.com",
+          "repository": "t3tools/t3code",
+          "number": 42,
+          "url": "https://github.com/T3Tools/T3Code/pull/42",
+          "source": "manual",
+          "linkedAt": "2026-01-02T00:00:00.000Z",
+          "snapshot": null,
+          "stack": null
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {}
+    }
+  },
+  {
+    "label": "a GitCafe link takes its canonical URL",
+    "command": {
+      "type": "thread.pull-request.link",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "git.cafe",
+      "repository": "Owner/Repo",
+      "number": 9,
+      "url": "https://git.cafe/Owner/Repo/pull/9",
+      "source": "agent",
+      "repositoryWebUrl": "https://git.cafe/Owner/Repo"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "pullRequests": [
+          {
+            "host": "git.cafe",
+            "repository": "owner/repo",
+            "number": 9,
+            "url": "https://git.cafe/owner/repo/pulls/9",
+            "repositoryWebUrl": "https://git.cafe/Owner/Repo",
+            "source": "agent",
+            "linkedAt": "2026-01-04T00:00:00.000Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ],
+        "linkedPullRequest": null,
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "linking a dismissed pull request restores it",
+    "command": {
+      "type": "thread.pull-request.link",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "github.com",
+      "repository": "T3Tools/T3Code",
+      "number": 42,
+      "url": "https://github.com/T3Tools/T3Code/pull/42",
+      "source": "manual"
+    },
+    "thread": {
+      "pullRequests": [
+        {
+          "host": "github.com",
+          "repository": "t3tools/t3code",
+          "number": 42,
+          "url": "https://github.com/T3Tools/T3Code/pull/42",
+          "source": "stack-dismissed",
+          "linkedAt": "2026-01-02T00:00:00.000Z",
+          "snapshot": null,
+          "stack": null
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "t3tools/t3code",
+            "number": 42,
+            "url": "https://github.com/T3Tools/T3Code/pull/42",
+            "source": "manual",
+            "linkedAt": "2026-01-02T00:00:00.000Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ],
+        "linkedPullRequest": null,
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "unlinking a plain link removes it",
+    "command": {
+      "type": "thread.pull-request.unlink",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "github.com",
+      "repository": "t3tools/t3code",
+      "number": 42
+    },
+    "thread": {
+      "pullRequests": [
+        {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-01-02T00:00:00.000Z",
+          "snapshot": null,
+          "stack": null
+        },
+        {
+          "host": "github.com",
+          "repository": "t3tools/t3code",
+          "number": 42,
+          "url": "https://github.com/T3Tools/T3Code/pull/42",
+          "source": "manual",
+          "linkedAt": "2026-01-02T00:00:00.000Z",
+          "snapshot": null,
+          "stack": null
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-01-02T00:00:00.000Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ],
+        "linkedPullRequest": null,
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "label": "unlinking the branch pull request leaves a tombstone",
+    "command": {
+      "type": "thread.pull-request.unlink",
+      "commandId": "cmd-1",
+      "threadId": "t1",
+      "host": "GitHub.com",
+      "repository": "Acme/App",
+      "number": 7
+    },
+    "thread": {
+      "branchPullRequest": {
+        "projectId": "p1",
+        "repository": "acme/app",
+        "number": 7,
+        "url": "https://github.com/acme/app/pull/7"
+      },
+      "pullRequests": [
+        {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-01-02T00:00:00.000Z",
+          "snapshot": null,
+          "stack": null
+        }
+      ]
+    },
+    "event": {
+      "type": "thread.pull-request-synced",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "stack-dismissed",
+            "linkedAt": "2026-01-02T00:00:00.000Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ],
+        "linkedPullRequest": null,
+        "updatedAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
   }
 ]

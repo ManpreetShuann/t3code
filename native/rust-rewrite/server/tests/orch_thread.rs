@@ -221,7 +221,7 @@ fn issue_commands_refuse_invalid_keys_and_deleted_threads() {
 #[test]
 fn unimplemented_commands_remain_unclaimed() {
     let (answer, allocations) = decide(
-        &json!({"type":"thread.pull-request.unlink","commandId":"later","threadId":"t1","host":"github.com","repository":"o/r","number":1}),
+        &json!({"type":"thread.model-selection.set","commandId":"later","threadId":"t1","modelSelection":{"instanceId":"codex","model":"gpt-5"}}),
         Some(cases()[0]["thread"].clone()),
         "unused",
     );
