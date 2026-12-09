@@ -34,6 +34,8 @@ mod shared_history;
 mod thread_fixture;
 mod workspace_fixture;
 #[cfg(target_os = "linux")]
+mod workspace_shell_http;
+#[cfg(target_os = "linux")]
 mod workspace_thread_reads;
 
 use std::{
@@ -1790,6 +1792,10 @@ fn unique_header(headers: &HeaderMap, name: header::HeaderName) -> Option<Option
 }
 
 pub fn routes(state: BrowserAuth) -> Router {
+    let workspace_reads = cfg!(target_os = "linux")
+        && state.workspace_services.is_some()
+        && state.original_projects.is_none()
+        && state.project_rpc_event_shell.is_none();
     let router = Router::new()
         .route(AUTH_SESSION_PATH, get(get_session))
         .route(AUTH_BROWSER_SESSION_PATH, post(create_session));
@@ -1859,7 +1865,7 @@ pub fn routes(state: BrowserAuth) -> Router {
         router.merge(rpc::ticket_routes())
     } else {
         router
-            .merge(rpc::routes())
+            .merge(rpc::routes(!workspace_reads))
             .merge(acp_fixture::routes())
             .merge(acp_chat::routes())
             .merge(workspace_fixture::routes())
@@ -1886,11 +1892,10 @@ pub fn routes(state: BrowserAuth) -> Router {
     // The original thread routes are served by exactly one owner. The
     // normal workspace-service lane never reads either disposable fixture.
     #[cfg(target_os = "linux")]
-    let router = if state.workspace_services.is_some()
-        && state.original_projects.is_none()
-        && state.project_rpc_event_shell.is_none()
-    {
-        router.merge(workspace_thread_reads::routes())
+    let router = if workspace_reads {
+        router
+            .merge(workspace_thread_reads::routes())
+            .merge(workspace_shell_http::routes())
     } else {
         router
     };

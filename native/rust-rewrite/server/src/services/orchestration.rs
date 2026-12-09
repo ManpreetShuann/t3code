@@ -39,6 +39,8 @@ pub mod thread_search;
 pub mod thread_text_transcript;
 #[cfg(target_os = "linux")]
 pub(crate) mod workspace_thread_reads;
+#[cfg(target_os = "linux")]
+pub(crate) mod workspace_shell_http;
 
 use std::path::{Path, PathBuf};
 

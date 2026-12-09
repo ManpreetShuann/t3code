@@ -164,7 +164,7 @@ fn read_snapshot(
     }))
 }
 
-fn project(row: &Row<'_>) -> Stored<Value> {
+pub(super) fn project(row: &Row<'_>) -> Stored<Value> {
     let text = |column| row.get::<_, String>(column).map_err(unavailable);
     let optional = |column| row.get::<_, Option<String>>(column).map_err(unavailable);
     let bit = |column| match row.get::<_, i64>(column).map_err(unavailable)? {

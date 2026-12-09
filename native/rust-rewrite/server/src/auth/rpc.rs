@@ -30,11 +30,11 @@ mod original_cookie_upgrade_query;
 #[path = "rpc/original_device_startup.rs"]
 mod original_device_startup;
 #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
-#[path = "rpc/original_generated_optional_config.rs"]
-mod original_generated_optional_config;
-#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
 #[path = "rpc/original_generated_favicon.rs"]
 mod original_generated_favicon;
+#[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
+#[path = "rpc/original_generated_optional_config.rs"]
+mod original_generated_optional_config;
 #[cfg(all(target_os = "linux", feature = "private-first-message-fixture"))]
 #[path = "rpc/original_generated_optional_startup.rs"]
 mod original_generated_optional_startup;
@@ -205,9 +205,14 @@ async fn original_ticket_for(
     }
 }
 
-pub(super) fn routes() -> Router<BrowserAuth> {
-    ticket_routes()
-        .route("/api/orchestration/shell", get(http_shell))
+pub(super) fn routes(include_fixture_shell: bool) -> Router<BrowserAuth> {
+    let router = ticket_routes();
+    let router = if include_fixture_shell {
+        router.route("/api/orchestration/shell", get(http_shell))
+    } else {
+        router
+    };
+    router
         .route(
             "/api/orchestration/threads/{thread_id}/bounded",
             get(http_bounded),
