@@ -53,8 +53,6 @@ mod bound_acp_live_replay;
 pub mod bound_acp_model_policy;
 pub mod bound_acp_native_history;
 pub mod bound_acp_original_bounded;
-#[cfg(unix)]
-pub(crate) mod original_thread_labels;
 mod bound_acp_original_cursor;
 mod bound_acp_original_dispatch;
 #[cfg(all(test, unix))]
@@ -103,6 +101,8 @@ mod continuation_terminal_scope_sqlite;
 pub mod decider;
 pub mod dispatch;
 pub(crate) mod dormant_shell_owner;
+#[cfg(unix)]
+pub(crate) mod original_thread_labels;
 pub(crate) use dormant_shell_owner::ReleasedRootLaunchWireIdentity;
 pub(crate) mod dormant_shell_snapshot;
 pub mod effect;
@@ -137,10 +137,10 @@ pub mod provider_registry;
 pub mod provider_turn_sqlite;
 pub mod queued_start;
 pub mod reactor;
+pub mod root_launch_prepare;
 pub mod run_completion;
 pub mod run_completion_sqlite;
 pub mod run_fence_sqlite;
-pub mod root_launch_prepare;
 pub mod run_start;
 pub mod run_start_sqlite;
 pub mod shell_replay_sqlite;
@@ -302,3 +302,6 @@ pub fn command_reply(
         }
     }
 }
+
+#[cfg(all(unix, test))]
+mod root_launch_title_outbox;

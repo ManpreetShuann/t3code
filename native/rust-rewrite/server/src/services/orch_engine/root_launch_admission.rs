@@ -1,5 +1,5 @@
 //! First-message root admission in the opt-in disposable owner. No provider
-//! is opened and no effect is enqueued while this transaction is in flight.
+//! is opened. Only the test-only titled fixture can enqueue a title effect.
 
 use super::{
     super::{
@@ -8,7 +8,23 @@ use super::{
     },
     *,
 };
-use crate::services::orchestration::events::AgentEvent;
+use crate::services::{
+    orch_engine::{
+        effect::PendingEffect,
+        ids::{EventId, Timestamp},
+        outbox_sqlite::SqliteOutbox,
+    },
+    orchestration::events::AgentEvent,
+};
+
+#[allow(dead_code)] // The settlement half is deliberately not connected yet.
+#[path = "root_launch_title.rs"]
+mod root_launch_title;
+use root_launch_title::InitialTitle;
+#[cfg(test)]
+#[path = "root_launch_title_completion.rs"]
+mod root_launch_title_completion;
+
 #[path = "root_launch_transfer.rs"]
 pub(in crate::services::orch_engine) mod root_launch_transfer;
 pub(crate) use root_launch_transfer::ReleasedRootLaunchWireIdentity;
@@ -59,6 +75,44 @@ impl DormantShellOwner {
         message: &MessageId,
         text: &str,
     ) -> Stored<RootLaunchAdmission> {
+        self.admit_private_root_launch_in(
+            offered_thread,
+            offered_launch,
+            create,
+            message,
+            text,
+            false,
+        )
+    }
+
+    #[cfg(test)]
+    pub(in crate::services::orch_engine) fn admit_private_titled_root_launch(
+        &self,
+        offered_thread: &ThreadId,
+        offered_launch: &CommandId,
+        create: &ServerCommand,
+        message: &MessageId,
+        text: &str,
+    ) -> Stored<RootLaunchAdmission> {
+        self.admit_private_root_launch_in(
+            offered_thread,
+            offered_launch,
+            create,
+            message,
+            text,
+            true,
+        )
+    }
+
+    fn admit_private_root_launch_in(
+        &self,
+        offered_thread: &ThreadId,
+        offered_launch: &CommandId,
+        create: &ServerCommand,
+        message: &MessageId,
+        text: &str,
+        generate_title: bool,
+    ) -> Stored<RootLaunchAdmission> {
         let checked = Create::checked(self, create)?;
         let trim = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
         if create.thread_id() != offered_thread
@@ -87,7 +141,16 @@ impl DormantShellOwner {
         }
         let receipts = ReceiptStore::on_connection(&tx);
         if let Some(receipt) = receipts.get(offered_launch.as_str())? {
-            let admitted = prove_replay(&tx, self, create, &checked, message, text, &receipt)?;
+            let admitted = prove_replay_policy(
+                &tx,
+                self,
+                create,
+                &checked,
+                message,
+                text,
+                &receipt,
+                generate_title,
+            )?;
             tx.commit()?;
             return Ok(admitted);
         }
@@ -118,13 +181,45 @@ impl DormantShellOwner {
             Uuid::new_v4()
         );
         let plan = Plan::new(self, create, &checked, message, text, &session, &now);
-        let saved =
-            EventStore::append_in_transaction(&tx, Some(offered_launch.as_str()), &plan.events)?;
-        let [_, _, _, _, _, _, _, terminal] = saved.as_slice() else {
-            return Err(refused());
+        let title = TitleFacts::from_plan(generate_title, create, message, &plan)?;
+        let correlation = Some(offered_launch.as_str());
+        // The pinned journal writes pending title immediately after creation,
+        // before any run/message events, all inside this one admission.
+        let saved = if let Some(title) = &title {
+            EventStore::append_in_transaction(&tx, correlation, &plan.events[..1])?;
+            EventStore::append_in_transaction(
+                &tx,
+                correlation,
+                std::slice::from_ref(&title.event),
+            )?;
+            EventStore::append_in_transaction(&tx, correlation, &plan.events[1..])?
+        } else {
+            EventStore::append_in_transaction(&tx, correlation, &plan.events)?
         };
+        if saved.len() != KINDS.len() - usize::from(title.is_some()) {
+            return Err(refused());
+        }
+        let terminal = saved.last().ok_or_else(refused)?;
         let sequence = safe_sequence(terminal.sequence)?;
         plan.project(&tx, self, &checked, message, &session)?;
+        if let Some(title) = &title {
+            let created = &plan.events[0].payload;
+            let rows = tx.execute(
+                "UPDATE orchestration_v2_projection_threads SET payload_json=?1
+                 WHERE thread_id=?2 AND project_id=?3 AND payload_json=?4",
+                params![
+                    title.event.payload.to_string(),
+                    offered_thread.as_str(),
+                    self.project.as_str(),
+                    created.to_string()
+                ],
+            )?;
+            if rows != 1 {
+                return Err(refused());
+            }
+            let at = now.parse::<jiff::Timestamp>().map_err(|_| refused())?;
+            SqliteOutbox::enqueue_in(&tx, std::slice::from_ref(&title.effect), at)?;
+        }
         if !receipts.insert_if_absent(&accepted(
             offered_launch,
             Aggregate::Thread,
@@ -135,7 +230,13 @@ impl DormantShellOwner {
         ))? {
             return Err(refused());
         }
-        let projection = plan.read_projection(&tx, self, terminal.sequence)?;
+        let projection = if title.is_some() {
+            let receipt = receipts.get(offered_launch.as_str())?.ok_or_else(refused)?;
+            prove_replay_policy(&tx, self, create, &checked, message, text, &receipt, true)?
+                .projection
+        } else {
+            plan.read_projection(&tx, self, terminal.sequence, None)?
+        };
         tx.commit()?;
         Ok(RootLaunchAdmission {
             sequence,
@@ -144,6 +245,73 @@ impl DormantShellOwner {
             provider_session_id: session,
             projection,
         })
+    }
+}
+
+struct TitleFacts {
+    event: AgentEvent,
+    effect: PendingEffect,
+}
+
+impl TitleFacts {
+    fn from_plan(
+        generate_title: bool,
+        create: &ServerCommand,
+        message: &MessageId,
+        plan: &Plan,
+    ) -> Stored<Option<Self>> {
+        let created = &plan.events[0];
+        let seed = created.payload["title"].as_str().ok_or_else(refused)?;
+        let policy = InitialTitle::for_fresh_root(
+            generate_title,
+            create.command_id().clone(),
+            create.thread_id().clone(),
+            message.clone(),
+            seed,
+            Timestamp::new(created.occurred_at.clone()),
+        )
+        .map_err(|_| refused())?;
+        let InitialTitle::Generate(request) = policy else {
+            return Ok(None);
+        };
+        let event = request
+            .pending_event(&EventId::new(Uuid::new_v4().to_string()), &created.payload)
+            .map_err(|_| refused())?;
+        let effect = request.pending_effect().map_err(|_| refused())?;
+        Ok(Some(Self { event, effect }))
+    }
+
+    fn verify_exact_pending_outbox(&self, tx: &Transaction<'_>) -> Stored<()> {
+        let count: i64 = tx.query_row(
+            "SELECT count(*) FROM orchestration_v2_effect_outbox",
+            [],
+            |row| row.get(0),
+        )?;
+        if count != 1 {
+            return Err(refused());
+        }
+        let payload: String = tx.query_row(
+            "SELECT CASE WHEN octet_length(payload_json) BETWEEN 1 AND ?6
+                       THEN payload_json ELSE '' END FROM orchestration_v2_effect_outbox
+             WHERE effect_id=?1 AND command_id=?2 AND thread_id=?3 AND effect_type=?4
+               AND status='pending' AND attempt_count=0 AND available_at=?5
+               AND created_at=?5 AND updated_at=?5 AND lease_owner IS NULL
+               AND lease_expires_at IS NULL AND completed_at IS NULL AND last_error IS NULL",
+            params![
+                self.effect.id.as_str(),
+                self.effect.command_id.as_str(),
+                self.effect.thread_id.as_str(),
+                self.effect.request.kind.as_str(),
+                self.event.occurred_at,
+                MAX_FACT_BYTES,
+            ],
+            |row| row.get(0),
+        )?;
+        let parsed: Value = serde_json::from_str(&payload).map_err(|_| refused())?;
+        if parsed != self.effect.request.to_wire() {
+            return Err(refused());
+        }
+        Ok(())
     }
 }
 
@@ -354,7 +522,11 @@ impl Plan {
         tx: &Transaction<'_>,
         owner: &DormantShellOwner,
         terminal_sequence: i64,
+        title: Option<&TitleFacts>,
     ) -> Stored<Value> {
+        if let Some(title) = title {
+            title.verify_exact_pending_outbox(tx)?;
+        }
         let thread = &self.events[0].thread_id;
         let id = |i: usize| self.events[i].payload["id"].as_str().ok_or_else(refused);
         let now = self.events[0].occurred_at.as_str();
@@ -373,7 +545,7 @@ impl Plan {
               UNION ALL SELECT 1 FROM orchestration_v2_projection_checkpoints
               UNION ALL SELECT 1 FROM orchestration_v2_projection_context_handoffs
               UNION ALL SELECT 1 FROM orchestration_v2_projection_context_transfers
-              UNION ALL SELECT 1 FROM orchestration_v2_effect_outbox
+              UNION ALL SELECT 1 FROM orchestration_v2_effect_outbox WHERE NOT ?7
               UNION ALL SELECT 1 FROM orchestration_v2_turn_item_positions WHERE
                  thread_id!=?1 OR NOT (
                     (turn_item_id=?3 AND ordinal=?4) OR (turn_item_id=?5 AND ordinal=?6)
@@ -385,7 +557,8 @@ impl Plan {
                 id(6)?,
                 FIRST_USER_ORDINAL,
                 id(7)?,
-                PREPARATION_ORDINAL
+                PREPARATION_ORDINAL,
+                title.is_some()
             ],
             |row| row.get(0),
         )?;
@@ -414,9 +587,9 @@ impl Plan {
             }
         }
 
-        let app = self.read_fact(
+        let app = Self::read_fact_exact(
             tx,
-            0,
+            title.map_or(&self.events[0].payload, |title| &title.event.payload),
             "FROM orchestration_v2_projection_threads WHERE thread_id=?2 AND project_id=?3
               AND title=?4 AND provider_instance_id=?5 AND default_provider=?5
               AND runtime_mode='approval-required' AND interaction_mode=?6
@@ -519,13 +692,22 @@ impl Plan {
         predicate: &str,
         args: impl rusqlite::Params,
     ) -> Stored<Value> {
+        Self::read_fact_exact(tx, &self.events[i].payload, predicate, args)
+    }
+
+    fn read_fact_exact(
+        tx: &Transaction<'_>,
+        expected: &Value,
+        predicate: &str,
+        args: impl rusqlite::Params,
+    ) -> Stored<Value> {
         let sql = format!(
             "SELECT CASE WHEN octet_length(payload_json) BETWEEN 1 AND ?1
                          THEN payload_json ELSE '' END {predicate}"
         );
         let row: String = tx.query_row(&sql, args, |row| row.get(0))?;
         let payload: Value = serde_json::from_str(&row).map_err(|_| refused())?;
-        if payload != self.events[i].payload {
+        if &payload != expected {
             return Err(refused());
         }
         Ok(payload)
@@ -540,6 +722,20 @@ fn prove_replay(
     message: &MessageId,
     text: &str,
     receipt: &Receipt,
+) -> Stored<RootLaunchAdmission> {
+    prove_replay_policy(tx, owner, create, checked, message, text, receipt, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prove_replay_policy(
+    tx: &Transaction<'_>,
+    owner: &DormantShellOwner,
+    create: &ServerCommand,
+    checked: &Create<'_>,
+    message: &MessageId,
+    text: &str,
+    receipt: &Receipt,
+    generate_title: bool,
 ) -> Stored<RootLaunchAdmission> {
     if receipt.command_id != create.command_id().as_str()
         || receipt.aggregate_kind != Aggregate::Thread
@@ -557,11 +753,16 @@ fn prove_replay(
           CASE WHEN length(CAST(metadata_json AS BLOB)) <= 4096 THEN metadata_json ELSE '' END
          FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=?1
           AND command_id=?2 AND correlation_id=?2 AND actor_kind='server'
-          AND causation_event_id IS NULL AND application_event_version=2 ORDER BY sequence LIMIT 9",
+          AND causation_event_id IS NULL AND application_event_version=2 ORDER BY sequence LIMIT ?3",
     )?;
+    let interested_count = KINDS.len() + usize::from(generate_title);
     let rows = stmt
         .query_map(
-            params![create.thread_id().as_str(), create.command_id().as_str()],
+            params![
+                create.thread_id().as_str(),
+                create.command_id().as_str(),
+                (interested_count + 1) as i64
+            ],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -574,10 +775,21 @@ fn prove_replay(
             },
         )?
         .collect::<Result<Vec<_>, _>>()?;
-    if rows.len() != KINDS.len() || rows[7].0 != receipt.result_sequence {
+    if rows.len() != interested_count || rows[interested_count - 1].0 != receipt.result_sequence {
         return Err(refused());
     }
-    let original: Value = serde_json::from_str(&rows[1].4).map_err(|_| refused())?;
+    if generate_title {
+        let count: i64 = tx.query_row(
+            "SELECT count(*) FROM orchestration_events WHERE aggregate_kind='thread'",
+            [],
+            |row| row.get(0),
+        )?;
+        if count != interested_count as i64 {
+            return Err(refused());
+        }
+    }
+    let peer_index = 1 + usize::from(generate_title);
+    let original: Value = serde_json::from_str(&rows[peer_index].4).map_err(|_| refused())?;
     let session = original["providerSessionId"].as_str().ok_or_else(refused)?;
     let prefix = session_prefix(owner, create.thread_id());
     if !session
@@ -596,7 +808,12 @@ fn prove_replay(
         session,
         &receipt.accepted_at,
     );
-    for (i, (row, event)) in rows.iter().zip(&plan.events).enumerate() {
+    let title = TitleFacts::from_plan(generate_title, create, message, &plan)?;
+    let expected = plan.events[..1]
+        .iter()
+        .chain(title.as_ref().map(|title| &title.event))
+        .chain(&plan.events[1..]);
+    for (i, (row, event)) in rows.iter().zip(expected).enumerate() {
         let payload = serde_json::from_str::<Value>(&row.4).map_err(|_| refused())?;
         let metadata = serde_json::from_str::<Value>(&row.5).map_err(|_| refused())?;
         safe_sequence(row.0)?;
@@ -615,7 +832,7 @@ fn prove_replay(
             return Err(refused());
         }
     }
-    let projection = plan.read_projection(tx, owner, receipt.result_sequence)?;
+    let projection = plan.read_projection(tx, owner, receipt.result_sequence, title.as_ref())?;
     Ok(RootLaunchAdmission {
         sequence: safe_sequence(receipt.result_sequence)?,
         resumed: true,
@@ -652,6 +869,106 @@ mod tests {
             "runtimeMode":"approval-required","interactionMode":"default",
             "branch":null,"worktreePath":null,"modelSelection":{"instanceId":owner.instance,"model":MODEL}
         })).unwrap()
+    }
+
+    #[test]
+    fn titled_root_admission_rolls_back_and_replays_the_verified_pending_facts() {
+        let owner = DormantShellOwner::new().unwrap();
+        let thread = ThreadId::new(Uuid::new_v4().to_string());
+        let command = CommandId::new(Uuid::new_v4().to_string());
+        let message = MessageId::new(Uuid::new_v4().to_string());
+        let create = create(&owner, &thread, &command);
+        let admit = |text| {
+            owner.admit_private_titled_root_launch(&thread, &command, &create, &message, text)
+        };
+        let prompt = "Make the tide chart easier to read";
+        owner.with_store(|store| {
+            store.connection().execute_batch(
+                "CREATE TEMP TRIGGER refuse_title_fixture BEFORE INSERT ON orchestration_v2_effect_outbox
+                 BEGIN SELECT RAISE(ABORT,'reject title enqueue'); END;",
+            )?;
+            Ok(())
+        }).unwrap();
+        assert!(admit(prompt).is_err());
+        owner.with_store(|store| {
+            let inhabited: bool = store.connection().query_row(
+                "SELECT EXISTS(SELECT 1 FROM orchestration_events WHERE aggregate_kind='thread'
+                 UNION ALL SELECT 1 FROM orchestration_v2_projection_threads
+                 UNION ALL SELECT 1 FROM orchestration_v2_effect_outbox
+                 UNION ALL SELECT 1 FROM orchestration_command_receipts WHERE aggregate_kind='thread')",
+                [], |row| row.get(0),
+            )?;
+            assert!(!inhabited);
+            store.connection().execute_batch("DROP TRIGGER refuse_title_fixture")?;
+            Ok(())
+        }).unwrap();
+
+        let first = admit(prompt).unwrap();
+        assert!(!first.resumed);
+        assert_eq!(first.projection["thread"]["title"], "Private root launch");
+        assert_eq!(
+            first.projection["thread"]["titleRegeneration"]["requestId"],
+            command.as_str()
+        );
+        assert_eq!(first.projection["messages"][0]["text"], prompt);
+        let retry = admit(prompt).unwrap();
+        assert!(retry.resumed);
+        assert_eq!(retry.sequence, first.sequence);
+        assert_eq!(retry.projection, first.projection);
+        assert!(admit("Changed input").is_err());
+        assert!(
+            owner
+                .admit_private_root_launch(&thread, &command, &create, &message, prompt)
+                .is_err()
+        );
+        let other_message = MessageId::new(Uuid::new_v4().to_string());
+        assert!(
+            owner
+                .admit_private_titled_root_launch(
+                    &thread,
+                    &command,
+                    &create,
+                    &other_message,
+                    prompt,
+                )
+                .is_err()
+        );
+
+        let db = owner
+            .workspace()
+            .parent()
+            .unwrap()
+            .join("state/statev2.sqlite");
+        let reopened =
+            rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        let (opened, pending, marker, effect): (String, String, String, String) = reopened.query_row(
+            "SELECT
+                 (SELECT event_type FROM orchestration_events WHERE stream_id=?1 AND stream_version=0),
+                 (SELECT event_type FROM orchestration_events WHERE stream_id=?1 AND stream_version=1),
+                 (SELECT json_extract(payload_json,'$.titleRegeneration.requestId')
+                  FROM orchestration_v2_projection_threads WHERE thread_id=?1),
+                 (SELECT payload_json FROM orchestration_v2_effect_outbox WHERE thread_id=?1)",
+            [thread.as_str()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
+        ).unwrap();
+        assert_eq!(opened, "thread.created");
+        assert_eq!(pending, "thread.metadata-updated");
+        assert_eq!(marker, command.as_str());
+        assert_eq!(
+            serde_json::from_str::<Value>(&effect).unwrap(),
+            json!({"type":"thread-title.generate","kind":{"type":"initial","messageId":message}})
+        );
+        drop(reopened);
+        owner
+            .with_store(|store| {
+                store.connection().execute(
+                    "UPDATE orchestration_v2_effect_outbox SET attempt_count=1 WHERE thread_id=?1",
+                    [thread.as_str()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(admit(prompt).is_err());
     }
 
     #[test]
