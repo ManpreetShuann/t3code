@@ -91,7 +91,8 @@
     "cloudSpeechCredentials": {
       "openai": "••••••",
       "openrouter": "",
-      "xai": ""
+      "xai": "",
+      "elevenlabs": ""
     },
     "compactIdleThreads": false,
     "continueThreadsAfterServerUpdate": true,
@@ -222,7 +223,12 @@
     "workflowsEnabled": false,
     "worktreeCleanup": null,
     "worktreeSubmodules": null,
-    "worktreesDirectory": ""
+    "worktreesDirectory": "",
+    "environmentName": "",
+    "githubStarPromptDismissed": false,
+    "mcpGatewayEnabled": false,
+    "providerDisplayNamesMigrated": false,
+    "threadGroupsEnabled": false
   },
   "server.getStorageCleanupReport": {
     "bytesFreed": 1,
@@ -2009,7 +2015,8 @@
     "cloudSpeechCredentials": {
       "openai": "••••••",
       "openrouter": "",
-      "xai": ""
+      "xai": "",
+      "elevenlabs": ""
     },
     "compactIdleThreads": false,
     "continueThreadsAfterServerUpdate": true,
@@ -2140,7 +2147,12 @@
     "workflowsEnabled": false,
     "worktreeCleanup": null,
     "worktreeSubmodules": null,
-    "worktreesDirectory": ""
+    "worktreesDirectory": "",
+    "environmentName": "",
+    "githubStarPromptDismissed": false,
+    "mcpGatewayEnabled": false,
+    "providerDisplayNamesMigrated": false,
+    "threadGroupsEnabled": false
   },
   "server.upsertKeybinding": {
     "issues": [],

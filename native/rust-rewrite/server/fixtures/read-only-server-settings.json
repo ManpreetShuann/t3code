@@ -28,7 +28,8 @@
   "cloudSpeechCredentials": {
     "openai": "",
     "xai": "",
-    "openrouter": ""
+    "openrouter": "",
+    "elevenlabs": ""
   },
   "speechModelId": "handy-computer/parakeet-unified-en-0.6b-gguf",
   "speechAcceleration": "auto",
@@ -45,9 +46,11 @@
   "defaultRuntimeMode": "approval-required",
   "projectSettingsOverrides": {},
   "projectSettingsFolded": false,
+  "providerDisplayNamesMigrated": false,
   "enableAgentDeviceAccess": false,
   "enableDeviceSupport": false,
   "deviceOnboardingCompleted": false,
+  "githubStarPromptDismissed": false,
   "deviceHosts": [],
   "easDeviceHosts": [],
   "simlockDeviceHosts": [],
@@ -85,9 +88,11 @@
   "hideTaggedThreads": false,
   "guestSharingEnabled": false,
   "linkedEnvironmentsEnabled": false,
+  "threadGroupsEnabled": false,
   "workflowsEnabled": false,
   "workflowSkippedRunsKept": 500,
   "promptSuggestionsEnabled": false,
+  "mcpGatewayEnabled": false,
   "sidebarAutoSettleKeepPullRequests": false,
   "sidebarAutoSettleOnMerge": false,
   "backgroundActivity": {
@@ -103,6 +108,7 @@
   "defaultAppearance": "",
   "defaultAppearanceSetAt": "",
   "environmentIcon": null,
+  "environmentName": "",
   "newWorktreesStartFromOrigin": true,
   "worktreeSubmodules": null,
   "addProjectBaseDirectory": "",

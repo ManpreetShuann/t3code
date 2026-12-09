@@ -37,6 +37,7 @@ pub fn read_only_server_settings_fixture() -> ReadOnlyServerSettings {
             openai: "",
             xai: "",
             openrouter: "",
+            elevenlabs: "",
         },
         speech_model_id: "handy-computer/parakeet-unified-en-0.6b-gguf",
         speech_acceleration: "auto",
@@ -145,6 +146,11 @@ pub fn read_only_server_settings_fixture() -> ReadOnlyServerSettings {
         usage_model_aliases: EmptyMap {},
         mcp_servers: EmptyMap {},
         disabled_skills: [],
+        provider_display_names_migrated: false,
+        github_star_prompt_dismissed: false,
+        thread_groups_enabled: false,
+        mcp_gateway_enabled: false,
+        environment_name: "",
     }
 }
 
@@ -240,6 +246,11 @@ pub struct ReadOnlyServerSettings {
     usage_model_aliases: EmptyMap,
     mcp_servers: EmptyMap,
     disabled_skills: [(); 0],
+    provider_display_names_migrated: bool,
+    github_star_prompt_dismissed: bool,
+    thread_groups_enabled: bool,
+    mcp_gateway_enabled: bool,
+    environment_name: &'static str,
 }
 
 #[derive(Serialize)]
@@ -287,6 +298,7 @@ struct CloudSpeechCredentials {
     openai: &'static str,
     xai: &'static str,
     openrouter: &'static str,
+    elevenlabs: &'static str,
 }
 
 #[derive(Serialize)]

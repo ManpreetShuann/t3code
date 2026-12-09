@@ -25,7 +25,7 @@ fn read_only_settings_projection_matches_pinned_wire_fixture() {
     assert!(value.get("defaultThreadEnvMode").is_none());
     assert_eq!(
         value["cloudSpeechCredentials"],
-        json!({"openai": "", "xai": "", "openrouter": ""})
+        json!({"openai": "", "xai": "", "openrouter": "", "elevenlabs": ""})
     );
     for key in [
         "providerInstances",

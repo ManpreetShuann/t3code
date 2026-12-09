@@ -2,9 +2,10 @@ import { deepStrictEqual } from "node:assert";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { ServerSettings } from "../../../packages/contracts/src/settings.ts";
+const contractsDir = process.env.T3_CONTRACTS_DIR ?? new URL("../../../packages/contracts", import.meta.url).pathname;
+const { ServerSettings } = await import(pathToFileURL(`${contractsDir}/src/settings.ts`).href);
 
-const require = createRequire(new URL("../../../packages/contracts/package.json", import.meta.url));
+const require = createRequire(pathToFileURL(`${contractsDir}/package.json`));
 const Schema = await import(pathToFileURL(require.resolve("effect/Schema")).href);
 const decode = Schema.decodeUnknownSync(ServerSettings);
 const encode = Schema.encodeSync(ServerSettings);
