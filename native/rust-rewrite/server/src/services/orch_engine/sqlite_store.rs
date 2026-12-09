@@ -24,9 +24,7 @@ use super::command::ServerCommand;
 use super::event::{DomainEvent, EventQuery, StoredEvent};
 use super::ids::{CommandId, ThreadId, Timestamp};
 use super::state::{StateFilter, ThreadState};
-use super::store::{
-    BoxFut, CommandReceipt, CommitInput, Committed, ReceiptStatus, Store, Stored,
-};
+use super::store::{BoxFut, CommandReceipt, CommitInput, Committed, ReceiptStatus, Store, Stored};
 
 /// How many committed events a slow subscriber may fall behind before it has
 /// to resynchronize from the log.
@@ -173,7 +171,8 @@ impl Store for SqliteEngineStore {
 
     fn commit<'a>(&'a self, input: CommitInput<'a>) -> BoxFut<'a, Stored<Committed>> {
         Box::pin(async move {
-            let committed = self.with(|store| super::store_sqlite::commit_projected(store, input))?;
+            let committed =
+                self.with(|store| super::store_sqlite::commit_projected(store, input))?;
             for event in &committed.result.stored_events {
                 let _ = self.committed.send(Arc::new(event.clone()));
             }
@@ -256,7 +255,10 @@ pub fn load_state(
         messages: all("messages", "created_at ASC, message_id ASC")?,
         plans: all("plans", "plan_id ASC")?,
         turn_items,
-        checkpoint_scopes: all("checkpoint_scopes", "ordinal_within_parent ASC, scope_id ASC")?,
+        checkpoint_scopes: all(
+            "checkpoint_scopes",
+            "ordinal_within_parent ASC, scope_id ASC",
+        )?,
         checkpoints: all("checkpoints", "scope_id ASC, ordinal_within_scope ASC")?,
         context_handoffs: all("context_handoffs", "rowid ASC")?,
         context_transfers: payloads(
@@ -305,7 +307,11 @@ fn payloads_two(
     )
 }
 
-fn collect(sql: &Connection, statement: &str, params: &[&dyn rusqlite::ToSql]) -> DbStored<Vec<Value>> {
+fn collect(
+    sql: &Connection,
+    statement: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> DbStored<Vec<Value>> {
     let mut prepared = sql.prepare(statement)?;
     let rows = prepared
         .query_map(params, |row| row.get::<_, String>(0))?

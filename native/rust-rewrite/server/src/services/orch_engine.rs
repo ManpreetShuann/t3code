@@ -131,10 +131,8 @@ mod project_selected_thread_create;
 pub mod project_session_binding_sqlite;
 pub mod project_text_sqlite;
 pub mod project_thread_lifecycle_sqlite;
-pub mod projector;
 pub mod projection_sqlite;
-pub mod sqlite_store;
-pub mod thread_create;
+pub mod projector;
 pub mod provider;
 pub mod provider_registry;
 pub mod provider_turn_sqlite;
@@ -147,6 +145,7 @@ pub mod run_fence_sqlite;
 pub mod run_start;
 pub mod run_start_sqlite;
 pub mod shell_replay_sqlite;
+pub mod sqlite_store;
 pub mod start_ack_sqlite;
 pub mod start_claim_delivery_sqlite;
 pub mod start_delivery_sqlite;
@@ -157,6 +156,7 @@ pub mod store;
 pub mod store_lifecycle_read_sqlite;
 pub mod store_read_sqlite;
 pub mod store_sqlite;
+pub mod thread_create;
 pub mod turn_item;
 pub mod worker;
 
@@ -285,7 +285,12 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
     };
     let thread_groups_enabled = super::settings::store::load(&ctx.state_dir)
         .ok()
-        .and_then(|loaded| loaded.settings.get("threadGroupsEnabled").and_then(Value::as_bool))
+        .and_then(|loaded| {
+            loaded
+                .settings
+                .get("threadGroupsEnabled")
+                .and_then(Value::as_bool)
+        })
         .unwrap_or(false);
     let policy = decider::RuntimePolicy {
         granted_scopes: ctx.granted_scopes.clone(),

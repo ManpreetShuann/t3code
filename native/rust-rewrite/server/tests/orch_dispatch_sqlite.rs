@@ -81,7 +81,12 @@ async fn a_created_thread_is_committed_replayed_and_read_back() {
             .contains("already exists")
     );
     let again = dispatch(&ctx, &create("cmd-again")).await.unwrap_err();
-    assert!(again["message"].as_str().unwrap().contains("previously rejected"));
+    assert!(
+        again["message"]
+            .as_str()
+            .unwrap()
+            .contains("previously rejected")
+    );
 
     let read = projection(&ctx).await;
     let thread = &read["thread"];
@@ -154,4 +159,79 @@ async fn dispatch_requires_the_operate_scope() {
     .context(&["orchestration:read"]);
     let error = dispatch(&ctx, &create("cmd")).await.unwrap_err();
     assert_eq!(error["_tag"], "EnvironmentAuthorizationError");
+}
+
+#[tokio::test]
+async fn a_metadata_update_renames_and_queues_its_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    dispatch(&ctx, &create("cmd-create")).await.unwrap();
+
+    let stale_branch = json!({
+        "type": "thread.metadata.update", "commandId": "cmd-stale", "threadId": THREAD,
+        "title": "Renamed", "expectedBranch": "main",
+    });
+    dispatch(&ctx, &stale_branch).await.unwrap_err();
+
+    let rename = json!({
+        "type": "thread.metadata.update", "commandId": "cmd-rename", "threadId": THREAD,
+        "title": "Renamed", "regenerateTitle": true, "expectedBranch": null,
+        "branch": "feature/engine", "worktreePath": "/tmp/engine",
+    });
+    dispatch(&ctx, &rename).await.unwrap();
+    let thread = projection(&ctx).await["thread"].clone();
+    assert_eq!(thread["title"], "Renamed");
+    assert_eq!(thread["titleRenamed"], true);
+    assert_eq!(thread["branch"], "feature/engine");
+    assert_eq!(thread["worktreePath"], "/tmp/engine");
+    assert_eq!(thread["titleRegeneration"]["requestId"], "cmd-rename");
+
+    let store = t3_native_server::services::orchestration::db::Store::open(dir.path()).unwrap();
+    let mut statement = store
+        .connection()
+        .prepare("SELECT effect_id FROM orchestration_v2_effect_outbox ORDER BY rowid")
+        .unwrap();
+    let effects: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        effects,
+        [
+            "effect:cmd-rename:provider-session.apply-thread-title",
+            "effect:cmd-rename:thread-title.generate",
+        ]
+    );
+
+    // Pull request linking needs a seam this server does not have yet.
+    let link = json!({
+        "type": "thread.metadata.update", "commandId": "cmd-link", "threadId": THREAD,
+        "linkedPullRequest": null,
+    });
+    let refused = dispatch(&ctx, &link).await.unwrap_err();
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("not available")
+    );
+}
+
+#[tokio::test]
+async fn unarchive_and_group_commands_follow_the_original_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    dispatch(&ctx, &create("cmd-create")).await.unwrap();
+
+    let unarchive =
+        json!({"type": "thread.unarchive", "commandId": "cmd-unarchive", "threadId": THREAD});
+    dispatch(&ctx, &unarchive).await.unwrap_err();
+
+    let group = json!({
+        "type": "thread.group.set", "commandId": "cmd-group", "threadId": THREAD,
+        "group": {"id": "group-1", "name": "Engine"},
+    });
+    dispatch(&ctx, &group).await.unwrap_err();
+    assert!(projection(&ctx).await["thread"].get("group").is_none());
 }

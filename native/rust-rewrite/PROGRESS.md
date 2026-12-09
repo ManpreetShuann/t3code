@@ -3,6 +3,16 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+- **Live orchestration dispatch:** `orchestration.dispatchCommand` is answered
+  by the Rust engine on the services lane and commits events, receipts,
+  projection rows and outbox effects to `statev2.sqlite` (schema at the
+  original's migration 133). Thread create (without an initial message),
+  unarchive, group, metadata rename/branch/worktree/title regeneration, pin,
+  tags, issue links, interaction mode, unsettle, unsnooze and queued-run edits
+  work end to end. Every other command, and the metadata parts that need limit
+  recovery, pull request linking, a continuation or a live-session detach, is
+  refused as not yet available without writing. No effect worker runs the
+  queued effects yet, and `message.dispatch` is not ported.
 - **Native selected-thread Stop preview:** The real desktop launcher can
   stop the second synthetic ACP turn after its running text is visible,
   without removing the completed first reply. The separate natural
@@ -51,7 +61,7 @@ real T3 user state are not changed by these passes.
   No default route or real provider is enabled.
 - **Original chat request preflight:** The bounded original RPC envelope can
   be decoded and checked against server-held scopes and exact thread/message
-  IDs without enabling `orchestration.dispatchCommand`. The pinned sign-out
+  IDs. The pinned sign-out
   privilege check does not grant support for slash commands. First-send
   preview recovery also checks the exact project, thread and provider
   against the indexed row and its durable projection in one read snapshot.

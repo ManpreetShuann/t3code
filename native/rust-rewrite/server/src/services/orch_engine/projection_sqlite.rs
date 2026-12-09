@@ -287,7 +287,10 @@ pub fn apply(tx: &Transaction<'_>, event: &DomainEvent) -> Stored<()> {
                     ("parent_node_id", text(&subagent, "parentNodeId")),
                     ("provider", text(&subagent, "providerInstanceId")),
                     ("driver", text(&subagent, "driver")),
-                    ("provider_instance_id", text(&subagent, "providerInstanceId")),
+                    (
+                        "provider_instance_id",
+                        text(&subagent, "providerInstanceId"),
+                    ),
                     ("provider_thread_id", text(&subagent, "providerThreadId")),
                     ("child_thread_id", text(&subagent, "childThreadId")),
                     ("origin", text(&subagent, "origin")),
@@ -416,8 +419,8 @@ pub fn apply(tx: &Transaction<'_>, event: &DomainEvent) -> Stored<()> {
         )?,
         RecordTarget::TurnItems => {
             let encoded = payload.to_string();
-            let inline = field(payload, "type") == Some("dynamic_tool")
-                && is_inline_work_output(&encoded);
+            let inline =
+                field(payload, "type") == Some("dynamic_tool") && is_inline_work_output(&encoded);
             upsert(
                 tx,
                 "turn_items",
@@ -524,7 +527,9 @@ fn write_thread(tx: &Transaction<'_>, kind: &str, thread: &Value) -> Stored<()> 
     let thread_id = record_id(thread).unwrap_or_default();
     if kind == "thread.settled"
         && field(thread, "settledOverride") == Some("settled")
-        && thread.get("worktreePath").is_some_and(|path| !path.is_null())
+        && thread
+            .get("worktreePath")
+            .is_some_and(|path| !path.is_null())
         && let Some(settled_at) = field(thread, "settledAt")
     {
         // Queued with the settlement so a stop before its event is handled
@@ -612,7 +617,10 @@ fn write_provider_thread(tx: &Transaction<'_>, event: &DomainEvent) -> Stored<()
                 text(&provider_thread, "providerSessionId"),
             ),
             ("status", text(&provider_thread, "status")),
-            ("first_run_ordinal", int(&provider_thread, "firstRunOrdinal")),
+            (
+                "first_run_ordinal",
+                int(&provider_thread, "firstRunOrdinal"),
+            ),
             ("last_run_ordinal", int(&provider_thread, "lastRunOrdinal")),
             ("updated_at", text(&provider_thread, "updatedAt")),
         ],
@@ -680,12 +688,7 @@ fn upsert(
     Ok(())
 }
 
-fn read_payload(
-    tx: &Transaction<'_>,
-    table: &str,
-    key: &str,
-    id: &str,
-) -> Stored<Option<Value>> {
+fn read_payload(tx: &Transaction<'_>, table: &str, key: &str, id: &str) -> Stored<Option<Value>> {
     let row: Option<String> = tx
         .query_row(
             &format!(
@@ -773,13 +776,14 @@ fn assistant_citations_to_plain_text(prompt: &str) -> String {
         Regex::new(r"\[Assistant quote\]\((t3-citation://v1/[^\s)]+)\)").expect("valid")
     });
     CITATION
-        .replace_all(prompt, |caps: &regex::Captures<'_>| {
-            match parse_citation_href(&caps[1]) {
+        .replace_all(
+            prompt,
+            |caps: &regex::Captures<'_>| match parse_citation_href(&caps[1]) {
                 Some((quoted, None)) => quoted,
                 Some((quoted, Some(comment))) => format!("{quoted}\nComment: {comment}"),
                 None => caps[0].to_owned(),
-            }
-        })
+            },
+        )
         .into_owned()
 }
 
@@ -926,7 +930,11 @@ mod tests {
             ),
         )
         .expect("output");
-        apply(&tx, &event("run.updated", "thread-1", "t3", run("completed"))).expect("update");
+        apply(
+            &tx,
+            &event("run.updated", "thread-1", "t3", run("completed")),
+        )
+        .expect("update");
         let payload: String = tx
             .query_row(
                 "SELECT payload_json FROM orchestration_v2_projection_runs",

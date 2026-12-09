@@ -87,11 +87,6 @@ fn only_exact_request_envelopes_reach_preflight() {
 }
 
 #[test]
-fn dry_run_does_not_register_the_general_dispatch_method() {
-    assert!(!orch_engine::owns(orch_engine::DISPATCH_COMMAND));
-}
-
-#[test]
 fn decodes_before_authorization_and_requires_the_exact_operate_scope() {
     let mut invalid = payload("literal");
     invalid.as_object_mut().unwrap().remove("dispatchMode");

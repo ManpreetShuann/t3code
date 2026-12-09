@@ -1,12 +1,13 @@
 //! Pure thread lifecycle and preference commands.
 //!
-//! This slice ports the event-only cases of Orchestrator.ts's
-//! `dispatchThreadMutation`. Cross-thread cascades, provider-affecting
-//! mutations and commands needing an outbox/visit seam remain unclaimed.
+//! This slice ports the cases of Orchestrator.ts's `dispatchThreadMutation`
+//! that need no provider, cross-thread or visit seam. Provider-affecting
+//! mutations and cascades (archive, settle, snooze) remain unclaimed.
 
 use serde_json::{Map, Value, json};
 
 use super::decider::DecideInput;
+use super::effect::{EffectKind, EffectRequest, PendingEffect};
 use super::errors::{InteractionMode, Rejection};
 use super::event::{DomainEvent, EventKind};
 use super::ids::ProviderInstanceId;
@@ -17,22 +18,71 @@ use super::plan::{Decided, Plan};
 pub const OWNED_COMMANDS: &[&str] = &[
     "thread.active.reorder",
     "thread.auto-settle.set",
+    "thread.group.set",
     "thread.interaction-mode.set",
     "thread.issue.link",
     "thread.issue.unlink",
+    "thread.metadata.update",
     "thread.pin",
     "thread.pin.reorder",
     "thread.tag.set",
+    "thread.unarchive",
     "thread.unpin",
     "thread.unsnooze",
     "thread.unsettle",
 ];
 
+/// `dispatchThreadMutation`'s list of commands an archived thread refuses.
+const REFUSED_WHEN_ARCHIVED: &[&str] = &[
+    "thread.settle",
+    "thread.unsettle",
+    "thread.snooze",
+    "thread.unsnooze",
+    "thread.auto-settle.set",
+    "thread.pin",
+    "thread.unpin",
+    "thread.pin.reorder",
+    "thread.active.reorder",
+    "thread.pull-request.sync",
+];
+
 pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
-    if !OWNED_COMMANDS.contains(&input.command.type_tag()) {
+    if !OWNED_COMMANDS.contains(&input.command.type_tag()) || unported(&input) {
         return None;
     }
     Some(decide_owned(input))
+}
+
+/// The parts of `thread.metadata.update` whose seams are not ported yet: limit
+/// recovery, pull request linking, a queued continuation, and a workspace
+/// change that would detach a live provider session.
+fn unported(input: &DecideInput<'_>) -> bool {
+    if input.command.type_tag() != "thread.metadata.update" {
+        return false;
+    }
+    let body = input.command.body();
+    if ["limitRecovery", "linkedPullRequest", "continuation"]
+        .iter()
+        .any(|key| body.contains_key(*key))
+    {
+        return true;
+    }
+    let Some(path) = body.get("worktreePath") else {
+        return false;
+    };
+    let current = input
+        .state
+        .thread
+        .as_ref()
+        .and_then(|thread| thread.get("worktreePath"))
+        .unwrap_or(&Value::Null);
+    path != current
+        && input.state.provider_sessions.iter().any(|session| {
+            !matches!(
+                session.get("status").and_then(Value::as_str),
+                Some("stopped" | "error")
+            )
+        })
 }
 
 fn decide_owned(mut input: DecideInput<'_>) -> Decided {
@@ -54,20 +104,112 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
         });
     };
     if present(&thread, "deletedAt")
-        || (present(&thread, "archivedAt")
-            && !matches!(
-                tag,
-                "thread.interaction-mode.set"
-                    | "thread.tag.set"
-                    | "thread.issue.link"
-                    | "thread.issue.unlink"
-            ))
+        || (present(&thread, "archivedAt") && REFUSED_WHEN_ARCHIVED.contains(&tag))
     {
         return Err(refused());
     }
 
     let now = json!(input.now);
+    let mut effects = Vec::new();
     let event = match tag {
+        "thread.unarchive" => {
+            if !present(&thread, "archivedAt") {
+                return Err(refused());
+            }
+            thread.insert("archivedAt".into(), Value::Null);
+            touch(&mut thread, &now);
+            "thread.unarchived"
+        }
+        "thread.group.set" => {
+            // Clients hide groups while the setting is off; this refuses one that still writes.
+            if !input.policy.thread_groups_enabled {
+                return Err(refused());
+            }
+            let current = thread.get("group");
+            let same = |group: Option<&Value>| {
+                ["id", "name"]
+                    .iter()
+                    .all(|key| group_part(group, key) == group_part(current, key))
+            };
+            let body = command.body();
+            if body
+                .get("expectedGroup")
+                .is_some_and(|expected| !same(Some(expected)))
+            {
+                return Err(refused());
+            }
+            let group = body.get("group").ok_or_else(refused)?.clone();
+            if same(Some(&group)) {
+                return Ok(Plan::accepted());
+            }
+            thread.insert("group".into(), group);
+            // Like a tag, a group is organization and not activity.
+            "thread.tags-updated"
+        }
+        "thread.metadata.update" => {
+            let body = command.body();
+            let current = |key| thread.get(key).unwrap_or(&Value::Null);
+            if body
+                .get("expectedWorktreePath")
+                .is_some_and(|expected| expected != current("worktreePath"))
+                || body
+                    .get("expectedBranch")
+                    .is_some_and(|expected| expected != current("branch"))
+            {
+                return Err(refused());
+            }
+            if body.get("expectedEmpty") == Some(&Value::Bool(true))
+                && (!input.state.messages.is_empty() || !input.state.runs.is_empty())
+            {
+                return Err(refused());
+            }
+            let previous_title = current("title").clone();
+            let title = command.field("title").cloned();
+            if let Some(title) = &title {
+                thread.insert("title".into(), title.clone());
+                thread.insert("titleRenamed".into(), Value::Bool(true));
+            }
+            for key in ["branch", "worktreePath"] {
+                if let Some(value) = body.get(key) {
+                    thread.insert(key.into(), value.clone());
+                }
+            }
+            let regenerate = body.get("regenerateTitle").and_then(Value::as_bool);
+            if regenerate == Some(true) {
+                thread.insert(
+                    "titleRegeneration".into(),
+                    json!({ "requestId": command.command_id(), "startedAt": now }),
+                );
+            } else if regenerate == Some(false) || title.is_some() {
+                thread.insert("titleRegeneration".into(), Value::Null);
+            }
+            touch(&mut thread, &now);
+            let effect = |kind, arguments: Value| {
+                PendingEffect::deterministic(
+                    command.command_id().clone(),
+                    command.thread_id().clone(),
+                    EffectRequest::new(
+                        EffectKind::parse(kind).expect("effect belongs to original catalog"),
+                        arguments.as_object().cloned().unwrap_or_default(),
+                    ),
+                )
+            };
+            // Queued even while no session is live: it runs after any in-flight turn start publishes one.
+            let title_now = thread.get("title").cloned().unwrap_or(Value::Null);
+            if title_now != previous_title {
+                effects.push(effect(
+                    "provider-session.apply-thread-title",
+                    json!({ "title": title_now }),
+                ));
+            }
+            if regenerate == Some(true) {
+                effects.push(effect(
+                    "thread-title.generate",
+                    json!({ "kind": { "type": "regenerate" } }),
+                ));
+            }
+            "thread.metadata-updated"
+        }
         "thread.auto-settle.set" => {
             let enabled = command
                 .field("enabled")
@@ -311,11 +453,13 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
         .get("providerInstanceId")
         .and_then(Value::as_str)
         .map(ProviderInstanceId::new);
-    Ok(Plan::accepted().with_event(DomainEvent::new(
+    let mut plan = Plan::accepted().with_event(DomainEvent::new(
         base,
         EventKind::parse(event).expect("event belongs to original catalog"),
         Value::Object(thread),
-    )))
+    ));
+    plan.effects = effects;
+    Ok(plan)
 }
 
 struct IssueKey<'a> {
@@ -362,6 +506,12 @@ fn array_field(thread: &Map<String, Value>, field: &str) -> Option<Vec<Value>> {
         Some(Value::Array(items)) => Some(items.clone()),
         _ => None,
     }
+}
+
+fn group_part<'a>(group: Option<&'a Value>, key: &str) -> Option<&'a Value> {
+    group
+        .and_then(|group| group.get(key))
+        .filter(|value| !value.is_null())
 }
 
 fn present(thread: &Map<String, Value>, field: &str) -> bool {

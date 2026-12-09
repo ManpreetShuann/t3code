@@ -1272,7 +1272,6 @@ async fn dispatch_command_is_owned_and_unported_commands_are_refused() {
     }
 }
 
-
 /// An id allocator is how a decider stays pure, and a seeded one is how a
 /// slice's test pins a full event sequence.
 #[test]
