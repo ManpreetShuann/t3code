@@ -12,10 +12,24 @@ use super::ids::{NodeId, ProviderInstanceId, RunId};
 use super::plan::{Decided, Plan};
 use super::state::{field, record_id};
 
-pub const OWNED_COMMANDS: &[&str] = &["queued-run.reorder", "queued-run.edit", "queued-run.cancel"];
+pub const OWNED_COMMANDS: &[&str] = &[
+    "queued-run.reorder",
+    "queued-run.edit",
+    "queued-run.cancel",
+    "thread.create",
+];
 
 pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
     match input.command.type_tag() {
+        // The first message and native imports ride on slices not ported yet;
+        // committing the bare thread would leave it idle with no run.
+        "thread.create"
+            if input.command.field("initialMessage").is_some()
+                || input.command.field("importedNativeThread").is_some() =>
+        {
+            None
+        }
+        "thread.create" => Some(super::thread_create::decide(input)),
         "queued-run.reorder" => Some(reorder(input)),
         "queued-run.edit" => Some(edit(input)),
         "queued-run.cancel" => Some(cancel(input)),

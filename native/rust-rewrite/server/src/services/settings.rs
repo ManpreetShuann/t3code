@@ -18,7 +18,7 @@ mod patch;
 mod processes;
 mod runtime_limits;
 mod storage;
-mod store;
+pub(crate) mod store;
 mod update;
 
 use serde_json::{Value, json};

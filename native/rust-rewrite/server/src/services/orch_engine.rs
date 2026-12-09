@@ -134,6 +134,7 @@ pub mod project_thread_lifecycle_sqlite;
 pub mod projector;
 pub mod projection_sqlite;
 pub mod sqlite_store;
+pub mod thread_create;
 pub mod provider;
 pub mod provider_registry;
 pub mod provider_turn_sqlite;
@@ -282,8 +283,13 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
             return Some(command_reply(&command, Err(failed)));
         }
     };
+    let thread_groups_enabled = super::settings::store::load(&ctx.state_dir)
+        .ok()
+        .and_then(|loaded| loaded.settings.get("threadGroupsEnabled").and_then(Value::as_bool))
+        .unwrap_or(false);
     let policy = decider::RuntimePolicy {
         granted_scopes: ctx.granted_scopes.clone(),
+        thread_groups_enabled,
         ..decider::RuntimePolicy::default()
     };
     let outcome = execute(store.as_ref(), &command, &policy).await;

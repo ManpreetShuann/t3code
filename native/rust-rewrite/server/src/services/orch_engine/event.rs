@@ -74,6 +74,12 @@ impl EventBase {
         self
     }
 
+    /// The instance alone, for an event the original stamps without a driver.
+    pub fn with_provider_instance(mut self, id: ProviderInstanceId) -> Self {
+        self.provider_instance_id = Some(id);
+        self
+    }
+
     pub fn with_raw_event(mut self, id: RawEventId) -> Self {
         self.raw_event_id = Some(id);
         self

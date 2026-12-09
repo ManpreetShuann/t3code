@@ -37,6 +37,9 @@ pub struct RuntimePolicy {
     /// `providers:manage` on top of `orchestration:operate`
     /// (`auth/RpcAuthorization.ts` line 303).
     pub granted_scopes: Vec<String>,
+    /// `ServerSettings.threadGroupsEnabled`: a thread created while the
+    /// setting is off starts ungrouped.
+    pub thread_groups_enabled: bool,
 }
 
 impl RuntimePolicy {
