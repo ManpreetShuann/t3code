@@ -33,6 +33,7 @@ pub const OWNED_COMMANDS: &[&str] = &[
     "thread.snooze",
     "thread.tag.set",
     "thread.title.regeneration.complete",
+    "thread.tool-overrides.set",
     "thread.unarchive",
     "thread.unpin",
     "thread.unsnooze",
@@ -314,6 +315,31 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
             thread.insert("runtimeMode".into(), json!(mode.as_str()));
             touch(&mut thread, &now);
             "thread.runtime-mode-updated"
+        }
+        "thread.tool-overrides.set" => {
+            let overrides = command.field("toolOverrides").ok_or_else(refused)?.clone();
+            if !tool_overrides_equal(thread.get("toolOverrides"), Some(&overrides)) {
+                // A session's tools are fixed when it opens; replacing a live one needs the
+                // background-work probe, a later slice.
+                if live_sessions(state).next().is_some() {
+                    return Err(unported());
+                }
+                // `threadHasUnfinishedWork`.
+                if state.runs.iter().any(|run| {
+                    !matches!(
+                        status(run),
+                        "completed" | "failed" | "cancelled" | "interrupted" | "rolled_back"
+                    )
+                }) || state
+                    .runtime_requests
+                    .iter()
+                    .any(|request| status(request) == "pending")
+                {
+                    return Err(refused());
+                }
+            }
+            thread.insert("toolOverrides".into(), overrides);
+            "thread.tool-overrides-updated"
         }
         "thread.title.regeneration.complete" => {
             let previous_title = thread.get("title").cloned().unwrap_or(Value::Null);
@@ -1131,6 +1157,19 @@ fn js_number(value: f64) -> Value {
     } else {
         json!(value)
     }
+}
+
+/// `threadToolOverridesEqual` (`packages/shared/src/agentTools.ts`).
+fn tool_overrides_equal(left: Option<&Value>, right: Option<&Value>) -> bool {
+    let switches = |side: Option<&Value>, key: &str| {
+        side.and_then(|value| value.get(key))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    };
+    ["mcpServers", "skills"]
+        .iter()
+        .all(|key| switches(left, key) == switches(right, key))
 }
 
 fn status(record: &Value) -> &str {

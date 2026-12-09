@@ -952,5 +952,33 @@
     "effects": [
       "effect:cmd-1:provider-session.apply-thread-title"
     ]
+  },
+  {
+    "label": "turn off one MCP server",
+    "command": {
+      "type": "thread.tool-overrides.set",
+      "toolOverrides": {
+        "mcpServers": {
+          "github": false
+        }
+      },
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "thread": {},
+    "event": {
+      "type": "thread.tool-overrides-updated",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "toolOverrides": {
+          "mcpServers": {
+            "github": false
+          }
+        }
+      }
+    }
   }
 ]
