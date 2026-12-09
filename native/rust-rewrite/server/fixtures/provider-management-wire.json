@@ -1,0 +1,137 @@
+{
+  "replies": {
+    "urlAuthNotPending": {
+      "method": "server.acceptAcpRegistryUrlAuth",
+      "success": { "accepted": false }
+    },
+    "uninstallNothingCached": {
+      "method": "server.uninstallAcpRegistryManagedBinary",
+      "success": { "agentId": "example-agent", "removed": false }
+    },
+    "uninstallRemoved": {
+      "method": "server.uninstallAcpRegistryManagedBinary",
+      "success": { "agentId": "example-agent", "removed": true }
+    },
+    "projectNotFound": {
+      "method": "server.listAcpRegistrySessions",
+      "failure": {
+        "_tag": "AcpRegistryOperationError",
+        "reason": "project_not_found",
+        "message": "Project p-missing was not found."
+      }
+    },
+    "instanceNotFound": {
+      "method": "server.setAcpRegistryProvider",
+      "failure": {
+        "_tag": "AcpRegistryOperationError",
+        "reason": "instance_not_found",
+        "message": "Provider instance ghost was not found."
+      }
+    },
+    "installUnavailable": {
+      "method": "provider.install.start",
+      "failure": {
+        "_tag": "ProviderSetupError",
+        "instanceId": "cursor",
+        "operation": "install",
+        "detail": "Installation is not available for this provider instance."
+      }
+    },
+    "authUnavailable": {
+      "method": "provider.auth.logout",
+      "failure": {
+        "_tag": "ProviderSetupError",
+        "instanceId": "ghost",
+        "operation": "logout",
+        "detail": "This provider instance is no longer available."
+      }
+    },
+    "resetCreditNotFound": {
+      "method": "provider.consumeResetCredit",
+      "failure": {
+        "_tag": "ProviderSetupError",
+        "instanceId": "ghost",
+        "operation": "consume-reset-credit",
+        "detail": "Provider instance not found."
+      }
+    },
+    "feedbackNoSession": {
+      "method": "provider.uploadFeedback",
+      "failure": {
+        "_tag": "ProviderUploadFeedbackError",
+        "threadId": "t1",
+        "cause": "No provider session has run in this thread yet."
+      }
+    },
+    "feedbackNotRunning": {
+      "method": "provider.uploadFeedback",
+      "failure": {
+        "_tag": "ProviderUploadFeedbackError",
+        "threadId": "t2",
+        "cause": "The provider session is no longer running. Send a message first."
+      }
+    },
+    "feedbackThreadMissing": {
+      "method": "provider.uploadFeedback",
+      "failure": {
+        "_tag": "ProviderUploadFeedbackError",
+        "threadId": "t-missing",
+        "cause": {
+          "name": "OrchestratorProjectionError",
+          "message": "Failed to load orchestration projection for thread t-missing.",
+          "cause": {
+            "name": "ProjectionStoreThreadNotFoundError",
+            "message": "No orchestration projection exists for thread t-missing."
+          }
+        }
+      }
+    },
+    "scopeDenied": {
+      "method": "server.setAcpRegistryProvider",
+      "failure": {
+        "_tag": "EnvironmentAuthorizationError",
+        "requiredScope": "orchestration:operate",
+        "requiredPermission": "providers:manage",
+        "message": "The authenticated token is missing required scope: providers:manage."
+      }
+    }
+  },
+  "payloads": [
+    { "method": "server.acceptAcpRegistryUrlAuth", "payload": { "instanceId": " acp-1 ", "elicitationId": "e1" }, "valid": true },
+    { "method": "server.acceptAcpRegistryUrlAuth", "payload": { "instanceId": "1acp", "elicitationId": "e1" }, "valid": false },
+    { "method": "server.acceptAcpRegistryUrlAuth", "payload": { "instanceId": "acp", "elicitationId": "  " }, "valid": false },
+    { "method": "server.uninstallAcpRegistryManagedBinary", "payload": { "agentId": " example-agent " }, "valid": true },
+    { "method": "server.uninstallAcpRegistryManagedBinary", "payload": { "agentId": "Example" }, "valid": false },
+    { "method": "server.uninstallAcpRegistryManagedBinary", "payload": { "agentId": "../escape" }, "valid": false },
+    { "method": "server.listAcpRegistrySessions", "payload": { "instanceId": "acp", "projectId": "p1", "cursor": "" }, "valid": true },
+    { "method": "server.listAcpRegistrySessions", "payload": { "instanceId": "acp", "projectId": "p1", "cursor": null }, "valid": false },
+    { "method": "server.listAcpRegistrySessions", "payload": { "instanceId": "acp" }, "valid": false },
+    { "method": "server.importAcpRegistrySession", "payload": { "instanceId": "acp", "projectId": "p1", "sessionId": "s1", "title": null, "updatedAt": "2026-01-01" }, "valid": true },
+    { "method": "server.importAcpRegistrySession", "payload": { "instanceId": "acp", "projectId": "p1", "sessionId": "s1", "title": " " }, "valid": false },
+    { "method": "server.deleteAcpRegistrySession", "payload": { "instanceId": "acp", "projectId": "p1", "sessionId": "" }, "valid": false },
+    { "method": "server.setAcpRegistryProvider", "payload": { "instanceId": "acp", "projectId": "p1", "providerId": "openai", "apiType": "responses", "baseUrl": "", "headers": { "x-key": "v" } }, "valid": true },
+    { "method": "server.setAcpRegistryProvider", "payload": { "instanceId": "acp", "projectId": "p1", "providerId": "openai", "apiType": "responses", "baseUrl": "u", "headers": { " ": "v" } }, "valid": false },
+    { "method": "server.setAcpRegistryProvider", "payload": { "instanceId": "acp", "projectId": "p1", "providerId": "openai", "apiType": "responses" }, "valid": false },
+    { "method": "server.disableAcpRegistryProvider", "payload": { "instanceId": "acp", "projectId": "p1", "providerId": "openai" }, "valid": true },
+    { "method": "server.logoutAcpRegistry", "payload": { "instanceId": "acp" }, "valid": true },
+    { "method": "server.logoutAcpRegistry", "payload": {}, "valid": false },
+    { "method": "provider.install.start", "payload": { "instanceId": "codex" }, "valid": true },
+    { "method": "provider.install.cancel", "payload": { "instanceId": "codex" }, "valid": false },
+    { "method": "provider.install.cancel", "payload": { "instanceId": "codex", "operationId": "op-1" }, "valid": true },
+    { "method": "provider.install.remove", "payload": { "instanceId": "a b" }, "valid": false },
+    { "method": "provider.auth.start", "payload": { "instanceId": "codex", "callbackMode": "client", "returnUrl": "" }, "valid": true },
+    { "method": "provider.auth.start", "payload": { "instanceId": "codex", "callbackMode": "browser" }, "valid": false },
+    { "method": "provider.auth.complete", "payload": { "instanceId": "codex", "flowId": "f", "callbackUrl": "https://x" }, "valid": true },
+    { "method": "provider.auth.complete", "payload": { "instanceId": "codex", "flowId": "f" }, "valid": false },
+    { "method": "provider.auth.cancel", "payload": { "instanceId": "codex", "flowId": "f" }, "valid": true },
+    { "method": "provider.auth.logout", "payload": { "instanceId": "codex" }, "valid": true },
+    { "method": "provider.auth.removeMethod", "payload": { "instanceId": "codex", "methodId": "" }, "valid": false },
+    { "method": "provider.chatgpt.reconnect-profile", "payload": { "instanceId": "codex", "methodId": "" }, "valid": true },
+    { "method": "provider.consumeResetCredit", "payload": { "instanceId": "codex" }, "valid": true },
+    { "method": "provider.consumeResetCredit", "payload": { "instanceId": "codex", "creditId": "c1" }, "valid": true },
+    { "method": "provider.uploadFeedback", "payload": { "threadId": "t1", "reason": "slow" }, "valid": true },
+    { "method": "provider.uploadFeedback", "payload": { "threadId": "t1", "reason": "" }, "valid": false },
+    { "method": "provider.uploadFeedback", "payload": { "threadId": " " }, "valid": false },
+    { "method": "provider.uploadFeedback", "payload": [], "valid": false }
+  ]
+}
