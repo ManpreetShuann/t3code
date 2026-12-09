@@ -40,6 +40,10 @@ pub struct RuntimePolicy {
     /// `ServerSettings.threadGroupsEnabled`: a thread created while the
     /// setting is off starts ungrouped.
     pub thread_groups_enabled: bool,
+    /// The provider instance registry, for the commands that change a
+    /// thread's provider (`providerAdapters.get` and `getMetadata`). Loaded
+    /// only for those commands.
+    pub provider_instances: crate::services::provider_instances::ProviderInstances,
 }
 
 impl RuntimePolicy {

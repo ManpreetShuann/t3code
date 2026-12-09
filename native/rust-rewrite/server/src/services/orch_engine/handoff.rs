@@ -1,30 +1,27 @@
 //! `provider.switch`, `provider-session.detach`, `thread.handoff.update`
 //! and the four `threadHandoff.*` RPCs.
 //!
-//! Stage-B stub, owned by ORCH-HANDOFF. ORCH-CORE wrote this file so that the
-//! slice's worker edits nothing shared: the module is declared, the routing
-//! already points here, and every signature compiles. Until the worker fills
-//! it in, it answers nothing and the existing lane keeps the behaviour it has.
+//! Only `provider.switch` is decided here so far; the rest answer nothing and
+//! the existing lane keeps the behaviour it has.
 
 use serde_json::Value;
 
 use super::super::{Dispatch, ServiceContext};
+use super::decide_thread;
 use super::decider::DecideInput;
 use super::plan::Decided;
 
 /// The commands this slice decides, as `dispatch.rs` routes them.
-///
-/// Empty while the slice is a stub. `dispatch::command_path_ready` is the
-/// union of the eight slices' lists, and the engine answers
-/// `orchestration.dispatchCommand` only once that union covers every
-/// command. So filling this in is the whole of this slice's wiring, and
-/// nothing outside this file changes.
-pub const OWNED_COMMANDS: &[&str] = &[];
+/// `dispatch::command_path_ready` is the union of the slices' lists.
+pub const OWNED_COMMANDS: &[&str] = &["provider.switch"];
 
-/// `None` while the slice is a stub, which keeps the engine silent on
-/// this command and leaves the existing lane answering it.
-pub fn decide(_input: DecideInput<'_>) -> Option<Decided> {
-    None
+/// `provider.switch` is a thread mutation in the original, so
+/// `decide_thread` carries it out; the other two commands are not ported.
+pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
+    match input.command.type_tag() {
+        "provider.switch" => Some(decide_thread::decide_provider_switch(input)),
+        _ => None,
+    }
 }
 
 /// The RPC tags this slice answers. Empty while it is a stub, so

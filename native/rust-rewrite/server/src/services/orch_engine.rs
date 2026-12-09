@@ -136,6 +136,7 @@ pub mod projection_sqlite;
 pub mod projector;
 pub mod provider;
 pub mod provider_registry;
+pub mod provider_switch;
 pub mod provider_turn_sqlite;
 pub mod purge_sqlite;
 mod thread_pull_requests;
@@ -295,9 +296,18 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
                 .and_then(Value::as_bool)
         })
         .unwrap_or(false);
+    let provider_instances = if matches!(
+        command.type_tag(),
+        "thread.model-selection.set" | "provider.switch"
+    ) {
+        super::provider_instances::load(&ctx.state_dir)
+    } else {
+        Default::default()
+    };
     let policy = decider::RuntimePolicy {
         granted_scopes: ctx.granted_scopes.clone(),
         thread_groups_enabled,
+        provider_instances,
         ..decider::RuntimePolicy::default()
     };
     let outcome = execute(store.as_ref(), &command, &policy).await;
