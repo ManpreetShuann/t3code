@@ -7,7 +7,7 @@ real T3 user state are not changed by these passes.
   by the Rust engine on the services lane and commits events, receipts,
   projection rows and outbox effects to `statev2.sqlite` (schema at the
   original's migration 133). Thread create (without an initial message),
-  visit (read state and open ranking), delete, archive, unarchive, settle, snooze,
+  visit (read state and open ranking), mark unread, delete, archive, unarchive, settle, snooze,
   tool overrides (with no live session), runtime mode, group, metadata
   rename/branch/worktree/title regeneration, pin, tags, issue links,
   interaction mode, unsettle, unsnooze and queued-run edits work end to end;

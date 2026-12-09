@@ -270,6 +270,9 @@ pub fn load_state(
         )?,
         updated_at,
         cascade: cascade(sql, id)?,
+        latest_run_completed_at: crate::services::orchestration::shell::latest_run_completed_at(
+            sql, id,
+        )?,
     })
 }
 

@@ -114,6 +114,33 @@ struct ShellState {
     item_count_by_run: BTreeMap<String, i64>,
 }
 
+/// The failure of the latest executed run when it hit a usage limit, which
+/// makes the shell present that run instead of the newest one.
+fn usage_limit_blocking_failure(row: &ShellRow) -> Option<Value> {
+    row.blocking_run_id.as_ref()?;
+    let item: Value = serde_json::from_str(row.blocking_failure_payload_json.as_deref()?).ok()?;
+    let summary = thread_error_summary(failure_of(&item).as_ref(), row.last_error.as_deref());
+    (summary.class.as_deref() == Some("usage_limit")).then_some(item)
+}
+
+/// `getThreadShell(threadId).latestRunCompletedAt` for one live thread.
+pub fn latest_run_completed_at(sql: &Connection, thread_id: &str) -> Stored<Option<String>> {
+    let rows = select_shell_thread_rows(
+        sql,
+        &ShellQuery {
+            thread_id: Some(thread_id.to_owned()),
+            ..ShellQuery::default()
+        },
+    )?;
+    Ok(rows.first().and_then(|row| {
+        if usage_limit_blocking_failure(row).is_some() {
+            row.blocking_run_completed_at.clone()
+        } else {
+            row.latest_run_completed_at.clone()
+        }
+    }))
+}
+
 /// A shell read's answer: the sequence it was taken at and the rows.
 pub struct ShellSnapshot {
     pub snapshot_sequence: i64,
@@ -971,22 +998,15 @@ fn shell_state_from_row(
     let mut latest_run_background_wake = row.latest_run_background_wake;
     // A usage-limit failure blocks the queue, so the shell presents that run
     // instead of the newest one.
-    if let (Some(blocking_run_id), Some(blocking_failure)) = (
-        row.blocking_run_id.clone(),
-        parse(&row.blocking_failure_payload_json),
-    ) {
-        let failure = failure_of(&blocking_failure);
-        let summary = thread_error_summary(failure.as_ref(), row.last_error.as_deref());
-        if summary.class.as_deref() == Some("usage_limit") {
-            terminal_failure = Some(blocking_failure);
-            latest_run_id = Some(blocking_run_id);
-            latest_run_stop_requested = row.blocking_run_stop_requested;
-            latest_run_background_wake = row.blocking_run_background_wake;
-            latest_run_status = "failed".to_owned();
-            latest_run_requested_at = row.blocking_run_requested_at.clone();
-            latest_run_started_at = row.blocking_run_started_at.clone();
-            latest_run_completed_at = row.blocking_run_completed_at.clone();
-        }
+    if let Some(blocking_failure) = usage_limit_blocking_failure(row) {
+        terminal_failure = Some(blocking_failure);
+        latest_run_id = row.blocking_run_id.clone();
+        latest_run_stop_requested = row.blocking_run_stop_requested;
+        latest_run_background_wake = row.blocking_run_background_wake;
+        latest_run_status = "failed".to_owned();
+        latest_run_requested_at = row.blocking_run_requested_at.clone();
+        latest_run_started_at = row.blocking_run_started_at.clone();
+        latest_run_completed_at = row.blocking_run_completed_at.clone();
     }
     let error = thread_error_summary(
         terminal_failure.as_ref().and_then(failure_of).as_ref(),

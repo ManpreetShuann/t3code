@@ -336,3 +336,47 @@ async fn a_visit_records_read_state_and_delete_purges_the_thread() {
     let unpin = json!({"type": "thread.unpin", "commandId": "cmd-unpin", "threadId": THREAD});
     dispatch(&ctx, &unpin).await.unwrap_err();
 }
+
+#[tokio::test]
+async fn mark_unread_rewinds_the_visit_to_the_presented_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    dispatch(&ctx, &create("cmd-create")).await.unwrap();
+    let mark =
+        |id: &str| json!({"type": "thread.mark-unread", "commandId": id, "threadId": THREAD});
+    // Nothing has run yet, so there is nothing to be unread.
+    dispatch(&ctx, &mark("cmd-too-early")).await.unwrap_err();
+
+    let store = t3_native_server::services::orchestration::db::Store::open(dir.path()).unwrap();
+    // A held queued run is not presented, so the completed one decides.
+    for (run, ordinal, status, completed, extra) in [
+        (
+            "run-1",
+            1,
+            "completed",
+            Some("2026-06-01T10:00:00.000Z"),
+            json!({}),
+        ),
+        ("run-2", 2, "queued", None, json!({"queueHeld": true})),
+    ] {
+        let mut payload = json!({"id": run, "threadId": THREAD, "status": status});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        store
+            .connection()
+            .execute(
+                "INSERT INTO orchestration_v2_projection_runs
+                 (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+                 VALUES (?1, ?2, ?3, 'codex', ?4, '2026-06-01T09:00:00.000Z', ?5, ?6)",
+                rusqlite::params![run, THREAD, ordinal, status, completed, payload.to_string()],
+            )
+            .unwrap();
+    }
+    drop(store);
+
+    dispatch(&ctx, &mark("cmd-mark")).await.unwrap();
+    let thread = projection(&ctx).await["thread"].clone();
+    assert_eq!(thread["lastVisitedAt"], "2026-06-01T09:59:59.999Z");
+}

@@ -50,6 +50,9 @@ pub struct ThreadState {
     pub updated_at: Timestamp,
     /// Other live threads a delete, archive or unarchive of this one reaches.
     pub cascade: Cascade,
+    /// The shell's `latestRunCompletedAt`: when the run the sidebar presents
+    /// as latest ended.
+    pub latest_run_completed_at: Option<String>,
 }
 
 /// `liveSideChatIds` and the first level of `liveDeletionCascadeIds`: the

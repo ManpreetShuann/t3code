@@ -980,5 +980,53 @@
         }
       }
     }
+  },
+  {
+    "label": "mark a thread unread just before its latest run ended",
+    "command": {
+      "type": "thread.mark-unread",
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "latestRunCompletedAt": "2026-01-03T12:00:00.000Z",
+    "thread": {
+      "lastVisitedAt": "2026-01-03T13:00:00.000Z"
+    },
+    "event": {
+      "type": "thread.marked-unread",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "lastVisitedAt": "2026-01-03T11:59:59.999Z"
+      }
+    }
+  },
+  {
+    "label": "mark unread retires an elapsed snooze",
+    "command": {
+      "type": "thread.mark-unread",
+      "commandId": "cmd-1",
+      "threadId": "t1"
+    },
+    "latestRunCompletedAt": "2026-01-03T12:00:00.000Z",
+    "thread": {
+      "snoozedUntil": "2026-01-04T00:00:00.000Z",
+      "snoozedAt": "2026-01-03T00:00:00.000Z"
+    },
+    "event": {
+      "type": "thread.marked-unread",
+      "id": "event-1",
+      "threadId": "t1",
+      "providerInstanceId": "i1",
+      "occurredAt": "2026-01-04T00:00:00.000Z",
+      "payload": {
+        "lastVisitedAt": "2026-01-03T11:59:59.999Z",
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastSnoozeWakeAt": "2026-01-04T00:00:00.000Z"
+      }
+    }
   }
 ]

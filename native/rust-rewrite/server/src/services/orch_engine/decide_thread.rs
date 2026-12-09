@@ -25,6 +25,7 @@ pub const OWNED_COMMANDS: &[&str] = &[
     "thread.interaction-mode.set",
     "thread.issue.link",
     "thread.issue.unlink",
+    "thread.mark-unread",
     "thread.metadata.update",
     "thread.pin",
     "thread.pin.reorder",
@@ -672,6 +673,25 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
             }
             thread.insert("tags".into(), json!(tags));
             "thread.tags-updated"
+        }
+        "thread.mark-unread" => {
+            let visited_at = state
+                .latest_run_completed_at
+                .as_deref()
+                .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+                .and_then(|at| at.checked_sub(jiff::SignedDuration::from_millis(1)).ok())
+                .ok_or_else(refused)?;
+            // Retire the wake before rewinding the visit, preserving its settlement timer.
+            let snoozed_until = thread.get("snoozedUntil").cloned().unwrap_or(Value::Null);
+            if !snoozed_until.is_null() && !later_than(&snoozed_until, &input.now) {
+                clear_snooze(&mut thread);
+                thread.insert("lastSnoozeWakeAt".into(), snoozed_until);
+            }
+            thread.insert(
+                "lastVisitedAt".into(),
+                json!(visited_at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
+            );
+            "thread.marked-unread"
         }
         "thread.unsnooze" => {
             if command.field("reason").and_then(Value::as_str) != Some("user") {

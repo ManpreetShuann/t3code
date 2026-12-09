@@ -33,12 +33,13 @@ fn cases() -> Vec<Value> {
 }
 
 fn decide(command: &Value, thread: Option<Value>, event_id: &str) -> (Option<Decided>, usize) {
-    decide_with(command, thread, event_id, &RuntimePolicy::default())
+    decide_with(command, thread, None, event_id, &RuntimePolicy::default())
 }
 
 fn decide_with(
     command: &Value,
     thread: Option<Value>,
+    latest_run_completed_at: Option<String>,
     event_id: &str,
     policy: &RuntimePolicy,
 ) -> (Option<Decided>, usize) {
@@ -49,6 +50,7 @@ fn decide_with(
     let decision = dispatch::decide(DecideInput {
         state: &ThreadState {
             thread,
+            latest_run_completed_at,
             ..ThreadState::default()
         },
         command: &command,
@@ -72,6 +74,7 @@ fn thread_matrix_matches_full_wire_events_for_each_claimed_command() {
         let (decision, identifiers) = decide_with(
             command,
             Some(case["thread"].clone()),
+            case["latestRunCompletedAt"].as_str().map(str::to_owned),
             case["event"]["id"].as_str().unwrap(),
             &policy,
         );
@@ -218,7 +221,7 @@ fn issue_commands_refuse_invalid_keys_and_deleted_threads() {
 #[test]
 fn unimplemented_commands_remain_unclaimed() {
     let (answer, allocations) = decide(
-        &json!({"type":"thread.mark-unread","commandId":"later","threadId":"t1"}),
+        &json!({"type":"thread.pull-request.unlink","commandId":"later","threadId":"t1","host":"github.com","repository":"o/r","number":1}),
         Some(cases()[0]["thread"].clone()),
         "unused",
     );
@@ -381,4 +384,15 @@ fn delete_cancels_active_work_and_queues_cleanup() {
     )
     .unwrap();
     assert!(kept.events.is_empty() && kept.effects.is_empty());
+}
+
+#[test]
+fn mark_unread_needs_a_completed_run() {
+    let (answer, allocations) = decide(
+        &json!({"type":"thread.mark-unread","commandId":"cmd-1","threadId":"t1"}),
+        Some(cases()[0]["thread"].clone()),
+        "unused",
+    );
+    assert!(matches!(answer, Some(Err(Rejection::Dispatch { .. }))));
+    assert_eq!(allocations, 0);
 }
