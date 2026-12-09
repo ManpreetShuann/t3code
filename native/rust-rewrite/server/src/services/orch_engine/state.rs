@@ -48,6 +48,17 @@ pub struct ThreadState {
     pub context_handoffs: Vec<Value>,
     pub context_transfers: Vec<Value>,
     pub updated_at: Timestamp,
+    /// Other live threads a delete, archive or unarchive of this one reaches.
+    pub cascade: Cascade,
+}
+
+/// `liveSideChatIds` and the first level of `liveDeletionCascadeIds`: the
+/// cross-thread work this server cannot commit yet, so a decider can refuse
+/// it rather than leave those threads behind.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Cascade {
+    pub side_chat_ids: Vec<String>,
+    pub nested_thread_ids: Vec<String>,
 }
 
 impl ThreadState {

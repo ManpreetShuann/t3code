@@ -7,10 +7,10 @@
 use serde_json::{Map, Value, json};
 
 use super::decider::DecideInput;
-use super::effect::{EffectKind, EffectRequest, PendingEffect};
+use super::effect::{CancelUnsettled, EffectKind, EffectRequest, PendingEffect};
 use super::errors::{InteractionMode, Rejection, RuntimeMode};
 use super::event::{DomainEvent, EventKind};
-use super::ids::{EffectId, ProviderInstanceId, Timestamp};
+use super::ids::{EffectId, NodeId, ProviderInstanceId, RunId, Timestamp};
 use super::plan::{Decided, Plan};
 use super::state::{ThreadState, field, record_id};
 
@@ -20,6 +20,7 @@ pub const OWNED_COMMANDS: &[&str] = &[
     "thread.active.reorder",
     "thread.archive",
     "thread.auto-settle.set",
+    "thread.delete",
     "thread.group.set",
     "thread.interaction-mode.set",
     "thread.issue.link",
@@ -36,6 +37,7 @@ pub const OWNED_COMMANDS: &[&str] = &[
     "thread.unpin",
     "thread.unsnooze",
     "thread.unsettle",
+    "thread.visit",
 ];
 
 /// `dispatchThreadMutation`'s list of commands an archived thread refuses.
@@ -111,6 +113,18 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
             thread_id: command.thread_id().clone(),
         });
     };
+    match tag {
+        "thread.delete" => return delete(input, thread),
+        "thread.visit" => return visit(input, thread),
+        _ => {}
+    }
+    // Side chats live inside their parent; carrying them along is a later slice.
+    if matches!(tag, "thread.archive" | "thread.unarchive")
+        && !state.cascade.side_chat_ids.is_empty()
+        && !present(&thread, "deletedAt")
+    {
+        return Err(unported());
+    }
     if present(&thread, "deletedAt")
         || (present(&thread, "archivedAt") && REFUSED_WHEN_ARCHIVED.contains(&tag))
     {
@@ -736,6 +750,387 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
     }
     plan.effects = effects;
     Ok(plan)
+}
+
+/// `planThreadDeletion` for a thread with no side chats or nested threads.
+fn delete(mut input: DecideInput<'_>, mut thread: Map<String, Value>) -> Decided {
+    let command = input.command;
+    let state = input.state;
+    let unported = || Rejection::unported(command.command_id(), command.type_tag());
+    // Checked under the thread lock: a message sent since the client looked keeps the thread.
+    if command.field("onlyIfUnused") == Some(&Value::Bool(true))
+        && (!state.runs.is_empty() || !state.messages.is_empty())
+    {
+        return Ok(Plan::accepted());
+    }
+    // Cascades, delegated cohorts and attachment cleanup are later slices.
+    if !state.cascade.side_chat_ids.is_empty()
+        || !state.cascade.nested_thread_ids.is_empty()
+        || state
+            .runs
+            .iter()
+            .any(|run| present_value(run, "delegatedCompletion"))
+        || state
+            .subagents
+            .iter()
+            .any(|task| field(task, "origin") == Some("app_owned") && present_value(task, "runId"))
+        || state.messages.iter().any(|message| {
+            message
+                .get("attachments")
+                .and_then(Value::as_array)
+                .is_some_and(|attachments| !attachments.is_empty())
+        })
+    {
+        return Err(unported());
+    }
+    let now = json!(input.now);
+    if !present(&thread, "deletedAt") {
+        thread.insert("deletedAt".into(), now.clone());
+    }
+    thread.insert("titleRegeneration".into(), Value::Null);
+    touch(&mut thread, &now);
+    let instance =
+        |record: &Value| field(record, "providerInstanceId").map(ProviderInstanceId::new);
+    let mut plan = Plan::accepted();
+    let mut push = |input: &mut DecideInput<'_>,
+                    kind: &str,
+                    run: Option<&str>,
+                    node: Option<&str>,
+                    provider: Option<ProviderInstanceId>,
+                    payload: Value| {
+        let mut base = input.base();
+        base.run_id = run.map(RunId::new);
+        base.node_id = node.map(NodeId::new);
+        base.provider_instance_id = provider;
+        plan.events.push(DomainEvent::new(
+            base,
+            EventKind::parse(kind).expect("event belongs to original catalog"),
+            payload,
+        ));
+    };
+    let thread_instance = thread
+        .get("providerInstanceId")
+        .and_then(Value::as_str)
+        .map(ProviderInstanceId::new);
+    push(
+        &mut input,
+        "thread.deleted",
+        None,
+        None,
+        thread_instance,
+        Value::Object(thread),
+    );
+
+    let active: Vec<&Value> = state
+        .runs
+        .iter()
+        .filter(|run| {
+            matches!(
+                status(run),
+                "preparing" | "queued" | "starting" | "running" | "waiting"
+            )
+        })
+        .collect();
+    let active_run = |id: Option<&str>| {
+        active
+            .iter()
+            .copied()
+            .find(|run| id.is_some() && record_id(run) == id)
+    };
+    let cancelled = |record: &Value, extra: Value| {
+        let mut record = record.as_object().cloned().unwrap_or_default();
+        record.insert("status".into(), json!("cancelled"));
+        record.extend(extra.as_object().cloned().unwrap_or_default());
+        Value::Object(record)
+    };
+    for run in &active {
+        push(
+            &mut input,
+            "run.updated",
+            record_id(run),
+            None,
+            instance(run),
+            cancelled(run, json!({ "queuePosition": null, "completedAt": now })),
+        );
+    }
+    for attempt in &state.attempts {
+        let Some(run) = active_run(field(attempt, "runId")) else {
+            continue;
+        };
+        if !matches!(status(attempt), "pending" | "running") {
+            continue;
+        }
+        push(
+            &mut input,
+            "run-attempt.updated",
+            field(attempt, "runId"),
+            field(attempt, "rootNodeId"),
+            instance(run),
+            cancelled(attempt, json!({ "completedAt": now })),
+        );
+    }
+    for node in &state.nodes {
+        let Some(run) = active_run(field(node, "runId")) else {
+            continue;
+        };
+        if !work_active(node) {
+            continue;
+        }
+        push(
+            &mut input,
+            "node.updated",
+            record_id(run),
+            record_id(node),
+            instance(run),
+            cancelled(node, json!({ "completedAt": now })),
+        );
+    }
+    for request in state
+        .runtime_requests
+        .iter()
+        .filter(|r| status(r) == "pending")
+    {
+        push(
+            &mut input,
+            "runtime-request.updated",
+            None,
+            field(request, "nodeId"),
+            None,
+            cancelled(
+                request,
+                json!({
+                    "responseCapability": {"type": "not_resumable", "reason": "The thread was deleted."},
+                    "resolvedAt": now,
+                }),
+            ),
+        );
+    }
+    let effect = |kind: &str, arguments: Value| {
+        PendingEffect::deterministic(
+            command.command_id().clone(),
+            command.thread_id().clone(),
+            EffectRequest::new(
+                EffectKind::parse(kind).expect("effect belongs to original catalog"),
+                arguments.as_object().cloned().unwrap_or_default(),
+            ),
+        )
+    };
+    let mut effects = Vec::new();
+    // An errored session can still own a reusable live runtime.
+    for session in state
+        .provider_sessions
+        .iter()
+        .filter(|s| status(s) != "stopped")
+    {
+        let Some(session_id) = record_id(session) else {
+            continue;
+        };
+        let mut base = input.base();
+        base.driver = field(session, "driver").map(str::to_owned);
+        base.provider_instance_id = instance(session);
+        plan.events.push(DomainEvent::new(
+            base,
+            EventKind::parse("provider-session.detached").expect("event belongs to original catalog"),
+            json!({ "providerSessionId": session_id, "detachedAt": now, "reason": "Thread deleted." }),
+        ));
+        let mut detach = effect(
+            "provider-session.detach",
+            json!({ "providerSessionId": session_id, "detail": "Thread deleted.", "revokeMcpCredential": true }),
+        );
+        detach.id = EffectId::new(format!(
+            "effect:{}:provider-session.detach:{session_id}",
+            command.command_id()
+        ));
+        effects.push(detach);
+    }
+    for kind in [
+        "scheduled-tasks.cleanup",
+        "terminal.cleanup",
+        "preview.cleanup",
+        "thread-content.purge",
+    ] {
+        effects.push(effect(kind, json!({})));
+    }
+    plan.effects = effects;
+    // A continuation would hold off the purge, and a late title would bring text back.
+    // A start still opening its session would attach it after the detach above ran.
+    plan.cancel_unsettled = Some(CancelUnsettled {
+        effect_kinds: [
+            "provider-runtime.continue",
+            "thread-title.generate",
+            "provider-turn.start",
+            "provider-turn.restart",
+        ]
+        .iter()
+        .map(|kind| EffectKind::parse(kind).expect("effect belongs to original catalog"))
+        .collect(),
+        reason: "Thread deleted.".to_owned(),
+    });
+    Ok(plan)
+}
+
+/// `dispatchThreadVisit`: read state only, never the thread's activity time.
+fn visit(mut input: DecideInput<'_>, thread: Map<String, Value>) -> Decided {
+    let command = input.command;
+    let refused = || Rejection::Dispatch {
+        command_id: command.command_id().clone(),
+        command_type: command.type_tag().to_owned(),
+    };
+    if present(&thread, "deletedAt") {
+        return Err(refused());
+    }
+    let visited = command
+        .field("visitedAt")
+        .and_then(Value::as_str)
+        .and_then(|text| text.parse::<jiff::Timestamp>().ok())
+        .ok_or_else(refused)?;
+    let last = thread
+        .get("lastVisitedAt")
+        .and_then(Value::as_str)
+        .and_then(|text| text.parse::<jiff::Timestamp>().ok());
+    let moves_forward = last.is_none_or(|last| visited > last);
+    let now_ms = input
+        .now
+        .as_str()
+        .parse::<jiff::Timestamp>()
+        .map(|now| now.as_millisecond())
+        .map_err(|_| refused())?;
+    let opens = (command.field("opened") == Some(&Value::Bool(true))).then(|| {
+        record_thread_open(
+            thread.get("opens").and_then(Value::as_object),
+            now_ms,
+            command.field("searchQuery").and_then(Value::as_str),
+        )
+    });
+    if !moves_forward && opens.is_none() {
+        // A stale visit changes no read state.
+        return Ok(Plan::accepted());
+    }
+    let mut payload = Map::new();
+    payload.insert(
+        "lastVisitedAt".into(),
+        if moves_forward {
+            json!(visited.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+        } else {
+            thread.get("lastVisitedAt").cloned().unwrap_or(Value::Null)
+        },
+    );
+    if let Some(opens) = opens {
+        payload.insert("opens".into(), opens);
+    }
+    let mut base = input.base();
+    base.provider_instance_id = thread
+        .get("providerInstanceId")
+        .and_then(Value::as_str)
+        .map(ProviderInstanceId::new);
+    Ok(Plan::accepted().with_event(DomainEvent::new(
+        base,
+        EventKind::parse("thread.visit-recorded").expect("event belongs to original catalog"),
+        Value::Object(payload),
+    )))
+}
+
+const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
+const THREAD_OPEN_DEDUPE_MS: f64 = 10.0 * 60.0 * 1000.0;
+const SEARCH_RECENCY_HALF_LIFE_MS: f64 = 14.0 * DAY_MS;
+const PICK_WINDOW_MS: f64 = 21.0 * DAY_MS;
+const THREAD_SEARCH_PICK_LIMIT: usize = 3;
+const THREAD_SEARCH_PICK_MAX_LENGTH: usize = 32;
+
+/// `recordThreadOpen` (`packages/shared/src/paletteSearch.ts`).
+fn record_thread_open(
+    previous: Option<&Map<String, Value>>,
+    at: i64,
+    query: Option<&str>,
+) -> Value {
+    let at = at as f64;
+    let number = |record: &Map<String, Value>, key: &str| record.get(key).and_then(Value::as_f64);
+    let pick = picked_query(query.unwrap_or_default());
+    let earlier: Vec<Value> = previous
+        .and_then(|previous| previous.get("picks"))
+        .and_then(Value::as_array)
+        .map(|picks| {
+            picks
+                .iter()
+                .filter(|entry| {
+                    entry
+                        .get("at")
+                        .and_then(Value::as_f64)
+                        .is_some_and(|t| at - t <= PICK_WINDOW_MS)
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let picks: Vec<Value> = if pick.is_empty() {
+        earlier
+    } else {
+        std::iter::once(json!({ "query": pick, "at": js_number(at) }))
+            .chain(
+                earlier
+                    .into_iter()
+                    .filter(|entry| entry.get("query").and_then(Value::as_str) != Some(&pick)),
+            )
+            .take(THREAD_SEARCH_PICK_LIMIT)
+            .collect()
+    };
+    let previous_opened = previous.and_then(|previous| number(previous, "openedAt"));
+    let opened_at = previous_opened.map_or(at, |opened| opened.max(at));
+    let last_scored_at =
+        previous.and_then(|previous| number(previous, "scoredAt").or(previous_opened));
+    if let (Some(previous), Some(last_scored_at)) = (previous, last_scored_at)
+        && at - last_scored_at < THREAD_OPEN_DEDUPE_MS
+    {
+        let mut opens = previous.clone();
+        opens.insert("openedAt".into(), js_number(opened_at));
+        if last_scored_at != opened_at {
+            opens.insert("scoredAt".into(), js_number(last_scored_at));
+        }
+        opens.insert("picks".into(), Value::Array(picks));
+        return Value::Object(opens);
+    }
+    let score = match (
+        previous.and_then(|previous| number(previous, "score")),
+        last_scored_at,
+    ) {
+        (Some(score), Some(last)) => {
+            score * 2f64.powf(-(at - last).max(0.0) / SEARCH_RECENCY_HALF_LIFE_MS) + 1.0
+        }
+        _ => 1.0,
+    };
+    let mut opens = Map::new();
+    opens.insert("openedAt".into(), js_number(opened_at));
+    if at != opened_at {
+        opens.insert("scoredAt".into(), js_number(at));
+    }
+    opens.insert("score".into(), js_number(score));
+    opens.insert("picks".into(), Value::Array(picks));
+    Value::Object(opens)
+}
+
+/// `pickedQuery`: folded, cut to the stored length without splitting a
+/// surrogate pair.
+fn picked_query(query: &str) -> String {
+    use crate::services::orchestration::fold;
+    let mut cut = fold::fold_query_words(&fold::units(query));
+    cut.truncate(THREAD_SEARCH_PICK_MAX_LENGTH);
+    if cut
+        .last()
+        .is_some_and(|unit| (0xd800..=0xdbff).contains(unit))
+    {
+        cut.pop();
+    }
+    fold::string(&cut).trim().to_owned()
+}
+
+/// A JavaScript number as `JSON.stringify` writes it: integral values carry
+/// no fraction.
+fn js_number(value: f64) -> Value {
+    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+        json!(value as i64)
+    } else {
+        json!(value)
+    }
 }
 
 fn status(record: &Value) -> &str {

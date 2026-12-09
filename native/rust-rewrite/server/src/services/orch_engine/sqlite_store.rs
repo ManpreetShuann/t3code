@@ -269,6 +269,28 @@ pub fn load_state(
             id,
         )?,
         updated_at,
+        cascade: cascade(sql, id)?,
+    })
+}
+
+fn cascade(sql: &Connection, id: &str) -> DbStored<super::state::Cascade> {
+    let ids = |condition: &str| -> DbStored<Vec<String>> {
+        let mut statement = sql.prepare(&format!(
+            "SELECT thread_id FROM orchestration_v2_projection_threads
+             WHERE deleted_at IS NULL AND thread_id <> ?1 AND {condition}
+             ORDER BY thread_id"
+        ))?;
+        let rows = statement.query_map([id], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    Ok(super::state::Cascade {
+        side_chat_ids: ids(
+            "json_extract(payload_json, '$.lineage.sideChat') = 1
+             AND thread_id IN (SELECT target_thread_id FROM orchestration_v2_projection_context_transfers
+                               WHERE source_thread_id = ?1
+                                 AND type = 'fork')",
+        )?,
+        nested_thread_ids: ids("json_extract(payload_json, '$.lineage.parentThreadId') = ?1")?,
     })
 }
 

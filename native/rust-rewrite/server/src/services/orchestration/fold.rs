@@ -433,7 +433,7 @@ pub fn split_whitespace(text: &[u16]) -> Vec<Vec<u16>> {
 }
 
 /// `foldQueryWords`: folded, whitespace-collapsed, without the quotes.
-fn fold_query_words(query: &[u16]) -> Vec<u16> {
+pub fn fold_query_words(query: &[u16]) -> Vec<u16> {
     let folded = fold_in_place(unwrap_query(query));
     let words = split_whitespace(&folded);
     words.join(&0x20u16)

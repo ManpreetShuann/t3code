@@ -296,3 +296,43 @@ async fn an_idle_thread_archives_restores_settles_and_snoozes() {
         .unwrap();
     assert_eq!(cleanup, 1);
 }
+
+#[tokio::test]
+async fn a_visit_records_read_state_and_delete_purges_the_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    dispatch(&ctx, &create("cmd-create")).await.unwrap();
+
+    let visit = json!({
+        "type": "thread.visit", "commandId": "cmd-visit", "threadId": THREAD,
+        "visitedAt": "2026-06-01T00:00:00Z", "opened": true,
+    });
+    dispatch(&ctx, &visit).await.unwrap();
+    let thread = projection(&ctx).await["thread"].clone();
+    assert_eq!(thread["lastVisitedAt"], "2026-06-01T00:00:00.000Z");
+    assert_eq!(thread["opens"]["score"], 1);
+
+    // With no runs or messages the thread counts as unused, so this deletes it.
+    let delete = json!({
+        "type": "thread.delete", "commandId": "cmd-delete", "threadId": THREAD,
+        "onlyIfUnused": true,
+    });
+    dispatch(&ctx, &delete).await.unwrap();
+
+    let store = t3_native_server::services::orchestration::db::Store::open(dir.path()).unwrap();
+    let (deleted, purges): (Option<String>, i64) = store
+        .connection()
+        .query_row(
+            "SELECT deleted_at, (SELECT COUNT(*) FROM orchestration_v2_effect_outbox
+                                 WHERE effect_id = 'effect:cmd-delete:thread-content.purge')
+             FROM orchestration_v2_projection_threads WHERE thread_id = ?1",
+            [THREAD],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(deleted.is_some());
+    assert_eq!(purges, 1);
+    // A deleted thread refuses further mutations.
+    let unpin = json!({"type": "thread.unpin", "commandId": "cmd-unpin", "threadId": THREAD});
+    dispatch(&ctx, &unpin).await.unwrap_err();
+}

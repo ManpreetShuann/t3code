@@ -329,6 +329,14 @@ pub async fn execute(
         policy,
     });
     match decided {
+        Some(Ok(plan)) if plan.events.is_empty() && !empty_plan_allowed(command) => {
+            let rejection = errors::Rejection::Dispatch {
+                command_id: command.command_id().clone(),
+                command_type: command.type_tag().to_owned(),
+            };
+            commit::record_rejection(store, command, &rejection).await?;
+            Err(rejection)
+        }
         Some(Ok(plan)) => commit::commit_command(store, command, plan).await,
         // Not recorded, so the same command succeeds once its seam is ported.
         Some(Err(rejection @ errors::Rejection::Unsupported { .. })) => Err(rejection),
@@ -340,6 +348,28 @@ pub async fn execute(
             command.command_id(),
             command.type_tag(),
         )),
+    }
+}
+
+/// `dispatchCommandWithReceipt` fails a plan with no events ("Command produced
+/// no domain events.") except for these commands, whose no-op is an answer.
+fn empty_plan_allowed(command: &command::ServerCommand) -> bool {
+    let flag = |name| command.field(name) == Some(&Value::Bool(true));
+    match command.type_tag() {
+        "thread.background-work.settle"
+        | "thread.visit"
+        | "thread.pull-request-watch.checks-reopen"
+        | "thread.interrupt.unresponsive"
+        | "thread.stop"
+        | "subagent.stop"
+        | "thread.guest-share.close"
+        | "thread.group.set" => true,
+        "delegated_task.completion-delivery.acknowledge" => {
+            command.body().get("observedByRunId") == Some(&Value::Null)
+        }
+        "run.interrupt" => flag("allowAlreadySettled"),
+        "thread.delete" => flag("onlyIfUnused"),
+        _ => false,
     }
 }
 

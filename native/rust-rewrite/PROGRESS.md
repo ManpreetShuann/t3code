@@ -7,12 +7,14 @@ real T3 user state are not changed by these passes.
   by the Rust engine on the services lane and commits events, receipts,
   projection rows and outbox effects to `statev2.sqlite` (schema at the
   original's migration 133). Thread create (without an initial message),
-  archive, unarchive, settle, snooze, runtime mode, group, metadata
+  visit (read state and open ranking), delete, archive, unarchive, settle, snooze, runtime mode, group, metadata
   rename/branch/worktree/title regeneration, pin, tags, issue links,
   interaction mode, unsettle, unsnooze and queued-run edits work end to end;
-  archive and settle detach live provider sessions. Every other command, and
-  the cases that need unported seams (cancelling queued or delegated work,
-  limit recovery, pull request linking, guest shares), is refused as not yet
+  archive, settle and delete detach live provider sessions, and a command
+  that plans no events fails as in the original. Every other command, and
+  the cases that need unported seams (side-chat and child-thread cascades,
+  cancelling queued or delegated work, limit recovery, pull request linking,
+  guest shares, attachment cleanup), is refused as not yet
   available and not recorded, so a retry works once the seam lands. No effect
   worker runs the queued effects yet, and `message.dispatch` is not ported.
 - **Native selected-thread Stop preview:** The real desktop launcher can

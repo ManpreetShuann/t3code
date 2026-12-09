@@ -98,6 +98,8 @@ fn thread_matrix_matches_full_wire_events_for_each_claimed_command() {
             "{label}",
         );
     }
+    // Visit and delete do not replay the thread as their payload; tested below.
+    covered.extend(["thread.delete".to_owned(), "thread.visit".to_owned()]);
     assert_eq!(
         covered,
         OWNED_COMMANDS.iter().map(|s| s.to_string()).collect()
@@ -276,4 +278,107 @@ fn archive_detaches_live_sessions_and_refuses_busy_threads() {
         ..ThreadState::default()
     });
     assert!(matches!(queued, Err(Rejection::Unsupported { .. })));
+}
+
+fn decide_state(command: Value, state: ThreadState) -> Decided {
+    let command = ServerCommand::decode_client(&command).unwrap();
+    let mut ids = IdAllocator::seeded(["event-1", "event-2", "event-3", "event-4"]);
+    dispatch::decide(DecideInput {
+        state: &state,
+        command: &command,
+        now: Timestamp::new(NOW),
+        ids: &mut ids,
+        policy: &RuntimePolicy::default(),
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_visit_moves_read_state_forward_and_scores_opens() {
+    let mut thread = cases()[0]["thread"].clone();
+    thread["lastVisitedAt"] = json!("2026-01-03T00:00:00.000Z");
+    let state = |thread: &Value| ThreadState {
+        thread: Some(thread.clone()),
+        ..ThreadState::default()
+    };
+    let visit = |at: &str| json!({"type":"thread.visit","commandId":"cmd-1","threadId":"t1","visitedAt":at});
+
+    // A stale visit changes nothing.
+    let stale = decide_state(visit("2026-01-02T00:00:00Z"), state(&thread)).unwrap();
+    assert!(stale.events.is_empty());
+
+    let forward = decide_state(visit("2026-01-03T12:00:00Z"), state(&thread)).unwrap();
+    assert_eq!(
+        forward.events[0].to_wire(),
+        json!({
+            "type": "thread.visit-recorded", "id": "event-1", "threadId": "t1",
+            "providerInstanceId": "i1", "occurredAt": NOW,
+            "payload": {"lastVisitedAt": "2026-01-03T12:00:00.000Z"},
+        })
+    );
+
+    // An open from search records the folded pick, timed by the server clock.
+    let mut opened = visit("2026-01-02T00:00:00Z");
+    opened["opened"] = json!(true);
+    opened["searchQuery"] = json!("  \"Fix   SIDEBAR\" ");
+    let plan = decide_state(opened, state(&thread)).unwrap();
+    let now_ms = 1_767_484_800_000_i64;
+    assert_eq!(
+        plan.events[0].to_wire()["payload"],
+        json!({
+            "lastVisitedAt": "2026-01-03T00:00:00.000Z",
+            "opens": {"openedAt": now_ms, "score": 1, "picks": [{"query": "fix sidebar", "at": now_ms}]},
+        })
+    );
+}
+
+#[test]
+fn delete_cancels_active_work_and_queues_cleanup() {
+    let thread = cases()[0]["thread"].clone();
+    let state = ThreadState {
+        thread: Some(thread),
+        runs: vec![
+            json!({"id": "run-1", "status": "running", "ordinal": 1, "providerInstanceId": "i1"}),
+        ],
+        provider_sessions: vec![
+            json!({"id": "ps-1", "status": "error", "driver": "codex", "providerInstanceId": "i1"}),
+        ],
+        ..ThreadState::default()
+    };
+    let plan = decide_state(
+        json!({"type":"thread.delete","commandId":"cmd-1","threadId":"t1"}),
+        state.clone(),
+    )
+    .unwrap();
+    let kinds: Vec<_> = plan
+        .events
+        .iter()
+        .map(|e| e.to_wire()["type"].clone())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["thread.deleted", "run.updated", "provider-session.detached"]
+    );
+    assert_eq!(plan.events[0].to_wire()["payload"]["deletedAt"], NOW);
+    assert_eq!(plan.events[1].to_wire()["payload"]["status"], "cancelled");
+    let effects: Vec<_> = plan.effects.iter().map(|e| e.id.to_string()).collect();
+    assert_eq!(
+        effects,
+        [
+            "effect:cmd-1:provider-session.detach:ps-1",
+            "effect:cmd-1:scheduled-tasks.cleanup",
+            "effect:cmd-1:terminal.cleanup",
+            "effect:cmd-1:preview.cleanup",
+            "effect:cmd-1:thread-content.purge",
+        ]
+    );
+    assert_eq!(plan.cancel_unsettled.unwrap().effect_kinds.len(), 4);
+
+    // An unused-only delete of a thread with work succeeds without a change.
+    let kept = decide_state(
+        json!({"type":"thread.delete","commandId":"cmd-1","threadId":"t1","onlyIfUnused":true}),
+        state,
+    )
+    .unwrap();
+    assert!(kept.events.is_empty() && kept.effects.is_empty());
 }
