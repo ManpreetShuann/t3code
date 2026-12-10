@@ -61,6 +61,17 @@ fn hex_token(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// A fixture server's ticket is 64 hex characters; the persisted-auth server
+/// signs `payload.signature` in unpadded base64url, which a URL carries as is.
+fn ticket_token(value: &str) -> bool {
+    hex_token(value)
+        || (!value.is_empty()
+            && value.len() <= 1024
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')))
+}
+
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
@@ -115,7 +126,7 @@ pub(crate) fn connect(
         .limit(16 * 1024)
         .read_json()
         .map_err(|_| transport("The RPC ticket response was unreadable."))?;
-    if !hex_token(&ticket.ticket) {
+    if !ticket_token(&ticket.ticket) {
         return Err(transport("The RPC ticket response was invalid."));
     }
 
