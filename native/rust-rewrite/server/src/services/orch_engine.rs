@@ -325,6 +325,17 @@ pub async fn execute(
     command: &command::ServerCommand,
     policy: &decider::RuntimePolicy,
 ) -> Result<commit::DispatchResult, errors::Rejection> {
+    let source = fork::source_thread_id(command);
+    let source_lock = match &source {
+        Some(source) if fork::holds_source_lock(store, command, source).await => {
+            Some(thread_lock(source.as_str()))
+        }
+        _ => None,
+    };
+    let _source_guard = match &source_lock {
+        Some(lock) => Some(lock.lock().await),
+        None => None,
+    };
     let lock = thread_lock(command.thread_id().as_str());
     let _guard = lock.lock().await;
     if let Some(replayed) = commit::replay(store, command).await? {
@@ -336,6 +347,23 @@ pub async fn execute(
         .map_err(|_| errors::Rejection::Projection {
             thread_id: command.thread_id().clone(),
         })?;
+    let with_source;
+    let policy = match &source {
+        Some(source) => {
+            let loaded = store
+                .load_state(source, &state::StateFilter::default())
+                .await
+                .map_err(|_| errors::Rejection::Projection {
+                    thread_id: source.clone(),
+                })?;
+            with_source = decider::RuntimePolicy {
+                fork_source: Some(loaded),
+                ..policy.clone()
+            };
+            &with_source
+        }
+        None => policy,
+    };
     let mut ids = ids::IdAllocator::random();
     let decided = dispatch::decide(decider::DecideInput {
         state: &state,

@@ -10,8 +10,9 @@ use super::super::orchestration::{
     events::{AgentEvent, EventStore},
     receipts::{Aggregate, Receipt, ReceiptStore},
 };
+use super::command::ServerCommand;
 use super::event::{DomainEvent, StoredEvent};
-use super::ids::EffectId;
+use super::ids::{EffectId, ThreadId};
 use super::outbox_sqlite::SqliteOutbox;
 use super::store::{CommitInput, Committed};
 
@@ -29,28 +30,53 @@ pub fn commit_single_thread(
     input: CommitInput<'_>,
     apply_projection: impl FnOnce(&Transaction<'_>, &[StoredEvent]) -> Stored<()>,
 ) -> Stored<SqliteCommitted> {
-    commit_inner(store, input, false, apply_projection)
+    if fork_source(input.command).is_some() {
+        return Err(StoreError(
+            "command is outside the single-thread commit scope".into(),
+        ));
+    }
+    commit_inner(store, input, false, None, apply_projection)
 }
 
 /// The engine's ordinary commit: turn-item positions are normalized before the
 /// append (`EventSink.normalizeEvents`) and every event is folded into the
 /// projection rows in the same transaction.
+///
+/// A fork that groups an ungrouped source also rewrites the source's thread
+/// row, so a fork's or merge-back's events may name its source thread too.
 pub fn commit_projected(store: &Store, input: CommitInput<'_>) -> Stored<SqliteCommitted> {
-    commit_inner(store, input, true, super::projection_sqlite::apply_stored)
+    let source = fork_source(input.command);
+    commit_inner(
+        store,
+        input,
+        true,
+        source.as_ref(),
+        super::projection_sqlite::apply_stored,
+    )
+}
+
+/// The `sourceThreadId` of `thread.fork` and `thread.merge_back`, which key on
+/// their target thread.
+fn fork_source(command: &ServerCommand) -> Option<ThreadId> {
+    match command.type_tag() {
+        "thread.fork" | "thread.merge_back" => command.opt_id_field("sourceThreadId").ok()?,
+        _ => None,
+    }
 }
 
 fn commit_inner(
     store: &Store,
     input: CommitInput<'_>,
     normalize: bool,
+    source: Option<&ThreadId>,
     apply_projection: impl FnOnce(&Transaction<'_>, &[StoredEvent]) -> Stored<()>,
 ) -> Stored<SqliteCommitted> {
     let thread = input.command.thread_id();
     let id = input.command.command_id();
-    if matches!(
-        input.command.type_tag(),
-        "thread.fork" | "thread.merge_back"
-    ) || input.events.iter().any(|event| event.thread_id() != thread)
+    if input
+        .events
+        .iter()
+        .any(|event| event.thread_id() != thread && Some(event.thread_id()) != source)
         || input
             .effects
             .iter()

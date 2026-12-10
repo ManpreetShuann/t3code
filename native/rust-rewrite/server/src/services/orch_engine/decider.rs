@@ -44,6 +44,10 @@ pub struct RuntimePolicy {
     /// thread's provider (`providerAdapters.get` and `getMetadata`). Loaded
     /// only for those commands.
     pub provider_instances: crate::services::provider_instances::ProviderInstances,
+    /// `thread.fork` and `thread.merge_back` key on their target thread but
+    /// decide against their `sourceThreadId`'s aggregate too. Loaded, under
+    /// the locks the original takes, only for those two commands.
+    pub fork_source: Option<ThreadState>,
 }
 
 impl RuntimePolicy {
