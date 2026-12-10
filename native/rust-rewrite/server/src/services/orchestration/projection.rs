@@ -22,6 +22,16 @@ pub enum Projected {
 /// `readCanonicalProjection` for one thread, bounded like
 /// `getThreadSnapshotWindow`: the newest `SNAPSHOT_ROW_LIMIT` turn items.
 pub fn thread_projection(sql: &Connection, thread_id: &str) -> Stored<Projected> {
+    read_projection(sql, thread_id, true)
+}
+
+/// `getThreadSnapshot`'s unfiltered projection: every turn item, as a live
+/// subscription's snapshot carries it.
+pub fn full_thread_projection(sql: &Connection, thread_id: &str) -> Stored<Projected> {
+    read_projection(sql, thread_id, false)
+}
+
+fn read_projection(sql: &Connection, thread_id: &str, bounded: bool) -> Stored<Projected> {
     let Some(thread) = payload(
         sql,
         "SELECT payload_json FROM orchestration_v2_projection_threads
@@ -58,7 +68,9 @@ pub fn thread_projection(sql: &Connection, thread_id: &str) -> Stored<Projected>
            AND item.thread_id = ?1",
         thread_id,
     )?;
-    bound_turn_items(&mut turn_items, &pending_cards);
+    if bounded {
+        bound_turn_items(&mut turn_items, &pending_cards);
+    }
 
     Ok(Projected::Found(json!({
         "thread": thread,

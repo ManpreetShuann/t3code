@@ -76,6 +76,22 @@ pub enum Dispatch {
     },
 }
 
+const STREAM_FAILURE_KEY: &str = "__streamFailure";
+
+/// The batch a stream sends to end with the original's tagged error instead
+/// of a clean exit. The RPC lane answers it as the request's `Failure`.
+pub fn stream_failure(error: Value) -> Vec<Value> {
+    vec![serde_json::json!({ STREAM_FAILURE_KEY: error })]
+}
+
+/// The error a batch built by [`stream_failure`] carries.
+pub fn as_stream_failure(batch: &[Value]) -> Option<&Value> {
+    match batch {
+        [only] => only.as_object()?.get(STREAM_FAILURE_KEY),
+        _ => None,
+    }
+}
+
 /// Every scope a local owner session holds in the original.
 pub const OWNER_PERMISSIONS: &[&str] = &[
     "orchestration:read",

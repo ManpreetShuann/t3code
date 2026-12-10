@@ -12,8 +12,8 @@ fn window(cursor: u64, head: u64, pruned: u64, http: bool) -> ShellReplayWindow 
 }
 
 #[test]
-fn fresh_subscription_always_uses_socket_snapshot_without_claiming_route() {
-    assert!(OWNED_TAGS.is_empty());
+fn fresh_subscription_always_uses_socket_snapshot() {
+    assert_eq!(OWNED_TAGS, ["orchestration.subscribeShell"]);
     for http in [false, true] {
         assert_eq!(
             start_resume(None, 42, 0, http),

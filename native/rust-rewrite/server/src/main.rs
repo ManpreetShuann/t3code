@@ -571,7 +571,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             platform: Platform::current(),
             server_version: format!("{}-rust-preview", env!("CARGO_PKG_VERSION")),
             capabilities: Capabilities::default(),
-            orchestration_protocol_version: args.test_web_startup.then_some(2),
+            orchestration_protocol_version: (args.test_web_startup
+                || args.workspace_services.is_some())
+            .then_some(2),
         },
         readiness_secret: args
             .readiness_secret
