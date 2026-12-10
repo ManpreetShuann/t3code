@@ -5,10 +5,12 @@
 //! up rows another connection wrote. Effects of one thread still run in the
 //! order the outbox claims them.
 //!
-//! This server hosts no provider runtime yet, so a session detach or a title
-//! change for a live session has nothing to act on and settles at once. Once
-//! provider runtimes move here, those two need real handlers. Title
-//! generation calls a model and is left pending for a server that can.
+//! This server hosts no provider runtime yet, so a session detach, a title
+//! change or a model selection for a live session has nothing to act on and
+//! settles at once. Once provider runtimes move here, those need real
+//! handlers. Title generation calls a model, and checkpoint capture and the
+//! provider effects need a workspace or runtime, so they are left pending for
+//! a server that can.
 
 use std::{
     collections::HashMap,
@@ -20,11 +22,16 @@ use std::{
 use serde_json::json;
 use tokio::sync::Notify;
 
+#[path = "attachment_cleanup.rs"]
+pub mod attachment_cleanup;
+#[path = "delegated_stop.rs"]
+mod delegated_stop;
+
 use super::{
     effect::EffectKind,
     outbox::{ClaimRequest, EffectRow, Outbox},
     outbox_sqlite::SqliteOutbox,
-    purge_sqlite,
+    purge_sqlite, sqlite_store,
     store::BoxFut,
     worker::{ExecutionFailure, NonProviderExecutor, run_once_for},
 };
@@ -40,12 +47,15 @@ const LOCAL: &[&str] = &[
     "terminal.cleanup",
     "preview.cleanup",
     "thread-content.purge",
+    "attachment.cleanup",
+    "delegated-tasks.stop",
 ];
 
 /// Provider-session effects with no runtime here to act on.
 const RUNTIMELESS: &[&str] = &[
     "provider-session.detach",
     "provider-session.apply-thread-title",
+    "provider-session.apply-model-selection",
 ];
 
 fn kinds(tags: &[&str]) -> Vec<EffectKind> {
@@ -164,6 +174,47 @@ impl LocalEffects {
             Some(Dispatch::Stream { .. }) => Ok(()),
         }
     }
+
+    /// `ResourceCleanupService.cleanupDevices`: one `device.close` per session
+    /// the thread holds, all tried, failing with the first failure. Sessions
+    /// live in the device service's memory, so with none started there is
+    /// nothing to release.
+    async fn cleanup_devices(&self, thread: &str) -> Result<(), ExecutionFailure> {
+        let Some(devices) = services::device::existing_device_services(&self.state_dir) else {
+            return Ok(());
+        };
+        let sessions: Vec<serde_json::Value> = devices.snapshot()["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|session| session["threadId"].as_str() == Some(thread))
+            .cloned()
+            .collect();
+        let ctx = Lane {
+            state_dir: self.state_dir.clone(),
+            workspace_root: std::env::temp_dir(),
+        }
+        .context(&["orchestration:operate"]);
+        let mut failure = None;
+        for session in sessions {
+            let payload = json!({
+                "threadId": thread,
+                "hostId": session["hostId"],
+                "deviceId": session["deviceId"],
+            });
+            if let Some(Dispatch::Failure(error)) = services::route(
+                &ctx,
+                "orchestration-effect-worker",
+                "device.close",
+                &payload,
+            )
+            .await
+            {
+                failure.get_or_insert(ExecutionFailure::Retryable(error.to_string()));
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
 }
 
 impl NonProviderExecutor for LocalEffects {
@@ -175,12 +226,17 @@ impl NonProviderExecutor for LocalEffects {
         Box::pin(async move {
             let thread = row.thread_id.as_str().to_owned();
             match row.request.kind.as_str() {
+                // Archive and delete queue this one per-thread teardown, so it
+                // also releases the thread's device claims.
                 "terminal.cleanup" => {
-                    self.close(
-                        "terminal.close",
-                        json!({ "threadId": thread, "deleteHistory": true }),
-                    )
-                    .await
+                    let terminals = self
+                        .close(
+                            "terminal.close",
+                            json!({ "threadId": thread, "deleteHistory": true }),
+                        )
+                        .await;
+                    let devices = self.cleanup_devices(&thread).await;
+                    terminals.and(devices)
                 }
                 "preview.cleanup" => {
                     self.close("preview.close", json!({ "threadId": thread }))
@@ -209,6 +265,42 @@ impl NonProviderExecutor for LocalEffects {
                             .map_err(|error| error.to_string())
                     })
                     .await
+                }
+                "attachment.cleanup" => {
+                    let state_dir = self.state_dir.clone();
+                    let arguments = row.request.arguments.clone();
+                    blocking(move || {
+                        let dir = services::server_misc::attachments::attachments_dir(&state_dir);
+                        attachment_cleanup::run(&dir, &arguments, |candidates| {
+                            let store =
+                                sqlite_store::shared(&state_dir).map_err(|error| error.0)?;
+                            store
+                                .read(|sql| {
+                                    attachment_cleanup::thread_attachment_ids(
+                                        sql, &thread, candidates,
+                                    )
+                                })
+                                .map_err(|error| error.0)
+                        })
+                    })
+                    .await
+                }
+                "delegated-tasks.stop" => {
+                    let store = sqlite_store::shared(&self.state_dir)
+                        .map_err(|error| ExecutionFailure::Retryable(error.0))?;
+                    let reason = row
+                        .request
+                        .arguments
+                        .get("reason")
+                        .and_then(serde_json::Value::as_str);
+                    delegated_stop::stop_delegated_tasks(
+                        store.as_ref(),
+                        &thread,
+                        row.command_id.as_str(),
+                        reason,
+                    )
+                    .await
+                    .map_err(ExecutionFailure::Retryable)
                 }
                 other => Err(ExecutionFailure::Terminal(format!(
                     "no handler for {other}"
