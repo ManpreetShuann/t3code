@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -21,8 +21,11 @@ use super::super::orchestration::db::{self, StoreError, Stored as DbStored};
 use super::super::orchestration::events::{EventStore, ReadQuery};
 use super::super::orchestration::receipts::{Aggregate, Receipt, ReceiptStore};
 use super::command::ServerCommand;
+use super::effect::PendingEffect;
 use super::event::{DomainEvent, EventQuery, StoredEvent};
-use super::ids::{CommandId, ThreadId, Timestamp};
+use super::ids::{CommandId, RunAttemptId, RunId, ThreadId, Timestamp};
+use super::outbox_sqlite::SqliteOutbox;
+use super::run_fence_sqlite::{require_current_running_attempt, require_current_starting_attempt};
 use super::state::{StateFilter, ThreadState};
 use super::store::{BoxFut, CommandReceipt, CommitInput, Committed, ReceiptStatus, Store, Stored};
 
@@ -76,6 +79,85 @@ impl SqliteEngineStore {
     pub fn read<T>(&self, read: impl FnOnce(&Connection) -> DbStored<T>) -> Stored<T> {
         self.with(|store| read(store.connection()))
     }
+
+    /// `EventSink.writeIfRunCurrent` and `writeWithEffects`: events a provider
+    /// run raised, with no command behind them. They are fenced on the run's
+    /// current attempt, positioned, appended, projected and queued with their
+    /// effects in one transaction, then heard by every subscription.
+    pub fn write_provider_events(
+        &self,
+        thread: &ThreadId,
+        fence: Option<&RunFence<'_>>,
+        mut events: Vec<DomainEvent>,
+        effects: &[PendingEffect],
+    ) -> Stored<Vec<StoredEvent>> {
+        if events.iter().any(|event| event.thread_id() != thread)
+            || effects.iter().any(|effect| &effect.thread_id != thread)
+        {
+            return Err(super::errors::StoreError(
+                "provider events are outside their thread".into(),
+            ));
+        }
+        let now = jiff::Timestamp::now();
+        let stored = self.with(|store| {
+            let tx =
+                Transaction::new_unchecked(store.connection(), TransactionBehavior::Immediate)?;
+            match fence {
+                Some(RunFence {
+                    run,
+                    attempt,
+                    phase: RunPhase::Starting,
+                }) => require_current_starting_attempt(&tx, thread, run, attempt)?,
+                Some(RunFence {
+                    run,
+                    attempt,
+                    phase: RunPhase::Running,
+                }) => require_current_running_attempt(&tx, thread, run, attempt)?,
+                None => {}
+            }
+            super::projection_sqlite::normalize_turn_items(&tx, &mut events)?;
+            let rows: Vec<_> = events
+                .iter()
+                .map(super::store_sqlite::agent_event)
+                .collect();
+            let appended = EventStore::append_in_transaction(&tx, None, &rows)?;
+            let stored = appended
+                .iter()
+                .zip(&events)
+                .map(|(row, event)| {
+                    Ok(StoredEvent {
+                        sequence: u64::try_from(row.sequence)
+                            .map_err(|_| StoreError("negative event sequence".into()))?,
+                        command_id: None,
+                        event: event.clone(),
+                    })
+                })
+                .collect::<DbStored<Vec<_>>>()?;
+            super::projection_sqlite::apply_stored(&tx, &stored)?;
+            SqliteOutbox::enqueue_in(&tx, effects, now)?;
+            tx.commit()?;
+            Ok(stored)
+        })?;
+        for event in &stored {
+            let _ = self.committed.send(Arc::new(event.clone()));
+        }
+        Ok(stored)
+    }
+}
+
+/// The run status a provider write expects to find.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RunPhase {
+    Starting,
+    Running,
+}
+
+/// `writeIfRunCurrent`'s `activeAttemptId` and `expectedStatus`.
+#[derive(Clone, Copy, Debug)]
+pub struct RunFence<'a> {
+    pub run: &'a RunId,
+    pub attempt: &'a RunAttemptId,
+    pub phase: RunPhase,
 }
 
 impl Store for SqliteEngineStore {

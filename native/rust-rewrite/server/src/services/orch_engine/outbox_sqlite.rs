@@ -518,6 +518,30 @@ impl SqliteOutbox {
         }
     }
 
+    /// Settles a row nobody holds as failed, for an effect this server can
+    /// never run, so it stops holding back the later effects of its thread.
+    pub async fn fail_pending(&self, id: &EffectId, error: &str) -> Stored<bool> {
+        let id = id.clone();
+        let error = error.to_owned();
+        let now = stamp((self.clock)());
+        let changed = self
+            .sql("fail pending", move |db| {
+                let changed = db.execute(
+                    "UPDATE orchestration_v2_effect_outbox
+                     SET status='failed', lease_owner=NULL, lease_expires_at=NULL,
+                         updated_at=?1, completed_at=?1, last_error=?2
+                     WHERE effect_id=?3 AND status='pending'",
+                    params![now, error, id.as_str()],
+                )?;
+                Ok(changed == 1)
+            })
+            .await?;
+        if changed {
+            self.notify_committed();
+        }
+        Ok(changed)
+    }
+
     /// Insert effects on the caller's transaction, but never notify before a commit.
     /// Accepts a transaction-dereferenced connection so the store can write its
     /// receipt, events, projection and effects in one SQLite transaction.
