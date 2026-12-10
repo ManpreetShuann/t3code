@@ -653,6 +653,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         listener.local_addr()?
     );
     let services = args.workspace_services.is_some();
+    if services {
+        t3_native_server::services::pull_request_poller::PullRequestSyncReactor::ensure_started(
+            &state_dir,
+        )?;
+    }
     let app = router(state).merge(auth_routes(auth));
     // The signed-URL and discovery routes belong to the lane that mints their
     // claims, so they are served with it and not in a fixture mode.
