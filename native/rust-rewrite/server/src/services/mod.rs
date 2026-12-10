@@ -16,6 +16,7 @@ pub mod preview;
 pub mod provider_instances;
 pub mod provider_management;
 pub mod pull_request_keys;
+pub mod pull_request_poller;
 pub mod pull_requests;
 pub mod scheduled;
 pub mod server_misc;

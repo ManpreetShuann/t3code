@@ -1,0 +1,197 @@
+[
+  {
+    "url": "https://github.com/o/r/pull/10",
+    "number": 11,
+    "sibling": "https://github.com/o/r/pull/11"
+  },
+  {
+    "url": "https://github.com/o/r/pull/10",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://github.com/o/r/pull/10",
+    "number": 1.5,
+    "sibling": null
+  },
+  {
+    "url": "https://github.com/o/r/pull/10/files?x=1#top",
+    "number": 11,
+    "sibling": "https://github.com/o/r/pull/11"
+  },
+  {
+    "url": "https://github.com/o/r/pull/10/files?x=1#top",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://github.com/o/r/pull/10/files?x=1#top",
+    "number": 1.5,
+    "sibling": null
+  },
+  {
+    "url": "https://github.example.com:8443/org/repo/pull/10",
+    "number": 11,
+    "sibling": "https://github.example.com:8443/org/repo/pull/11"
+  },
+  {
+    "url": "https://github.example.com:8443/org/repo/pull/10",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://github.example.com:8443/org/repo/pull/10",
+    "number": 1.5,
+    "sibling": null
+  },
+  {
+    "url": "https://octo.ghe.com/o/r/pull/10",
+    "number": 11,
+    "sibling": "https://octo.ghe.com/o/r/pull/11"
+  },
+  {
+    "url": "https://octo.ghe.com/o/r/pull/10",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://octo.ghe.com/o/r/pull/10",
+    "number": 1.5,
+    "sibling": null
+  },
+  {
+    "url": "https://gitlab.com/group/sub/project/-/merge_requests/10",
+    "number": 11,
+    "sibling": "https://gitlab.com/group/sub/project/-/merge_requests/11"
+  },
+  {
+    "url": "https://gitlab.com/group/sub/project/-/merge_requests/10",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://gitlab.com/group/sub/project/-/merge_requests/10",
+    "number": 1.5,
+    "sibling": null
+  },
+  {
+    "url": "https://bitbucket.org/o/r/pull-requests/10",
+    "number": 11,
+    "sibling": "https://bitbucket.org/o/r/pull-requests/11"
+  },
+  {
+    "url": "https://bitbucket.org/o/r/pull-requests/10",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://bitbucket.org/o/r/pull-requests/10",
+    "number": 1.5,
+    "sibling": null
+  },
+  {
+    "url": "https://codeberg.org/o/r/pulls/10",
+    "number": 11,
+    "sibling": "https://codeberg.org/o/r/pulls/11"
+  },
+  {
+    "url": "https://codeberg.org/o/r/pulls/10",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://codeberg.org/o/r/pulls/10",
+    "number": 1.5,
+    "sibling": null
+  },
+  {
+    "url": "https://gitcafe.dev/o/r/pulls/10",
+    "number": 11,
+    "sibling": "https://gitcafe.dev/o/r/pulls/11"
+  },
+  {
+    "url": "https://gitcafe.dev/o/r/pulls/10",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://gitcafe.dev/o/r/pulls/10",
+    "number": 1.5,
+    "sibling": null
+  },
+  {
+    "url": "https://dev.azure.com/org/project/_git/repo/pullrequest/10",
+    "number": 11,
+    "sibling": "https://dev.azure.com/org/project/_git/repo/pullrequest/11"
+  },
+  {
+    "url": "https://dev.azure.com/org/project/_git/repo/pullrequest/10",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://dev.azure.com/org/project/_git/repo/pullrequest/10",
+    "number": 1.5,
+    "sibling": null
+  },
+  {
+    "url": "https://bitbucket.example.com/projects/PRJ/repos/repo/pull-requests/10",
+    "number": 11,
+    "sibling": "https://bitbucket.example.com/projects/PRJ/repos/repo/pull-requests/11"
+  },
+  {
+    "url": "https://bitbucket.example.com/projects/PRJ/repos/repo/pull-requests/10",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://bitbucket.example.com/projects/PRJ/repos/repo/pull-requests/10",
+    "number": 1.5,
+    "sibling": null
+  },
+  {
+    "url": "https://source.tanstack.com/o/r/pull/10",
+    "number": 11,
+    "sibling": "https://source.tanstack.com/@o/r/pull/11"
+  },
+  {
+    "url": "https://source.tanstack.com/o/r/pull/10",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://source.tanstack.com/o/r/pull/10",
+    "number": 1.5,
+    "sibling": null
+  },
+  {
+    "url": "https://origin.cursor.com/codebase/o/r/pull/10",
+    "number": 11,
+    "sibling": null
+  },
+  {
+    "url": "https://origin.cursor.com/codebase/o/r/pull/10",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://origin.cursor.com/codebase/o/r/pull/10",
+    "number": 1.5,
+    "sibling": null
+  },
+  {
+    "url": "https://example.com/not/a/pull-request",
+    "number": 11,
+    "sibling": null
+  },
+  {
+    "url": "https://example.com/not/a/pull-request",
+    "number": 0,
+    "sibling": null
+  },
+  {
+    "url": "https://example.com/not/a/pull-request",
+    "number": 1.5,
+    "sibling": null
+  }
+]

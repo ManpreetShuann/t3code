@@ -1,0 +1,1786 @@
+[
+  {
+    "label": "an unsynced link",
+    "now": 1796888919279,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 12,
+            "url": "https://github.com/o/r/pull/12",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "12": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 12,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/12",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/12",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      }
+    },
+    "stacks": {},
+    "requested": [],
+    "dispatched": [
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-1",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 12,
+        "snapshot": {
+          "state": "open",
+          "title": "Port the engine",
+          "headBranch": "feature/12",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:43:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:39.303Z"
+        },
+        "stack": null
+      }
+    ]
+  },
+  {
+    "label": "an unchanged answer",
+    "now": 1796888919439,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 12,
+            "url": "https://github.com/o/r/pull/12",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": {
+              "title": "Port the engine",
+              "state": "open",
+              "isDraft": false,
+              "headBranch": "feature/12",
+              "baseBranch": "main",
+              "closedAt": null,
+              "mergedAt": null,
+              "updatedAt": "2026-12-10T07:43:39.278Z",
+              "author": {
+                "login": "octo",
+                "name": null,
+                "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+              },
+              "additions": 3,
+              "deletions": 1,
+              "changedFiles": 2,
+              "reviewDecision": null,
+              "checksState": "passing",
+              "mergeability": "mergeable",
+              "syncedAt": "2026-12-10T07:46:39.278Z"
+            },
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "12": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 12,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/12",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/12",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      }
+    },
+    "stacks": {},
+    "requested": [],
+    "dispatched": []
+  },
+  {
+    "label": "a changed title",
+    "now": 1796888919591,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 12,
+            "url": "https://github.com/o/r/pull/12",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": {
+              "title": "Old title",
+              "state": "open",
+              "isDraft": false,
+              "headBranch": "feature/12",
+              "baseBranch": "main",
+              "closedAt": null,
+              "mergedAt": null,
+              "updatedAt": "2026-12-10T07:43:39.278Z",
+              "author": {
+                "login": "octo",
+                "name": null,
+                "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+              },
+              "additions": 3,
+              "deletions": 1,
+              "changedFiles": 2,
+              "reviewDecision": null,
+              "checksState": "passing",
+              "mergeability": "mergeable",
+              "syncedAt": "2026-12-10T07:46:39.278Z"
+            },
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "12": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 12,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/12",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/12",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      }
+    },
+    "stacks": {},
+    "requested": [],
+    "dispatched": [
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-1",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 12,
+        "snapshot": {
+          "state": "open",
+          "title": "Port the engine",
+          "headBranch": "feature/12",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:43:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:39.592Z"
+        },
+        "stack": null
+      }
+    ]
+  },
+  {
+    "label": "github's unknown mergeability keeps the known one",
+    "now": 1796888919743,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 12,
+            "url": "https://github.com/o/r/pull/12",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": {
+              "title": "Port the engine",
+              "state": "open",
+              "isDraft": false,
+              "headBranch": "feature/12",
+              "baseBranch": "main",
+              "closedAt": null,
+              "mergedAt": null,
+              "updatedAt": "2026-12-10T07:43:39.278Z",
+              "author": {
+                "login": "octo",
+                "name": null,
+                "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+              },
+              "additions": 3,
+              "deletions": 1,
+              "changedFiles": 2,
+              "reviewDecision": null,
+              "checksState": "passing",
+              "mergeability": "mergeable",
+              "syncedAt": "2026-12-10T07:46:39.278Z"
+            },
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "12": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 12,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/12",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/12",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "unknown"
+      }
+    },
+    "stacks": {},
+    "requested": [],
+    "dispatched": []
+  },
+  {
+    "label": "unknown mergeability after an update is recorded",
+    "now": 1796888919895,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 12,
+            "url": "https://github.com/o/r/pull/12",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": {
+              "title": "Port the engine",
+              "state": "open",
+              "isDraft": false,
+              "headBranch": "feature/12",
+              "baseBranch": "main",
+              "closedAt": null,
+              "mergedAt": null,
+              "updatedAt": "2026-12-10T07:43:39.278Z",
+              "author": {
+                "login": "octo",
+                "name": null,
+                "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+              },
+              "additions": 3,
+              "deletions": 1,
+              "changedFiles": 2,
+              "reviewDecision": null,
+              "checksState": "passing",
+              "mergeability": "mergeable",
+              "syncedAt": "2026-12-10T07:46:39.278Z"
+            },
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "12": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 12,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/12",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/12",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:47:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "unknown"
+      }
+    },
+    "stacks": {},
+    "requested": [],
+    "dispatched": [
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-1",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 12,
+        "snapshot": {
+          "state": "open",
+          "title": "Port the engine",
+          "headBranch": "feature/12",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:47:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "unknown",
+          "syncedAt": "2026-12-10T07:48:39.896Z"
+        },
+        "stack": null
+      }
+    ]
+  },
+  {
+    "label": "the host's own address for the pull request",
+    "now": 1796888920047,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 12,
+            "url": "https://github.com/o/r/pull/12/files",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": {
+              "title": "Port the engine",
+              "state": "open",
+              "isDraft": false,
+              "headBranch": "feature/12",
+              "baseBranch": "main",
+              "closedAt": null,
+              "mergedAt": null,
+              "updatedAt": "2026-12-10T07:43:39.278Z",
+              "author": {
+                "login": "octo",
+                "name": null,
+                "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+              },
+              "additions": 3,
+              "deletions": 1,
+              "changedFiles": 2,
+              "reviewDecision": null,
+              "checksState": "passing",
+              "mergeability": "mergeable",
+              "syncedAt": "2026-12-10T07:46:39.278Z"
+            },
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "12": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 12,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/12",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/12",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      }
+    },
+    "stacks": {},
+    "requested": [],
+    "dispatched": [
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-1",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 12,
+        "url": "https://github.com/o/r/pull/12",
+        "snapshot": {
+          "state": "open",
+          "title": "Port the engine",
+          "headBranch": "feature/12",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:43:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:40.048Z"
+        },
+        "stack": null
+      }
+    ]
+  },
+  {
+    "label": "a rotating ghe avatar token is not a change",
+    "now": 1796888920199,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "octo.ghe.com",
+            "repository": "o/r",
+            "number": 12,
+            "url": "https://octo.ghe.com/o/r/pull/12",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": {
+              "title": "Port the engine",
+              "state": "open",
+              "isDraft": false,
+              "headBranch": "feature/12",
+              "baseBranch": "main",
+              "closedAt": null,
+              "mergedAt": null,
+              "updatedAt": "2026-12-10T07:43:39.278Z",
+              "author": {
+                "login": "octo",
+                "name": null,
+                "avatarUrl": "https://octo.ghe.com/a.png?token=one&s=40"
+              },
+              "additions": 3,
+              "deletions": 1,
+              "changedFiles": 2,
+              "reviewDecision": null,
+              "checksState": "passing",
+              "mergeability": "mergeable",
+              "syncedAt": "2026-12-10T07:46:39.278Z"
+            },
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "12": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 12,
+        "title": "Port the engine",
+        "url": "https://octo.ghe.com/o/r/pull/12",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/12",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://octo.ghe.com/a.png?token=two&s=40"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      }
+    },
+    "stacks": {},
+    "requested": [],
+    "dispatched": []
+  },
+  {
+    "label": "a merged pull request",
+    "now": 1796888920350,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 12,
+            "url": "https://github.com/o/r/pull/12",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": {
+              "title": "Port the engine",
+              "state": "open",
+              "isDraft": false,
+              "headBranch": "feature/12",
+              "baseBranch": "main",
+              "closedAt": null,
+              "mergedAt": null,
+              "updatedAt": "2026-12-10T07:43:39.278Z",
+              "author": {
+                "login": "octo",
+                "name": null,
+                "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+              },
+              "additions": 3,
+              "deletions": 1,
+              "changedFiles": 2,
+              "reviewDecision": null,
+              "checksState": "passing",
+              "mergeability": "mergeable",
+              "syncedAt": "2026-12-10T07:46:39.278Z"
+            },
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "12": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 12,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/12",
+        "state": "merged",
+        "isDraft": false,
+        "headBranch": "feature/12",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": "2026-12-10T07:47:39.278Z",
+        "updatedAt": "2026-12-10T07:47:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      }
+    },
+    "stacks": {},
+    "requested": [],
+    "dispatched": [
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-1",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 12,
+        "snapshot": {
+          "state": "merged",
+          "title": "Port the engine",
+          "headBranch": "feature/12",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:47:39.278Z",
+          "closedAt": null,
+          "mergedAt": "2026-12-10T07:47:39.278Z",
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:40.351Z"
+        },
+        "stack": null
+      }
+    ]
+  },
+  {
+    "label": "a closed pull request without a closing time",
+    "now": 1796888920502,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 12,
+            "url": "https://github.com/o/r/pull/12",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": {
+              "title": "Port the engine",
+              "state": "open",
+              "isDraft": false,
+              "headBranch": "feature/12",
+              "baseBranch": "main",
+              "closedAt": null,
+              "mergedAt": null,
+              "updatedAt": "2026-12-10T07:43:39.278Z",
+              "author": {
+                "login": "octo",
+                "name": null,
+                "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+              },
+              "additions": 3,
+              "deletions": 1,
+              "changedFiles": 2,
+              "reviewDecision": null,
+              "checksState": "passing",
+              "mergeability": "mergeable",
+              "syncedAt": "2026-12-10T07:46:39.278Z"
+            },
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "12": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 12,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/12",
+        "state": "closed",
+        "isDraft": false,
+        "headBranch": "feature/12",
+        "baseBranch": "main",
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:47:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      }
+    },
+    "stacks": {},
+    "requested": [],
+    "dispatched": [
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-1",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 12,
+        "snapshot": {
+          "state": "closed",
+          "title": "Port the engine",
+          "headBranch": "feature/12",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:47:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:40.504Z"
+        },
+        "stack": null
+      }
+    ]
+  },
+  {
+    "label": "a stack links its other layers and records the stack",
+    "now": 1796888920655,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 10,
+            "url": "https://github.com/o/r/pull/10",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "10": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 10,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/10",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/10",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      }
+    },
+    "stacks": {
+      "10": {
+        "id": "stack-1",
+        "number": 10,
+        "url": "https://github.com/o/r/pull/10",
+        "base": "main",
+        "layers": [
+          {
+            "number": 10,
+            "headBranch": "feature/10",
+            "state": "open"
+          },
+          {
+            "number": 11,
+            "headBranch": "feature/11",
+            "state": "open"
+          },
+          {
+            "number": 12,
+            "headBranch": "feature/12",
+            "state": "open"
+          }
+        ]
+      }
+    },
+    "requested": [],
+    "dispatched": [
+      {
+        "type": "thread.pull-request.link",
+        "commandId": "server:pr-stack-link:thread-1:uuid-1",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 11,
+        "url": "https://github.com/o/r/pull/11",
+        "source": "stack"
+      },
+      {
+        "type": "thread.pull-request.link",
+        "commandId": "server:pr-stack-link:thread-1:uuid-2",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 12,
+        "url": "https://github.com/o/r/pull/12",
+        "source": "stack"
+      },
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-3",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 10,
+        "snapshot": {
+          "state": "open",
+          "title": "Port the engine",
+          "headBranch": "feature/10",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:43:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:40.656Z"
+        },
+        "stack": {
+          "kind": "native",
+          "id": "stack-1",
+          "number": 10,
+          "url": "https://github.com/o/r/pull/10",
+          "base": "main",
+          "layers": [
+            {
+              "number": 10,
+              "headBranch": "feature/10",
+              "state": "open"
+            },
+            {
+              "number": 11,
+              "headBranch": "feature/11",
+              "state": "open"
+            },
+            {
+              "number": 12,
+              "headBranch": "feature/12",
+              "state": "open"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "label": "a stack layer the thread already holds is not linked again",
+    "now": 1796888920807,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 10,
+            "url": "https://github.com/o/r/pull/10",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": null,
+            "stack": null
+          },
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 11,
+            "url": "https://github.com/o/r/pull/11",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "10": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 10,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/10",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/10",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      },
+      "11": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 11,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/11",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/11",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      }
+    },
+    "stacks": {
+      "10": {
+        "id": "stack-1",
+        "number": 10,
+        "url": "https://github.com/o/r/pull/10",
+        "base": "main",
+        "layers": [
+          {
+            "number": 10,
+            "headBranch": "feature/10",
+            "state": "open"
+          },
+          {
+            "number": 11,
+            "headBranch": "feature/11",
+            "state": "open"
+          }
+        ]
+      },
+      "11": {
+        "id": "stack-1",
+        "number": 10,
+        "url": "https://github.com/o/r/pull/10",
+        "base": "main",
+        "layers": [
+          {
+            "number": 10,
+            "headBranch": "feature/10",
+            "state": "open"
+          },
+          {
+            "number": 11,
+            "headBranch": "feature/11",
+            "state": "open"
+          }
+        ]
+      }
+    },
+    "requested": [],
+    "dispatched": [
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-1",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 10,
+        "snapshot": {
+          "state": "open",
+          "title": "Port the engine",
+          "headBranch": "feature/10",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:43:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:40.808Z"
+        },
+        "stack": {
+          "kind": "native",
+          "id": "stack-1",
+          "number": 10,
+          "url": "https://github.com/o/r/pull/10",
+          "base": "main",
+          "layers": [
+            {
+              "number": 10,
+              "headBranch": "feature/10",
+              "state": "open"
+            },
+            {
+              "number": 11,
+              "headBranch": "feature/11",
+              "state": "open"
+            }
+          ]
+        }
+      },
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-2",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 11,
+        "snapshot": {
+          "state": "open",
+          "title": "Port the engine",
+          "headBranch": "feature/11",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:43:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:40.808Z"
+        },
+        "stack": {
+          "kind": "native",
+          "id": "stack-1",
+          "number": 10,
+          "url": "https://github.com/o/r/pull/10",
+          "base": "main",
+          "layers": [
+            {
+              "number": 10,
+              "headBranch": "feature/10",
+              "state": "open"
+            },
+            {
+              "number": 11,
+              "headBranch": "feature/11",
+              "state": "open"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "label": "a dismissed stack layer is never linked again",
+    "now": 1796888920958,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 10,
+            "url": "https://github.com/o/r/pull/10",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": null,
+            "stack": null
+          },
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 11,
+            "url": "https://github.com/o/r/pull/11",
+            "source": "stack-dismissed",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "10": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 10,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/10",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/10",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      }
+    },
+    "stacks": {
+      "10": {
+        "id": "stack-1",
+        "number": 10,
+        "url": "https://github.com/o/r/pull/10",
+        "base": "main",
+        "layers": [
+          {
+            "number": 10,
+            "headBranch": "feature/10",
+            "state": "open"
+          },
+          {
+            "number": 11,
+            "headBranch": "feature/11",
+            "state": "open"
+          }
+        ]
+      }
+    },
+    "requested": [],
+    "dispatched": [
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-1",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 10,
+        "snapshot": {
+          "state": "open",
+          "title": "Port the engine",
+          "headBranch": "feature/10",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:43:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:40.959Z"
+        },
+        "stack": {
+          "kind": "native",
+          "id": "stack-1",
+          "number": 10,
+          "url": "https://github.com/o/r/pull/10",
+          "base": "main",
+          "layers": [
+            {
+              "number": 10,
+              "headBranch": "feature/10",
+              "state": "open"
+            },
+            {
+              "number": 11,
+              "headBranch": "feature/11",
+              "state": "open"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "label": "a settled thread gets snapshots without new stack links",
+    "now": 1796888921110,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": "settled",
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 10,
+            "url": "https://github.com/o/r/pull/10",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "10": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 10,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/10",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/10",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      }
+    },
+    "stacks": {
+      "10": {
+        "id": "stack-1",
+        "number": 10,
+        "url": "https://github.com/o/r/pull/10",
+        "base": "main",
+        "layers": [
+          {
+            "number": 10,
+            "headBranch": "feature/10",
+            "state": "open"
+          },
+          {
+            "number": 11,
+            "headBranch": "feature/11",
+            "state": "open"
+          }
+        ]
+      }
+    },
+    "requested": [
+      10
+    ],
+    "dispatched": [
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-1",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 10,
+        "snapshot": {
+          "state": "open",
+          "title": "Port the engine",
+          "headBranch": "feature/10",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:43:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:41.111Z"
+        },
+        "stack": {
+          "kind": "native",
+          "id": "stack-1",
+          "number": 10,
+          "url": "https://github.com/o/r/pull/10",
+          "base": "main",
+          "layers": [
+            {
+              "number": 10,
+              "headBranch": "feature/10",
+              "state": "open"
+            },
+            {
+              "number": 11,
+              "headBranch": "feature/11",
+              "state": "open"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "label": "a host with no stack records none",
+    "now": 1796888921262,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 10,
+            "url": "https://github.com/o/r/pull/10",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "10": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 10,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/10",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/10",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable",
+        "stack": null
+      }
+    },
+    "stacks": {},
+    "requested": [],
+    "dispatched": [
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-1",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 10,
+        "snapshot": {
+          "state": "open",
+          "title": "Port the engine",
+          "headBranch": "feature/10",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:43:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:41.263Z"
+        },
+        "stack": null
+      }
+    ]
+  },
+  {
+    "label": "two threads linking one pull request each get a sync",
+    "now": 1796888921413,
+    "threads": [
+      {
+        "id": "thread-1",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 12,
+            "url": "https://github.com/o/r/pull/12",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ]
+      },
+      {
+        "id": "thread-2",
+        "projectId": "project-1",
+        "lineage": {
+          "relationshipToParent": null
+        },
+        "settledOverride": null,
+        "settledAt": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "o/r",
+            "number": 12,
+            "url": "https://github.com/o/r/pull/12",
+            "source": "manual",
+            "linkedAt": "2026-12-10T06:48:39.278Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ]
+      }
+    ],
+    "summaries": {
+      "12": {
+        "provider": "github",
+        "projectId": "project-1",
+        "repository": "o/r",
+        "number": 12,
+        "title": "Port the engine",
+        "url": "https://github.com/o/r/pull/12",
+        "state": "open",
+        "isDraft": false,
+        "headBranch": "feature/12",
+        "baseBranch": "main",
+        "closedAt": null,
+        "mergedAt": null,
+        "updatedAt": "2026-12-10T07:43:39.278Z",
+        "observedAt": 1,
+        "author": {
+          "login": "octo",
+          "name": null,
+          "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 2,
+        "reviewDecision": null,
+        "checksState": "passing",
+        "mergeability": "mergeable"
+      }
+    },
+    "stacks": {},
+    "requested": [],
+    "dispatched": [
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-1:uuid-1",
+        "threadId": "thread-1",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 12,
+        "snapshot": {
+          "state": "open",
+          "title": "Port the engine",
+          "headBranch": "feature/12",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:43:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:41.414Z"
+        },
+        "stack": null
+      },
+      {
+        "type": "thread.pull-request-link.sync",
+        "commandId": "server:pr-sync:thread-2:uuid-2",
+        "threadId": "thread-2",
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 12,
+        "snapshot": {
+          "state": "open",
+          "title": "Port the engine",
+          "headBranch": "feature/12",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T07:43:39.278Z",
+          "closedAt": null,
+          "mergedAt": null,
+          "author": {
+            "login": "octo",
+            "name": null,
+            "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+          },
+          "additions": 3,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "checksState": "passing",
+          "mergeability": "mergeable",
+          "syncedAt": "2026-12-10T07:48:41.414Z"
+        },
+        "stack": null
+      }
+    ]
+  }
+]
