@@ -24,6 +24,22 @@ real T3 user state are not changed by these passes.
   tombstone). With no provider runtime hosted here, session detach and title
   updates settle at once; title generation, device release and attachment
   cleanup are not run yet. `message.dispatch` is not ported.
+- **Guest share commands:** `thread.guest-share.open`, `.redeem`, `.close`,
+  `thread.guest-message.submit` and `.dismiss` are decided by the engine
+  with the original's refusals, expiry, pending and resolved limits and the
+  waiting-file byte limit; 26 plans and refusals match a capture from the
+  original (`tools/capture-orch-guest.mjs`). Dismissing or dropping waiting
+  files queues `attachment.cleanup`, which the outbox worker does not run
+  yet. The guest link service (`guestShare.create`, `/api/guest/*`) needs
+  T3 Connect and the signing key and is not ported.
+- **Fork, merge-back and rollback:** `thread.fork` (side chats and forks
+  from a run, joining or making a group) and `thread.merge_back` read the
+  source thread under the original's locks and commit across both threads;
+  twelve plans and refusals match a capture from the original
+  (`tools/capture-orch-fork.mjs`). `checkpoint.rollback.fail` is ported.
+  `checkpoint.rollback` refuses the cases decided before it asks the
+  provider for its capabilities and is otherwise refused as not yet
+  available, as is a file restore into a worktree.
 - **Run control and queue commands:** `thread.stop`, `run.interrupt`
   (before the provider starts), `subagent.stop` (guards and app-owned
   tasks), `thread.interrupt.unresponsive`, `thread.background-work.settle`

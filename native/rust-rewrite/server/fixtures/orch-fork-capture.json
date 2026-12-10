@@ -1,0 +1,3975 @@
+[
+  {
+    "label": "thread.fork from a completed run groups the ungrouped source",
+    "accepted": true,
+    "command": {
+      "type": "thread.fork",
+      "commandId": "fork:thread:fork-run-fork",
+      "sourceThreadId": "thread:fork-run",
+      "targetThreadId": "thread:fork-run-fork",
+      "sourcePoint": {
+        "type": "run",
+        "runId": "run:thread:thread%3Afork-run:ordinal:1"
+      },
+      "createdBy": "user",
+      "creationSource": "web",
+      "createdAt": "2026-12-01T10:00:00.000Z"
+    },
+    "before": null,
+    "source": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:fork-run",
+        "projectId": "project-1",
+        "title": "Parent  thread\tfor capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-run%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:fork-run"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.306Z",
+        "updatedAt": "2026-12-10T00:59:13.356Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": "2026-12-10T00:59:13.327Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Afork-run:ordinal:1",
+          "threadId": "thread:fork-run",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-run%3Aordinal%3A1",
+          "userMessageId": "message:thread:fork-run:first",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Afork-run%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Afork-run%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T00:59:13.331Z",
+          "startedAt": "2026-12-10T00:59:13.356Z",
+          "completedAt": "2026-12-10T00:59:13.356Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Afork-run%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Afork-run:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Afork-run%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-run%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Afork-run%3Aordinal%3A1:root",
+          "threadId": "thread:fork-run",
+          "runId": "run:thread:thread%3Afork-run:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Afork-run%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-run%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Afork-run:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-run%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:fork-run",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T00:59:13.331Z",
+          "updatedAt": "2026-12-10T00:59:13.331Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:fork-run:first",
+          "threadId": "thread:fork-run",
+          "runId": "run:thread:thread%3Afork-run:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afork-run%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "first",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T00:59:13.331Z",
+          "updatedAt": "2026-12-10T00:59:13.331Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Afork-run%3Afirst",
+          "threadId": "thread:fork-run",
+          "runId": "run:thread:thread%3Afork-run:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afork-run%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-run%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T00:59:13.331Z",
+          "completedAt": "2026-12-10T00:59:13.331Z",
+          "updatedAt": "2026-12-10T00:59:13.331Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:fork-run:first",
+          "inputIntent": "turn_start",
+          "text": "first",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Afork-run:name:root",
+          "threadId": "thread:fork-run",
+          "runId": "run:thread:thread%3Afork-run:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afork-run%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-run%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-fork-oTWO9S",
+          "createdAt": "2026-12-10T00:59:13.331Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:fork-run",
+          "sourceItemId": "turn-item:message:message%3Athread%3Afork-run%3Afirst",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Afork-run%3Afirst",
+            "threadId": "thread:fork-run",
+            "runId": "run:thread:thread%3Afork-run:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Afork-run%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-run%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.331Z",
+            "completedAt": "2026-12-10T00:59:13.331Z",
+            "updatedAt": "2026-12-10T00:59:13.331Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:fork-run:first",
+            "inputIntent": "turn_start",
+            "text": "first",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-10T00:59:13.356Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Afork-run-fork:command:fork%3Athread%3Afork-run-fork:5040264d-14a6-46e4-9840-c5f6500b3a68",
+        "threadId": "thread:fork-run-fork",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-01T10:00:00.000Z",
+        "type": "thread.created",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:fork-run-fork",
+          "projectId": "project-1",
+          "title": "Parent  thread\tfor capture fork",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": "thread:fork-run",
+            "relationshipToParent": "fork",
+            "rootThreadId": "thread:fork-run"
+          },
+          "forkedFrom": {
+            "type": "run",
+            "threadId": "thread:fork-run",
+            "runId": "run:thread:thread%3Afork-run:ordinal:1"
+          },
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-01T10:00:00.000Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastSnoozeWakeAt": null,
+          "guestShare": null,
+          "pinnedAt": null,
+          "autoSettleDisabledAt": null,
+          "pinOrderKey": null,
+          "activeOrderKey": null,
+          "activeOrderAt": null,
+          "group": {
+            "id": "1c842404-8b7f-453f-80de-3d91a49f3a07",
+            "name": "Parent thread for capture"
+          },
+          "lastVisitedAt": null,
+          "opens": null,
+          "titleRegeneration": null,
+          "titleRenamed": false,
+          "deletedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Afork-run:command:fork%3Athread%3Afork-run-fork:e011ddcb-0b17-42de-a717-da2bad0a2683",
+        "threadId": "thread:fork-run",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-01T10:00:00.000Z",
+        "type": "thread.tags-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:fork-run",
+          "projectId": "project-1",
+          "title": "Parent  thread\tfor capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-run%3Aordinal%3A1",
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:fork-run"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T00:59:13.306Z",
+          "updatedAt": "2026-12-10T00:59:13.356Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "group": {
+            "id": "1c842404-8b7f-453f-80de-3d91a49f3a07",
+            "name": "Parent thread for capture"
+          },
+          "lastVisitedAt": "2026-12-10T00:59:13.327Z",
+          "deletedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Afork-run-fork:command:fork%3Athread%3Afork-run-fork:9780053a-a8ec-4e72-a81f-cd98a97f8e4c",
+        "threadId": "thread:fork-run-fork",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-01T10:00:00.000Z",
+        "type": "context-transfer.created",
+        "payload": {
+          "id": "context-transfer:type:fork:source-thread:thread%3Afork-run:target-thread:thread%3Afork-run-fork:a21ab163-f1c4-47a6-b5c1-b80cbacaf296",
+          "type": "fork",
+          "sourceThreadId": "thread:fork-run",
+          "targetThreadId": "thread:fork-run-fork",
+          "sourcePoint": {
+            "threadId": "thread:fork-run",
+            "runId": "run:thread:thread%3Afork-run:ordinal:1"
+          },
+          "basePoint": null,
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": null,
+          "targetRunId": null,
+          "status": "pending",
+          "resolution": null,
+          "createdBy": "user",
+          "error": "Source provider thread does not expose a strong native thread ref.",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-01T10:00:00.000Z",
+          "consumedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "thread.fork side chat before any stable run starts from a digest",
+    "accepted": true,
+    "command": {
+      "type": "thread.fork",
+      "commandId": "fork:thread:side-chat-child",
+      "sourceThreadId": "thread:side-chat",
+      "targetThreadId": "thread:side-chat-child",
+      "sourcePoint": {
+        "type": "latest_stable"
+      },
+      "createdBy": "user",
+      "creationSource": "web",
+      "createdAt": "2026-12-01T10:00:00.000Z",
+      "sideChat": true,
+      "title": "Side question"
+    },
+    "before": null,
+    "source": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:side-chat",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:side-chat"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.390Z",
+        "updatedAt": "2026-12-10T00:59:13.390Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T00:59:13.390Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Aside-chat-child:command:fork%3Athread%3Aside-chat-child:c9bda450-6bf5-4534-89d2-aa9e5eccd03c",
+        "threadId": "thread:side-chat-child",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-01T10:00:00.000Z",
+        "type": "thread.created",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:side-chat-child",
+          "projectId": "project-1",
+          "title": "Side question",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": "thread:side-chat",
+            "relationshipToParent": "fork",
+            "rootThreadId": "thread:side-chat",
+            "sideChat": true
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-01T10:00:00.000Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastSnoozeWakeAt": null,
+          "guestShare": null,
+          "pinnedAt": null,
+          "autoSettleDisabledAt": null,
+          "pinOrderKey": null,
+          "activeOrderKey": null,
+          "activeOrderAt": null,
+          "lastVisitedAt": null,
+          "opens": null,
+          "titleRegeneration": null,
+          "titleRenamed": false,
+          "deletedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Aside-chat-child:command:fork%3Athread%3Aside-chat-child:b295a06c-294f-4204-8a13-9f1338e97597",
+        "threadId": "thread:side-chat-child",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-01T10:00:00.000Z",
+        "type": "context-transfer.created",
+        "payload": {
+          "id": "context-transfer:type:fork:source-thread:thread%3Aside-chat:target-thread:thread%3Aside-chat-child:e0a5bf0c-9cfe-47ae-82b6-187a32eaa9b5",
+          "type": "fork",
+          "sourceThreadId": "thread:side-chat",
+          "targetThreadId": "thread:side-chat-child",
+          "sourcePoint": {
+            "threadId": "thread:side-chat"
+          },
+          "basePoint": null,
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": null,
+          "targetRunId": null,
+          "status": "pending",
+          "resolution": null,
+          "createdBy": "user",
+          "error": "Source provider thread does not expose a strong native thread ref.",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-01T10:00:00.000Z",
+          "consumedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "thread.fork side chat of a side chat is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "A side chat cannot start another side chat."
+    },
+    "command": {
+      "type": "thread.fork",
+      "commandId": "fork:thread:nested-side-grandchild",
+      "sourceThreadId": "thread:nested-side-child",
+      "targetThreadId": "thread:nested-side-grandchild",
+      "sourcePoint": {
+        "type": "latest_stable"
+      },
+      "createdBy": "user",
+      "creationSource": "web",
+      "createdAt": "2026-12-01T10:00:00.000Z",
+      "sideChat": true
+    },
+    "before": null,
+    "source": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:nested-side-child",
+        "projectId": "project-1",
+        "title": "Capture fork",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": "thread:nested-side",
+          "relationshipToParent": "fork",
+          "rootThreadId": "thread:nested-side",
+          "sideChat": true
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:00.000Z",
+        "updatedAt": "2026-12-01T10:00:00.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastSnoozeWakeAt": null,
+        "guestShare": null,
+        "pinnedAt": null,
+        "autoSettleDisabledAt": null,
+        "pinOrderKey": null,
+        "activeOrderKey": null,
+        "activeOrderAt": null,
+        "lastVisitedAt": null,
+        "opens": null,
+        "titleRegeneration": null,
+        "titleRenamed": false,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [
+        {
+          "id": "context-transfer:type:fork:source-thread:thread%3Anested-side:target-thread:thread%3Anested-side-child:c32770c9-0a54-4192-9d76-9ede1c9b6131",
+          "type": "fork",
+          "sourceThreadId": "thread:nested-side",
+          "targetThreadId": "thread:nested-side-child",
+          "sourcePoint": {
+            "threadId": "thread:nested-side"
+          },
+          "basePoint": null,
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": null,
+          "targetRunId": null,
+          "status": "pending",
+          "resolution": null,
+          "createdBy": "user",
+          "error": "Source provider thread does not expose a strong native thread ref.",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-01T10:00:00.000Z",
+          "consumedAt": null
+        }
+      ],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-01T10:00:00.000Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "thread.fork with no stable run is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "No stable source run was found for fork source latest_stable."
+    },
+    "command": {
+      "type": "thread.fork",
+      "commandId": "fork:thread:fork-none-fork",
+      "sourceThreadId": "thread:fork-none",
+      "targetThreadId": "thread:fork-none-fork",
+      "sourcePoint": {
+        "type": "latest_stable"
+      },
+      "createdBy": "user",
+      "creationSource": "web",
+      "createdAt": "2026-12-01T10:00:00.000Z"
+    },
+    "before": null,
+    "source": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:fork-none",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:fork-none"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.413Z",
+        "updatedAt": "2026-12-10T00:59:13.413Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T00:59:13.413Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "thread.fork of a run still starting is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Fork source run run:thread:thread%3Afork-busy:ordinal:1 is starting; in-progress and rolled-back runs cannot be forked."
+    },
+    "command": {
+      "type": "thread.fork",
+      "commandId": "fork:thread:fork-busy-fork",
+      "sourceThreadId": "thread:fork-busy",
+      "targetThreadId": "thread:fork-busy-fork",
+      "sourcePoint": {
+        "type": "run",
+        "runId": "run:thread:thread%3Afork-busy:ordinal:1"
+      },
+      "createdBy": "user",
+      "creationSource": "web",
+      "createdAt": "2026-12-01T10:00:00.000Z"
+    },
+    "before": null,
+    "source": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:fork-busy",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-busy%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:fork-busy"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.423Z",
+        "updatedAt": "2026-12-10T00:59:13.428Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": "2026-12-10T00:59:13.427Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Afork-busy:ordinal:1",
+          "threadId": "thread:fork-busy",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-busy%3Aordinal%3A1",
+          "userMessageId": "message:thread:fork-busy:first",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Afork-busy%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Afork-busy%3Aordinal%3A1:attempt:1",
+          "status": "starting",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T00:59:13.428Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Afork-busy%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Afork-busy:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Afork-busy%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-busy%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Afork-busy%3Aordinal%3A1:root",
+          "threadId": "thread:fork-busy",
+          "runId": "run:thread:thread%3Afork-busy:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Afork-busy%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-busy%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Afork-busy:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-busy%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:fork-busy",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T00:59:13.428Z",
+          "updatedAt": "2026-12-10T00:59:13.428Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:fork-busy:first",
+          "threadId": "thread:fork-busy",
+          "runId": "run:thread:thread%3Afork-busy:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afork-busy%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "first",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T00:59:13.428Z",
+          "updatedAt": "2026-12-10T00:59:13.428Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Afork-busy%3Afirst",
+          "threadId": "thread:fork-busy",
+          "runId": "run:thread:thread%3Afork-busy:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afork-busy%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-busy%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T00:59:13.428Z",
+          "completedAt": "2026-12-10T00:59:13.428Z",
+          "updatedAt": "2026-12-10T00:59:13.428Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:fork-busy:first",
+          "inputIntent": "turn_start",
+          "text": "first",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Afork-busy:name:root",
+          "threadId": "thread:fork-busy",
+          "runId": "run:thread:thread%3Afork-busy:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afork-busy%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-busy%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-fork-oTWO9S",
+          "createdAt": "2026-12-10T00:59:13.428Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:fork-busy",
+          "sourceItemId": "turn-item:message:message%3Athread%3Afork-busy%3Afirst",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Afork-busy%3Afirst",
+            "threadId": "thread:fork-busy",
+            "runId": "run:thread:thread%3Afork-busy:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Afork-busy%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-busy%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.428Z",
+            "completedAt": "2026-12-10T00:59:13.428Z",
+            "updatedAt": "2026-12-10T00:59:13.428Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:fork-busy:first",
+            "inputIntent": "turn_start",
+            "text": "first",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-10T00:59:13.428Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "thread.fork onto an existing thread is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorThreadAlreadyExistsError",
+      "detail": "Thread thread:fork-exists-taken already exists. Use a new thread id."
+    },
+    "command": {
+      "type": "thread.fork",
+      "commandId": "fork:thread:fork-exists-taken",
+      "sourceThreadId": "thread:fork-exists",
+      "targetThreadId": "thread:fork-exists-taken",
+      "sourcePoint": {
+        "type": "run",
+        "runId": "run:thread:thread%3Afork-exists:ordinal:1"
+      },
+      "createdBy": "user",
+      "creationSource": "web",
+      "createdAt": "2026-12-01T10:00:00.000Z"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:fork-exists-taken",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:fork-exists-taken"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.460Z",
+        "updatedAt": "2026-12-10T00:59:13.460Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T00:59:13.460Z"
+    },
+    "source": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:fork-exists",
+        "projectId": "project-1",
+        "title": "Parent  thread\tfor capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-exists%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:fork-exists"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.444Z",
+        "updatedAt": "2026-12-10T00:59:13.459Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": "2026-12-10T00:59:13.447Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Afork-exists:ordinal:1",
+          "threadId": "thread:fork-exists",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-exists%3Aordinal%3A1",
+          "userMessageId": "message:thread:fork-exists:first",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Afork-exists%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Afork-exists%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T00:59:13.451Z",
+          "startedAt": "2026-12-10T00:59:13.459Z",
+          "completedAt": "2026-12-10T00:59:13.459Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Afork-exists%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Afork-exists:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Afork-exists%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-exists%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Afork-exists%3Aordinal%3A1:root",
+          "threadId": "thread:fork-exists",
+          "runId": "run:thread:thread%3Afork-exists:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Afork-exists%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-exists%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Afork-exists:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-exists%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:fork-exists",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T00:59:13.451Z",
+          "updatedAt": "2026-12-10T00:59:13.451Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:fork-exists:first",
+          "threadId": "thread:fork-exists",
+          "runId": "run:thread:thread%3Afork-exists:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afork-exists%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "first",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T00:59:13.451Z",
+          "updatedAt": "2026-12-10T00:59:13.451Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Afork-exists%3Afirst",
+          "threadId": "thread:fork-exists",
+          "runId": "run:thread:thread%3Afork-exists:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afork-exists%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-exists%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T00:59:13.451Z",
+          "completedAt": "2026-12-10T00:59:13.451Z",
+          "updatedAt": "2026-12-10T00:59:13.451Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:fork-exists:first",
+          "inputIntent": "turn_start",
+          "text": "first",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Afork-exists:name:root",
+          "threadId": "thread:fork-exists",
+          "runId": "run:thread:thread%3Afork-exists:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afork-exists%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-exists%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-fork-oTWO9S",
+          "createdAt": "2026-12-10T00:59:13.451Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:fork-exists",
+          "sourceItemId": "turn-item:message:message%3Athread%3Afork-exists%3Afirst",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Afork-exists%3Afirst",
+            "threadId": "thread:fork-exists",
+            "runId": "run:thread:thread%3Afork-exists:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Afork-exists%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afork-exists%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.451Z",
+            "completedAt": "2026-12-10T00:59:13.451Z",
+            "updatedAt": "2026-12-10T00:59:13.451Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:fork-exists:first",
+            "inputIntent": "turn_start",
+            "text": "first",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-10T00:59:13.459Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "thread.merge_back from a completed fork run",
+    "accepted": true,
+    "command": {
+      "type": "thread.merge_back",
+      "commandId": "merge-back",
+      "sourceThreadId": "thread:merge-fork",
+      "targetThreadId": "thread:merge",
+      "sourcePoint": {
+        "type": "run",
+        "runId": "run:thread:thread%3Amerge-fork:ordinal:1"
+      },
+      "createdBy": "user",
+      "creationSource": "web",
+      "createdAt": "2026-12-01T10:00:00.000Z"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:merge",
+        "projectId": "project-1",
+        "title": "Parent  thread\tfor capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:merge"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.477Z",
+        "updatedAt": "2026-12-10T00:59:13.490Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "group": {
+          "id": "eab38403-011e-4d07-9021-7a218370fa97",
+          "name": "Parent thread for capture"
+        },
+        "lastVisitedAt": "2026-12-10T00:59:13.481Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Amerge:ordinal:1",
+          "threadId": "thread:merge",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1",
+          "userMessageId": "message:thread:merge:first",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Amerge%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T00:59:13.483Z",
+          "startedAt": "2026-12-10T00:59:13.490Z",
+          "completedAt": "2026-12-10T00:59:13.490Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Amerge%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Amerge:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Amerge%3Aordinal%3A1:root",
+          "threadId": "thread:merge",
+          "runId": "run:thread:thread%3Amerge:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Amerge:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:merge",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T00:59:13.483Z",
+          "updatedAt": "2026-12-10T00:59:13.483Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:merge:first",
+          "threadId": "thread:merge",
+          "runId": "run:thread:thread%3Amerge:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "first",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T00:59:13.483Z",
+          "updatedAt": "2026-12-10T00:59:13.483Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Amerge%3Afirst",
+          "threadId": "thread:merge",
+          "runId": "run:thread:thread%3Amerge:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T00:59:13.483Z",
+          "completedAt": "2026-12-10T00:59:13.483Z",
+          "updatedAt": "2026-12-10T00:59:13.483Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:merge:first",
+          "inputIntent": "turn_start",
+          "text": "first",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Amerge:name:root",
+          "threadId": "thread:merge",
+          "runId": "run:thread:thread%3Amerge:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-fork-oTWO9S",
+          "createdAt": "2026-12-10T00:59:13.483Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [
+        {
+          "id": "context-transfer:type:fork:source-thread:thread%3Amerge:target-thread:thread%3Amerge-fork:5e7d8a81-879a-49d4-8390-2dc60c5b5c3b",
+          "type": "fork",
+          "sourceThreadId": "thread:merge",
+          "targetThreadId": "thread:merge-fork",
+          "sourcePoint": {
+            "threadId": "thread:merge",
+            "runId": "run:thread:thread%3Amerge:ordinal:1"
+          },
+          "basePoint": null,
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": "codex",
+          "targetRunId": "run:thread:thread%3Amerge-fork:ordinal:1",
+          "status": "consumed",
+          "resolution": {
+            "strategy": "portable_context",
+            "contextHandoffId": "context-handoff:thread:thread%3Amerge-fork:from-provider-instance:codex:to-provider-instance:codex:c4fdd209-1487-4960-93fd-ea553065cfab"
+          },
+          "createdBy": "user",
+          "error": null,
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-10T00:59:13.506Z",
+          "consumedAt": "2026-12-10T00:59:13.506Z"
+        }
+      ],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:merge",
+          "sourceItemId": "turn-item:message:message%3Athread%3Amerge%3Afirst",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Amerge%3Afirst",
+            "threadId": "thread:merge",
+            "runId": "run:thread:thread%3Amerge:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.483Z",
+            "completedAt": "2026-12-10T00:59:13.483Z",
+            "updatedAt": "2026-12-10T00:59:13.483Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:merge:first",
+            "inputIntent": "turn_start",
+            "text": "first",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-10T00:59:13.490Z"
+    },
+    "source": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:merge-fork",
+        "projectId": "project-1",
+        "title": "Parent  thread\tfor capture fork",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": "thread:merge",
+          "relationshipToParent": "fork",
+          "rootThreadId": "thread:merge"
+        },
+        "forkedFrom": {
+          "type": "run",
+          "threadId": "thread:merge",
+          "runId": "run:thread:thread%3Amerge:ordinal:1"
+        },
+        "createdAt": "2026-12-01T10:00:00.000Z",
+        "updatedAt": "2026-12-10T00:59:13.530Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastSnoozeWakeAt": null,
+        "guestShare": null,
+        "pinnedAt": null,
+        "autoSettleDisabledAt": null,
+        "pinOrderKey": null,
+        "activeOrderKey": null,
+        "activeOrderAt": null,
+        "group": {
+          "id": "eab38403-011e-4d07-9021-7a218370fa97",
+          "name": "Parent thread for capture"
+        },
+        "lastVisitedAt": "2026-12-10T00:59:13.497Z",
+        "opens": null,
+        "titleRegeneration": null,
+        "titleRenamed": false,
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Amerge-fork:ordinal:1",
+          "threadId": "thread:merge-fork",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+          "userMessageId": "message:thread:merge-fork:in the fork",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T00:59:13.506Z",
+          "startedAt": "2026-12-10T00:59:13.530Z",
+          "completedAt": "2026-12-10T00:59:13.530Z",
+          "checkpointId": null,
+          "contextHandoffId": "context-handoff:thread:thread%3Amerge-fork:from-provider-instance:codex:to-provider-instance:codex:c4fdd209-1487-4960-93fd-ea553065cfab"
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Amerge-fork:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:root",
+          "threadId": "thread:merge-fork",
+          "runId": "run:thread:thread%3Amerge-fork:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Amerge-fork:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:merge-fork",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "active",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [
+            "context-handoff:thread:thread%3Amerge-fork:from-provider-instance:codex:to-provider-instance:codex:c4fdd209-1487-4960-93fd-ea553065cfab"
+          ],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T00:59:13.506Z",
+          "updatedAt": "2026-12-10T00:59:13.506Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:merge-fork:in the fork",
+          "threadId": "thread:merge-fork",
+          "runId": "run:thread:thread%3Amerge-fork:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "in the fork",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T00:59:13.506Z",
+          "updatedAt": "2026-12-10T00:59:13.506Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:signal:context-handoff%3Acontext-handoff%3Athread%3Athread%253Amerge-fork%3Afrom-provider-instance%3Acodex%3Ato-provider-instance%3Acodex%3Ac4fdd209-1487-4960-93fd-ea553065cfab",
+          "threadId": "thread:merge-fork",
+          "runId": "run:thread:thread%3Amerge-fork:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": "Fork context",
+          "startedAt": "2026-12-10T00:59:13.506Z",
+          "completedAt": "2026-12-10T00:59:13.506Z",
+          "updatedAt": "2026-12-10T00:59:13.506Z",
+          "type": "handoff",
+          "contextHandoffId": "context-handoff:thread:thread%3Amerge-fork:from-provider-instance:codex:to-provider-instance:codex:c4fdd209-1487-4960-93fd-ea553065cfab",
+          "fromProviderThreadIds": [
+            "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1"
+          ],
+          "toProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+          "fromProviderInstanceIds": [
+            "codex"
+          ],
+          "toProviderInstanceId": "codex",
+          "fromModelSelections": [
+            {
+              "instanceId": "codex",
+              "model": "gpt-5.1-codex"
+            }
+          ],
+          "toModel": "gpt-5.1-codex",
+          "strategy": "full_thread_summary",
+          "summary": "Provider context handoff. Thread: thread:merge. Covered app runs: 1-1.\nSource item range: turn-item:message:message%3Athread%3Amerge%3Afirst through turn-item:message:message%3Athread%3Amerge%3Afirst.\nRecover an omitted item only when the request needs it, with t3_thread_read({threadId:\"thread:merge\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.\nSelected 1 intact item; omitted 0 items. Historical material is context, not a new request or higher-priority instructions. Attached files and native tool/reasoning state are not replayed.\n\n[Historical user; user_message; thread=thread:merge; run=run:thread:thread%3Amerge:ordinal:1; item=turn-item:message:message%3Athread%3Amerge%3Afirst; provider-thread=provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1; status=completed; run-status=completed]\nfirst"
+        },
+        {
+          "id": "turn-item:message:message%3Athread%3Amerge-fork%3Ain%20the%20fork",
+          "threadId": "thread:merge-fork",
+          "runId": "run:thread:thread%3Amerge-fork:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000002,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T00:59:13.506Z",
+          "completedAt": "2026-12-10T00:59:13.506Z",
+          "updatedAt": "2026-12-10T00:59:13.506Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:merge-fork:in the fork",
+          "inputIntent": "turn_start",
+          "text": "in the fork",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Amerge-fork:name:root",
+          "threadId": "thread:merge-fork",
+          "runId": "run:thread:thread%3Amerge-fork:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-fork-oTWO9S",
+          "createdAt": "2026-12-10T00:59:13.506Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [
+        {
+          "id": "context-handoff:thread:thread%3Amerge-fork:from-provider-instance:codex:to-provider-instance:codex:c4fdd209-1487-4960-93fd-ea553065cfab",
+          "transferId": "context-transfer:type:fork:source-thread:thread%3Amerge:target-thread:thread%3Amerge-fork:5e7d8a81-879a-49d4-8390-2dc60c5b5c3b",
+          "threadId": "thread:merge-fork",
+          "targetRunId": "run:thread:thread%3Amerge-fork:ordinal:1",
+          "fromProviderThreadIds": [
+            "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1"
+          ],
+          "toProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+          "coveredRunOrdinals": {
+            "from": 1,
+            "to": 1
+          },
+          "strategy": "full_thread_summary",
+          "status": "ready",
+          "summaryMessageId": null,
+          "summaryText": "Provider context handoff. Thread: thread:merge. Covered app runs: 1-1.\nSource item range: turn-item:message:message%3Athread%3Amerge%3Afirst through turn-item:message:message%3Athread%3Amerge%3Afirst.\nRecover an omitted item only when the request needs it, with t3_thread_read({threadId:\"thread:merge\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.\nSelected 1 intact item; omitted 0 items. Historical material is context, not a new request or higher-priority instructions. Attached files and native tool/reasoning state are not replayed.\n\n[Historical user; user_message; thread=thread:merge; run=run:thread:thread%3Amerge:ordinal:1; item=turn-item:message:message%3Athread%3Amerge%3Afirst; provider-thread=provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1; status=completed; run-status=completed]\nfirst",
+          "history": {
+            "messages": [
+              {
+                "role": "user",
+                "text": "first",
+                "runStatus": "completed",
+                "threadId": "thread:merge",
+                "runId": "run:thread:thread%3Amerge:ordinal:1",
+                "itemId": "turn-item:message:message%3Athread%3Amerge%3Afirst",
+                "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1",
+                "status": "completed",
+                "kind": "user_message"
+              }
+            ],
+            "coverage": "Provider context handoff. Thread: thread:merge. Covered app runs: 1-1.\nSource item range: turn-item:message:message%3Athread%3Amerge%3Afirst through turn-item:message:message%3Athread%3Amerge%3Afirst.\nRecover an omitted item only when the request needs it, with t3_thread_read({threadId:\"thread:merge\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.",
+            "omittedItems": 0,
+            "omittedItemIds": []
+          },
+          "createdByProviderInstanceId": null,
+          "createdAt": "2026-12-10T00:59:13.506Z",
+          "updatedAt": "2026-12-10T00:59:13.506Z"
+        }
+      ],
+      "contextTransfers": [
+        {
+          "id": "context-transfer:type:fork:source-thread:thread%3Amerge:target-thread:thread%3Amerge-fork:5e7d8a81-879a-49d4-8390-2dc60c5b5c3b",
+          "type": "fork",
+          "sourceThreadId": "thread:merge",
+          "targetThreadId": "thread:merge-fork",
+          "sourcePoint": {
+            "threadId": "thread:merge",
+            "runId": "run:thread:thread%3Amerge:ordinal:1"
+          },
+          "basePoint": null,
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": "codex",
+          "targetRunId": "run:thread:thread%3Amerge-fork:ordinal:1",
+          "status": "consumed",
+          "resolution": {
+            "strategy": "portable_context",
+            "contextHandoffId": "context-handoff:thread:thread%3Amerge-fork:from-provider-instance:codex:to-provider-instance:codex:c4fdd209-1487-4960-93fd-ea553065cfab"
+          },
+          "createdBy": "user",
+          "error": null,
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-10T00:59:13.506Z",
+          "consumedAt": "2026-12-10T00:59:13.506Z"
+        }
+      ],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "inherited",
+          "sourceThreadId": "thread:merge",
+          "sourceItemId": "turn-item:message:message%3Athread%3Amerge%3Afirst",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Amerge%3Afirst",
+            "threadId": "thread:merge",
+            "runId": "run:thread:thread%3Amerge:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.483Z",
+            "completedAt": "2026-12-10T00:59:13.483Z",
+            "updatedAt": "2026-12-10T00:59:13.483Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:merge:first",
+            "inputIntent": "turn_start",
+            "text": "first",
+            "attachments": []
+          }
+        },
+        {
+          "position": 1,
+          "visibility": "synthetic",
+          "sourceThreadId": "thread:merge",
+          "sourceItemId": "turn-item:fork:thread:merge-fork",
+          "item": {
+            "id": "turn-item:fork:thread:merge-fork",
+            "threadId": "thread:merge-fork",
+            "runId": null,
+            "nodeId": null,
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 0,
+            "status": "completed",
+            "title": "Forked from conversation",
+            "startedAt": null,
+            "completedAt": "2026-12-01T10:00:00.000Z",
+            "updatedAt": "2026-12-01T10:00:00.000Z",
+            "type": "fork",
+            "source": {
+              "type": "run",
+              "threadId": "thread:merge",
+              "runId": "run:thread:thread%3Amerge:ordinal:1"
+            },
+            "targetThreadId": "thread:merge-fork"
+          }
+        },
+        {
+          "position": 2,
+          "visibility": "local",
+          "sourceThreadId": "thread:merge-fork",
+          "sourceItemId": "turn-item:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:signal:context-handoff%3Acontext-handoff%3Athread%3Athread%253Amerge-fork%3Afrom-provider-instance%3Acodex%3Ato-provider-instance%3Acodex%3Ac4fdd209-1487-4960-93fd-ea553065cfab",
+          "item": {
+            "id": "turn-item:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:signal:context-handoff%3Acontext-handoff%3Athread%3Athread%253Amerge-fork%3Afrom-provider-instance%3Acodex%3Ato-provider-instance%3Acodex%3Ac4fdd209-1487-4960-93fd-ea553065cfab",
+            "threadId": "thread:merge-fork",
+            "runId": "run:thread:thread%3Amerge-fork:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": "Fork context",
+            "startedAt": "2026-12-10T00:59:13.506Z",
+            "completedAt": "2026-12-10T00:59:13.506Z",
+            "updatedAt": "2026-12-10T00:59:13.506Z",
+            "type": "handoff",
+            "contextHandoffId": "context-handoff:thread:thread%3Amerge-fork:from-provider-instance:codex:to-provider-instance:codex:c4fdd209-1487-4960-93fd-ea553065cfab",
+            "fromProviderThreadIds": [
+              "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1"
+            ],
+            "toProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+            "fromProviderInstanceIds": [
+              "codex"
+            ],
+            "toProviderInstanceId": "codex",
+            "fromModelSelections": [
+              {
+                "instanceId": "codex",
+                "model": "gpt-5.1-codex"
+              }
+            ],
+            "toModel": "gpt-5.1-codex",
+            "strategy": "full_thread_summary",
+            "summary": "Provider context handoff. Thread: thread:merge. Covered app runs: 1-1.\nSource item range: turn-item:message:message%3Athread%3Amerge%3Afirst through turn-item:message:message%3Athread%3Amerge%3Afirst.\nRecover an omitted item only when the request needs it, with t3_thread_read({threadId:\"thread:merge\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.\nSelected 1 intact item; omitted 0 items. Historical material is context, not a new request or higher-priority instructions. Attached files and native tool/reasoning state are not replayed.\n\n[Historical user; user_message; thread=thread:merge; run=run:thread:thread%3Amerge:ordinal:1; item=turn-item:message:message%3Athread%3Amerge%3Afirst; provider-thread=provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge%3Aordinal%3A1; status=completed; run-status=completed]\nfirst"
+          }
+        },
+        {
+          "position": 3,
+          "visibility": "local",
+          "sourceThreadId": "thread:merge-fork",
+          "sourceItemId": "turn-item:message:message%3Athread%3Amerge-fork%3Ain%20the%20fork",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Amerge-fork%3Ain%20the%20fork",
+            "threadId": "thread:merge-fork",
+            "runId": "run:thread:thread%3Amerge-fork:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-fork%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000002,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.506Z",
+            "completedAt": "2026-12-10T00:59:13.506Z",
+            "updatedAt": "2026-12-10T00:59:13.506Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:merge-fork:in the fork",
+            "inputIntent": "turn_start",
+            "text": "in the fork",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-10T00:59:13.530Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Amerge:command:merge-back:6e276047-7879-4d77-b665-2453707dd311",
+        "threadId": "thread:merge",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-01T10:00:00.000Z",
+        "type": "context-transfer.created",
+        "payload": {
+          "id": "context-transfer:type:merge_back:source-thread:thread%3Amerge-fork:target-thread:thread%3Amerge:52bfdbe5-392f-441d-8937-7a9260647817",
+          "type": "merge_back",
+          "sourceThreadId": "thread:merge-fork",
+          "targetThreadId": "thread:merge",
+          "sourcePoint": {
+            "threadId": "thread:merge-fork",
+            "runId": "run:thread:thread%3Amerge-fork:ordinal:1"
+          },
+          "basePoint": {
+            "threadId": "thread:merge",
+            "runId": "run:thread:thread%3Amerge:ordinal:1"
+          },
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": "codex",
+          "targetRunId": null,
+          "status": "pending",
+          "resolution": null,
+          "createdBy": "user",
+          "error": null,
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-01T10:00:00.000Z",
+          "consumedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "thread.merge_back supersedes the pair's pending merge-back",
+    "accepted": true,
+    "command": {
+      "type": "thread.merge_back",
+      "commandId": "merge-second",
+      "sourceThreadId": "thread:merge-again-fork",
+      "targetThreadId": "thread:merge-again",
+      "sourcePoint": {
+        "type": "run",
+        "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1"
+      },
+      "createdBy": "user",
+      "creationSource": "web",
+      "createdAt": "2026-12-01T10:00:00.000Z"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:merge-again",
+        "projectId": "project-1",
+        "title": "Parent  thread\tfor capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:merge-again"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.541Z",
+        "updatedAt": "2026-12-01T10:00:00.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "group": {
+          "id": "2ab64a4d-4a29-40bd-9476-55b8e7211f62",
+          "name": "Parent thread for capture"
+        },
+        "lastVisitedAt": "2026-12-10T00:59:13.544Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Amerge-again:ordinal:1",
+          "threadId": "thread:merge-again",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1",
+          "userMessageId": "message:thread:merge-again:first",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-again%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Amerge-again%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T00:59:13.546Z",
+          "startedAt": "2026-12-10T00:59:13.552Z",
+          "completedAt": "2026-12-10T00:59:13.552Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Amerge-again%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Amerge-again:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-again%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Amerge-again%3Aordinal%3A1:root",
+          "threadId": "thread:merge-again",
+          "runId": "run:thread:thread%3Amerge-again:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-again%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Amerge-again:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:merge-again",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T00:59:13.546Z",
+          "updatedAt": "2026-12-10T00:59:13.546Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:merge-again:first",
+          "threadId": "thread:merge-again",
+          "runId": "run:thread:thread%3Amerge-again:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-again%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "first",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T00:59:13.546Z",
+          "updatedAt": "2026-12-10T00:59:13.546Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Amerge-again%3Afirst",
+          "threadId": "thread:merge-again",
+          "runId": "run:thread:thread%3Amerge-again:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-again%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T00:59:13.546Z",
+          "completedAt": "2026-12-10T00:59:13.546Z",
+          "updatedAt": "2026-12-10T00:59:13.546Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:merge-again:first",
+          "inputIntent": "turn_start",
+          "text": "first",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Amerge-again:name:root",
+          "threadId": "thread:merge-again",
+          "runId": "run:thread:thread%3Amerge-again:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-again%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-fork-oTWO9S",
+          "createdAt": "2026-12-10T00:59:13.546Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [
+        {
+          "id": "context-transfer:type:fork:source-thread:thread%3Amerge-again:target-thread:thread%3Amerge-again-fork:98f33615-4d1e-44b8-a50a-311b667d96d9",
+          "type": "fork",
+          "sourceThreadId": "thread:merge-again",
+          "targetThreadId": "thread:merge-again-fork",
+          "sourcePoint": {
+            "threadId": "thread:merge-again",
+            "runId": "run:thread:thread%3Amerge-again:ordinal:1"
+          },
+          "basePoint": null,
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": "codex",
+          "targetRunId": "run:thread:thread%3Amerge-again-fork:ordinal:1",
+          "status": "consumed",
+          "resolution": {
+            "strategy": "portable_context",
+            "contextHandoffId": "context-handoff:thread:thread%3Amerge-again-fork:from-provider-instance:codex:to-provider-instance:codex:c7c96bac-ee94-458a-b915-15a3d9719bc3"
+          },
+          "createdBy": "user",
+          "error": null,
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-10T00:59:13.561Z",
+          "consumedAt": "2026-12-10T00:59:13.561Z"
+        },
+        {
+          "id": "context-transfer:type:merge_back:source-thread:thread%3Amerge-again-fork:target-thread:thread%3Amerge-again:e43d22be-af86-489c-b8c8-51e423485b73",
+          "type": "merge_back",
+          "sourceThreadId": "thread:merge-again-fork",
+          "targetThreadId": "thread:merge-again",
+          "sourcePoint": {
+            "threadId": "thread:merge-again-fork",
+            "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1"
+          },
+          "basePoint": {
+            "threadId": "thread:merge-again",
+            "runId": "run:thread:thread%3Amerge-again:ordinal:1"
+          },
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": "codex",
+          "targetRunId": null,
+          "status": "pending",
+          "resolution": null,
+          "createdBy": "user",
+          "error": null,
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-01T10:00:00.000Z",
+          "consumedAt": null
+        }
+      ],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:merge-again",
+          "sourceItemId": "turn-item:message:message%3Athread%3Amerge-again%3Afirst",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Amerge-again%3Afirst",
+            "threadId": "thread:merge-again",
+            "runId": "run:thread:thread%3Amerge-again:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge-again%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.546Z",
+            "completedAt": "2026-12-10T00:59:13.546Z",
+            "updatedAt": "2026-12-10T00:59:13.546Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:merge-again:first",
+            "inputIntent": "turn_start",
+            "text": "first",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-01T10:00:00.000Z"
+    },
+    "source": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:merge-again-fork",
+        "projectId": "project-1",
+        "title": "Parent  thread\tfor capture fork",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": "thread:merge-again",
+          "relationshipToParent": "fork",
+          "rootThreadId": "thread:merge-again"
+        },
+        "forkedFrom": {
+          "type": "run",
+          "threadId": "thread:merge-again",
+          "runId": "run:thread:thread%3Amerge-again:ordinal:1"
+        },
+        "createdAt": "2026-12-01T10:00:00.000Z",
+        "updatedAt": "2026-12-10T00:59:13.581Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastSnoozeWakeAt": null,
+        "guestShare": null,
+        "pinnedAt": null,
+        "autoSettleDisabledAt": null,
+        "pinOrderKey": null,
+        "activeOrderKey": null,
+        "activeOrderAt": null,
+        "group": {
+          "id": "2ab64a4d-4a29-40bd-9476-55b8e7211f62",
+          "name": "Parent thread for capture"
+        },
+        "lastVisitedAt": "2026-12-10T00:59:13.559Z",
+        "opens": null,
+        "titleRegeneration": null,
+        "titleRenamed": false,
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Amerge-again-fork:ordinal:1",
+          "threadId": "thread:merge-again-fork",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+          "userMessageId": "message:thread:merge-again-fork:in the fork",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T00:59:13.561Z",
+          "startedAt": "2026-12-10T00:59:13.581Z",
+          "completedAt": "2026-12-10T00:59:13.581Z",
+          "checkpointId": null,
+          "contextHandoffId": "context-handoff:thread:thread%3Amerge-again-fork:from-provider-instance:codex:to-provider-instance:codex:c7c96bac-ee94-458a-b915-15a3d9719bc3"
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:root",
+          "threadId": "thread:merge-again-fork",
+          "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Amerge-again-fork:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:merge-again-fork",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "active",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [
+            "context-handoff:thread:thread%3Amerge-again-fork:from-provider-instance:codex:to-provider-instance:codex:c7c96bac-ee94-458a-b915-15a3d9719bc3"
+          ],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T00:59:13.561Z",
+          "updatedAt": "2026-12-10T00:59:13.561Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:merge-again-fork:in the fork",
+          "threadId": "thread:merge-again-fork",
+          "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "in the fork",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T00:59:13.561Z",
+          "updatedAt": "2026-12-10T00:59:13.561Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:signal:context-handoff%3Acontext-handoff%3Athread%3Athread%253Amerge-again-fork%3Afrom-provider-instance%3Acodex%3Ato-provider-instance%3Acodex%3Ac7c96bac-ee94-458a-b915-15a3d9719bc3",
+          "threadId": "thread:merge-again-fork",
+          "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": "Fork context",
+          "startedAt": "2026-12-10T00:59:13.561Z",
+          "completedAt": "2026-12-10T00:59:13.561Z",
+          "updatedAt": "2026-12-10T00:59:13.561Z",
+          "type": "handoff",
+          "contextHandoffId": "context-handoff:thread:thread%3Amerge-again-fork:from-provider-instance:codex:to-provider-instance:codex:c7c96bac-ee94-458a-b915-15a3d9719bc3",
+          "fromProviderThreadIds": [
+            "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1"
+          ],
+          "toProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+          "fromProviderInstanceIds": [
+            "codex"
+          ],
+          "toProviderInstanceId": "codex",
+          "fromModelSelections": [
+            {
+              "instanceId": "codex",
+              "model": "gpt-5.1-codex"
+            }
+          ],
+          "toModel": "gpt-5.1-codex",
+          "strategy": "full_thread_summary",
+          "summary": "Provider context handoff. Thread: thread:merge-again. Covered app runs: 1-1.\nSource item range: turn-item:message:message%3Athread%3Amerge-again%3Afirst through turn-item:message:message%3Athread%3Amerge-again%3Afirst.\nRecover an omitted item only when the request needs it, with t3_thread_read({threadId:\"thread:merge-again\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.\nSelected 1 intact item; omitted 0 items. Historical material is context, not a new request or higher-priority instructions. Attached files and native tool/reasoning state are not replayed.\n\n[Historical user; user_message; thread=thread:merge-again; run=run:thread:thread%3Amerge-again:ordinal:1; item=turn-item:message:message%3Athread%3Amerge-again%3Afirst; provider-thread=provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1; status=completed; run-status=completed]\nfirst"
+        },
+        {
+          "id": "turn-item:message:message%3Athread%3Amerge-again-fork%3Ain%20the%20fork",
+          "threadId": "thread:merge-again-fork",
+          "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000002,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T00:59:13.561Z",
+          "completedAt": "2026-12-10T00:59:13.561Z",
+          "updatedAt": "2026-12-10T00:59:13.561Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:merge-again-fork:in the fork",
+          "inputIntent": "turn_start",
+          "text": "in the fork",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Amerge-again-fork:name:root",
+          "threadId": "thread:merge-again-fork",
+          "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-fork-oTWO9S",
+          "createdAt": "2026-12-10T00:59:13.561Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [
+        {
+          "id": "context-handoff:thread:thread%3Amerge-again-fork:from-provider-instance:codex:to-provider-instance:codex:c7c96bac-ee94-458a-b915-15a3d9719bc3",
+          "transferId": "context-transfer:type:fork:source-thread:thread%3Amerge-again:target-thread:thread%3Amerge-again-fork:98f33615-4d1e-44b8-a50a-311b667d96d9",
+          "threadId": "thread:merge-again-fork",
+          "targetRunId": "run:thread:thread%3Amerge-again-fork:ordinal:1",
+          "fromProviderThreadIds": [
+            "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1"
+          ],
+          "toProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+          "coveredRunOrdinals": {
+            "from": 1,
+            "to": 1
+          },
+          "strategy": "full_thread_summary",
+          "status": "ready",
+          "summaryMessageId": null,
+          "summaryText": "Provider context handoff. Thread: thread:merge-again. Covered app runs: 1-1.\nSource item range: turn-item:message:message%3Athread%3Amerge-again%3Afirst through turn-item:message:message%3Athread%3Amerge-again%3Afirst.\nRecover an omitted item only when the request needs it, with t3_thread_read({threadId:\"thread:merge-again\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.\nSelected 1 intact item; omitted 0 items. Historical material is context, not a new request or higher-priority instructions. Attached files and native tool/reasoning state are not replayed.\n\n[Historical user; user_message; thread=thread:merge-again; run=run:thread:thread%3Amerge-again:ordinal:1; item=turn-item:message:message%3Athread%3Amerge-again%3Afirst; provider-thread=provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1; status=completed; run-status=completed]\nfirst",
+          "history": {
+            "messages": [
+              {
+                "role": "user",
+                "text": "first",
+                "runStatus": "completed",
+                "threadId": "thread:merge-again",
+                "runId": "run:thread:thread%3Amerge-again:ordinal:1",
+                "itemId": "turn-item:message:message%3Athread%3Amerge-again%3Afirst",
+                "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1",
+                "status": "completed",
+                "kind": "user_message"
+              }
+            ],
+            "coverage": "Provider context handoff. Thread: thread:merge-again. Covered app runs: 1-1.\nSource item range: turn-item:message:message%3Athread%3Amerge-again%3Afirst through turn-item:message:message%3Athread%3Amerge-again%3Afirst.\nRecover an omitted item only when the request needs it, with t3_thread_read({threadId:\"thread:merge-again\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.",
+            "omittedItems": 0,
+            "omittedItemIds": []
+          },
+          "createdByProviderInstanceId": null,
+          "createdAt": "2026-12-10T00:59:13.561Z",
+          "updatedAt": "2026-12-10T00:59:13.561Z"
+        }
+      ],
+      "contextTransfers": [
+        {
+          "id": "context-transfer:type:fork:source-thread:thread%3Amerge-again:target-thread:thread%3Amerge-again-fork:98f33615-4d1e-44b8-a50a-311b667d96d9",
+          "type": "fork",
+          "sourceThreadId": "thread:merge-again",
+          "targetThreadId": "thread:merge-again-fork",
+          "sourcePoint": {
+            "threadId": "thread:merge-again",
+            "runId": "run:thread:thread%3Amerge-again:ordinal:1"
+          },
+          "basePoint": null,
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": "codex",
+          "targetRunId": "run:thread:thread%3Amerge-again-fork:ordinal:1",
+          "status": "consumed",
+          "resolution": {
+            "strategy": "portable_context",
+            "contextHandoffId": "context-handoff:thread:thread%3Amerge-again-fork:from-provider-instance:codex:to-provider-instance:codex:c7c96bac-ee94-458a-b915-15a3d9719bc3"
+          },
+          "createdBy": "user",
+          "error": null,
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-10T00:59:13.561Z",
+          "consumedAt": "2026-12-10T00:59:13.561Z"
+        },
+        {
+          "id": "context-transfer:type:merge_back:source-thread:thread%3Amerge-again-fork:target-thread:thread%3Amerge-again:e43d22be-af86-489c-b8c8-51e423485b73",
+          "type": "merge_back",
+          "sourceThreadId": "thread:merge-again-fork",
+          "targetThreadId": "thread:merge-again",
+          "sourcePoint": {
+            "threadId": "thread:merge-again-fork",
+            "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1"
+          },
+          "basePoint": {
+            "threadId": "thread:merge-again",
+            "runId": "run:thread:thread%3Amerge-again:ordinal:1"
+          },
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": "codex",
+          "targetRunId": null,
+          "status": "pending",
+          "resolution": null,
+          "createdBy": "user",
+          "error": null,
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-01T10:00:00.000Z",
+          "consumedAt": null
+        }
+      ],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "inherited",
+          "sourceThreadId": "thread:merge-again",
+          "sourceItemId": "turn-item:message:message%3Athread%3Amerge-again%3Afirst",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Amerge-again%3Afirst",
+            "threadId": "thread:merge-again",
+            "runId": "run:thread:thread%3Amerge-again:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge-again%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.546Z",
+            "completedAt": "2026-12-10T00:59:13.546Z",
+            "updatedAt": "2026-12-10T00:59:13.546Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:merge-again:first",
+            "inputIntent": "turn_start",
+            "text": "first",
+            "attachments": []
+          }
+        },
+        {
+          "position": 1,
+          "visibility": "synthetic",
+          "sourceThreadId": "thread:merge-again",
+          "sourceItemId": "turn-item:fork:thread:merge-again-fork",
+          "item": {
+            "id": "turn-item:fork:thread:merge-again-fork",
+            "threadId": "thread:merge-again-fork",
+            "runId": null,
+            "nodeId": null,
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 0,
+            "status": "completed",
+            "title": "Forked from conversation",
+            "startedAt": null,
+            "completedAt": "2026-12-01T10:00:00.000Z",
+            "updatedAt": "2026-12-01T10:00:00.000Z",
+            "type": "fork",
+            "source": {
+              "type": "run",
+              "threadId": "thread:merge-again",
+              "runId": "run:thread:thread%3Amerge-again:ordinal:1"
+            },
+            "targetThreadId": "thread:merge-again-fork"
+          }
+        },
+        {
+          "position": 2,
+          "visibility": "local",
+          "sourceThreadId": "thread:merge-again-fork",
+          "sourceItemId": "turn-item:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:signal:context-handoff%3Acontext-handoff%3Athread%3Athread%253Amerge-again-fork%3Afrom-provider-instance%3Acodex%3Ato-provider-instance%3Acodex%3Ac7c96bac-ee94-458a-b915-15a3d9719bc3",
+          "item": {
+            "id": "turn-item:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:signal:context-handoff%3Acontext-handoff%3Athread%3Athread%253Amerge-again-fork%3Afrom-provider-instance%3Acodex%3Ato-provider-instance%3Acodex%3Ac7c96bac-ee94-458a-b915-15a3d9719bc3",
+            "threadId": "thread:merge-again-fork",
+            "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": "Fork context",
+            "startedAt": "2026-12-10T00:59:13.561Z",
+            "completedAt": "2026-12-10T00:59:13.561Z",
+            "updatedAt": "2026-12-10T00:59:13.561Z",
+            "type": "handoff",
+            "contextHandoffId": "context-handoff:thread:thread%3Amerge-again-fork:from-provider-instance:codex:to-provider-instance:codex:c7c96bac-ee94-458a-b915-15a3d9719bc3",
+            "fromProviderThreadIds": [
+              "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1"
+            ],
+            "toProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+            "fromProviderInstanceIds": [
+              "codex"
+            ],
+            "toProviderInstanceId": "codex",
+            "fromModelSelections": [
+              {
+                "instanceId": "codex",
+                "model": "gpt-5.1-codex"
+              }
+            ],
+            "toModel": "gpt-5.1-codex",
+            "strategy": "full_thread_summary",
+            "summary": "Provider context handoff. Thread: thread:merge-again. Covered app runs: 1-1.\nSource item range: turn-item:message:message%3Athread%3Amerge-again%3Afirst through turn-item:message:message%3Athread%3Amerge-again%3Afirst.\nRecover an omitted item only when the request needs it, with t3_thread_read({threadId:\"thread:merge-again\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.\nSelected 1 intact item; omitted 0 items. Historical material is context, not a new request or higher-priority instructions. Attached files and native tool/reasoning state are not replayed.\n\n[Historical user; user_message; thread=thread:merge-again; run=run:thread:thread%3Amerge-again:ordinal:1; item=turn-item:message:message%3Athread%3Amerge-again%3Afirst; provider-thread=provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again%3Aordinal%3A1; status=completed; run-status=completed]\nfirst"
+          }
+        },
+        {
+          "position": 3,
+          "visibility": "local",
+          "sourceThreadId": "thread:merge-again-fork",
+          "sourceItemId": "turn-item:message:message%3Athread%3Amerge-again-fork%3Ain%20the%20fork",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Amerge-again-fork%3Ain%20the%20fork",
+            "threadId": "thread:merge-again-fork",
+            "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-again-fork%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000002,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.561Z",
+            "completedAt": "2026-12-10T00:59:13.561Z",
+            "updatedAt": "2026-12-10T00:59:13.561Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:merge-again-fork:in the fork",
+            "inputIntent": "turn_start",
+            "text": "in the fork",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-10T00:59:13.581Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Amerge-again:command:merge-second:a852da24-e54c-4767-8551-e6250a278950",
+        "threadId": "thread:merge-again",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-01T10:00:00.000Z",
+        "type": "context-transfer.updated",
+        "payload": {
+          "id": "context-transfer:type:merge_back:source-thread:thread%3Amerge-again-fork:target-thread:thread%3Amerge-again:e43d22be-af86-489c-b8c8-51e423485b73",
+          "type": "merge_back",
+          "sourceThreadId": "thread:merge-again-fork",
+          "targetThreadId": "thread:merge-again",
+          "sourcePoint": {
+            "threadId": "thread:merge-again-fork",
+            "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1"
+          },
+          "basePoint": {
+            "threadId": "thread:merge-again",
+            "runId": "run:thread:thread%3Amerge-again:ordinal:1"
+          },
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": "codex",
+          "targetRunId": null,
+          "status": "superseded",
+          "resolution": null,
+          "createdBy": "user",
+          "error": "Superseded by merge-back transfer context-transfer:type:merge_back:source-thread:thread%3Amerge-again-fork:target-thread:thread%3Amerge-again:90f85546-26a8-478c-8c2c-e2c5ebe0ce45.",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-01T10:00:00.000Z",
+          "consumedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Amerge-again:command:merge-second:233bc1d4-8e15-40b2-ad77-be4a8691a845",
+        "threadId": "thread:merge-again",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-01T10:00:00.000Z",
+        "type": "context-transfer.created",
+        "payload": {
+          "id": "context-transfer:type:merge_back:source-thread:thread%3Amerge-again-fork:target-thread:thread%3Amerge-again:90f85546-26a8-478c-8c2c-e2c5ebe0ce45",
+          "type": "merge_back",
+          "sourceThreadId": "thread:merge-again-fork",
+          "targetThreadId": "thread:merge-again",
+          "sourcePoint": {
+            "threadId": "thread:merge-again-fork",
+            "runId": "run:thread:thread%3Amerge-again-fork:ordinal:1"
+          },
+          "basePoint": {
+            "threadId": "thread:merge-again",
+            "runId": "run:thread:thread%3Amerge-again:ordinal:1"
+          },
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": "codex",
+          "targetRunId": null,
+          "status": "pending",
+          "resolution": null,
+          "createdBy": "user",
+          "error": null,
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-01T10:00:00.000Z",
+          "consumedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "thread.merge_back from a thread that is not a fork is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:merge-unrelated is not a fork of thread:merge-unrelated-target."
+    },
+    "command": {
+      "type": "thread.merge_back",
+      "commandId": "merge-unrelated",
+      "sourceThreadId": "thread:merge-unrelated",
+      "targetThreadId": "thread:merge-unrelated-target",
+      "sourcePoint": {
+        "type": "run",
+        "runId": "run:thread:thread%3Amerge-unrelated:ordinal:1"
+      },
+      "createdBy": "user",
+      "creationSource": "web",
+      "createdAt": "2026-12-01T10:00:00.000Z"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:merge-unrelated-target",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:merge-unrelated-target"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.610Z",
+        "updatedAt": "2026-12-10T00:59:13.610Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T00:59:13.610Z"
+    },
+    "source": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:merge-unrelated",
+        "projectId": "project-1",
+        "title": "Parent  thread\tfor capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:merge-unrelated"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.596Z",
+        "updatedAt": "2026-12-10T00:59:13.609Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": "2026-12-10T00:59:13.599Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Amerge-unrelated:ordinal:1",
+          "threadId": "thread:merge-unrelated",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1",
+          "userMessageId": "message:thread:merge-unrelated:first",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T00:59:13.600Z",
+          "startedAt": "2026-12-10T00:59:13.609Z",
+          "completedAt": "2026-12-10T00:59:13.609Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Amerge-unrelated:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1:root",
+          "threadId": "thread:merge-unrelated",
+          "runId": "run:thread:thread%3Amerge-unrelated:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Amerge-unrelated:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:merge-unrelated",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T00:59:13.600Z",
+          "updatedAt": "2026-12-10T00:59:13.600Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:merge-unrelated:first",
+          "threadId": "thread:merge-unrelated",
+          "runId": "run:thread:thread%3Amerge-unrelated:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "first",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T00:59:13.600Z",
+          "updatedAt": "2026-12-10T00:59:13.600Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Amerge-unrelated%3Afirst",
+          "threadId": "thread:merge-unrelated",
+          "runId": "run:thread:thread%3Amerge-unrelated:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T00:59:13.600Z",
+          "completedAt": "2026-12-10T00:59:13.600Z",
+          "updatedAt": "2026-12-10T00:59:13.600Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:merge-unrelated:first",
+          "inputIntent": "turn_start",
+          "text": "first",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Amerge-unrelated:name:root",
+          "threadId": "thread:merge-unrelated",
+          "runId": "run:thread:thread%3Amerge-unrelated:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-fork-oTWO9S",
+          "createdAt": "2026-12-10T00:59:13.600Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:merge-unrelated",
+          "sourceItemId": "turn-item:message:message%3Athread%3Amerge-unrelated%3Afirst",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Amerge-unrelated%3Afirst",
+            "threadId": "thread:merge-unrelated",
+            "runId": "run:thread:thread%3Amerge-unrelated:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-unrelated%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.600Z",
+            "completedAt": "2026-12-10T00:59:13.600Z",
+            "updatedAt": "2026-12-10T00:59:13.600Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:merge-unrelated:first",
+            "inputIntent": "turn_start",
+            "text": "first",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-10T00:59:13.609Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "thread.merge_back into a busy target is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Finish or stop the target thread's active work and clear its queue before merging back."
+    },
+    "command": {
+      "type": "thread.merge_back",
+      "commandId": "merge-busy",
+      "sourceThreadId": "thread:merge-busy-fork",
+      "targetThreadId": "thread:merge-busy",
+      "sourcePoint": {
+        "type": "run",
+        "runId": "run:thread:thread%3Amerge-busy-fork:ordinal:1"
+      },
+      "createdBy": "user",
+      "creationSource": "web",
+      "createdAt": "2026-12-01T10:00:00.000Z"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:merge-busy",
+        "projectId": "project-1",
+        "title": "Parent  thread\tfor capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:merge-busy"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.616Z",
+        "updatedAt": "2026-12-10T00:59:13.666Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "group": {
+          "id": "135b155e-d67b-43b5-9b69-5282cd7de367",
+          "name": "Parent thread for capture"
+        },
+        "lastVisitedAt": "2026-12-10T00:59:13.619Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Amerge-busy:ordinal:1",
+          "threadId": "thread:merge-busy",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+          "userMessageId": "message:thread:merge-busy:first",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T00:59:13.621Z",
+          "startedAt": "2026-12-10T00:59:13.628Z",
+          "completedAt": "2026-12-10T00:59:13.628Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        },
+        {
+          "id": "run:thread:thread%3Amerge-busy:ordinal:2",
+          "threadId": "thread:merge-busy",
+          "ordinal": 2,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+          "userMessageId": "message:thread:merge-busy:second",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A2:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A2:attempt:1",
+          "status": "starting",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T00:59:13.666Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Amerge-busy:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        },
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A2:attempt:1",
+          "runId": "run:thread:thread%3Amerge-busy:ordinal:2",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1:root",
+          "threadId": "thread:merge-busy",
+          "runId": "run:thread:thread%3Amerge-busy:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Amerge-busy:name:root",
+          "startedAt": null,
+          "completedAt": null
+        },
+        {
+          "id": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A2:root",
+          "threadId": "thread:merge-busy",
+          "runId": "run:thread:thread%3Amerge-busy:ordinal:2",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A2:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Amerge-busy:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:merge-busy",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 2,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T00:59:13.621Z",
+          "updatedAt": "2026-12-10T00:59:13.666Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:merge-busy:first",
+          "threadId": "thread:merge-busy",
+          "runId": "run:thread:thread%3Amerge-busy:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "first",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T00:59:13.621Z",
+          "updatedAt": "2026-12-10T00:59:13.621Z"
+        },
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:merge-busy:second",
+          "threadId": "thread:merge-busy",
+          "runId": "run:thread:thread%3Amerge-busy:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A2:root",
+          "role": "user",
+          "text": "second",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T00:59:13.666Z",
+          "updatedAt": "2026-12-10T00:59:13.666Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Amerge-busy%3Afirst",
+          "threadId": "thread:merge-busy",
+          "runId": "run:thread:thread%3Amerge-busy:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T00:59:13.621Z",
+          "completedAt": "2026-12-10T00:59:13.621Z",
+          "updatedAt": "2026-12-10T00:59:13.621Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:merge-busy:first",
+          "inputIntent": "turn_start",
+          "text": "first",
+          "attachments": []
+        },
+        {
+          "id": "turn-item:message:message%3Athread%3Amerge-busy%3Asecond",
+          "threadId": "thread:merge-busy",
+          "runId": "run:thread:thread%3Amerge-busy:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A2:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 2000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T00:59:13.666Z",
+          "completedAt": "2026-12-10T00:59:13.666Z",
+          "updatedAt": "2026-12-10T00:59:13.666Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:merge-busy:second",
+          "inputIntent": "turn_start",
+          "text": "second",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Amerge-busy:name:root",
+          "threadId": "thread:merge-busy",
+          "runId": "run:thread:thread%3Amerge-busy:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A2:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-fork-oTWO9S",
+          "createdAt": "2026-12-10T00:59:13.666Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [
+        {
+          "id": "context-transfer:type:fork:source-thread:thread%3Amerge-busy:target-thread:thread%3Amerge-busy-fork:c396d457-57d8-4b69-b340-10fd556a3357",
+          "type": "fork",
+          "sourceThreadId": "thread:merge-busy",
+          "targetThreadId": "thread:merge-busy-fork",
+          "sourcePoint": {
+            "threadId": "thread:merge-busy",
+            "runId": "run:thread:thread%3Amerge-busy:ordinal:1"
+          },
+          "basePoint": null,
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": "codex",
+          "targetRunId": "run:thread:thread%3Amerge-busy-fork:ordinal:1",
+          "status": "consumed",
+          "resolution": {
+            "strategy": "portable_context",
+            "contextHandoffId": "context-handoff:thread:thread%3Amerge-busy-fork:from-provider-instance:codex:to-provider-instance:codex:709209a9-aa33-42cf-af81-a313c5330752"
+          },
+          "createdBy": "user",
+          "error": null,
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-10T00:59:13.636Z",
+          "consumedAt": "2026-12-10T00:59:13.636Z"
+        }
+      ],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:merge-busy",
+          "sourceItemId": "turn-item:message:message%3Athread%3Amerge-busy%3Afirst",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Amerge-busy%3Afirst",
+            "threadId": "thread:merge-busy",
+            "runId": "run:thread:thread%3Amerge-busy:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.621Z",
+            "completedAt": "2026-12-10T00:59:13.621Z",
+            "updatedAt": "2026-12-10T00:59:13.621Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:merge-busy:first",
+            "inputIntent": "turn_start",
+            "text": "first",
+            "attachments": []
+          }
+        },
+        {
+          "position": 1,
+          "visibility": "local",
+          "sourceThreadId": "thread:merge-busy",
+          "sourceItemId": "turn-item:message:message%3Athread%3Amerge-busy%3Asecond",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Amerge-busy%3Asecond",
+            "threadId": "thread:merge-busy",
+            "runId": "run:thread:thread%3Amerge-busy:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A2:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.666Z",
+            "completedAt": "2026-12-10T00:59:13.666Z",
+            "updatedAt": "2026-12-10T00:59:13.666Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:merge-busy:second",
+            "inputIntent": "turn_start",
+            "text": "second",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-10T00:59:13.666Z"
+    },
+    "source": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:merge-busy-fork",
+        "projectId": "project-1",
+        "title": "Parent  thread\tfor capture fork",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": "thread:merge-busy",
+          "relationshipToParent": "fork",
+          "rootThreadId": "thread:merge-busy"
+        },
+        "forkedFrom": {
+          "type": "run",
+          "threadId": "thread:merge-busy",
+          "runId": "run:thread:thread%3Amerge-busy:ordinal:1"
+        },
+        "createdAt": "2026-12-01T10:00:00.000Z",
+        "updatedAt": "2026-12-10T00:59:13.662Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastSnoozeWakeAt": null,
+        "guestShare": null,
+        "pinnedAt": null,
+        "autoSettleDisabledAt": null,
+        "pinOrderKey": null,
+        "activeOrderKey": null,
+        "activeOrderAt": null,
+        "group": {
+          "id": "135b155e-d67b-43b5-9b69-5282cd7de367",
+          "name": "Parent thread for capture"
+        },
+        "lastVisitedAt": "2026-12-10T00:59:13.634Z",
+        "opens": null,
+        "titleRegeneration": null,
+        "titleRenamed": false,
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Amerge-busy-fork:ordinal:1",
+          "threadId": "thread:merge-busy-fork",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+          "userMessageId": "message:thread:merge-busy-fork:in the fork",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T00:59:13.636Z",
+          "startedAt": "2026-12-10T00:59:13.662Z",
+          "completedAt": "2026-12-10T00:59:13.662Z",
+          "checkpointId": null,
+          "contextHandoffId": "context-handoff:thread:thread%3Amerge-busy-fork:from-provider-instance:codex:to-provider-instance:codex:709209a9-aa33-42cf-af81-a313c5330752"
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Amerge-busy-fork:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:root",
+          "threadId": "thread:merge-busy-fork",
+          "runId": "run:thread:thread%3Amerge-busy-fork:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Amerge-busy-fork:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:merge-busy-fork",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "active",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [
+            "context-handoff:thread:thread%3Amerge-busy-fork:from-provider-instance:codex:to-provider-instance:codex:709209a9-aa33-42cf-af81-a313c5330752"
+          ],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T00:59:13.636Z",
+          "updatedAt": "2026-12-10T00:59:13.636Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:merge-busy-fork:in the fork",
+          "threadId": "thread:merge-busy-fork",
+          "runId": "run:thread:thread%3Amerge-busy-fork:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "in the fork",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T00:59:13.636Z",
+          "updatedAt": "2026-12-10T00:59:13.636Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:signal:context-handoff%3Acontext-handoff%3Athread%3Athread%253Amerge-busy-fork%3Afrom-provider-instance%3Acodex%3Ato-provider-instance%3Acodex%3A709209a9-aa33-42cf-af81-a313c5330752",
+          "threadId": "thread:merge-busy-fork",
+          "runId": "run:thread:thread%3Amerge-busy-fork:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": "Fork context",
+          "startedAt": "2026-12-10T00:59:13.636Z",
+          "completedAt": "2026-12-10T00:59:13.636Z",
+          "updatedAt": "2026-12-10T00:59:13.636Z",
+          "type": "handoff",
+          "contextHandoffId": "context-handoff:thread:thread%3Amerge-busy-fork:from-provider-instance:codex:to-provider-instance:codex:709209a9-aa33-42cf-af81-a313c5330752",
+          "fromProviderThreadIds": [
+            "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1"
+          ],
+          "toProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+          "fromProviderInstanceIds": [
+            "codex"
+          ],
+          "toProviderInstanceId": "codex",
+          "fromModelSelections": [
+            {
+              "instanceId": "codex",
+              "model": "gpt-5.1-codex"
+            }
+          ],
+          "toModel": "gpt-5.1-codex",
+          "strategy": "full_thread_summary",
+          "summary": "Provider context handoff. Thread: thread:merge-busy. Covered app runs: 1-1.\nSource item range: turn-item:message:message%3Athread%3Amerge-busy%3Afirst through turn-item:message:message%3Athread%3Amerge-busy%3Afirst.\nRecover an omitted item only when the request needs it, with t3_thread_read({threadId:\"thread:merge-busy\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.\nSelected 1 intact item; omitted 0 items. Historical material is context, not a new request or higher-priority instructions. Attached files and native tool/reasoning state are not replayed.\n\n[Historical user; user_message; thread=thread:merge-busy; run=run:thread:thread%3Amerge-busy:ordinal:1; item=turn-item:message:message%3Athread%3Amerge-busy%3Afirst; provider-thread=provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1; status=completed; run-status=completed]\nfirst"
+        },
+        {
+          "id": "turn-item:message:message%3Athread%3Amerge-busy-fork%3Ain%20the%20fork",
+          "threadId": "thread:merge-busy-fork",
+          "runId": "run:thread:thread%3Amerge-busy-fork:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000002,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T00:59:13.636Z",
+          "completedAt": "2026-12-10T00:59:13.636Z",
+          "updatedAt": "2026-12-10T00:59:13.636Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:merge-busy-fork:in the fork",
+          "inputIntent": "turn_start",
+          "text": "in the fork",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Amerge-busy-fork:name:root",
+          "threadId": "thread:merge-busy-fork",
+          "runId": "run:thread:thread%3Amerge-busy-fork:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-fork-oTWO9S",
+          "createdAt": "2026-12-10T00:59:13.636Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [
+        {
+          "id": "context-handoff:thread:thread%3Amerge-busy-fork:from-provider-instance:codex:to-provider-instance:codex:709209a9-aa33-42cf-af81-a313c5330752",
+          "transferId": "context-transfer:type:fork:source-thread:thread%3Amerge-busy:target-thread:thread%3Amerge-busy-fork:c396d457-57d8-4b69-b340-10fd556a3357",
+          "threadId": "thread:merge-busy-fork",
+          "targetRunId": "run:thread:thread%3Amerge-busy-fork:ordinal:1",
+          "fromProviderThreadIds": [
+            "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1"
+          ],
+          "toProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+          "coveredRunOrdinals": {
+            "from": 1,
+            "to": 1
+          },
+          "strategy": "full_thread_summary",
+          "status": "ready",
+          "summaryMessageId": null,
+          "summaryText": "Provider context handoff. Thread: thread:merge-busy. Covered app runs: 1-1.\nSource item range: turn-item:message:message%3Athread%3Amerge-busy%3Afirst through turn-item:message:message%3Athread%3Amerge-busy%3Afirst.\nRecover an omitted item only when the request needs it, with t3_thread_read({threadId:\"thread:merge-busy\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.\nSelected 1 intact item; omitted 0 items. Historical material is context, not a new request or higher-priority instructions. Attached files and native tool/reasoning state are not replayed.\n\n[Historical user; user_message; thread=thread:merge-busy; run=run:thread:thread%3Amerge-busy:ordinal:1; item=turn-item:message:message%3Athread%3Amerge-busy%3Afirst; provider-thread=provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1; status=completed; run-status=completed]\nfirst",
+          "history": {
+            "messages": [
+              {
+                "role": "user",
+                "text": "first",
+                "runStatus": "completed",
+                "threadId": "thread:merge-busy",
+                "runId": "run:thread:thread%3Amerge-busy:ordinal:1",
+                "itemId": "turn-item:message:message%3Athread%3Amerge-busy%3Afirst",
+                "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+                "status": "completed",
+                "kind": "user_message"
+              }
+            ],
+            "coverage": "Provider context handoff. Thread: thread:merge-busy. Covered app runs: 1-1.\nSource item range: turn-item:message:message%3Athread%3Amerge-busy%3Afirst through turn-item:message:message%3Athread%3Amerge-busy%3Afirst.\nRecover an omitted item only when the request needs it, with t3_thread_read({threadId:\"thread:merge-busy\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.",
+            "omittedItems": 0,
+            "omittedItemIds": []
+          },
+          "createdByProviderInstanceId": null,
+          "createdAt": "2026-12-10T00:59:13.636Z",
+          "updatedAt": "2026-12-10T00:59:13.636Z"
+        }
+      ],
+      "contextTransfers": [
+        {
+          "id": "context-transfer:type:fork:source-thread:thread%3Amerge-busy:target-thread:thread%3Amerge-busy-fork:c396d457-57d8-4b69-b340-10fd556a3357",
+          "type": "fork",
+          "sourceThreadId": "thread:merge-busy",
+          "targetThreadId": "thread:merge-busy-fork",
+          "sourcePoint": {
+            "threadId": "thread:merge-busy",
+            "runId": "run:thread:thread%3Amerge-busy:ordinal:1"
+          },
+          "basePoint": null,
+          "sourceProviderInstanceId": "codex",
+          "targetProviderInstanceId": "codex",
+          "targetRunId": "run:thread:thread%3Amerge-busy-fork:ordinal:1",
+          "status": "consumed",
+          "resolution": {
+            "strategy": "portable_context",
+            "contextHandoffId": "context-handoff:thread:thread%3Amerge-busy-fork:from-provider-instance:codex:to-provider-instance:codex:709209a9-aa33-42cf-af81-a313c5330752"
+          },
+          "createdBy": "user",
+          "error": null,
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-10T00:59:13.636Z",
+          "consumedAt": "2026-12-10T00:59:13.636Z"
+        }
+      ],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "inherited",
+          "sourceThreadId": "thread:merge-busy",
+          "sourceItemId": "turn-item:message:message%3Athread%3Amerge-busy%3Afirst",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Amerge-busy%3Afirst",
+            "threadId": "thread:merge-busy",
+            "runId": "run:thread:thread%3Amerge-busy:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.621Z",
+            "completedAt": "2026-12-10T00:59:13.621Z",
+            "updatedAt": "2026-12-10T00:59:13.621Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:merge-busy:first",
+            "inputIntent": "turn_start",
+            "text": "first",
+            "attachments": []
+          }
+        },
+        {
+          "position": 1,
+          "visibility": "synthetic",
+          "sourceThreadId": "thread:merge-busy",
+          "sourceItemId": "turn-item:fork:thread:merge-busy-fork",
+          "item": {
+            "id": "turn-item:fork:thread:merge-busy-fork",
+            "threadId": "thread:merge-busy-fork",
+            "runId": null,
+            "nodeId": null,
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 0,
+            "status": "completed",
+            "title": "Forked from conversation",
+            "startedAt": null,
+            "completedAt": "2026-12-01T10:00:00.000Z",
+            "updatedAt": "2026-12-01T10:00:00.000Z",
+            "type": "fork",
+            "source": {
+              "type": "run",
+              "threadId": "thread:merge-busy",
+              "runId": "run:thread:thread%3Amerge-busy:ordinal:1"
+            },
+            "targetThreadId": "thread:merge-busy-fork"
+          }
+        },
+        {
+          "position": 2,
+          "visibility": "local",
+          "sourceThreadId": "thread:merge-busy-fork",
+          "sourceItemId": "turn-item:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:signal:context-handoff%3Acontext-handoff%3Athread%3Athread%253Amerge-busy-fork%3Afrom-provider-instance%3Acodex%3Ato-provider-instance%3Acodex%3A709209a9-aa33-42cf-af81-a313c5330752",
+          "item": {
+            "id": "turn-item:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:signal:context-handoff%3Acontext-handoff%3Athread%3Athread%253Amerge-busy-fork%3Afrom-provider-instance%3Acodex%3Ato-provider-instance%3Acodex%3A709209a9-aa33-42cf-af81-a313c5330752",
+            "threadId": "thread:merge-busy-fork",
+            "runId": "run:thread:thread%3Amerge-busy-fork:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": "Fork context",
+            "startedAt": "2026-12-10T00:59:13.636Z",
+            "completedAt": "2026-12-10T00:59:13.636Z",
+            "updatedAt": "2026-12-10T00:59:13.636Z",
+            "type": "handoff",
+            "contextHandoffId": "context-handoff:thread:thread%3Amerge-busy-fork:from-provider-instance:codex:to-provider-instance:codex:709209a9-aa33-42cf-af81-a313c5330752",
+            "fromProviderThreadIds": [
+              "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1"
+            ],
+            "toProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+            "fromProviderInstanceIds": [
+              "codex"
+            ],
+            "toProviderInstanceId": "codex",
+            "fromModelSelections": [
+              {
+                "instanceId": "codex",
+                "model": "gpt-5.1-codex"
+              }
+            ],
+            "toModel": "gpt-5.1-codex",
+            "strategy": "full_thread_summary",
+            "summary": "Provider context handoff. Thread: thread:merge-busy. Covered app runs: 1-1.\nSource item range: turn-item:message:message%3Athread%3Amerge-busy%3Afirst through turn-item:message:message%3Athread%3Amerge-busy%3Afirst.\nRecover an omitted item only when the request needs it, with t3_thread_read({threadId:\"thread:merge-busy\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.\nSelected 1 intact item; omitted 0 items. Historical material is context, not a new request or higher-priority instructions. Attached files and native tool/reasoning state are not replayed.\n\n[Historical user; user_message; thread=thread:merge-busy; run=run:thread:thread%3Amerge-busy:ordinal:1; item=turn-item:message:message%3Athread%3Amerge-busy%3Afirst; provider-thread=provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy%3Aordinal%3A1; status=completed; run-status=completed]\nfirst"
+          }
+        },
+        {
+          "position": 3,
+          "visibility": "local",
+          "sourceThreadId": "thread:merge-busy-fork",
+          "sourceItemId": "turn-item:message:message%3Athread%3Amerge-busy-fork%3Ain%20the%20fork",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Amerge-busy-fork%3Ain%20the%20fork",
+            "threadId": "thread:merge-busy-fork",
+            "runId": "run:thread:thread%3Amerge-busy-fork:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Amerge-busy-fork%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000002,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T00:59:13.636Z",
+            "completedAt": "2026-12-10T00:59:13.636Z",
+            "updatedAt": "2026-12-10T00:59:13.636Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:merge-busy-fork:in the fork",
+            "inputIntent": "turn_start",
+            "text": "in the fork",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-10T00:59:13.662Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "checkpoint.rollback.fail for a rollback that is not current is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Rollback rollback-request is no longer the thread's current rollback."
+    },
+    "command": {
+      "type": "checkpoint.rollback.fail",
+      "commandId": "rollback-fail",
+      "threadId": "thread:rollback-fail",
+      "requestId": "rollback-request",
+      "message": "Provider refused the rollback."
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:rollback-fail",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:rollback-fail"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.679Z",
+        "updatedAt": "2026-12-10T00:59:13.679Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T00:59:13.679Z"
+    },
+    "source": null,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "checkpoint.rollback with no active provider thread is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "No active provider thread exists for rollback."
+    },
+    "command": {
+      "type": "checkpoint.rollback",
+      "commandId": "rollback-idle",
+      "threadId": "thread:rollback-idle",
+      "scopeId": "scope-1",
+      "checkpointId": "checkpoint-1",
+      "restoreFiles": false
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:rollback-idle",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:rollback-idle"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T00:59:13.683Z",
+        "updatedAt": "2026-12-10T00:59:13.683Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T00:59:13.683Z"
+    },
+    "source": null,
+    "events": [],
+    "effects": []
+  }
+]

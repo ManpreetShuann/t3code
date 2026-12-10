@@ -1,0 +1,3162 @@
+[
+  {
+    "label": "open shares a thread",
+    "now": "2026-12-09T19:44:49.839Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-share.open",
+      "commandId": "open:1",
+      "threadId": "thread:guest-a",
+      "shareId": "share:one",
+      "host": "env.t3.test",
+      "expiresAt": "2026-12-10T19:44:49.806Z"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.812Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.812Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Aguest-a:command:open%3A1:a964cc10-c527-4029-8afb-4959bcf6a13b",
+        "threadId": "thread:guest-a",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-09T19:44:49.841Z",
+        "type": "thread.guest-share-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:guest-a",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:guest-a"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-09T19:44:49.812Z",
+          "updatedAt": "2026-12-09T19:44:49.841Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "guestShare": {
+            "id": "share:one",
+            "host": "env.t3.test",
+            "createdAt": "2026-12-09T19:44:49.841Z",
+            "expiresAt": "2026-12-10T19:44:49.806Z",
+            "guestName": null,
+            "messages": []
+          },
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "redeem refuses another share id",
+    "now": "2026-12-09T19:44:49.867Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "This guest link is no longer active."
+    },
+    "command": {
+      "type": "thread.guest-share.redeem",
+      "commandId": "redeem:2",
+      "threadId": "thread:guest-a",
+      "shareId": "share:other",
+      "guestName": "Sam"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.841Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:49.841Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": null,
+          "messages": []
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.841Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "submit refuses a link nobody redeemed",
+    "now": "2026-12-09T19:44:49.875Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "This guest link is no longer active."
+    },
+    "command": {
+      "type": "thread.guest-message.submit",
+      "commandId": "submit:3",
+      "threadId": "thread:guest-a",
+      "shareId": "share:one",
+      "guestMessageId": "guest-message:0",
+      "text": "Too early"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.841Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:49.841Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": null,
+          "messages": []
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.841Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "redeem names the guest",
+    "now": "2026-12-09T19:44:49.881Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-share.redeem",
+      "commandId": "redeem:4",
+      "threadId": "thread:guest-a",
+      "shareId": "share:one",
+      "guestName": "Sam"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.841Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:49.841Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": null,
+          "messages": []
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.841Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Aguest-a:command:redeem%3A4:28c7e3ef-f579-4fd4-9cb5-19a00eed9c32",
+        "threadId": "thread:guest-a",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-09T19:44:49.883Z",
+        "type": "thread.guest-share-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:guest-a",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:guest-a"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-09T19:44:49.812Z",
+          "updatedAt": "2026-12-09T19:44:49.883Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "guestShare": {
+            "id": "share:one",
+            "host": "env.t3.test",
+            "createdAt": "2026-12-09T19:44:49.841Z",
+            "expiresAt": "2026-12-10T19:44:49.806Z",
+            "guestName": "Sam",
+            "messages": []
+          },
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "redeem refuses a second guest",
+    "now": "2026-12-09T19:44:49.892Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "This guest link was already used."
+    },
+    "command": {
+      "type": "thread.guest-share.redeem",
+      "commandId": "redeem:5",
+      "threadId": "thread:guest-a",
+      "shareId": "share:one",
+      "guestName": "Alex"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.883Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:49.841Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": []
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.883Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "submit records a waiting message",
+    "now": "2026-12-09T19:44:49.899Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-message.submit",
+      "commandId": "submit:6",
+      "threadId": "thread:guest-a",
+      "shareId": "share:one",
+      "guestMessageId": "guest-message:1",
+      "text": "Why not keep the old cache?"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.883Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:49.841Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": []
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.883Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Aguest-a:command:submit%3A6:77decb3f-f1f7-47d4-beaf-e55e93ac82d9",
+        "threadId": "thread:guest-a",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-09T19:44:49.900Z",
+        "type": "thread.guest-share-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:guest-a",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:guest-a"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-09T19:44:49.812Z",
+          "updatedAt": "2026-12-09T19:44:49.900Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "guestShare": {
+            "id": "share:one",
+            "host": "env.t3.test",
+            "createdAt": "2026-12-09T19:44:49.841Z",
+            "expiresAt": "2026-12-10T19:44:49.806Z",
+            "guestName": "Sam",
+            "messages": [
+              {
+                "id": "guest-message:1",
+                "text": "Why not keep the old cache?",
+                "status": "pending",
+                "submittedAt": "2026-12-09T19:44:49.900Z"
+              }
+            ]
+          },
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "submit keeps the attached files",
+    "now": "2026-12-09T19:44:49.909Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-message.submit",
+      "commandId": "submit:7",
+      "threadId": "thread:guest-a",
+      "shareId": "share:one",
+      "guestMessageId": "guest-message:2",
+      "text": "",
+      "attachments": [
+        {
+          "type": "image",
+          "id": "attachment-two",
+          "name": "attachment-two.png",
+          "mimeType": "image/png",
+          "sizeBytes": 1000
+        }
+      ]
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.900Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:49.841Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": [
+            {
+              "id": "guest-message:1",
+              "text": "Why not keep the old cache?",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.900Z"
+            }
+          ]
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.900Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Aguest-a:command:submit%3A7:ef11149a-0019-45b4-acdb-1bde76d91e73",
+        "threadId": "thread:guest-a",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-09T19:44:49.910Z",
+        "type": "thread.guest-share-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:guest-a",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:guest-a"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-09T19:44:49.812Z",
+          "updatedAt": "2026-12-09T19:44:49.910Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "guestShare": {
+            "id": "share:one",
+            "host": "env.t3.test",
+            "createdAt": "2026-12-09T19:44:49.841Z",
+            "expiresAt": "2026-12-10T19:44:49.806Z",
+            "guestName": "Sam",
+            "messages": [
+              {
+                "id": "guest-message:1",
+                "text": "Why not keep the old cache?",
+                "status": "pending",
+                "submittedAt": "2026-12-09T19:44:49.900Z"
+              },
+              {
+                "id": "guest-message:2",
+                "text": "",
+                "status": "pending",
+                "submittedAt": "2026-12-09T19:44:49.910Z",
+                "attachments": [
+                  {
+                    "type": "image",
+                    "id": "attachment-two",
+                    "name": "attachment-two.png",
+                    "mimeType": "image/png",
+                    "sizeBytes": 1000
+                  }
+                ]
+              }
+            ]
+          },
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "open refuses to replace a link with waiting messages",
+    "now": "2026-12-09T19:44:49.920Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Answer or dismiss waiting guest messages before replacing this link."
+    },
+    "command": {
+      "type": "thread.guest-share.open",
+      "commandId": "open:8",
+      "threadId": "thread:guest-a",
+      "shareId": "share:replacement",
+      "host": "env.t3.test",
+      "expiresAt": "2026-12-10T19:44:49.806Z"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.910Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:49.841Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": [
+            {
+              "id": "guest-message:1",
+              "text": "Why not keep the old cache?",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.900Z"
+            },
+            {
+              "id": "guest-message:2",
+              "text": "",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.910Z",
+              "attachments": [
+                {
+                  "type": "image",
+                  "id": "attachment-two",
+                  "name": "attachment-two.png",
+                  "mimeType": "image/png",
+                  "sizeBytes": 1000
+                }
+              ]
+            }
+          ]
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.910Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "dismiss releases the message's files",
+    "now": "2026-12-09T19:44:49.927Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-message.dismiss",
+      "commandId": "dismiss:9",
+      "threadId": "thread:guest-a",
+      "guestMessageId": "guest-message:2"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.910Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:49.841Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": [
+            {
+              "id": "guest-message:1",
+              "text": "Why not keep the old cache?",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.900Z"
+            },
+            {
+              "id": "guest-message:2",
+              "text": "",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.910Z",
+              "attachments": [
+                {
+                  "type": "image",
+                  "id": "attachment-two",
+                  "name": "attachment-two.png",
+                  "mimeType": "image/png",
+                  "sizeBytes": 1000
+                }
+              ]
+            }
+          ]
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.910Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Aguest-a:command:dismiss%3A9:6f7ed68c-df7c-4470-b3c0-834abe187f4e",
+        "threadId": "thread:guest-a",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-09T19:44:49.929Z",
+        "type": "thread.guest-share-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:guest-a",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:guest-a"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-09T19:44:49.812Z",
+          "updatedAt": "2026-12-09T19:44:49.929Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "guestShare": {
+            "id": "share:one",
+            "host": "env.t3.test",
+            "createdAt": "2026-12-09T19:44:49.841Z",
+            "expiresAt": "2026-12-10T19:44:49.806Z",
+            "guestName": "Sam",
+            "messages": [
+              {
+                "id": "guest-message:1",
+                "text": "Why not keep the old cache?",
+                "status": "pending",
+                "submittedAt": "2026-12-09T19:44:49.900Z"
+              },
+              {
+                "id": "guest-message:2",
+                "text": "",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:49.910Z",
+                "attachments": [
+                  {
+                    "type": "image",
+                    "id": "attachment-two",
+                    "name": "attachment-two.png",
+                    "mimeType": "image/png",
+                    "sizeBytes": 1000
+                  }
+                ]
+              }
+            ]
+          },
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:dismiss:9:guest-attachment.cleanup",
+        "request": {
+          "type": "attachment.cleanup",
+          "attachmentIds": [
+            "attachment-two"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "label": "dismiss refuses a message that is not waiting",
+    "now": "2026-12-09T19:44:49.939Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Guest message guest-message:2 is not pending."
+    },
+    "command": {
+      "type": "thread.guest-message.dismiss",
+      "commandId": "dismiss:10",
+      "threadId": "thread:guest-a",
+      "guestMessageId": "guest-message:2"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.929Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:49.841Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": [
+            {
+              "id": "guest-message:1",
+              "text": "Why not keep the old cache?",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.900Z"
+            },
+            {
+              "id": "guest-message:2",
+              "text": "",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:49.910Z",
+              "attachments": [
+                {
+                  "type": "image",
+                  "id": "attachment-two",
+                  "name": "attachment-two.png",
+                  "mimeType": "image/png",
+                  "sizeBytes": 1000
+                }
+              ]
+            }
+          ]
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.929Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "dismiss refuses an unknown message",
+    "now": "2026-12-09T19:44:49.945Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Guest message guest-message:99 is not pending."
+    },
+    "command": {
+      "type": "thread.guest-message.dismiss",
+      "commandId": "dismiss:11",
+      "threadId": "thread:guest-a",
+      "guestMessageId": "guest-message:99"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.929Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:49.841Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": [
+            {
+              "id": "guest-message:1",
+              "text": "Why not keep the old cache?",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.900Z"
+            },
+            {
+              "id": "guest-message:2",
+              "text": "",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:49.910Z",
+              "attachments": [
+                {
+                  "type": "image",
+                  "id": "attachment-two",
+                  "name": "attachment-two.png",
+                  "mimeType": "image/png",
+                  "sizeBytes": 1000
+                }
+              ]
+            }
+          ]
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.929Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "submit refuses a fourth waiting message",
+    "now": "2026-12-09T19:44:49.964Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Wait for the owner to answer your earlier messages."
+    },
+    "command": {
+      "type": "thread.guest-message.submit",
+      "commandId": "submit:14",
+      "threadId": "thread:guest-a",
+      "shareId": "share:one",
+      "guestMessageId": "guest-message:5",
+      "text": "Fifth"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.956Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:49.841Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": [
+            {
+              "id": "guest-message:1",
+              "text": "Why not keep the old cache?",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.900Z"
+            },
+            {
+              "id": "guest-message:2",
+              "text": "",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:49.910Z",
+              "attachments": [
+                {
+                  "type": "image",
+                  "id": "attachment-two",
+                  "name": "attachment-two.png",
+                  "mimeType": "image/png",
+                  "sizeBytes": 1000
+                }
+              ]
+            },
+            {
+              "id": "guest-message:3",
+              "text": "Third",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.950Z",
+              "attachments": [
+                {
+                  "type": "image",
+                  "id": "attachment-three",
+                  "name": "attachment-three.png",
+                  "mimeType": "image/png",
+                  "sizeBytes": 2000
+                }
+              ]
+            },
+            {
+              "id": "guest-message:4",
+              "text": "Fourth",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.956Z"
+            }
+          ]
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.956Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "close drops the share and its waiting files",
+    "now": "2026-12-09T19:44:49.969Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-share.close",
+      "commandId": "close:15",
+      "threadId": "thread:guest-a"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.956Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:49.841Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": [
+            {
+              "id": "guest-message:1",
+              "text": "Why not keep the old cache?",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.900Z"
+            },
+            {
+              "id": "guest-message:2",
+              "text": "",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:49.910Z",
+              "attachments": [
+                {
+                  "type": "image",
+                  "id": "attachment-two",
+                  "name": "attachment-two.png",
+                  "mimeType": "image/png",
+                  "sizeBytes": 1000
+                }
+              ]
+            },
+            {
+              "id": "guest-message:3",
+              "text": "Third",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.950Z",
+              "attachments": [
+                {
+                  "type": "image",
+                  "id": "attachment-three",
+                  "name": "attachment-three.png",
+                  "mimeType": "image/png",
+                  "sizeBytes": 2000
+                }
+              ]
+            },
+            {
+              "id": "guest-message:4",
+              "text": "Fourth",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:49.956Z"
+            }
+          ]
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.956Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Aguest-a:command:close%3A15:62163fc6-29e5-46ef-bb39-283199ef3371",
+        "threadId": "thread:guest-a",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-09T19:44:49.970Z",
+        "type": "thread.guest-share-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:guest-a",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:guest-a"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-09T19:44:49.812Z",
+          "updatedAt": "2026-12-09T19:44:49.970Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "guestShare": null,
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:close:15:guest-attachment.cleanup",
+        "request": {
+          "type": "attachment.cleanup",
+          "attachmentIds": [
+            "attachment-three"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "label": "close again changes nothing",
+    "now": "2026-12-09T19:44:49.978Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-share.close",
+      "commandId": "close:16",
+      "threadId": "thread:guest-a"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.970Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.970Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "dismiss refuses a thread with no link",
+    "now": "2026-12-09T19:44:49.988Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "This thread has no guest link."
+    },
+    "command": {
+      "type": "thread.guest-message.dismiss",
+      "commandId": "dismiss:17",
+      "threadId": "thread:guest-a",
+      "guestMessageId": "guest-message:1"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.970Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.970Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "submit refuses a closed link",
+    "now": "2026-12-09T19:44:49.993Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "This guest link is no longer active."
+    },
+    "command": {
+      "type": "thread.guest-message.submit",
+      "commandId": "submit:18",
+      "threadId": "thread:guest-a",
+      "shareId": "share:one",
+      "guestMessageId": "guest-message:6",
+      "text": "Late"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.970Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.970Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "open replaces an ended share",
+    "now": "2026-12-09T19:44:49.997Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-share.open",
+      "commandId": "open:19",
+      "threadId": "thread:guest-a",
+      "shareId": "share:two",
+      "host": "env.t3.test",
+      "expiresAt": "2026-12-10T19:44:49.806Z"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-a",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-a"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:49.812Z",
+        "updatedAt": "2026-12-09T19:44:49.970Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:49.970Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Aguest-a:command:open%3A19:2f7fcbbd-5b25-4264-bfb9-a50e22224d4a",
+        "threadId": "thread:guest-a",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-09T19:44:49.998Z",
+        "type": "thread.guest-share-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:guest-a",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:guest-a"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-09T19:44:49.812Z",
+          "updatedAt": "2026-12-09T19:44:49.998Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "guestShare": {
+            "id": "share:two",
+            "host": "env.t3.test",
+            "createdAt": "2026-12-09T19:44:49.998Z",
+            "expiresAt": "2026-12-10T19:44:49.806Z",
+            "guestName": null,
+            "messages": []
+          },
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "submit brings a settled thread back",
+    "now": "2026-12-09T19:44:50.027Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-message.submit",
+      "commandId": "submit:23",
+      "threadId": "thread:guest-settled",
+      "shareId": "share:one",
+      "guestMessageId": "guest-message:1",
+      "text": "Are you there?"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-settled",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-settled"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:50.003Z",
+        "updatedAt": "2026-12-09T19:44:50.020Z",
+        "archivedAt": null,
+        "settledOverride": "settled",
+        "settledAt": "2026-12-09T19:44:50.020Z",
+        "unsettledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:50.007Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": []
+        },
+        "pinnedAt": null,
+        "pinOrderKey": null,
+        "activeOrderKey": null,
+        "activeOrderAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:50.020Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Aguest-settled:command:submit%3A23:903a5d0f-c27f-40df-b017-e4c175c85205",
+        "threadId": "thread:guest-settled",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-09T19:44:50.028Z",
+        "type": "thread.guest-share-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:guest-settled",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:guest-settled"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-09T19:44:50.003Z",
+          "updatedAt": "2026-12-09T19:44:50.028Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "unsettledAt": "2026-12-09T19:44:50.028Z",
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "guestShare": {
+            "id": "share:one",
+            "host": "env.t3.test",
+            "createdAt": "2026-12-09T19:44:50.007Z",
+            "expiresAt": "2026-12-10T19:44:49.806Z",
+            "guestName": "Sam",
+            "messages": [
+              {
+                "id": "guest-message:1",
+                "text": "Are you there?",
+                "status": "pending",
+                "submittedAt": "2026-12-09T19:44:50.028Z"
+              }
+            ]
+          },
+          "pinnedAt": null,
+          "pinOrderKey": null,
+          "activeOrderKey": null,
+          "activeOrderAt": null,
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "submit accepts files up to the waiting total",
+    "now": "2026-12-09T19:44:50.035Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-message.submit",
+      "commandId": "submit:24",
+      "threadId": "thread:guest-settled",
+      "shareId": "share:one",
+      "guestMessageId": "guest-message:2",
+      "text": "Big files",
+      "attachments": [
+        {
+          "type": "image",
+          "id": "big-one",
+          "name": "big-one.png",
+          "mimeType": "image/png",
+          "sizeBytes": 10485760
+        },
+        {
+          "type": "image",
+          "id": "big-two",
+          "name": "big-two.png",
+          "mimeType": "image/png",
+          "sizeBytes": 10485760
+        }
+      ]
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-settled",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-settled"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:50.003Z",
+        "updatedAt": "2026-12-09T19:44:50.028Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "unsettledAt": "2026-12-09T19:44:50.028Z",
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:50.007Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": [
+            {
+              "id": "guest-message:1",
+              "text": "Are you there?",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:50.028Z"
+            }
+          ]
+        },
+        "pinnedAt": null,
+        "pinOrderKey": null,
+        "activeOrderKey": null,
+        "activeOrderAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:50.028Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Aguest-settled:command:submit%3A24:f2292a6a-bdb3-4cc7-b4ab-2219364b045d",
+        "threadId": "thread:guest-settled",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-09T19:44:50.036Z",
+        "type": "thread.guest-share-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:guest-settled",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:guest-settled"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-09T19:44:50.003Z",
+          "updatedAt": "2026-12-09T19:44:50.036Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "unsettledAt": "2026-12-09T19:44:50.028Z",
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "guestShare": {
+            "id": "share:one",
+            "host": "env.t3.test",
+            "createdAt": "2026-12-09T19:44:50.007Z",
+            "expiresAt": "2026-12-10T19:44:49.806Z",
+            "guestName": "Sam",
+            "messages": [
+              {
+                "id": "guest-message:1",
+                "text": "Are you there?",
+                "status": "pending",
+                "submittedAt": "2026-12-09T19:44:50.028Z"
+              },
+              {
+                "id": "guest-message:2",
+                "text": "Big files",
+                "status": "pending",
+                "submittedAt": "2026-12-09T19:44:50.036Z",
+                "attachments": [
+                  {
+                    "type": "image",
+                    "id": "big-one",
+                    "name": "big-one.png",
+                    "mimeType": "image/png",
+                    "sizeBytes": 10485760
+                  },
+                  {
+                    "type": "image",
+                    "id": "big-two",
+                    "name": "big-two.png",
+                    "mimeType": "image/png",
+                    "sizeBytes": 10485760
+                  }
+                ]
+              }
+            ]
+          },
+          "pinnedAt": null,
+          "pinOrderKey": null,
+          "activeOrderKey": null,
+          "activeOrderAt": null,
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "submit refuses files past the waiting total",
+    "now": "2026-12-09T19:44:50.043Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Wait for the owner to answer your earlier messages before you attach more files."
+    },
+    "command": {
+      "type": "thread.guest-message.submit",
+      "commandId": "submit:25",
+      "threadId": "thread:guest-settled",
+      "shareId": "share:one",
+      "guestMessageId": "guest-message:3",
+      "text": "Another",
+      "attachments": [
+        {
+          "type": "image",
+          "id": "big-three",
+          "name": "big-three.png",
+          "mimeType": "image/png",
+          "sizeBytes": 1
+        }
+      ]
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-settled",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-settled"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:50.003Z",
+        "updatedAt": "2026-12-09T19:44:50.036Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "unsettledAt": "2026-12-09T19:44:50.028Z",
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:50.007Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": [
+            {
+              "id": "guest-message:1",
+              "text": "Are you there?",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:50.028Z"
+            },
+            {
+              "id": "guest-message:2",
+              "text": "Big files",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:50.036Z",
+              "attachments": [
+                {
+                  "type": "image",
+                  "id": "big-one",
+                  "name": "big-one.png",
+                  "mimeType": "image/png",
+                  "sizeBytes": 10485760
+                },
+                {
+                  "type": "image",
+                  "id": "big-two",
+                  "name": "big-two.png",
+                  "mimeType": "image/png",
+                  "sizeBytes": 10485760
+                }
+              ]
+            }
+          ]
+        },
+        "pinnedAt": null,
+        "pinOrderKey": null,
+        "activeOrderKey": null,
+        "activeOrderAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:50.036Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "submit without files ignores the waiting total",
+    "now": "2026-12-09T19:44:50.048Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-message.submit",
+      "commandId": "submit:26",
+      "threadId": "thread:guest-settled",
+      "shareId": "share:one",
+      "guestMessageId": "guest-message:4",
+      "text": "Text only"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-settled",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-settled"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:50.003Z",
+        "updatedAt": "2026-12-09T19:44:50.036Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "unsettledAt": "2026-12-09T19:44:50.028Z",
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:50.007Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": [
+            {
+              "id": "guest-message:1",
+              "text": "Are you there?",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:50.028Z"
+            },
+            {
+              "id": "guest-message:2",
+              "text": "Big files",
+              "status": "pending",
+              "submittedAt": "2026-12-09T19:44:50.036Z",
+              "attachments": [
+                {
+                  "type": "image",
+                  "id": "big-one",
+                  "name": "big-one.png",
+                  "mimeType": "image/png",
+                  "sizeBytes": 10485760
+                },
+                {
+                  "type": "image",
+                  "id": "big-two",
+                  "name": "big-two.png",
+                  "mimeType": "image/png",
+                  "sizeBytes": 10485760
+                }
+              ]
+            }
+          ]
+        },
+        "pinnedAt": null,
+        "pinOrderKey": null,
+        "activeOrderKey": null,
+        "activeOrderAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:50.036Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Aguest-settled:command:submit%3A26:ee31ea18-035f-495e-954d-fa658603dfd6",
+        "threadId": "thread:guest-settled",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-09T19:44:50.049Z",
+        "type": "thread.guest-share-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:guest-settled",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:guest-settled"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-09T19:44:50.003Z",
+          "updatedAt": "2026-12-09T19:44:50.049Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "unsettledAt": "2026-12-09T19:44:50.028Z",
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "guestShare": {
+            "id": "share:one",
+            "host": "env.t3.test",
+            "createdAt": "2026-12-09T19:44:50.007Z",
+            "expiresAt": "2026-12-10T19:44:49.806Z",
+            "guestName": "Sam",
+            "messages": [
+              {
+                "id": "guest-message:1",
+                "text": "Are you there?",
+                "status": "pending",
+                "submittedAt": "2026-12-09T19:44:50.028Z"
+              },
+              {
+                "id": "guest-message:2",
+                "text": "Big files",
+                "status": "pending",
+                "submittedAt": "2026-12-09T19:44:50.036Z",
+                "attachments": [
+                  {
+                    "type": "image",
+                    "id": "big-one",
+                    "name": "big-one.png",
+                    "mimeType": "image/png",
+                    "sizeBytes": 10485760
+                  },
+                  {
+                    "type": "image",
+                    "id": "big-two",
+                    "name": "big-two.png",
+                    "mimeType": "image/png",
+                    "sizeBytes": 10485760
+                  }
+                ]
+              },
+              {
+                "id": "guest-message:4",
+                "text": "Text only",
+                "status": "pending",
+                "submittedAt": "2026-12-09T19:44:50.049Z"
+              }
+            ]
+          },
+          "pinnedAt": null,
+          "pinOrderKey": null,
+          "activeOrderKey": null,
+          "activeOrderAt": null,
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "redeem refuses an expired link",
+    "now": "2026-12-09T19:44:50.062Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "This guest link is no longer active."
+    },
+    "command": {
+      "type": "thread.guest-share.redeem",
+      "commandId": "redeem:28",
+      "threadId": "thread:guest-expired",
+      "shareId": "share:one",
+      "guestName": "Sam"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-expired",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-expired"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:50.054Z",
+        "updatedAt": "2026-12-09T19:44:50.057Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:50.057Z",
+          "expiresAt": "2026-12-09T18:44:50.053Z",
+          "guestName": null,
+          "messages": []
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:50.057Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "open refuses an archived thread",
+    "now": "2026-12-09T19:44:50.076Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Archived threads cannot be shared."
+    },
+    "command": {
+      "type": "thread.guest-share.open",
+      "commandId": "open:30",
+      "threadId": "thread:guest-archived",
+      "shareId": "share:one",
+      "host": "env.t3.test",
+      "expiresAt": "2026-12-10T19:44:49.806Z"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-archived",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-archived"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:50.065Z",
+        "updatedAt": "2026-12-09T19:44:50.069Z",
+        "archivedAt": "2026-12-09T19:44:50.069Z",
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": null,
+        "lastVisitedAt": null,
+        "titleRegeneration": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:50.069Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "close on an archived thread with no share",
+    "now": "2026-12-09T19:44:50.079Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-share.close",
+      "commandId": "close:31",
+      "threadId": "thread:guest-archived"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-archived",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-archived"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:50.065Z",
+        "updatedAt": "2026-12-09T19:44:50.069Z",
+        "archivedAt": "2026-12-09T19:44:50.069Z",
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": null,
+        "lastVisitedAt": null,
+        "titleRegeneration": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:50.069Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "close refuses a deleted thread",
+    "now": "2026-12-09T19:44:50.091Z",
+    "accepted": false,
+    "rejection": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:guest-deleted is deleted."
+    },
+    "command": {
+      "type": "thread.guest-share.close",
+      "commandId": "close:33",
+      "threadId": "thread:guest-deleted"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-deleted",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-deleted"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:50.081Z",
+        "updatedAt": "2026-12-09T19:44:50.083Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "titleRegeneration": null,
+        "deletedAt": "2026-12-09T19:44:50.083Z"
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:50.083Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "submit keeps only the newest resolved messages",
+    "now": "2026-12-09T19:44:50.204Z",
+    "accepted": true,
+    "command": {
+      "type": "thread.guest-message.submit",
+      "commandId": "submit:78",
+      "threadId": "thread:guest-trimmed",
+      "shareId": "share:one",
+      "guestMessageId": "guest-message:22",
+      "text": "Newest"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:guest-trimmed",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:guest-trimmed"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-09T19:44:50.095Z",
+        "updatedAt": "2026-12-09T19:44:50.201Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": {
+          "id": "share:one",
+          "host": "env.t3.test",
+          "createdAt": "2026-12-09T19:44:50.098Z",
+          "expiresAt": "2026-12-10T19:44:49.806Z",
+          "guestName": "Sam",
+          "messages": [
+            {
+              "id": "guest-message:2",
+              "text": "Message 2",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.114Z"
+            },
+            {
+              "id": "guest-message:3",
+              "text": "Message 3",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.119Z"
+            },
+            {
+              "id": "guest-message:4",
+              "text": "Message 4",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.123Z"
+            },
+            {
+              "id": "guest-message:5",
+              "text": "Message 5",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.127Z"
+            },
+            {
+              "id": "guest-message:6",
+              "text": "Message 6",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.131Z"
+            },
+            {
+              "id": "guest-message:7",
+              "text": "Message 7",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.135Z"
+            },
+            {
+              "id": "guest-message:8",
+              "text": "Message 8",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.139Z"
+            },
+            {
+              "id": "guest-message:9",
+              "text": "Message 9",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.144Z"
+            },
+            {
+              "id": "guest-message:10",
+              "text": "Message 10",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.150Z"
+            },
+            {
+              "id": "guest-message:11",
+              "text": "Message 11",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.153Z"
+            },
+            {
+              "id": "guest-message:12",
+              "text": "Message 12",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.157Z"
+            },
+            {
+              "id": "guest-message:13",
+              "text": "Message 13",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.161Z"
+            },
+            {
+              "id": "guest-message:14",
+              "text": "Message 14",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.165Z"
+            },
+            {
+              "id": "guest-message:15",
+              "text": "Message 15",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.169Z"
+            },
+            {
+              "id": "guest-message:16",
+              "text": "Message 16",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.174Z"
+            },
+            {
+              "id": "guest-message:17",
+              "text": "Message 17",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.178Z"
+            },
+            {
+              "id": "guest-message:18",
+              "text": "Message 18",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.182Z"
+            },
+            {
+              "id": "guest-message:19",
+              "text": "Message 19",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.186Z"
+            },
+            {
+              "id": "guest-message:20",
+              "text": "Message 20",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.190Z"
+            },
+            {
+              "id": "guest-message:21",
+              "text": "Message 21",
+              "status": "dismissed",
+              "submittedAt": "2026-12-09T19:44:50.199Z"
+            }
+          ]
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-09T19:44:50.201Z"
+    },
+    "events": [
+      {
+        "id": "event:thread:thread%3Aguest-trimmed:command:submit%3A78:29bed631-fb5c-4a97-abec-be6915b23556",
+        "threadId": "thread:guest-trimmed",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-09T19:44:50.205Z",
+        "type": "thread.guest-share-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:guest-trimmed",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:guest-trimmed"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-09T19:44:50.095Z",
+          "updatedAt": "2026-12-09T19:44:50.205Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "guestShare": {
+            "id": "share:one",
+            "host": "env.t3.test",
+            "createdAt": "2026-12-09T19:44:50.098Z",
+            "expiresAt": "2026-12-10T19:44:49.806Z",
+            "guestName": "Sam",
+            "messages": [
+              {
+                "id": "guest-message:2",
+                "text": "Message 2",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.114Z"
+              },
+              {
+                "id": "guest-message:3",
+                "text": "Message 3",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.119Z"
+              },
+              {
+                "id": "guest-message:4",
+                "text": "Message 4",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.123Z"
+              },
+              {
+                "id": "guest-message:5",
+                "text": "Message 5",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.127Z"
+              },
+              {
+                "id": "guest-message:6",
+                "text": "Message 6",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.131Z"
+              },
+              {
+                "id": "guest-message:7",
+                "text": "Message 7",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.135Z"
+              },
+              {
+                "id": "guest-message:8",
+                "text": "Message 8",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.139Z"
+              },
+              {
+                "id": "guest-message:9",
+                "text": "Message 9",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.144Z"
+              },
+              {
+                "id": "guest-message:10",
+                "text": "Message 10",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.150Z"
+              },
+              {
+                "id": "guest-message:11",
+                "text": "Message 11",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.153Z"
+              },
+              {
+                "id": "guest-message:12",
+                "text": "Message 12",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.157Z"
+              },
+              {
+                "id": "guest-message:13",
+                "text": "Message 13",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.161Z"
+              },
+              {
+                "id": "guest-message:14",
+                "text": "Message 14",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.165Z"
+              },
+              {
+                "id": "guest-message:15",
+                "text": "Message 15",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.169Z"
+              },
+              {
+                "id": "guest-message:16",
+                "text": "Message 16",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.174Z"
+              },
+              {
+                "id": "guest-message:17",
+                "text": "Message 17",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.178Z"
+              },
+              {
+                "id": "guest-message:18",
+                "text": "Message 18",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.182Z"
+              },
+              {
+                "id": "guest-message:19",
+                "text": "Message 19",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.186Z"
+              },
+              {
+                "id": "guest-message:20",
+                "text": "Message 20",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.190Z"
+              },
+              {
+                "id": "guest-message:21",
+                "text": "Message 21",
+                "status": "dismissed",
+                "submittedAt": "2026-12-09T19:44:50.199Z"
+              },
+              {
+                "id": "guest-message:22",
+                "text": "Newest",
+                "status": "pending",
+                "submittedAt": "2026-12-09T19:44:50.205Z"
+              }
+            ]
+          },
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  }
+]
