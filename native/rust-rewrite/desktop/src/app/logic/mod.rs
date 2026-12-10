@@ -1,3 +1,5 @@
 #![allow(dead_code)]
 
+pub(crate) mod composer_logic;
 pub(crate) mod keybindings;
+pub(crate) mod search_ranking;
