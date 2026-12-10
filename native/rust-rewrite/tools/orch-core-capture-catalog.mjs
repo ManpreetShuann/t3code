@@ -37,6 +37,7 @@ const repo = resolve(contracts, "../..");
 const outDir = resolve(process.argv[2] ?? fileURLToPath(new URL("../server/src/services/orch_engine", import.meta.url)));
 
 const orchestrationV2 = await import(pathToFileURL(`${contracts}/src/orchestrationV2.ts`).href);
+const contractsIndex = await import(pathToFileURL(`${contracts}/src/index.ts`).href);
 
 /** One union member's discriminant, as `Schema.Literal("x")` on `type`. */
 function discriminant(member) {
@@ -123,6 +124,14 @@ function catalogFromSource(path, declaration, label) {
     }
     if (depth !== outer + 2) continue;
     const rest = source.slice(at);
+    const spread = /^\.\.\.([A-Za-z][A-Za-z0-9_]*)\.fields/.exec(rest);
+    if (spread && member) {
+      const struct = contractsIndex[spread[1]];
+      assert.ok(struct?.ast, `${label}: \`${spread[1]}\` is an exported struct`);
+      member.fields.push(...fields(struct.ast));
+      at += spread[0].length - 1;
+      continue;
+    }
     const literal = /^type: Schema\.Literal\("([^"]+)"\)/.exec(rest);
     if (literal) {
       member = { type: literal[1], fields: [] };

@@ -239,18 +239,6 @@ fn issue_commands_refuse_invalid_keys_and_deleted_threads() {
 }
 
 #[test]
-fn unimplemented_commands_remain_unclaimed() {
-    let (answer, allocations) = decide(
-        &json!({"type":"thread.workspace.move","commandId":"later","threadId":"t1","projectId":"p2","worktreePath":null,"expectedProjectId":"p1","expectedWorktreePath":"/work/demo"}),
-        Some(cases()[0]["thread"].clone()),
-        "unused",
-    );
-    assert!(answer.is_none());
-    assert!(!dispatch::command_path_ready());
-    assert_eq!(allocations, 0);
-}
-
-#[test]
 fn archive_detaches_live_sessions_and_refuses_busy_threads() {
     let thread = cases()[0]["thread"].clone();
     let session = |id: &str, status: &str| json!({"id": id, "status": status, "driver": "codex", "providerInstanceId": "i1"});

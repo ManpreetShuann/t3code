@@ -6,7 +6,7 @@ thread.guest-message.submit	commandId:req,threadId:req,shareId:req,guestMessageI
 thread.workspace.move	commandId:req,threadId:req,projectId:req,worktreePath:req,expectedProjectId:req,expectedWorktreePath:req
 thread.project.adopt-folder	commandId:req,threadId:req,projectId:req
 thread.pull-request-watch.checks-reopen	commandId:req,threadId:req
-thread.pull-request-watch.sync	commandId:req,threadId:req,startedAt:req,watch:req,checksPendingBefore:opt,endedWatch:opt,others:opt,wake:opt
+thread.pull-request-watch.sync	commandId:req,threadId:req,host:req,repository:req,number:req,startedAt:req,watch:req,checksPendingBefore:opt,endedWatch:opt,others:opt,wake:opt
 thread.link-origin.adopt	commandId:req,threadId:req
 thread.handoff.update	commandId:req,threadId:req,expected:req,handoff:req,acceptRequestId:opt
 delegated_task.remote.request	commandId:req,parentThreadId:req,parentRunId:req,parentNodeId:req,task:req,title:opt,driver:req,modelSelection:req,remoteChild:req,completionWake:opt,queued:opt

@@ -6,32 +6,42 @@
 
 use serde_json::{Map, Value, json};
 
-use super::decider::DecideInput;
+use super::command::ServerCommand;
+use super::decide_run::run_state::{epoch_ms, latest_executed_run};
+use super::decider::{DecideInput, ProjectRow};
 use super::effect::{CancelUnsettled, EffectKind, EffectRequest, PendingEffect};
-use super::errors::{InteractionMode, Rejection, RuntimeMode};
+use super::errors::{InteractionMode, MovedState, Rejection, RuntimeMode};
 use super::event::{DomainEvent, EventKind};
 use super::ids::{EffectId, NodeId, ProviderInstanceId, RunId, Timestamp};
 use super::plan::{Decided, Plan};
 use super::provider_switch;
 use super::state::{ThreadState, field, record_id};
+use super::thread_pull_requests::schema as pr_schema;
 
 /// The complete subset wired through this slice. Adding a command here must
 /// not make a case with unimplemented effects look available.
 pub const OWNED_COMMANDS: &[&str] = &[
     "thread.active.reorder",
     "thread.archive",
+    "thread.auto-settle",
     "thread.auto-settle.set",
     "thread.delete",
     "thread.group.set",
     "thread.interaction-mode.set",
     "thread.issue.link",
     "thread.issue.unlink",
+    "thread.link-origin.adopt",
     "thread.mark-unread",
     "thread.metadata.update",
     "thread.model-selection.set",
     "thread.pin",
     "thread.pin.reorder",
+    "thread.project.adopt-folder",
+    "thread.pull-request-link.sync",
+    "thread.pull-request-watch.checks-reopen",
+    "thread.pull-request-watch.sync",
     "thread.pull-request.link",
+    "thread.pull-request.sync",
     "thread.pull-request.unlink",
     "thread.pull-request.watch",
     "thread.runtime-mode.set",
@@ -45,6 +55,7 @@ pub const OWNED_COMMANDS: &[&str] = &[
     "thread.unsnooze",
     "thread.unsettle",
     "thread.visit",
+    "thread.workspace.move",
 ];
 
 /// `dispatchThreadMutation`'s list of commands an archived thread refuses.
@@ -130,6 +141,10 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
     match tag {
         "thread.delete" => return delete(input, thread),
         "thread.visit" => return visit(input, thread),
+        "thread.auto-settle" => return auto_settle(input, &thread),
+        "thread.pull-request-watch.sync" => return pull_request_watch_sync(input, thread),
+        "thread.project.adopt-folder" => return adopt_folder(input, thread),
+        "thread.link-origin.adopt" => return adopt_link_origin(input, thread),
         _ => {}
     }
     // Side chats live inside their parent; carrying them along is a later slice.
@@ -139,10 +154,11 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
     {
         return Err(unported());
     }
-    if present(&thread, "deletedAt")
-        || (present(&thread, "archivedAt") && REFUSED_WHEN_ARCHIVED.contains(&tag))
-    {
-        return Err(refused());
+    if present(&thread, "deletedAt") {
+        return Err(refused().caused(format!("Thread {} is deleted.", command.thread_id())));
+    }
+    if present(&thread, "archivedAt") && REFUSED_WHEN_ARCHIVED.contains(&tag) {
+        return Err(refused().caused(format!("Thread {} is archived.", command.thread_id())));
     }
 
     let now = json!(input.now);
@@ -696,6 +712,128 @@ fn decide_owned(mut input: DecideInput<'_>) -> Decided {
                 &now,
             );
             "thread.pull-request-synced"
+        }
+        "thread.pull-request-link.sync" => {
+            let (host, repository, number) = pull_request_key(command).ok_or_else(refused)?;
+            let url = match command.field("url") {
+                None => None,
+                Some(url) => Some(nonempty_trimmed(url).ok_or_else(refused)?),
+            };
+            let snapshot = command
+                .field("snapshot")
+                .and_then(pr_schema::snapshot)
+                .ok_or_else(refused)?;
+            let stack = command
+                .body()
+                .get("stack")
+                .and_then(pr_schema::nullable(pr_schema::stack))
+                .ok_or_else(refused)?;
+            let Some(link) = super::thread_pull_requests::link_sync(
+                &thread, host, repository, number, url, snapshot, stack,
+            ) else {
+                return Ok(Plan::accepted());
+            };
+            return Ok(link_updated(&mut input, &thread, vec![link]));
+        }
+        "thread.pull-request-watch.checks-reopen" => {
+            if !super::thread_pull_requests::reopen_checks(&mut thread) {
+                return Ok(Plan::accepted());
+            }
+            "thread.pull-request-synced"
+        }
+        "thread.pull-request.sync" => {
+            let body = command.body();
+            let project_id = body
+                .get("projectId")
+                .and_then(pr_schema::trimmed)
+                .ok_or_else(refused)?;
+            let snapshot_sequence = body
+                .get("snapshotSequence")
+                .and_then(pr_schema::non_negative_int)
+                .and_then(|sequence| sequence.as_u64())
+                .ok_or_else(refused)?;
+            let expected = body
+                .get("expected")
+                .and_then(pr_schema::expected_discovery)
+                .ok_or_else(refused)?;
+            let branch = body
+                .get("branchPullRequest")
+                .and_then(pr_schema::nullable(pr_schema::linked_pull_request))
+                .ok_or_else(refused)?;
+            let linked = match body.get("linkedPullRequest") {
+                None => None,
+                Some(linked) => Some(pr_schema::linked_pull_request(linked).ok_or_else(refused)?),
+            };
+            let project = input
+                .policy
+                .projects
+                .iter()
+                .find(|project| Some(project.id.as_str()) == project_id.as_str());
+            let stored = |key: &str| thread.get(key).unwrap_or(&Value::Null).clone();
+            // A replacement rewrites pullRequests, which the expected fields do not capture.
+            let replaced_since =
+                linked.is_some() && input.policy.thread_sequence.unwrap_or(0) > snapshot_sequence;
+            if project.is_none_or(|project| {
+                Some(project.workspace_root.as_str()) != expected["workspaceRoot"].as_str()
+            }) || replaced_since
+                || thread.get("projectId") != Some(&project_id)
+                || thread.get("branch") != Some(&expected["branch"])
+                || thread.get("worktreePath") != Some(&expected["worktreePath"])
+                || !super::thread_pull_requests::linked_pull_requests_equal(
+                    &stored("linkedPullRequest"),
+                    &expected["linkedPullRequest"],
+                )
+                || !super::thread_pull_requests::linked_pull_requests_equal(
+                    &stored("branchPullRequest"),
+                    &expected["branchPullRequest"],
+                )
+            {
+                return Err(refused().caused(format!(
+                    "Thread {} changed before pull request discovery.",
+                    command.thread_id()
+                )));
+            }
+            super::thread_pull_requests::pull_request_sync(
+                &mut thread,
+                branch,
+                linked.as_ref(),
+                &now,
+            );
+            "thread.pull-request-synced"
+        }
+        "thread.workspace.move" => {
+            refuse_moved_thread(command, &thread)?;
+            let reject = |cause: &str| refused().caused(cause);
+            let body = command.body();
+            if thread.get("projectId") != body.get("expectedProjectId")
+                || thread.get("worktreePath") != body.get("expectedWorktreePath")
+            {
+                return Err(reject("The thread's workspace changed. Try again."));
+            }
+            // JavaScript's `!== null` also holds for a missing field.
+            if thread.get("archivedAt") != Some(&Value::Null)
+                || thread
+                    .get("lineage")
+                    .and_then(|lineage| lineage.get("relationshipToParent"))
+                    .and_then(Value::as_str)
+                    == Some("subagent")
+            {
+                return Err(reject(
+                    "Only active threads outside a subagent session can change workspace.",
+                ));
+            }
+            if handoff_state(&thread) == Some("pending") {
+                return Err(reject(
+                    "Cancel the current machine move before changing workspace.",
+                ));
+            }
+            if state.has_active_work() {
+                return Err(reject(
+                    "Finish or stop the thread's current work before moving it.",
+                ));
+            }
+            // The checkpoint-capture probe reads the outbox, and the destination is checked on disk.
+            return Err(unported());
         }
         "thread.issue.link" | "thread.issue.unlink" => {
             let issue = IssueKey::read(command.body()).ok_or_else(refused)?;
@@ -1541,4 +1679,393 @@ fn nonempty_trimmed(value: &Value) -> Option<&str> {
         )
     });
     (!trimmed.is_empty()).then_some(trimmed)
+}
+
+/// `ProjectStoreV2.get` for the projects `thread.pull-request.sync` and
+/// `thread.project.adopt-folder` read, which the caller puts in
+/// [`super::decider::RuntimePolicy::projects`]. Deleted projects are left
+/// out, as `get` leaves them out.
+pub fn project_rows(
+    store: &super::sqlite_store::SqliteEngineStore,
+    command: &ServerCommand,
+) -> Result<Vec<ProjectRow>, super::errors::StoreError> {
+    use rusqlite::OptionalExtension;
+    let tag = command.type_tag();
+    if !matches!(
+        tag,
+        "thread.pull-request.sync" | "thread.project.adopt-folder"
+    ) {
+        return Ok(Vec::new());
+    }
+    let named = command
+        .field("projectId")
+        .and_then(Value::as_str)
+        .map(|id| crate::services::orchestration::decode::js_trim(id).to_owned());
+    store.read(|connection| {
+        let mut ids: Vec<String> = named.into_iter().collect();
+        if tag == "thread.project.adopt-folder"
+            && let Some(current) = connection
+                .query_row(
+                    "SELECT project_id FROM orchestration_v2_projection_threads
+                     WHERE thread_id = ?1",
+                    [command.thread_id().as_str()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+        {
+            ids.push(current);
+        }
+        let mut rows = Vec::new();
+        for id in ids {
+            if rows.iter().any(|row: &ProjectRow| row.id == id) {
+                continue;
+            }
+            let row = connection
+                .query_row(
+                    "SELECT workspace_root, archived_at FROM projection_projects
+                     WHERE project_id = ?1 AND deleted_at IS NULL",
+                    [&id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                )
+                .optional()?;
+            if let Some((workspace_root, archived_at)) = row {
+                rows.push(ProjectRow {
+                    id,
+                    workspace_root,
+                    archived: archived_at.is_some(),
+                });
+            }
+        }
+        Ok(rows)
+    })
+}
+
+/// `ThreadPullRequestKey` of a command, trimmed as its schema decodes it.
+fn pull_request_key(command: &ServerCommand) -> Option<(&str, &str, u64)> {
+    let number = command
+        .field("number")
+        .and_then(Value::as_u64)
+        .filter(|number| (1..=MAX_SAFE_INTEGER).contains(number))?;
+    Some((
+        command.field("host").and_then(nonempty_trimmed)?,
+        command.field("repository").and_then(nonempty_trimmed)?,
+        number,
+    ))
+}
+
+/// One event about the thread as a whole.
+fn thread_event(input: &mut DecideInput<'_>, thread: Map<String, Value>, kind: &str) -> Plan {
+    let mut base = input.base();
+    base.provider_instance_id = thread
+        .get("providerInstanceId")
+        .and_then(Value::as_str)
+        .map(ProviderInstanceId::new);
+    Plan::accepted().with_event(DomainEvent::new(
+        base,
+        EventKind::parse(kind).expect("event belongs to original catalog"),
+        Value::Object(thread),
+    ))
+}
+
+/// A `thread.pull-request-link-updated` event per updated link.
+fn link_updated(
+    input: &mut DecideInput<'_>,
+    thread: &Map<String, Value>,
+    links: Vec<Value>,
+) -> Plan {
+    let instance = thread
+        .get("providerInstanceId")
+        .and_then(Value::as_str)
+        .map(ProviderInstanceId::new);
+    let mut plan = Plan::accepted();
+    for link in links {
+        let mut base = input.base();
+        base.provider_instance_id = instance.clone();
+        plan.events.push(DomainEvent::new(
+            base,
+            EventKind::parse("thread.pull-request-link-updated")
+                .expect("event belongs to original catalog"),
+            link,
+        ));
+    }
+    plan
+}
+
+fn handoff_state(thread: &Map<String, Value>) -> Option<&str> {
+    thread
+        .get("handoff")
+        .and_then(|handoff| handoff.get("state"))
+        .and_then(Value::as_str)
+}
+
+/// `refuseMovedThread`.
+fn refuse_moved_thread(
+    command: &ServerCommand,
+    thread: &Map<String, Value>,
+) -> Result<(), Rejection> {
+    let state = match handoff_state(thread) {
+        Some("departing") => MovedState::Departing,
+        Some("departed") => MovedState::Departed,
+        _ => return Ok(()),
+    };
+    Err(Rejection::ThreadMoved {
+        command_id: command.command_id().clone(),
+        thread_id: command.thread_id().clone(),
+        label: thread
+            .get("handoff")
+            .and_then(|handoff| field(handoff, "label"))
+            .unwrap_or_default()
+            .to_owned(),
+        state,
+    })
+}
+
+/// The `thread.auto-settle` case of `dispatchOnce`: the sweep's settle, unless
+/// the thread changed since the sweep looked or a queued run may still start.
+fn auto_settle(input: DecideInput<'_>, thread: &Map<String, Value>) -> Decided {
+    let command = input.command;
+    let state = input.state;
+    let refused = || Rejection::Dispatch {
+        command_id: command.command_id().clone(),
+        command_type: command.type_tag().to_owned(),
+    };
+    let snapshot_at = command
+        .field("snapshotAt")
+        .and_then(Value::as_str)
+        .and_then(epoch_ms)
+        .ok_or_else(refused)?;
+    if let Some(settled_at) = command.field("settledAt") {
+        iso(settled_at).ok_or_else(refused)?;
+    }
+    // Recheck live state; changes and explicit overrides take precedence over the sweep snapshot.
+    if thread.get("settledOverride") != Some(&Value::Null)
+        || thread
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .and_then(epoch_ms)
+            .is_some_and(|updated| updated > snapshot_at)
+    {
+        return Err(refused().caused(format!(
+            "Thread {} changed before automatic settlement.",
+            command.thread_id()
+        )));
+    }
+    // The completion reaction starts or holds the queue just after a run ends; settling
+    // first would cancel an automatic wake it was about to start.
+    let ended = latest_executed_run(&state.runs)
+        .and_then(|run| field(run, "completedAt"))
+        .and_then(epoch_ms);
+    if let (Some(ended), Some(now)) = (ended, epoch_ms(input.now.as_str()))
+        && state.runs.iter().any(|run| status(run) == "queued")
+        && (now - ended).abs() < QUEUED_TURN_START_GRACE_MS
+    {
+        return Err(refused().caused(format!(
+            "Thread {} has a queued run that may still start.",
+            command.thread_id()
+        )));
+    }
+    let mut settle = json!({
+        "type": "thread.settle",
+        "commandId": command.command_id().as_str(),
+        "threadId": command.thread_id().as_str(),
+    });
+    if let Some(settled_at) = command.field("settledAt") {
+        settle["settledAt"] = settled_at.clone();
+    }
+    let settle = ServerCommand::decode_internal(&settle).map_err(|_| refused())?;
+    decide_owned(DecideInput {
+        state,
+        command: &settle,
+        now: input.now,
+        ids: input.ids,
+        policy: input.policy,
+    })
+    .map_err(|rejection| match rejection {
+        Rejection::Unsupported { .. } => {
+            Rejection::unported(command.command_id(), command.type_tag())
+        }
+        rejection => rejection,
+    })
+}
+
+/// `QUEUED_TURN_START_GRACE_MS`.
+const QUEUED_TURN_START_GRACE_MS: i64 = 2 * 60 * 1_000;
+
+/// `dispatchPullRequestWatchSync`: rechecks every watch the reactor read,
+/// records each read, and leaves the wake it carries to `dispatchMessage`.
+fn pull_request_watch_sync(mut input: DecideInput<'_>, thread: Map<String, Value>) -> Decided {
+    use super::thread_pull_requests as links;
+    let command = input.command;
+    let refused = || Rejection::Dispatch {
+        command_id: command.command_id().clone(),
+        command_type: command.type_tag().to_owned(),
+    };
+    let body = command.body();
+    let mut raw: Vec<&Map<String, Value>> = vec![body];
+    if let Some(others) = body.get("others").filter(|others| !others.is_null()) {
+        for other in others.as_array().ok_or_else(refused)? {
+            raw.push(other.as_object().ok_or_else(refused)?);
+        }
+    }
+    let entries = raw
+        .into_iter()
+        .map(read_watch_entry)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(refused)?
+        .into_iter()
+        .map(|entry| {
+            let link = links::visible_link(&thread, entry.host, entry.repository, entry.number);
+            (entry, link)
+        })
+        .collect::<Vec<_>>();
+    let wake = body.get("wake").filter(|wake| !wake.is_null());
+    let set = |key: &str| thread.get(key) != Some(&Value::Null);
+    let lineage = thread
+        .get("lineage")
+        .and_then(|lineage| lineage.get("relationshipToParent"))
+        .and_then(Value::as_str);
+    let inactive = set("archivedAt")
+        || thread.get("settledOverride").and_then(Value::as_str) == Some("settled")
+        || set("settledAt")
+        || matches!(handoff_state(&thread), Some("departing" | "departed"))
+        || (lineage == Some("subagent")
+            && thread.get("creationSource").and_then(Value::as_str) == Some("provider"));
+    // An idle thread dispatches immediately, bypassing queued-wake validation.
+    let monitor = wake
+        .and_then(|wake| wake.pointer("/notification/source/kind"))
+        .and_then(Value::as_str)
+        == Some("monitor");
+    let outdated: Vec<bool> = entries
+        .iter()
+        .map(|(entry, link)| {
+            monitor
+                && entry.watch.is_some()
+                && links::snapshot_ends_watch(
+                    link.as_ref().and_then(|link| link.get("snapshot")),
+                    entry.started_at,
+                )
+        })
+        .collect();
+    if entries.iter().any(|(entry, link)| {
+        link.as_ref().and_then(links::watch_started_at) != Some(entry.started_at)
+    }) || (wake.is_some() && inactive)
+        // One wake cannot drop the news of just some of its pull requests; the sender splits it.
+        || (entries.len() > 1 && outdated.iter().any(|outdated| *outdated))
+    {
+        return Err(refused()
+            .caused("The pull request watch ended or its thread settled while it was read."));
+    }
+    if present(&thread, "deletedAt") {
+        return Err(refused().caused(format!("Thread {} is deleted.", command.thread_id())));
+    }
+    let updated: Vec<Value> = entries
+        .iter()
+        .filter_map(|(entry, _)| links::watch_sync(&thread, entry))
+        .collect();
+    // The wake is a notification message, which `message.dispatch` does not carry out yet.
+    if wake.is_some() && !outdated[0] {
+        return Err(Rejection::unported(
+            command.command_id(),
+            command.type_tag(),
+        ));
+    }
+    Ok(link_updated(&mut input, &thread, updated))
+}
+
+/// `dispatchThreadProjectAdoptFolder`: moves a thread to a project rooted at
+/// the folder it already works in, so its cwd never changes.
+fn adopt_folder(mut input: DecideInput<'_>, mut thread: Map<String, Value>) -> Decided {
+    let command = input.command;
+    let refused = || Rejection::Dispatch {
+        command_id: command.command_id().clone(),
+        command_type: command.type_tag().to_owned(),
+    };
+    let reject =
+        |cause: String| refused().caused(format!("Thread {} {cause}", command.thread_id()));
+    if present(&thread, "deletedAt") {
+        return Err(reject("is deleted.".into()));
+    }
+    if input.state.has_active_work() {
+        return Err(reject(
+            "still has work in progress. Finish or stop it first.".into(),
+        ));
+    }
+    let project_id = command
+        .field("projectId")
+        .and_then(Value::as_str)
+        .ok_or_else(refused)?;
+    let row = |id: Option<&str>| {
+        input
+            .policy
+            .projects
+            .iter()
+            .find(|project| Some(project.id.as_str()) == id)
+    };
+    let Some(target) = row(Some(project_id)) else {
+        return Err(reject(format!(
+            "cannot move to missing project {project_id}."
+        )));
+    };
+    let current = row(thread.get("projectId").and_then(Value::as_str));
+    // The thread always lands in the project root, so the move must not change its cwd.
+    let cwd = thread
+        .get("worktreePath")
+        .and_then(Value::as_str)
+        .or(current.map(|project| project.workspace_root.as_str()));
+    if cwd != Some(target.workspace_root.as_str()) {
+        return Err(reject(format!(
+            "does not work in {}.",
+            target.workspace_root
+        )));
+    }
+    let now = json!(input.now);
+    thread.insert("projectId".into(), json!(project_id));
+    thread.insert("worktreePath".into(), Value::Null);
+    touch(&mut thread, &now);
+    Ok(thread_event(&mut input, thread, "thread.metadata-updated"))
+}
+
+/// `dispatchThreadLinkOriginAdopt`: lifts the fence from a thread that was
+/// moved here.
+fn adopt_link_origin(mut input: DecideInput<'_>, mut thread: Map<String, Value>) -> Decided {
+    let command = input.command;
+    if present(&thread, "deletedAt") {
+        return Err(Rejection::Dispatch {
+            command_id: command.command_id().clone(),
+            command_type: command.type_tag().to_owned(),
+        }
+        .caused(format!(
+            "Thread {} is deleted.",
+            thread
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or(command.thread_id().as_str())
+        )));
+    }
+    let Some(mut origin) = thread.get("linkOrigin").and_then(Value::as_object).cloned() else {
+        return Ok(Plan::accepted());
+    };
+    if origin.get("adopted") == Some(&Value::Bool(true)) {
+        return Ok(Plan::accepted());
+    }
+    origin.insert("adopted".into(), Value::Bool(true));
+    let now = json!(input.now);
+    thread.insert("linkOrigin".into(), Value::Object(origin));
+    touch(&mut thread, &now);
+    Ok(thread_event(&mut input, thread, "thread.metadata-updated"))
+}
+
+fn read_watch_entry(
+    entry: &Map<String, Value>,
+) -> Option<super::thread_pull_requests::WatchSyncEntry<'_>> {
+    let watch = entry.get("watch")?;
+    Some(super::thread_pull_requests::WatchSyncEntry {
+        host: entry.get("host")?.as_str()?,
+        repository: entry.get("repository")?.as_str()?,
+        number: entry.get("number")?.as_u64()?,
+        started_at: entry.get("startedAt")?.as_str()?,
+        watch: (!watch.is_null()).then_some(watch),
+        checks_pending_before: entry.contains_key("checksPendingBefore"),
+        ended_watch: entry.get("endedWatch").filter(|ended| !ended.is_null()),
+    })
 }
