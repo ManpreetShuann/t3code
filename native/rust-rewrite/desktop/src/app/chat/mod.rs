@@ -8,3 +8,5 @@ pub(crate) mod syntax;
 pub(crate) mod style;
 pub(crate) mod requests;
 pub(crate) mod work;
+pub(crate) mod time;
+pub(crate) mod timeline;
