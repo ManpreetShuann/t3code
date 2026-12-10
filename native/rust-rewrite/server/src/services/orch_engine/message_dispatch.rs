@@ -929,6 +929,23 @@ pub(crate) async fn intake(
     let thread_id = command.thread_id().as_str();
     match command.type_tag() {
         "message.dispatch" => {}
+        // `withCreationProvenance`: only the server stamps a link's origin,
+        // a remote parent or a workflow step, or folds in a first message.
+        "thread.create" => {
+            let mut payload = command.to_payload();
+            let object = payload.as_object_mut().ok_or_else(|| refused(command))?;
+            for stamped in [
+                "linkOrigin",
+                "delegatedFrom",
+                "initialMessage",
+                "workflowRun",
+            ] {
+                object.remove(stamped);
+            }
+            object.insert("createdBy".into(), json!("user"));
+            let stamped = ServerCommand::decode_client(&payload).map_err(|_| refused(command))?;
+            return Ok((stamped, None));
+        }
         // `RuntimePolicy.resolve` reads the project's root for the run's cwd.
         "prepared-run.release" => {
             let root = store

@@ -3,14 +3,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
-use super::decider::DecideInput;
+use super::command::ServerCommand;
+use super::decider::{DecideInput, RuntimePolicy};
 use super::errors::Rejection;
 use super::event::{DomainEvent, EventKind};
 use super::ids::{NodeId, ProviderInstanceId, RunId};
 use super::plan::{Decided, Plan};
-use super::state::{field, record_id};
+use super::state::{ThreadState, field, record_id};
 
 #[path = "message_dispatch.rs"]
 mod message_dispatch;
@@ -40,13 +41,11 @@ pub const OWNED_COMMANDS: &[&str] = &[
 
 pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
     match input.command.type_tag() {
-        // The first message and native imports ride on slices not ported yet;
-        // committing the bare thread would leave it idle with no run.
-        "thread.create"
-            if input.command.field("initialMessage").is_some()
-                || input.command.field("importedNativeThread").is_some() =>
-        {
-            None
+        // Native imports ride on a slice not ported yet; committing the bare
+        // thread would leave it without its provider thread.
+        "thread.create" if input.command.field("importedNativeThread").is_some() => None,
+        "thread.create" if input.command.field("initialMessage").is_some() => {
+            Some(create_with_first_message(input))
         }
         "thread.create" => Some(super::thread_create::decide(input)),
         "message.dispatch" => Some(message_dispatch::decide(input)),
@@ -58,6 +57,103 @@ pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
         }
         _ => queue_control::decide(input),
     }
+}
+
+/// `dispatchOnce`'s `thread.create` case: the thread, then `dispatchMessage`
+/// for `threadCreateInitialMessage`, in one plan, so no client sees the new
+/// thread idle before its run exists. The message is decided against the
+/// thread the first event creates, as `getProjectionWithPendingEvents` reads
+/// it. It skips what `dispatchOnce`'s `message.dispatch` case checks (the
+/// thread is new, so none of it applies) and the dispatch mode limit (a
+/// thread that does not exist has no shell to limit).
+fn create_with_first_message(input: DecideInput<'_>) -> Decided {
+    let DecideInput {
+        state,
+        command,
+        now,
+        ids,
+        policy,
+    } = input;
+    let refused = || Rejection::Dispatch {
+        command_id: command.command_id().clone(),
+        command_type: command.type_tag().to_owned(),
+    };
+    let message = first_message_command(command).ok_or_else(refused)?;
+    let mut plan = super::thread_create::decide(DecideInput {
+        state,
+        command,
+        now: now.clone(),
+        ids: &mut *ids,
+        policy,
+    })?;
+    let created = plan
+        .events
+        .first()
+        .map(|event| event.payload.clone())
+        .ok_or_else(refused)?;
+    let workspace_root = policy.project_workspace_root.clone().or_else(|| {
+        let project = command.field("projectId").and_then(Value::as_str)?;
+        policy
+            .projects
+            .iter()
+            .find(|row| row.id == project)
+            .map(|row| row.workspace_root.clone())
+    });
+    let policy = RuntimePolicy {
+        dispatch_mode_limit: None,
+        project_workspace_root: workspace_root,
+        ..policy.clone()
+    };
+    let seeded = ThreadState {
+        thread: Some(created),
+        updated_at: now.clone(),
+        ..ThreadState::default()
+    };
+    let sent = message_dispatch::decide(DecideInput {
+        state: &seeded,
+        command: &message,
+        now,
+        ids,
+        policy: &policy,
+    })?;
+    plan.events.extend(sent.events);
+    plan.effects.extend(sent.effects);
+    plan.cancel_unsettled = sent.cancel_unsettled;
+    plan.update_delegated_completion_only_run_id = sent.update_delegated_completion_only_run_id;
+    Ok(plan)
+}
+
+/// `threadCreateInitialMessage`: the `message.dispatch` a first message
+/// becomes, under the create command's id, model and provenance. A
+/// `workspaceStrategy` defers the start instead of starting at once.
+fn first_message_command(command: &ServerCommand) -> Option<ServerCommand> {
+    let initial = command.field("initialMessage")?.as_object()?;
+    let mut payload = Map::new();
+    for (name, value) in initial {
+        if name != "workspaceStrategy" {
+            payload.insert(name.clone(), value.clone());
+        }
+    }
+    payload.insert("type".into(), json!("message.dispatch"));
+    payload.insert("commandId".into(), json!(command.command_id()));
+    payload.insert("threadId".into(), json!(command.thread_id()));
+    payload.insert(
+        "modelSelection".into(),
+        command.field("modelSelection")?.clone(),
+    );
+    payload.insert(
+        "dispatchMode".into(),
+        match initial.get("workspaceStrategy") {
+            None => json!({"type": "start_immediately"}),
+            Some(strategy) => json!({"type": "defer_start", "workspaceStrategy": strategy}),
+        },
+    );
+    payload.insert("createdBy".into(), command.field("createdBy")?.clone());
+    payload.insert(
+        "creationSource".into(),
+        command.field("creationSource")?.clone(),
+    );
+    ServerCommand::decode_internal(&Value::Object(payload)).ok()
 }
 
 struct Queued<'a> {

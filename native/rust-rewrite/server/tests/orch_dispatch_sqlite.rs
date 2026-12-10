@@ -133,11 +133,11 @@ async fn the_committed_thread_survives_a_fresh_connection() {
 async fn an_unported_command_is_refused_without_writing() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = context(dir.path());
-    let mut with_message = create("cmd-first-send");
-    with_message["initialMessage"] = json!({
-        "messageId": "message-1", "text": "hello", "attachments": [],
+    let mut imported = create("cmd-first-send");
+    imported["importedNativeThread"] = json!({
+        "ref": {"driver": "codex", "nativeId": "native-1", "strength": "strong"},
     });
-    let refused = dispatch(&ctx, &with_message).await.unwrap_err();
+    let refused = dispatch(&ctx, &imported).await.unwrap_err();
     assert_eq!(refused["commandType"], "thread.create");
     assert!(
         refused["message"]

@@ -6,7 +6,7 @@
 use serde_json::{Map, Value, json};
 
 use super::decider::DecideInput;
-use super::errors::Rejection;
+use super::errors::{CeilingRefusal, Rejection, RuntimeMode};
 use super::event::{DomainEvent, EventKind};
 use super::ids::ProviderInstanceId;
 use super::plan::{Decided, Plan};
@@ -34,6 +34,23 @@ pub fn decide(mut input: DecideInput<'_>) -> Decided {
         .and_then(Value::as_str)
         .ok_or_else(refused)?
         .to_owned();
+    // `runtimeModeCeilingRefusal` over the `thread.created` event.
+    if let Some(ceiling) = input.policy.max_runtime_mode
+        && let Some(mode) = field("runtimeMode")
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(RuntimeMode::parse)
+        && mode.is_above(Some(ceiling))
+    {
+        return Err(Rejection::RuntimeModeAboveCeiling {
+            command_id: command.command_id().clone(),
+            thread_id: command.thread_id().clone(),
+            refused: CeilingRefusal::Mode,
+            runtime_mode: mode,
+            max_runtime_mode: ceiling,
+            organization: input.policy.organization.clone(),
+        });
+    }
     let thread_id = command.thread_id().as_str().to_owned();
     let now = json!(input.now);
 
