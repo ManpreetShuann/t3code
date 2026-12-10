@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub(crate) mod compose_state;
 pub(crate) mod composer_logic;
 pub(crate) mod keybindings;
 pub(crate) mod model_picker;

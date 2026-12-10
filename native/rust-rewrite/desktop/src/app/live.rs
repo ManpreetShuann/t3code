@@ -17,6 +17,7 @@ use crate::{
     composer::{Composer, SendRequested},
     live::{
         commands::ThreadAction,
+        server_config::ServerConfig,
         shell::ThreadEntry,
         store::{LiveStore, Status},
         thread::{RowKind, TranscriptRow},
@@ -24,6 +25,7 @@ use crate::{
 };
 
 use super::{
+    composer_bar::{ComposerBar, SendClicked},
     theme::{self, METRICS, Theme},
     widgets,
 };
@@ -31,6 +33,7 @@ use super::{
 pub(crate) struct LiveMain {
     store: Entity<LiveStore>,
     chat: Entity<Composer>,
+    bar: Entity<ComposerBar>,
     pairing: Entity<Composer>,
     rename: Entity<Composer>,
     renaming: bool,
@@ -49,12 +52,15 @@ impl LiveMain {
                 cx,
             )
         });
+        let config = cx.new(|cx| ServerConfig::new(store.clone(), cx));
+        let bar = cx.new(|cx| ComposerBar::new(store.clone(), config, chat.clone(), cx));
         let pairing =
             cx.new(|cx| Composer::with_placeholder("Paste the pairing link or code", false, cx));
         let rename = cx.new(|cx| Composer::with_placeholder("Thread title", false, cx));
         let subscriptions = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe(&chat, |view, _, _: &SendRequested, cx| view.send(cx)),
+            cx.subscribe(&bar, |view, _, _: &SendClicked, cx| view.send(cx)),
             cx.subscribe(&pairing, |view, _, _: &SendRequested, cx| view.pair(cx)),
             cx.subscribe(&rename, |view, _, _: &SendRequested, cx| {
                 view.apply_rename(cx)
@@ -63,6 +69,7 @@ impl LiveMain {
         Self {
             store,
             chat,
+            bar,
             pairing,
             rename,
             renaming: false,
@@ -117,11 +124,12 @@ impl LiveMain {
         }
         let text = self.chat.read(cx).draft().to_owned();
         let project = self.project_for_new_thread(cx);
+        let options = self.bar.read(cx).options_for_send(cx);
         let task = self.store.update(cx, |store, cx| {
             if store.selected.is_some() {
-                store.send_message(text, cx)
+                store.send_composed(text, options, cx)
             } else if let Some(project) = project {
-                store.new_thread(project, Some(text), cx)
+                store.new_thread_composed(project, text, options, cx)
             } else {
                 Task::ready(Err("Add a project to the server first.".to_owned()))
             }
@@ -528,9 +536,12 @@ impl Render for LiveMain {
                 div()
                     .flex()
                     .flex_shrink_0()
+                    .flex_col()
+                    .gap_2()
                     .p_3()
                     .when(!has_project, |bar| bar.opacity(0.5))
-                    .child(self.chat.clone()),
+                    .child(self.chat.clone())
+                    .child(self.bar.clone()),
             )
     }
 }
