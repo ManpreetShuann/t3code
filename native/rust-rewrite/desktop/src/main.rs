@@ -14,6 +14,7 @@ mod files_dock_width;
 mod files_panel;
 mod fixture_acp_ui;
 mod fixture_keybindings_data;
+mod live;
 mod original_new_thread_dialog;
 mod project_app;
 mod project_chat_data;
