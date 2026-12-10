@@ -2,6 +2,7 @@
 // reports which ones the Rust server does not handle.
 //
 //   /opt/node22/bin/node tools/verify-route-parity.mjs [--json] [--only-missing]
+//   /opt/node22/bin/node tools/verify-route-parity.mjs --rpc-methods > server/fixtures/rpc-methods.json
 //
 // T3_ORIGINAL_DIR (default /home/user/t3code-original) is the reference
 // checkout. Exit status is 0 whatever the gap, so the tool can run in a
@@ -177,6 +178,10 @@ const httpRoutes = originalRoutes.filter((route) => {
 
 const { WsRpcGroup } = await import(`${contractsDir}/src/rpc.ts`);
 const rpcMethods = [...WsRpcGroup.requests.keys()];
+if (args.has("--rpc-methods")) {
+  console.log(JSON.stringify(rpcMethods, null, 2));
+  process.exit(0);
+}
 
 // ---------------------------------------------------------- Rust sources
 
@@ -265,24 +270,35 @@ function httpStatus(route) {
       return { status: "routed", where: `${where} (${pattern})` };
     }
   }
-  if (route.method === "ANY" || route.path === "*") {
-    return { status: "missing", where: "" };
+  if (route.path === "*") {
+    const fallback = rustFiles.find((file) => file.text.includes(".fallback("));
+    return fallback === undefined
+      ? { status: "missing", where: "" }
+      : { status: "routed", where: `${fallback.path} (fallback)` };
   }
+  if (route.method === "ANY") return { status: "missing", where: "" };
   const literal = literalPaths.get(path);
   if (literal !== undefined) return { status: "literal", where: literal };
   return { status: "missing", where: "" };
 }
 
 function rpcStatus(tag) {
-  const where = rustFiles.filter((file) => file.text.includes(`"${tag}"`)).map((file) => file.path);
-  return where.length === 0 ? { status: "missing", where: "" } : { status: "handled", where: where[0] };
+  // A match arm (`"tag" =>`, `"tag" |`) answers the method; a tag that only
+  // appears in a table or catalog does not.
+  const arm = new RegExp(`"${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\s*(?:=>|\\|)`);
+  const answering = rustFiles.filter((file) => arm.test(file.text)).map((file) => file.path);
+  if (answering.length > 0) return { status: "handled", where: answering[0] };
+  const mentioned = rustFiles.filter((file) => file.text.includes(`"${tag}"`)).map((file) => file.path);
+  return mentioned.length === 0
+    ? { status: "missing", where: "" }
+    : { status: "listed", where: mentioned[0] };
 }
 
 const httpRows = httpRoutes.map((route) => ({ ...route, ...httpStatus(route) }));
 const rpcRows = rpcMethods.map((tag) => ({ tag, ...rpcStatus(tag) }));
 
 const missingHttp = httpRows.filter((row) => row.status === "missing");
-const missingRpc = rpcRows.filter((row) => row.status === "missing");
+const missingRpc = rpcRows.filter((row) => row.status !== "handled");
 
 if (asJson) {
   console.log(JSON.stringify({ http: httpRows, rpc: rpcRows }, null, 2));
@@ -306,6 +322,10 @@ if (asJson) {
     `http: ${httpRows.length} original routes, ${httpRows.filter((row) => row.status === "routed").length} routed, ` +
       `${httpRows.filter((row) => row.status === "literal").length} literal-only, ${missingHttp.length} missing`,
   );
-  console.log(`rpc: ${rpcRows.length} original methods, ${rpcRows.length - missingRpc.length} handled, ${missingRpc.length} missing`);
+  console.log(
+    `rpc: ${rpcRows.length} original methods, ${rpcRows.length - missingRpc.length} handled, ` +
+      `${missingRpc.filter((row) => row.status === "listed").length} only listed in a table, ` +
+      `${missingRpc.filter((row) => row.status === "missing").length} missing`,
+  );
 }
 

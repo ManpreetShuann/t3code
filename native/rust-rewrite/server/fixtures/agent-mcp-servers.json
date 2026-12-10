@@ -1,0 +1,527 @@
+[
+  {
+    "name": "a server several agents share is listed once with each file",
+    "files": {
+      ".claude.json": "{\"mcpServers\":{\"notes\":{\"command\":\"notes-mcp\",\"args\":[]},\"old\":{\"type\":\"sse\",\"url\":\"https://old.example\"}}}",
+      ".cursor/mcp.json": "{ // mine\n \"mcpServers\": {\"notes\":{\"command\":\"notes-mcp\",\"args\":[]}} }"
+    },
+    "env": {},
+    "expected": {
+      "servers": [
+        {
+          "name": "notes",
+          "transport": {
+            "type": "stdio",
+            "command": "notes-mcp",
+            "args": [],
+            "env": []
+          },
+          "valuesToEnter": [],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Claude",
+              "driver": "claudeAgent",
+              "file": "~/.claude.json"
+            },
+            {
+              "agent": "Grok Build",
+              "driver": "cursor",
+              "file": "~/.cursor/mcp.json"
+            }
+          ]
+        },
+        {
+          "name": "old",
+          "valuesToEnter": [],
+          "dropped": [],
+          "unsupported": "sse",
+          "sources": [
+            {
+              "agent": "Claude",
+              "driver": "claudeAgent",
+              "file": "~/.claude.json"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "written secrets stay behind and references come along",
+    "files": {
+      ".claude.json": "{\"mcpServers\":{\"tracker\":{\"type\":\"http\",\"url\":\"https://tracker.example/mcp\",\"headers\":{\"Authorization\":\"Bearer sk-live-123\",\"X-Team\":\"${TEAM_ID}\",\"X-Env\":\"Bearer ${env:API_TOKEN}\",\"X-Key\":\"${KEY:-sk-live-456}\",\"X-Num\":7}},\"runner\":{\"command\":\"  run-it \",\"args\":[\"--a\",3,\"--b\"],\"env\":{\"TOKEN\":\"secret\",\"REF\":\"${HOME_REF}\"},\"cwd\":\"/srv\",\"timeout\":30,\"disabled\":true}}}"
+    },
+    "env": {},
+    "expected": {
+      "servers": [
+        {
+          "name": "tracker",
+          "transport": {
+            "type": "http",
+            "url": "https://tracker.example/mcp",
+            "headers": [
+              {
+                "name": "Authorization",
+                "value": "",
+                "sensitive": true
+              },
+              {
+                "name": "X-Team",
+                "value": "${TEAM_ID}",
+                "sensitive": false
+              },
+              {
+                "name": "X-Env",
+                "value": "Bearer ${env:API_TOKEN}",
+                "sensitive": false
+              },
+              {
+                "name": "X-Key",
+                "value": "",
+                "sensitive": true
+              }
+            ]
+          },
+          "valuesToEnter": [
+            "Authorization header",
+            "X-Key header"
+          ],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Claude",
+              "driver": "claudeAgent",
+              "file": "~/.claude.json"
+            }
+          ]
+        },
+        {
+          "name": "runner",
+          "transport": {
+            "type": "stdio",
+            "command": "run-it",
+            "args": [
+              "--a",
+              "--b"
+            ],
+            "env": [
+              {
+                "name": "TOKEN",
+                "value": "",
+                "sensitive": true
+              },
+              {
+                "name": "REF",
+                "value": "${HOME_REF}",
+                "sensitive": false
+              }
+            ]
+          },
+          "valuesToEnter": [
+            "TOKEN"
+          ],
+          "dropped": [
+            "cwd",
+            "timeout"
+          ],
+          "sources": [
+            {
+              "agent": "Claude",
+              "driver": "claudeAgent",
+              "file": "~/.claude.json",
+              "disabled": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "claude projects add their own servers with a project folder",
+    "files": {
+      ".claude.json": "{\"mcpServers\":{\"shared\":{\"command\":\"shared\"}},\"projects\":{\"{home}/work/app\":{\"mcpServers\":{\"local\":{\"url\":\"https://local.example/mcp\"}}},\"/elsewhere/app\":{\"mcpServers\":{\"shared\":{\"command\":\"shared\"},\"off\":{\"command\":\"off\",\"enabled\":false}}},\"/not/a/record\":4}}"
+    },
+    "env": {},
+    "expected": {
+      "servers": [
+        {
+          "name": "shared",
+          "transport": {
+            "type": "stdio",
+            "command": "shared",
+            "args": [],
+            "env": []
+          },
+          "valuesToEnter": [],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Claude",
+              "driver": "claudeAgent",
+              "file": "~/.claude.json"
+            },
+            {
+              "agent": "Claude",
+              "driver": "claudeAgent",
+              "file": "~/.claude.json",
+              "project": "/elsewhere/app"
+            }
+          ]
+        },
+        {
+          "name": "local",
+          "transport": {
+            "type": "http",
+            "url": "https://local.example/mcp",
+            "headers": []
+          },
+          "valuesToEnter": [],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Claude",
+              "driver": "claudeAgent",
+              "file": "~/.claude.json",
+              "project": "~/work/app"
+            }
+          ]
+        },
+        {
+          "name": "off",
+          "transport": {
+            "type": "stdio",
+            "command": "off",
+            "args": [],
+            "env": []
+          },
+          "valuesToEnter": [],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Claude",
+              "driver": "claudeAgent",
+              "file": "~/.claude.json",
+              "project": "/elsewhere/app",
+              "disabled": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "codex tables read passed-through variables, bearer tokens and header variables",
+    "files": {
+      ".codex/config.toml": "[mcp_servers.notes]\ncommand = \"notes-mcp\"\nargs = [\"--stdio\"]\nenv_vars = [\"NOTES_HOME\", \"NOTES_TEAM\", 7]\ncwd = \"/srv\"\n\n[mcp_servers.notes.env]\nNOTES_TEAM = \"${TEAM}\"\nNOTES_SECRET = \"hunter2\"\n\n[mcp_servers.tracker]\nurl = \"https://tracker.example/mcp\"\nbearer_token_env_var = \"TRACKER_TOKEN\"\nenabled = false\nstartup_timeout_sec = 20\n\n[mcp_servers.tracker.http_headers]\nauthorization = \"Bearer abc\"\nX-Team = \"${TEAM}\"\n\n[mcp_servers.tracker.env_http_headers]\nX-Region = \"REGION\"\nAuthorization = \"AUTH_FROM_ENV\"\n\n[mcp_servers.empty]\ncwd = \"/nowhere\"\n"
+    },
+    "env": {},
+    "expected": {
+      "servers": [
+        {
+          "name": "notes",
+          "transport": {
+            "type": "stdio",
+            "command": "notes-mcp",
+            "args": [
+              "--stdio"
+            ],
+            "env": [
+              {
+                "name": "NOTES_TEAM",
+                "value": "${TEAM}",
+                "sensitive": false
+              },
+              {
+                "name": "NOTES_SECRET",
+                "value": "",
+                "sensitive": true
+              },
+              {
+                "name": "NOTES_HOME",
+                "value": "${NOTES_HOME:-}",
+                "sensitive": false
+              }
+            ]
+          },
+          "valuesToEnter": [
+            "NOTES_SECRET"
+          ],
+          "dropped": [
+            "cwd"
+          ],
+          "sources": [
+            {
+              "agent": "Codex",
+              "driver": "codex",
+              "file": "~/.codex/config.toml"
+            }
+          ]
+        },
+        {
+          "name": "tracker",
+          "transport": {
+            "type": "http",
+            "url": "https://tracker.example/mcp",
+            "headers": [
+              {
+                "name": "authorization",
+                "value": "",
+                "sensitive": true
+              },
+              {
+                "name": "X-Team",
+                "value": "${TEAM}",
+                "sensitive": false
+              },
+              {
+                "name": "X-Region",
+                "value": "${REGION:-}",
+                "sensitive": false
+              }
+            ]
+          },
+          "valuesToEnter": [
+            "authorization header"
+          ],
+          "dropped": [
+            "startup_timeout_sec"
+          ],
+          "sources": [
+            {
+              "agent": "Codex",
+              "driver": "codex",
+              "file": "~/.codex/config.toml",
+              "disabled": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "environment variables move the claude and codex config",
+    "files": {
+      ".claude.json": "{\"mcpServers\":{\"ignored\":{\"command\":\"ignored\"}}}",
+      "claude-cfg/.claude.json": "{\"mcpServers\":{\"moved\":{\"command\":\"moved\"}}}",
+      "codex-cfg/config.toml": "[mcp_servers.moved]\ncommand = \"moved-codex\"\n"
+    },
+    "env": {
+      "CLAUDE_CONFIG_DIR": "{home}/claude-cfg",
+      "CODEX_HOME": " {home}/codex-cfg "
+    },
+    "expected": {
+      "servers": [
+        {
+          "name": "moved",
+          "transport": {
+            "type": "stdio",
+            "command": "moved",
+            "args": [],
+            "env": []
+          },
+          "valuesToEnter": [],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Claude",
+              "driver": "claudeAgent",
+              "file": "~/claude-cfg/.claude.json"
+            }
+          ]
+        },
+        {
+          "name": "moved",
+          "transport": {
+            "type": "stdio",
+            "command": "moved-codex",
+            "args": [],
+            "env": []
+          },
+          "valuesToEnter": [],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Codex",
+              "driver": "codex",
+              "file": "~/codex-cfg/config.toml"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "jsonc comments and trailing commas, kiro antigravity and fx files",
+    "files": {
+      ".kiro/settings/mcp.json": "{\n // a\n \"mcpServers\": { \"k\": { \"command\": \"kiro-mcp\", /* inline */ \"args\": [\"x\",], }, }, }",
+      ".gemini/antigravity/mcp_config.json": "{\"mcpServers\":{\"a\":{\"serverUrl\":\"https://a.example/mcp\"}}}",
+      ".fx/mcp.json": "{\"mcpServers\":{\"f\":{\"httpUrl\":\"https://f.example/mcp\",\"type\":\"sse\"}}}"
+    },
+    "env": {},
+    "expected": {
+      "servers": [
+        {
+          "name": "k",
+          "transport": {
+            "type": "stdio",
+            "command": "kiro-mcp",
+            "args": [
+              "x"
+            ],
+            "env": []
+          },
+          "valuesToEnter": [],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Kiro",
+              "driver": "kiro",
+              "file": "~/.kiro/settings/mcp.json"
+            }
+          ]
+        },
+        {
+          "name": "a",
+          "transport": {
+            "type": "http",
+            "url": "https://a.example/mcp",
+            "headers": []
+          },
+          "valuesToEnter": [],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Antigravity",
+              "driver": "antigravity",
+              "file": "~/.gemini/antigravity/mcp_config.json"
+            }
+          ]
+        },
+        {
+          "name": "f",
+          "valuesToEnter": [],
+          "dropped": [],
+          "unsupported": "sse",
+          "sources": [
+            {
+              "agent": "fx",
+              "driver": "fx",
+              "file": "~/.fx/mcp.json"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "unreadable files and entries that do not decode name no server",
+    "files": {
+      ".claude.json": "{ not json at all",
+      ".codex/config.toml": "[mcp_servers.x\ncommand = 1",
+      ".cursor/mcp.json": "{\"mcpServers\":{\"blank\":{\"command\":\"   \"},\"noUrl\":{\"type\":\"http\"},\"badName\":{\"command\":\"x\",\"env\":{\" \":\"v\"}},\"notRecord\":5,\"good\":{\"command\":\"ok\",\"env\":{\" PADDED \":\"${ref}\"}}}}"
+    },
+    "env": {},
+    "expected": {
+      "servers": [
+        {
+          "name": "good",
+          "transport": {
+            "type": "stdio",
+            "command": "ok",
+            "args": [],
+            "env": [
+              {
+                "name": "PADDED",
+                "value": "${ref}",
+                "sensitive": false
+              }
+            ]
+          },
+          "valuesToEnter": [],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Grok Build",
+              "driver": "cursor",
+              "file": "~/.cursor/mcp.json"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "integer-like names list first and a repeated name keeps its first place",
+    "files": {
+      ".cursor/mcp.json": "{\"mcpServers\":{\"b\":{\"command\":\"x\"},\"2\":{\"command\":\"y\"},\"1\":{\"command\":\"z\"},\"b\":{\"command\":\"x2\"}}}"
+    },
+    "env": {},
+    "expected": {
+      "servers": [
+        {
+          "name": "1",
+          "transport": {
+            "type": "stdio",
+            "command": "z",
+            "args": [],
+            "env": []
+          },
+          "valuesToEnter": [],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Grok Build",
+              "driver": "cursor",
+              "file": "~/.cursor/mcp.json"
+            }
+          ]
+        },
+        {
+          "name": "2",
+          "transport": {
+            "type": "stdio",
+            "command": "y",
+            "args": [],
+            "env": []
+          },
+          "valuesToEnter": [],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Grok Build",
+              "driver": "cursor",
+              "file": "~/.cursor/mcp.json"
+            }
+          ]
+        },
+        {
+          "name": "b",
+          "transport": {
+            "type": "stdio",
+            "command": "x2",
+            "args": [],
+            "env": []
+          },
+          "valuesToEnter": [],
+          "dropped": [],
+          "sources": [
+            {
+              "agent": "Grok Build",
+              "driver": "cursor",
+              "file": "~/.cursor/mcp.json"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "no config files at all",
+    "files": {},
+    "env": {},
+    "expected": {
+      "servers": []
+    }
+  }
+]

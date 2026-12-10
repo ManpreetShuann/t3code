@@ -4,6 +4,7 @@
 //! returns `None` for a tag it does not own, so the RPC connection can try
 //! families in turn without a central method table that every family edits.
 
+pub mod agent_mcp_servers;
 pub mod cloud_speech;
 pub mod device;
 pub mod files;
@@ -184,6 +185,9 @@ pub async fn route(
         return Some(reply);
     }
     if let Some(reply) = orch_engine::dispatch(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = agent_mcp_servers::dispatch(ctx, tag, payload).await {
         return Some(reply);
     }
     scheduled::dispatch(ctx, tag, payload).await
