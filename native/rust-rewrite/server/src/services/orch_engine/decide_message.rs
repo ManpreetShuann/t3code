@@ -12,10 +12,15 @@ use super::ids::{NodeId, ProviderInstanceId, RunId};
 use super::plan::{Decided, Plan};
 use super::state::{field, record_id};
 
+#[path = "message_dispatch.rs"]
+mod message_dispatch;
 #[path = "queue_control.rs"]
 mod queue_control;
 
+pub(crate) use message_dispatch::intake as message_intake;
+
 pub const OWNED_COMMANDS: &[&str] = &[
+    "message.dispatch",
     "queued-run.reorder",
     "queued-run.edit",
     "queued-run.cancel",
@@ -38,6 +43,7 @@ pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
             None
         }
         "thread.create" => Some(super::thread_create::decide(input)),
+        "message.dispatch" => Some(message_dispatch::decide(input)),
         "queued-run.reorder" => Some(reorder(input)),
         "queued-run.edit" => Some(edit(input)),
         "queued-run.cancel" => Some(cancel(input)),

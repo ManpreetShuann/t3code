@@ -296,9 +296,14 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
                 .and_then(Value::as_bool)
         })
         .unwrap_or(false);
+    let (command, project_workspace_root) =
+        match decide_message::message_intake(&ctx.state_dir, store.as_ref(), &command).await {
+            Ok(checked) => checked,
+            Err(rejection) => return Some(command_reply(&command, Err(rejection))),
+        };
     let provider_instances = if matches!(
         command.type_tag(),
-        "thread.model-selection.set" | "provider.switch"
+        "thread.model-selection.set" | "provider.switch" | "message.dispatch"
     ) {
         super::provider_instances::load(&ctx.state_dir)
     } else {
@@ -308,6 +313,7 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
         granted_scopes: ctx.granted_scopes.clone(),
         thread_groups_enabled,
         provider_instances,
+        project_workspace_root,
         ..decider::RuntimePolicy::default()
     };
     let outcome = execute(store.as_ref(), &command, &policy).await;

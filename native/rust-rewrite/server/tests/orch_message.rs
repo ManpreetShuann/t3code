@@ -382,3 +382,415 @@ fn cancel_refuses_guest_automatic_cross_scope_and_missing_companions() {
     assert!(answer.is_err());
     assert_eq!(issued, 0);
 }
+
+// `message.dispatch` against plans captured from the original orchestrator
+// by `tools/capture-orch-message.mjs`, then the cases the capture cannot
+// reach without a provider runtime.
+mod dispatch {
+    use serde_json::{Value, json};
+    use t3_native_server::services::orch_engine::{
+        self,
+        command::ServerCommand,
+        decider::{DecideInput, RuntimePolicy},
+        errors::{Rejection, RuntimeMode},
+        ids::{IdAllocator, Timestamp},
+        plan::Decided,
+        state::ThreadState,
+    };
+    use t3_native_server::services::provider_instances::{self, Host};
+
+    const WORKSPACE: &str = "/capture-workspace";
+    const NOW: &str = "2026-12-01T10:00:00.000Z";
+
+    fn projected(before: &Value) -> ThreadState {
+        let list = |key: &str| before[key].as_array().cloned().unwrap_or_default();
+        ThreadState {
+            thread: Some(before["thread"].clone()),
+            runs: list("runs"),
+            attempts: list("attempts"),
+            nodes: list("nodes"),
+            subagents: list("subagents"),
+            provider_sessions: list("providerSessions"),
+            provider_threads: list("providerThreads"),
+            provider_turns: list("providerTurns"),
+            runtime_requests: list("runtimeRequests"),
+            messages: list("messages"),
+            plans: list("plans"),
+            turn_items: list("turnItems"),
+            checkpoint_scopes: list("checkpointScopes"),
+            checkpoints: list("checkpoints"),
+            context_handoffs: list("contextHandoffs"),
+            context_transfers: list("contextTransfers"),
+            ..ThreadState::default()
+        }
+    }
+
+    /// The capture writes a long run of one character as `{"$repeat", "count"}`.
+    fn expand(value: Value) -> Value {
+        match value {
+            Value::Object(map) if map.contains_key("$repeat") => {
+                let text = map["$repeat"].as_str().unwrap();
+                Value::String(text.repeat(map["count"].as_u64().unwrap() as usize))
+            }
+            Value::Object(map) => {
+                Value::Object(map.into_iter().map(|(k, v)| (k, expand(v))).collect())
+            }
+            Value::Array(items) => Value::Array(items.into_iter().map(expand).collect()),
+            other => other,
+        }
+    }
+
+    /// What the comparison ignores: random event ids, the turn-item ordinal the
+    /// store renumbers on commit, and the provider-thread defaults the original's
+    /// event decode fills in.
+    fn comparable(mut event: Value) -> Value {
+        let object = event.as_object_mut().unwrap();
+        object.remove("id");
+        let kind = object["type"].as_str().unwrap().to_owned();
+        let payload = object.get_mut("payload").unwrap().as_object_mut().unwrap();
+        if kind == "turn-item.updated" {
+            payload.remove("ordinal");
+        }
+        if kind == "provider-thread.updated" {
+            for (key, default) in [
+                ("pendingBackgroundTasks", json!([])),
+                ("contextUsage", Value::Null),
+                ("nativeMetadata", Value::Null),
+                ("goal", Value::Null),
+            ] {
+                if payload.get(key) == Some(&default) {
+                    payload.remove(key);
+                }
+            }
+        }
+        event
+    }
+
+    fn registry() -> provider_instances::ProviderInstances {
+        let host = Host {
+            home: "/home/capture".into(),
+            cwd: "/".into(),
+            env: Default::default(),
+        };
+        provider_instances::from_settings_text("{}", &host)
+    }
+
+    fn policy() -> RuntimePolicy {
+        RuntimePolicy {
+            provider_instances: registry(),
+            project_workspace_root: Some(WORKSPACE.to_owned()),
+            ..RuntimePolicy::default()
+        }
+    }
+
+    fn decide(state: &ThreadState, command: &Value, now: &str, policy: &RuntimePolicy) -> Decided {
+        let command = ServerCommand::decode_client(command).unwrap();
+        let mut ids = IdAllocator::seeded((1..=40).map(|n| format!("event-{n}")));
+        orch_engine::dispatch::decide(DecideInput {
+            state,
+            command: &command,
+            now: Timestamp::new(now),
+            ids: &mut ids,
+            policy,
+        })
+        .expect("message.dispatch is decided")
+    }
+
+    #[test]
+    fn message_plans_match_the_original_capture() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../fixtures/orch-message-capture.json")).unwrap();
+        assert_eq!(cases.len(), 15);
+        for case in cases.into_iter().map(expand) {
+            let label = case["label"].as_str().unwrap();
+            let state = if case["before"].is_null() {
+                ThreadState::default()
+            } else {
+                projected(&case["before"])
+            };
+            let decided = decide(
+                &state,
+                &case["command"],
+                case["now"].as_str().unwrap(),
+                &policy(),
+            );
+            if case["accepted"] == false {
+                let rejection = decided.expect_err(label);
+                let error = &case["error"];
+                assert_eq!(rejection.tag(), error["tag"], "{label}");
+                assert_eq!(rejection.message(), error["message"], "{label}");
+                assert_eq!(
+                    rejection
+                        .user_facing_detail()
+                        .map(Value::String)
+                        .unwrap_or(Value::Null),
+                    error["detail"],
+                    "{label}"
+                );
+                continue;
+            }
+            let plan = decided.unwrap_or_else(|rejection| panic!("{label}: {rejection:?}"));
+            let expected: Vec<Value> = case["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .cloned()
+                .map(comparable)
+                .collect();
+            let planned: Vec<Value> = plan
+                .events
+                .iter()
+                .map(|event| comparable(event.to_wire()))
+                .collect();
+            assert_eq!(planned, expected, "{label}");
+            let effects: Vec<Value> = plan
+                .effects
+                .iter()
+                .map(
+                    |effect| json!({"id": effect.id.as_str(), "request": effect.request.to_wire()}),
+                )
+                .collect();
+            assert_eq!(
+                effects,
+                case["effects"].as_array().unwrap().clone(),
+                "{label}"
+            );
+        }
+    }
+
+    fn idle() -> ThreadState {
+        ThreadState {
+            thread: Some(json!({
+                "createdBy": "user", "creationSource": "web", "id": "thread-1",
+                "projectId": "project-1", "title": "Named", "providerInstanceId": "codex",
+                "modelSelection": {"instanceId": "codex", "model": "gpt-5.1-codex"},
+                "runtimeMode": "full-access", "interactionMode": "default", "branch": null,
+                "worktreePath": null, "pullRequests": [], "activeProviderThreadId": null,
+                "lineage": {"parentThreadId": null, "relationshipToParent": null,
+                            "rootThreadId": "thread-1"},
+                "forkedFrom": null, "createdAt": NOW, "updatedAt": NOW, "archivedAt": null,
+                "settledOverride": null, "settledAt": null, "snoozedUntil": null, "snoozedAt": null,
+                "lastVisitedAt": NOW, "deletedAt": null,
+            })),
+            ..ThreadState::default()
+        }
+    }
+
+    fn send(extra: Value) -> Value {
+        let mut command = json!({
+            "type": "message.dispatch", "commandId": "command-1", "threadId": "thread-1",
+            "messageId": "message-1", "text": "hello", "attachments": [],
+            "dispatchMode": {"type": "start_immediately"}, "createdBy": "user",
+            "creationSource": "web",
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            command[key] = value.clone();
+        }
+        command
+    }
+
+    fn unported(decided: Decided) -> bool {
+        matches!(decided, Err(Rejection::Unsupported { .. }))
+    }
+
+    fn detail(decided: Decided) -> String {
+        decided
+            .unwrap_err()
+            .user_facing_detail()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn seams_without_a_runtime_are_not_available_yet() {
+        let state = idle();
+        for extra in [
+            json!({"guestMessageId": "guest-1"}),
+            json!({"restartContinuationOfRunId": "run-0"}),
+            json!({"manualContinuationOfRunId": "run-0"}),
+            json!({"steerFollowUpOfRunId": "run-0"}),
+            json!({"idleCompaction": "beforeCacheExpires"}),
+            json!({"sourcePlanRef": {"threadId": "thread-1", "planId": "plan-1"}}),
+            json!({"text": "/goal ship it"}),
+            json!({"dispatchMode": {"type": "defer_start"}}),
+            json!({"createdBy": "agent", "creationSource": "server",
+               "dispatchMode": {"type": "queue_after_active"},
+               "notification": {"source": {"kind": "system"}, "outcome": "updated",
+                                "summary": "Ping"}}),
+        ] {
+            assert!(
+                unported(decide(&state, &send(extra.clone()), NOW, &policy())),
+                "{extra}"
+            );
+        }
+        // A provider that waits on a secret, and one whose session sharing a probe decides.
+        let mut with_opencode = state.clone();
+        with_opencode.thread.as_mut().unwrap()["modelSelection"] =
+            json!({"instanceId": "opencode", "model": "m"});
+        with_opencode.thread.as_mut().unwrap()["providerInstanceId"] = json!("opencode");
+        let settings = r#"{"providerInstances":{"opencode":{"driver":"opencode","enabled":true}}}"#;
+        let opencode = RuntimePolicy {
+            provider_instances: provider_instances::from_settings_text(
+                settings,
+                &Host {
+                    home: "/h".into(),
+                    cwd: "/".into(),
+                    env: Default::default(),
+                },
+            ),
+            ..policy()
+        };
+        assert!(unported(decide(
+            &with_opencode,
+            &send(json!({})),
+            NOW,
+            &opencode
+        )));
+    }
+
+    #[test]
+    fn refusals_carry_the_original_details() {
+        let state = idle();
+        let mut subagent = state.clone();
+        let thread = subagent.thread.as_mut().unwrap();
+        thread["creationSource"] = json!("provider");
+        thread["lineage"]["relationshipToParent"] = json!("subagent");
+        assert!(matches!(
+            decide(&subagent, &send(json!({})), NOW, &policy()),
+            Err(Rejection::SubagentThreadReadOnly { .. })
+        ));
+
+        let mut moved = state.clone();
+        moved.thread.as_mut().unwrap()["handoff"] = json!({"state": "departed", "label": "Laptop"});
+        let refused = decide(&moved, &send(json!({})), NOW, &policy()).unwrap_err();
+        assert_eq!(
+            refused.message(),
+            "This thread moved to Laptop. Continue it there."
+        );
+
+        assert_eq!(
+            detail(decide(
+                &state,
+                &send(json!({"delegatedCompletion": {"parentRunId": "run-0", "generation": 1}})),
+                NOW,
+                &policy()
+            )),
+            "Delegated completion delivery must be a server-created queued message."
+        );
+
+        let no_project = RuntimePolicy {
+            project_workspace_root: None,
+            ..policy()
+        };
+        assert_eq!(
+            detail(decide(&state, &send(json!({})), NOW, &no_project)),
+            "Project not found."
+        );
+
+        let unknown = send(json!({"modelSelection": {"instanceId": "nowhere", "model": "m"}}));
+        let refused = decide(&state, &unknown, NOW, &policy()).unwrap_err();
+        assert_eq!(refused.tag(), "OrchestratorProviderAdapterError");
+        assert_eq!(
+            refused.user_facing_detail().unwrap(),
+            "No orchestration provider adapter is registered for nowhere."
+        );
+
+        let ceiling = RuntimePolicy {
+            max_runtime_mode: Some(RuntimeMode::Auto),
+            organization: "Acme".into(),
+            ..policy()
+        };
+        assert_eq!(
+            detail(decide(&state, &send(json!({})), NOW, &ceiling)),
+            "Acme limits threads to Auto. Switch this thread's mode to continue."
+        );
+    }
+
+    #[test]
+    fn a_user_send_releases_a_held_queue_and_waits_behind_the_active_run() {
+        let mut state = idle();
+        state.provider_threads = vec![json!({
+            "id": "provider-thread-1", "driver": "codex", "providerInstanceId": "codex",
+            "providerSessionId": null, "appThreadId": "thread-1", "ownerNodeId": null,
+            "firstRunOrdinal": 1, "lastRunOrdinal": 1, "updatedAt": NOW,
+        })];
+        state.thread.as_mut().unwrap()["activeProviderThreadId"] = json!("provider-thread-1");
+        let run = |id: &str, ordinal: u64, status: &str, extra: Value| {
+            let mut run = json!({
+                "id": id, "threadId": "thread-1", "ordinal": ordinal, "status": status,
+                "providerInstanceId": "codex", "providerThreadId": "provider-thread-1",
+                "modelSelection": {"instanceId": "codex", "model": "gpt-5.1-codex"},
+                "userMessageId": format!("message-{id}"), "rootNodeId": null,
+                "activeAttemptId": null, "startedAt": null, "completedAt": null,
+                "requestedAt": NOW,
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                run[key] = value.clone();
+            }
+            run
+        };
+        state.runs = vec![
+            run("run-1", 1, "running", json!({"startedAt": NOW})),
+            run(
+                "run-2",
+                2,
+                "queued",
+                json!({"queueHeld": true, "queuePosition": 4}),
+            ),
+        ];
+        let plan = decide(&state, &send(json!({})), NOW, &policy()).unwrap();
+        let kinds: Vec<&str> = plan
+            .events
+            .iter()
+            .map(|event| event.kind.as_str())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "run.updated",
+                "run.created",
+                "run-attempt.created",
+                "node.updated",
+                "checkpoint-scope.created",
+                "message.updated"
+            ]
+        );
+        assert_eq!(plan.events[0].payload["queueHeld"], false);
+        let queued = &plan.events[1].payload;
+        assert_eq!(queued["status"], "queued");
+        assert_eq!(queued["queuePosition"], 5);
+        assert!(
+            queued.get("queueHeld").is_none(),
+            "a released queue holds nothing new"
+        );
+        assert!(plan.effects.is_empty());
+
+        // A server send leaves the hold, and its run joins it.
+        let server = send(json!({"createdBy": "agent", "creationSource": "server",
+                             "dispatchMode": {"type": "queue_after_active"}}));
+        let plan = decide(&state, &server, NOW, &policy()).unwrap();
+        assert_eq!(plan.events[0].kind.as_str(), "run.created");
+        assert_eq!(plan.events[0].payload["queueHeld"], true);
+
+        // Nothing runs, but a queued run that is not held would start first.
+        state.runs[0]["status"] = json!("completed");
+        state.runs[1]["queueHeld"] = json!(false);
+        assert!(unported(decide(&state, &send(json!({})), NOW, &policy())));
+    }
+
+    #[test]
+    fn a_maintenance_command_neither_marks_the_visit_nor_titles_the_thread() {
+        let mut state = idle();
+        state.thread.as_mut().unwrap()["lastVisitedAt"] = Value::Null;
+        let plan = decide(&state, &send(json!({"text": " /COMPACT "})), NOW, &policy()).unwrap();
+        assert_eq!(plan.events[0].kind.as_str(), "provider-thread.updated");
+        assert_eq!(plan.effects.len(), 1);
+        // A placeholder title is replaced by a seed.
+        state.thread.as_mut().unwrap()["title"] = json!("Codex thread 3");
+        let plan = decide(&state, &send(json!({"titleSeed": "Hello"})), NOW, &policy()).unwrap();
+        assert_eq!(plan.events[1].payload["title"], "Hello");
+        assert_eq!(
+            plan.effects[0].id.as_str(),
+            "effect:command-1:thread-title.generate"
+        );
+    }
+}

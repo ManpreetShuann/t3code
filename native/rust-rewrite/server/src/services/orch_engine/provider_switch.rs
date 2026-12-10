@@ -256,7 +256,7 @@ fn nonempty(value: &Value) -> Option<&str> {
 }
 
 /// `modelSelectionsEqual` (`packages/shared/src/model.ts`).
-fn model_selections_equal(left: &Value, right: &Value) -> bool {
+pub(crate) fn model_selections_equal(left: &Value, right: &Value) -> bool {
     let options = |selection: &Value| {
         let mut options: Vec<(String, Value)> = selection
             .get("options")

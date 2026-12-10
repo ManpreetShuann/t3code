@@ -44,6 +44,10 @@ pub struct RuntimePolicy {
     /// thread's provider (`providerAdapters.get` and `getMetadata`). Loaded
     /// only for those commands.
     pub provider_instances: crate::services::provider_instances::ProviderInstances,
+    /// The thread's project's `workspaceRoot`, which `RuntimePolicy.resolve`
+    /// gives a run's checkout when the thread has no worktree. `None` when the
+    /// project is gone. Loaded only for `message.dispatch`.
+    pub project_workspace_root: Option<String>,
 }
 
 impl RuntimePolicy {
