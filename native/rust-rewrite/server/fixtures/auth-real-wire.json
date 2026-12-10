@@ -1,0 +1,245 @@
+{
+  "signingKeyHex": "0707070707070707070707070707070707070707070707070707070707070707",
+  "signed": {
+    "session": {
+      "claims": {
+        "v": 1,
+        "kind": "session",
+        "sid": "11111111-1111-4111-8111-111111111111",
+        "sub": "one-time-token",
+        "scopes": [
+          "orchestration:read",
+          "filesystem:read"
+        ],
+        "method": "bearer-access-token",
+        "iat": 1767225600000,
+        "exp": 1769817600000
+      },
+      "token": "eyJ2IjoxLCJraW5kIjoic2Vzc2lvbiIsInNpZCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsInN1YiI6Im9uZS10aW1lLXRva2VuIiwic2NvcGVzIjpbIm9yY2hlc3RyYXRpb246cmVhZCIsImZpbGVzeXN0ZW06cmVhZCJdLCJtZXRob2QiOiJiZWFyZXItYWNjZXNzLXRva2VuIiwiaWF0IjoxNzY3MjI1NjAwMDAwLCJleHAiOjE3Njk4MTc2MDAwMDB9.6dSCyavN6sKf7uMkoDEpG3UX8D7NcfWyHpjNZpy_3so"
+    },
+    "websocket": {
+      "claims": {
+        "v": 1,
+        "kind": "websocket",
+        "sid": "11111111-1111-4111-8111-111111111111",
+        "aud": "rpc",
+        "iat": 1767225600000,
+        "exp": 1767225900000
+      },
+      "token": "eyJ2IjoxLCJraW5kIjoid2Vic29ja2V0Iiwic2lkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiYXVkIjoicnBjIiwiaWF0IjoxNzY3MjI1NjAwMDAwLCJleHAiOjE3NjcyMjU5MDAwMDB9.IvlZdveOHVzS2T0MLTj13ggRlPpRMF-o8GXUoYvHYNQ"
+    },
+    "websocketWithoutAudience": {
+      "claims": {
+        "v": 1,
+        "kind": "websocket",
+        "sid": "11111111-1111-4111-8111-111111111111",
+        "iat": 1767225600000,
+        "exp": 1767225900000
+      },
+      "token": "eyJ2IjoxLCJraW5kIjoid2Vic29ja2V0Iiwic2lkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWF0IjoxNzY3MjI1NjAwMDAwLCJleHAiOjE3NjcyMjU5MDAwMDB9.5dTnOth-O10e_b-CzeyQsQgxbhXovAH9Hw7LwWg3Kc4"
+    }
+  },
+  "responses": {
+    "sessionSignedOut": {
+      "authenticated": false,
+      "auth": {
+        "policy": "loopback-browser",
+        "bootstrapMethods": [
+          "one-time-token"
+        ],
+        "sessionMethods": [
+          "browser-session-cookie",
+          "bearer-access-token"
+        ],
+        "sessionCookieName": "t3_native_00000000000000000000000000000000_4000",
+        "serverUpdateScope": "environment:maintain"
+      }
+    },
+    "sessionSignedIn": {
+      "authenticated": true,
+      "auth": {
+        "policy": "loopback-browser",
+        "bootstrapMethods": [
+          "one-time-token"
+        ],
+        "sessionMethods": [
+          "browser-session-cookie",
+          "bearer-access-token"
+        ],
+        "sessionCookieName": "t3_native_00000000000000000000000000000000_4000",
+        "serverUpdateScope": "environment:maintain"
+      },
+      "scopes": [
+        "orchestration:read",
+        "orchestration:operate",
+        "terminal:operate",
+        "access:read",
+        "access:write",
+        "relay:read",
+        "relay:write"
+      ],
+      "permissions": [
+        "orchestration:read",
+        "orchestration:operate",
+        "settings:write",
+        "providers:manage",
+        "environment:maintain",
+        "preview:operate",
+        "diagnostics:read",
+        "terminal:read",
+        "terminal:operate",
+        "filesystem:read",
+        "filesystem:write",
+        "source-control:write",
+        "access:read",
+        "access:write",
+        "relay:read",
+        "relay:write",
+        "relay:configure"
+      ],
+      "sessionMethod": "browser-session-cookie",
+      "sessionId": "11111111-1111-4111-8111-111111111111",
+      "expiresAt": "2026-01-31T00:00:00.000Z"
+    },
+    "browserSession": {
+      "authenticated": true,
+      "scopes": [
+        "orchestration:read",
+        "orchestration:operate",
+        "terminal:operate",
+        "access:read",
+        "access:write",
+        "relay:read",
+        "relay:write"
+      ],
+      "permissions": [
+        "orchestration:read",
+        "orchestration:operate",
+        "settings:write",
+        "providers:manage",
+        "environment:maintain",
+        "preview:operate",
+        "diagnostics:read",
+        "terminal:read",
+        "terminal:operate",
+        "filesystem:read",
+        "filesystem:write",
+        "source-control:write",
+        "access:read",
+        "access:write",
+        "relay:read",
+        "relay:write",
+        "relay:configure"
+      ],
+      "sessionMethod": "browser-session-cookie",
+      "expiresAt": "2026-01-31T00:00:00.000Z"
+    },
+    "accessToken": {
+      "access_token": "eyJ2IjoxLCJraW5kIjoic2Vzc2lvbiIsInNpZCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsInN1YiI6Im9uZS10aW1lLXRva2VuIiwic2NvcGVzIjpbIm9yY2hlc3RyYXRpb246cmVhZCIsImZpbGVzeXN0ZW06cmVhZCJdLCJtZXRob2QiOiJiZWFyZXItYWNjZXNzLXRva2VuIiwiaWF0IjoxNzY3MjI1NjAwMDAwLCJleHAiOjE3Njk4MTc2MDAwMDB9.6dSCyavN6sKf7uMkoDEpG3UX8D7NcfWyHpjNZpy_3so",
+      "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+      "token_type": "Bearer",
+      "expires_in": 2592000,
+      "scope": "orchestration:read filesystem:read"
+    },
+    "pairingCredential": {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "credential": "ABCDEFGH2345",
+      "label": "Phone",
+      "expiresAt": "2026-01-01T00:05:00.000Z"
+    },
+    "pairingCredentialWithoutLabel": {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "credential": "ABCDEFGH2345",
+      "expiresAt": "2026-01-01T00:05:00.000Z"
+    },
+    "webSocketTicket": {
+      "ticket": "eyJ2IjoxLCJraW5kIjoid2Vic29ja2V0Iiwic2lkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiYXVkIjoicnBjIiwiaWF0IjoxNzY3MjI1NjAwMDAwLCJleHAiOjE3NjcyMjU5MDAwMDB9.IvlZdveOHVzS2T0MLTj13ggRlPpRMF-o8GXUoYvHYNQ",
+      "expiresAt": "2026-01-01T00:05:00.000Z"
+    },
+    "pairingLinkRevoke": {
+      "revoked": true
+    },
+    "clientRevoke": {
+      "revoked": false
+    },
+    "otherClientsRevoke": {
+      "revokedCount": 2
+    }
+  },
+  "errors": {
+    "authMissing": {
+      "status": 401,
+      "body": {
+        "_tag": "EnvironmentAuthInvalidError",
+        "code": "auth_invalid",
+        "reason": "missing_credential",
+        "traceId": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    "authInvalid": {
+      "status": 401,
+      "body": {
+        "_tag": "EnvironmentAuthInvalidError",
+        "code": "auth_invalid",
+        "reason": "invalid_credential",
+        "traceId": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    "authDpop": {
+      "status": 401,
+      "body": {
+        "_tag": "EnvironmentAuthInvalidError",
+        "code": "auth_invalid",
+        "reason": "invalid_credential",
+        "dpopFailureReason": "invalid_proof",
+        "traceId": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    "scopeRequired": {
+      "status": 403,
+      "body": {
+        "_tag": "EnvironmentScopeRequiredError",
+        "code": "insufficient_scope",
+        "requiredScope": "orchestration:operate",
+        "requiredPermission": "filesystem:write",
+        "traceId": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    "scopeNotGranted": {
+      "status": 400,
+      "body": {
+        "_tag": "EnvironmentRequestInvalidError",
+        "code": "invalid_request",
+        "reason": "scope_not_granted",
+        "traceId": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    "invalidScope": {
+      "status": 400,
+      "body": {
+        "_tag": "EnvironmentRequestInvalidError",
+        "code": "invalid_request",
+        "reason": "invalid_scope",
+        "traceId": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    "currentSessionRevoke": {
+      "status": 403,
+      "body": {
+        "_tag": "EnvironmentOperationForbiddenError",
+        "code": "operation_forbidden",
+        "reason": "current_session_revoke_not_allowed",
+        "traceId": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    "internal": {
+      "status": 500,
+      "body": {
+        "_tag": "EnvironmentInternalError",
+        "code": "internal_error",
+        "reason": "browser_session_issuance_failed",
+        "traceId": "0123456789abcdef0123456789abcdef"
+      }
+    }
+  }
+}

@@ -626,6 +626,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let auth = match &args.workspace_services {
         Some(root) if root.is_absolute() && root.is_dir() => {
+            let auth = auth.with_persisted_sessions(&state_dir, credential)?;
+            if let Some(url) = auth.startup_pairing_url()? {
+                println!("  pairingUrl: {url}");
+            }
             auth.with_workspace_services(t3_native_server::services::Lane {
                 state_dir: state_dir.clone(),
                 workspace_root: root.canonicalize()?,
