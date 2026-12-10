@@ -353,6 +353,64 @@ fn compact_count(count: u64) -> String {
     }
 }
 
+fn heading_text(line: &str) -> Option<String> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let hashes = trimmed.chars().take_while(|ch| *ch == '#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let rest = &trimmed[hashes..];
+    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let mut text = rest.trim_end_matches([' ', '\t']);
+    let closed = text.trim_end_matches('#');
+    if closed.len() < text.len() && closed.ends_with([' ', '\t']) {
+        text = closed;
+    }
+    Some(text.trim().to_owned())
+}
+
+/// shared/proposedPlanText.ts `proposedPlanTitle`: the first heading of a plan.
+pub(crate) fn plan_title(markdown: &str) -> Option<String> {
+    markdown
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .find_map(heading_text)
+        .filter(|title| !title.is_empty())
+}
+
+/// `displayedPlanMarkdown` for the plain case: the plan without its title
+/// heading and a leading "Summary" heading, which the card header replaces.
+pub(crate) fn plan_body(markdown: &str) -> String {
+    let source = markdown.trim_start_matches('\u{feff}');
+    let lines: Vec<&str> = source.trim_end().lines().collect();
+    let Some(title) = lines
+        .iter()
+        .position(|line| heading_text(line).is_some_and(|text| !text.is_empty()))
+    else {
+        return source.trim_end().to_owned();
+    };
+    let mut start = title + 1;
+    while lines.get(start).is_some_and(|line| line.trim().is_empty()) {
+        start += 1;
+    }
+    if lines
+        .get(start)
+        .and_then(|line| heading_text(line))
+        .is_some_and(|text| text.eq_ignore_ascii_case("summary"))
+    {
+        start += 1;
+    }
+    while lines.get(start).is_some_and(|line| line.trim().is_empty()) {
+        start += 1;
+    }
+    lines[start..].join("\n")
+}
+
 /// The start time of the run in flight, for the "Working for" row.
 pub(crate) fn working_since(runs: &[&Value], active_run_id: Option<&str>) -> Option<String> {
     runs.iter()
@@ -501,6 +559,16 @@ mod tests {
         let refs: Vec<&Value> = runs.iter().collect();
         assert_eq!(working_since(&refs, Some("r2")).as_deref(), Some("2026-01-01T00:05:00Z"));
         assert_eq!(working_since(&refs[..1], None), None);
+    }
+
+    #[test]
+    fn a_plan_card_takes_its_title_and_body_from_the_markdown() {
+        let plan = "# Ship it ##\n\n## Summary\n\nDo the thing.\n\n- one\n";
+        assert_eq!(plan_title(plan).as_deref(), Some("Ship it"));
+        assert_eq!(plan_body(plan), "Do the thing.\n\n- one");
+        assert_eq!(plan_title("no heading here"), None);
+        assert_eq!(plan_body("no heading here"), "no heading here");
+        assert_eq!(plan_title("    # indented code"), None);
     }
 
     #[test]

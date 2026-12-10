@@ -12,3 +12,4 @@ pub(crate) mod time;
 pub(crate) mod timeline;
 pub(crate) mod markdown_view;
 pub(crate) mod widgets;
+pub(crate) mod history;
