@@ -50,6 +50,7 @@ mod original_generated_workspace_read;
 #[cfg(unix)]
 #[path = "rpc/original_inert_sidebar.rs"]
 mod original_inert_sidebar;
+mod real_upgrade;
 #[path = "rpc/search_lane_fixture.rs"]
 mod search_lane_fixture;
 #[path = "rpc/search_lane_socket.rs"]
@@ -371,6 +372,9 @@ async fn mint(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
     if !auth.local_request(&headers) || !metadata_compat_origin(&auth, &headers) {
         return no_store(StatusCode::FORBIDDEN);
     }
+    if auth.real.is_some() {
+        return super::real_http::mint_ticket(&auth, &headers, Some("rpc"));
+    }
     #[cfg(unix)]
     if auth
         .project_rpc_event_shell
@@ -491,6 +495,9 @@ async fn upgrade(
     };
     if query.orchestration_protocol.as_deref() != Some("2") {
         return incompatible();
+    }
+    if let Some(real) = auth.real.clone() {
+        return real_upgrade::upgrade(auth, real, headers, query.ws_ticket, socket).await;
     }
     // This branch never supplies a synthetic ticket or enables other
     // ticket-only lanes. No request containing a ticket can use it.
@@ -1426,7 +1433,9 @@ mod tests {
                 project_acp_drafts: false,
                 synthetic_project_chat: false,
                 workspace_services: false,
+                granted: None,
             }),
+            real_sessions: vec![],
             bootstrap: None,
             tickets: vec![],
             search_tickets: vec![],

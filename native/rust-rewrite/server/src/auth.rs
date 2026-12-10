@@ -14,10 +14,9 @@ mod original_bound_stop_tests;
 #[cfg(all(test, unix))]
 mod original_bound_stream_tests;
 mod original_projects;
-#[allow(dead_code)]
 mod pairing;
-#[allow(dead_code)]
 mod real;
+mod real_http;
 #[cfg(all(test, target_os = "linux"))]
 mod persisted_project_navigation_fixture;
 #[cfg(unix)]
@@ -30,7 +29,6 @@ mod project_acp_drafts;
 mod project_metadata;
 mod project_mutation_http;
 mod rpc;
-#[allow(dead_code)]
 mod sessions;
 mod voice_cloud_http;
 mod voice_credential_status_http;
@@ -177,6 +175,7 @@ pub struct BrowserAuth {
     synthetic_project_chat: bool,
     test_acp_chat: Option<Arc<acp_chat::Turns>>,
     workspace_services: Option<Arc<crate::services::Lane>>,
+    real: Option<Arc<real::RealAuth>>,
     #[cfg(target_os = "linux")]
     local_trace_ingest: bool,
     native_keybindings_scratch: Option<Arc<crate::services::settings::ScratchStore>>,
@@ -197,6 +196,7 @@ struct Shared {
 struct AuthState {
     bootstrap: Option<Bootstrap>,
     session: Option<Session>,
+    real_sessions: Vec<Session>,
     tickets: Vec<rpc::Ticket>,
     search_tickets: Vec<SearchTicket>,
     #[cfg(unix)]
@@ -227,10 +227,20 @@ struct Session {
     project_acp_drafts: bool,
     synthetic_project_chat: bool,
     workspace_services: bool,
+    granted: Option<real_http::Granted>,
 }
 
 impl Session {
     fn response(&self) -> BrowserSession {
+        if let Some(granted) = self.granted {
+            return BrowserSession {
+                authenticated: true,
+                scopes: granted.legacy,
+                permissions: granted.permissions,
+                session_method: granted.method,
+                expires_at: self.expires_at.clone(),
+            };
+        }
         if self.workspace_services {
             return BrowserSession {
                 authenticated: true,
@@ -686,6 +696,7 @@ impl BrowserAuth {
             synthetic_project_chat: false,
             test_acp_chat: None,
             workspace_services: None,
+            real: None,
             #[cfg(target_os = "linux")]
             local_trace_ingest: false,
             native_keybindings_scratch: None,
@@ -696,6 +707,7 @@ impl BrowserAuth {
                 state: Mutex::new(AuthState {
                     bootstrap,
                     session: None,
+                    real_sessions: Vec::new(),
                     tickets: Vec::new(),
                     search_tickets: Vec::new(),
                     #[cfg(unix)]
@@ -1684,7 +1696,8 @@ impl BrowserAuth {
             .lock()
             .map_err(|_| io::Error::other("Could not check workspace service authentication"))?
             .bootstrap
-            .is_some();
+            .is_some()
+            || self.real.is_some();
         if !can_bootstrap
             || self.search_fixture
             || self.project_rpc_event_shell.is_some()
@@ -1700,6 +1713,54 @@ impl BrowserAuth {
         }
         self.workspace_services = Some(Arc::new(lane));
         Ok(self)
+    }
+
+    /// Authenticate with persisted sessions and pairing links in `state_dir`
+    /// instead of the single in-memory fixture session. `desktop_credential`
+    /// is the launcher's reusable bootstrap credential, if it passed one.
+    pub fn with_persisted_sessions(
+        mut self,
+        state_dir: &Path,
+        desktop_credential: Option<&str>,
+    ) -> io::Result<Self> {
+        if self.search_fixture
+            || self.project_rpc_event_shell.is_some()
+            || self.test_thread.is_some()
+            || self.project_metadata.is_some()
+            || self.generated_project_composer.is_some()
+            || self.test_dormant_projection.is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Persisted sessions cannot be combined with a fixture or project lane.",
+            ));
+        }
+        self.real = Some(Arc::new(real::RealAuth::open(
+            state_dir,
+            desktop_credential,
+            &self.shared.cookie_name,
+        )?));
+        Ok(self)
+    }
+
+    /// The one-time browser pairing URL a server without a desktop launcher
+    /// prints at startup (`announceStartupPairingUrl`); `None` when the
+    /// launcher already holds a bootstrap credential.
+    pub fn startup_pairing_url(&self) -> io::Result<Option<String>> {
+        let Some(real) = self
+            .real
+            .as_ref()
+            .filter(|real| real.policy != "desktop-managed-local")
+        else {
+            return Ok(None);
+        };
+        let issued = real
+            .startup_pairing()
+            .map_err(|_| io::Error::other("Could not issue the startup pairing link"))?;
+        Ok(Some(format!(
+            "{}/pair#token={}",
+            self.shared.origin, issued.credential
+        )))
     }
 
     /// Enable local-only trace recording on the explicitly configured workspace owner.
@@ -1803,9 +1864,13 @@ pub fn routes(state: BrowserAuth) -> Router {
         && state.workspace_services.is_some()
         && state.original_projects.is_none()
         && state.project_rpc_event_shell.is_none();
-    let router = Router::new()
-        .route(AUTH_SESSION_PATH, get(get_session))
-        .route(AUTH_BROWSER_SESSION_PATH, post(create_session));
+    let router = if state.real.is_some() {
+        real_http::routes()
+    } else {
+        Router::new()
+            .route(AUTH_SESSION_PATH, get(get_session))
+            .route(AUTH_BROWSER_SESSION_PATH, post(create_session))
+    };
     let router = if let Some(lane) = state.project_rpc_event_shell.as_ref() {
         #[cfg(unix)]
         let router = if state.phased_discovery.is_some() {
@@ -1922,6 +1987,14 @@ pub fn routes(state: BrowserAuth) -> Router {
                 .await
                 .map_err(|_| TraceIngestError::WriteFailed)
         }))
+    } else {
+        router
+    };
+    let router = if state.real.is_some() {
+        router.layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            real_http::authenticate,
+        ))
     } else {
         router
     };
@@ -2162,6 +2235,9 @@ fn authenticated_session<'a>(
     cookie_name: &str,
     now: Instant,
 ) -> Option<&'a Session> {
+    if let Some(found) = real_http::cached(&state.real_sessions, headers, cookie_name, now) {
+        return Some(found);
+    }
     state.session.as_ref().filter(|entry| {
         entry.deadline > now
             && session_cookie(headers, cookie_name).is_some_and(|cookie| {
@@ -2277,6 +2353,7 @@ async fn create_session(
         project_acp_drafts: auth.project_acp_drafts.is_some(),
         synthetic_project_chat: auth.synthetic_project_chat,
         workspace_services: auth.workspace_services.is_some(),
+        granted: None,
     };
     let response = session.response();
     #[cfg(all(unix, any(test, feature = "private-first-message-fixture")))]
@@ -2942,6 +3019,7 @@ mod tests {
             project_acp_drafts: false,
             synthetic_project_chat: false,
             workspace_services: false,
+            granted: None,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:1234"));
