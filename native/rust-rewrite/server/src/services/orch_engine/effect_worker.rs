@@ -10,7 +10,9 @@
 //! settles at once. Once provider runtimes move here, those need real
 //! handlers. Title generation calls a model, and checkpoint capture and the
 //! provider effects need a workspace or runtime, so they are left pending for
-//! a server that can.
+//! a server that can. The one exception is `provider-turn.start` for an
+//! instance with an ACP adapter registered in `acp_turn`, which nothing
+//! registers in production.
 
 use std::{
     collections::HashMap,
@@ -114,12 +116,22 @@ async fn drain_with(outbox: &SqliteOutbox, executor: &LocalEffects) -> usize {
     loop {
         let progressed = match settle_runtimeless(outbox).await {
             Ok(true) => true,
-            Ok(false) => run_once_for(outbox, executor, Some(0), MAX_ATTEMPTS, Some(kinds(LOCAL)))
-                .await
-                .unwrap_or_else(|error| {
-                    eprintln!("orchestration effect worker step failed: {}", error.0);
-                    false
-                }),
+            Ok(false) => {
+                let local =
+                    run_once_for(outbox, executor, Some(0), MAX_ATTEMPTS, Some(kinds(LOCAL)))
+                        .await
+                        .unwrap_or_else(|error| {
+                            eprintln!("orchestration effect worker step failed: {}", error.0);
+                            false
+                        });
+                local
+                    || super::acp_turn::run_next(outbox, &executor.state_dir)
+                        .await
+                        .unwrap_or_else(|error| {
+                            eprintln!("orchestration effect worker step failed: {}", error.0);
+                            false
+                        })
+            }
             Err(error) => {
                 eprintln!("orchestration effect worker step failed: {}", error.0);
                 false
