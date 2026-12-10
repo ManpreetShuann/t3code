@@ -65,8 +65,8 @@ const counts = Object.fromEntries(
 assert.deepEqual(
   counts,
   {
-    "commands-client.tsv": 59,
-    "commands-internal.tsv": 21,
+    "commands-client.tsv": 60,
+    "commands-internal.tsv": 22,
     "events.tsv": 50,
     "turn-items.tsv": 27,
     "effects.tsv": 18,
