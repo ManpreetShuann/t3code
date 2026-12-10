@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -264,6 +264,31 @@ impl Store for SqliteEngineStore {
 
     fn subscribe_committed(&self) -> broadcast::Receiver<Arc<StoredEvent>> {
         self.committed.subscribe()
+    }
+
+    fn write_system<'a>(
+        &'a self,
+        thread: &'a ThreadId,
+        events: Vec<DomainEvent>,
+        effects: &'a [PendingEffect],
+    ) -> BoxFut<'a, Stored<Vec<StoredEvent>>> {
+        Box::pin(async move { self.write_provider_events(thread, None, events, effects) })
+    }
+
+    fn effect_unsettled<'a>(&'a self, effect: &'a str) -> BoxFut<'a, Stored<bool>> {
+        Box::pin(async move {
+            self.read(|sql| {
+                Ok(sql
+                    .query_row(
+                        "SELECT 1 FROM orchestration_v2_effect_outbox
+                         WHERE effect_id = ?1 AND status IN ('pending', 'running')",
+                        [effect],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some())
+            })
+        })
     }
 }
 

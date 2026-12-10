@@ -60,6 +60,14 @@ pub struct RuntimePolicy {
     /// `eventSink.latestSequence({ threadId })`, read under the thread's lock
     /// for `thread.pull-request.sync` only.
     pub thread_sequence: Option<u64>,
+    /// `serverSettings.getSettings`, which a queued start reads to see that its
+    /// provider instance is still enabled for the project. Loaded only for the
+    /// commands that start a queued run.
+    pub server_settings: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The queue drain that runs before a send has run and left nothing the
+    /// send must wait for, so `message.dispatch` need not refuse a queue it
+    /// could not start. Set by `execute`, never by a caller.
+    pub queue_drain_settled: bool,
 }
 
 /// The fields of a `ProjectStoreV2` row a decider reads.

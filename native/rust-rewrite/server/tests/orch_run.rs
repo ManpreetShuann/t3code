@@ -326,7 +326,12 @@ fn unported(state: &ThreadState, command: &Value) -> bool {
 }
 
 fn refused(state: &ThreadState, command: &Value) -> bool {
-    matches!(decide_with(state, command), Err(Rejection::Dispatch { .. }))
+    match decide_with(state, command) {
+        Err(Rejection::Caused { rejection, .. }) => {
+            matches!(*rejection, Rejection::Dispatch { .. })
+        }
+        other => matches!(other, Err(Rejection::Dispatch { .. })),
+    }
 }
 
 fn kinds(plan: &Plan) -> Vec<&str> {
