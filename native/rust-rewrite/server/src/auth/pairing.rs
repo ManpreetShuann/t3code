@@ -16,9 +16,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use super::sessions::{
-    ADMINISTRATIVE_CLIENT_SCOPES, SessionError, grant_scope, iso, parse_iso, scope_static,
-};
+use super::sessions::{ADMINISTRATIVE_CLIENT_SCOPES, SessionError, iso, scope_static};
 
 /// `PAIRING_CODE_ALPHABET` and `PAIRING_CODE_LENGTH` from contracts `auth.ts`.
 const PAIRING_CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -43,8 +41,6 @@ pub(super) enum ConsumeError {
     Invalid,
     /// `BootstrapCredentialScopeNotGrantedError`.
     ScopeNotGranted,
-    /// A T3 Connect device that waits for approval.
-    ConnectApprovalPending,
     Internal,
 }
 
@@ -174,19 +170,6 @@ fn is_js_space(character: char) -> bool {
     character.is_whitespace() || character == '\u{feff}'
 }
 
-struct LinkRow {
-    scopes: Vec<&'static str>,
-    subject: String,
-    label: Option<String>,
-    method: String,
-    expires_at: String,
-    consumed_at: Option<String>,
-    revoked_at: Option<String>,
-    proof_key_thumbprint: Option<String>,
-    requires_connect_approval: i64,
-    connect_approved: bool,
-}
-
 fn decode_link_scopes(text: &str) -> Option<Vec<&'static str>> {
     let names: Vec<String> = serde_json::from_str(text).ok()?;
     names.iter().map(|name| scope_static(name)).collect()
@@ -287,56 +270,21 @@ pub(super) fn consume(
             label,
         });
     }
-    // Spending failed: say why, in the original's order, without changing anything.
-    let row = conn
+    // Spending failed. Name the one refusal a client can act on: a link that is
+    // otherwise spendable but does not carry the scopes asked for.
+    let scopes: Option<String> = conn
         .query_row(
-            "SELECT scopes, subject, label, method, expires_at, consumed_at, revoked_at, \
-             proof_key_thumbprint, requires_connect_approval, EXISTS (SELECT 1 FROM \
-             auth_connect_devices WHERE auth_connect_devices.proof_key_thumbprint = \
-             auth_pairing_links.proof_key_thumbprint) FROM auth_pairing_links \
-             WHERE credential = ?1 OR credential = ?2",
-            params![hashed, presented],
-            |row| {
-                let scopes: String = row.get(0)?;
-                Ok((
-                    decode_link_scopes(&scopes),
-                    LinkRow {
-                        scopes: Vec::new(),
-                        subject: row.get(1)?,
-                        label: row.get(2)?,
-                        method: row.get(3)?,
-                        expires_at: row.get(4)?,
-                        consumed_at: row.get(5)?,
-                        revoked_at: row.get(6)?,
-                        proof_key_thumbprint: row.get(7)?,
-                        requires_connect_approval: row.get(8)?,
-                        connect_approved: row.get::<_, i64>(9)? != 0,
-                    },
-                ))
-            },
+            "SELECT scopes FROM auth_pairing_links WHERE (credential = ?1 OR credential = ?2) \
+             AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at > ?3 \
+             AND proof_key_thumbprint IS NULL",
+            params![hashed, presented, iso(now)],
+            |row| row.get(0),
         )
         .optional()?;
-    let Some((scopes, row)) = row else {
-        return Err(ConsumeError::Invalid);
-    };
-    let _ = (&row.label, &row.method, &row.scopes);
-    if row.revoked_at.is_some() || row.consumed_at.is_some() {
-        return Err(ConsumeError::Invalid);
+    match scopes.as_deref().and_then(decode_link_scopes) {
+        Some(scopes) if !covers(&scopes) => Err(ConsumeError::ScopeNotGranted),
+        _ => Err(ConsumeError::Invalid),
     }
-    if parse_iso(&row.expires_at).is_none_or(|expires| now >= expires) {
-        return Err(ConsumeError::Invalid);
-    }
-    if row.proof_key_thumbprint.is_some() {
-        return Err(ConsumeError::Invalid);
-    }
-    if !scopes.as_deref().is_some_and(covers) {
-        return Err(ConsumeError::ScopeNotGranted);
-    }
-    if row.requires_connect_approval == 1 && !row.connect_approved {
-        return Err(ConsumeError::ConnectApprovalPending);
-    }
-    let _ = &row.subject;
-    Err(ConsumeError::Invalid)
 }
 
 /// `AuthPairingLinkRepository.revoke`.
@@ -395,9 +343,4 @@ pub(super) fn list_active(conn: &Connection, now: i64) -> rusqlite::Result<Vec<A
         })
         .filter(|link| !link.subject.starts_with(MCP_APPROVAL_SUBJECT_PREFIX))
         .collect())
-}
-
-#[allow(dead_code)]
-fn _grant_scope_is_used(name: &str) -> Option<&'static str> {
-    grant_scope(name)
 }

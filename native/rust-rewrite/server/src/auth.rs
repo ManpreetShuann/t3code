@@ -16,6 +16,8 @@ mod original_bound_stream_tests;
 mod original_projects;
 #[allow(dead_code)]
 mod pairing;
+#[allow(dead_code)]
+mod real;
 #[cfg(all(test, target_os = "linux"))]
 mod persisted_project_navigation_fixture;
 #[cfg(unix)]
