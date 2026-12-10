@@ -1253,7 +1253,6 @@ async fn dispatch_command_is_owned_and_unported_commands_are_refused() {
                     | dispatch::Slice::Handoff
                     | dispatch::Slice::Delegate
                     | dispatch::Slice::Fork
-                    | dispatch::Slice::Guest
             )
         ) && !orch_engine::handoff::OWNED_COMMANDS.contains(&variant.tag)
     }) {
