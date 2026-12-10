@@ -379,3 +379,67 @@ impl PullRequestWatchReactor {
         report
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn thread(payload: Value) -> ThreadRow {
+        let mut base = json!({"id": "t", "projectId": "p", "settledAt": null});
+        base.as_object_mut()
+            .unwrap()
+            .extend(payload.as_object().unwrap().clone());
+        ThreadRow::from_payload(&base).unwrap()
+    }
+
+    #[test]
+    fn a_watch_ends_unread_for_a_moved_settled_or_subagent_thread() {
+        let ends = |payload| ends_without_read(&thread(payload));
+        assert_eq!(ends(json!({})), None);
+        assert_eq!(ends(json!({"handoff": {"state": "departing"}})), None);
+        assert_eq!(
+            ends(json!({"handoff": {"state": "departed"}, "settledOverride": "settled"})),
+            Some(EndReason::Moved)
+        );
+        assert_eq!(
+            ends(json!({"settledOverride": "settled"})),
+            Some(EndReason::Settled)
+        );
+        assert_eq!(
+            ends(json!({"settledAt": "2026-12-10T00:00:00.000Z"})),
+            Some(EndReason::Settled)
+        );
+        assert_eq!(
+            ends(json!({"lineage": {"relationshipToParent": "subagent"}})),
+            Some(EndReason::Subagent)
+        );
+    }
+
+    #[test]
+    fn the_end_messages_say_how_the_pull_request_ended() {
+        let merged = end_message(
+            7,
+            "https://github.com/o/r/pull/7",
+            &json!({"state": "merged", "baseBranch": "main"}),
+        );
+        assert_eq!(
+            merged.0,
+            "Pull request #7 (https://github.com/o/r/pull/7) was merged into main, so T3 Code stopped watching it."
+        );
+        assert_eq!(merged.1["outcome"], "completed");
+        assert_eq!(merged.1["summary"], "#7: merged, stopped watching");
+        let closed = end_message(8, "u", &json!({"state": "closed", "baseBranch": "main"}));
+        assert_eq!(
+            closed.0,
+            "Pull request #8 (u) was closed without merging, so T3 Code stopped watching it. If it is reopened, call watch_pull_request to watch it again."
+        );
+        let both = combine_end_wakes(&[merged, closed]);
+        assert_eq!(both.1["outcome"], "updated");
+        assert_eq!(
+            both.1["summary"],
+            "#7: merged, stopped watching; #8: closed, stopped watching"
+        );
+    }
+}
