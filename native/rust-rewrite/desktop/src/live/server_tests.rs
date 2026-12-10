@@ -1,0 +1,487 @@
+//! The live layer against the real `t3-native-server --workspace-services`.
+//!
+//! Each test starts a server on a disposable state directory and workspace, so
+//! nothing here reads real T3 data. Pairing goes through the same startup
+//! `pairingUrl` a user would paste. Set `T3_TEST_NATIVE_SERVER_BIN` to an
+//! absolute server binary built from the same checkout, or let the first test
+//! build it (see `rpc::live::server_binary`).
+//!
+//! Projects are seeded straight into `projection_projects`: the Rust server's
+//! `projects.mutate` keeps its own catalog and does not yet write the
+//! orchestration projection the shell stream reads (see the last test).
+
+use std::{fs, net::SocketAddr, path::PathBuf, time::Duration};
+
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+
+use crate::rpc::{
+    Client, Endpoint, RpcError,
+    live::{scratch, server_binary},
+};
+
+use super::{
+    LiveSession, block_on,
+    commands::{self, ThreadAction},
+    config::ConfigStore,
+    connect::{ConnectError, DEVICE_LABEL, connect},
+    local_server::{LocalServer, LocalServerSpec},
+    thread::RowKind,
+};
+
+const WAIT: Duration = Duration::from_secs(20);
+const PROJECT: &str = "6d2b1c0e-3c53-4f6c-9f43-0a52d7a8c001";
+
+struct Harness {
+    work: PathBuf,
+}
+
+impl Harness {
+    fn new(label: &str) -> Self {
+        let work = scratch(label);
+        fs::create_dir_all(work.join("state")).unwrap();
+        fs::create_dir_all(work.join("workspace")).unwrap();
+        Self { work }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.work.join("state")
+    }
+
+    fn config(&self) -> ConfigStore {
+        ConfigStore::at(self.work.join("client-config"))
+    }
+
+    fn start(&self, listen: SocketAddr) -> LocalServer {
+        LocalServer::spawn(&LocalServerSpec {
+            binary: server_binary(),
+            state_dir: self.state(),
+            workspace_root: self.work.join("workspace"),
+            listen,
+        })
+        .expect("the server starts and reports its address")
+    }
+
+    fn seed_project(&self, id: &str, title: &str) {
+        let database = Connection::open(self.state().join("statev2.sqlite")).unwrap();
+        database.busy_timeout(Duration::from_secs(5)).unwrap();
+        database
+            .execute(
+                "INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) \
+                 VALUES (?1,?2,?3,'[]','2026-12-10T00:00:00.000Z','2026-12-10T00:00:00.000Z')",
+                params![id, title, self.work.join("workspace").to_string_lossy()],
+            )
+            .unwrap();
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.work);
+    }
+}
+
+const ANY_PORT: &str = "127.0.0.1:0";
+
+fn any_port() -> SocketAddr {
+    ANY_PORT.parse().unwrap()
+}
+
+/// What a returning user's first start does: pair with the startup link.
+fn pair(harness: &Harness, server: &LocalServer) -> Client {
+    let connected = connect(
+        &harness.config(),
+        server.endpoint(),
+        server.pairing_code(),
+        DEVICE_LABEL,
+    )
+    .unwrap_or_else(|error| panic!("pairing failed: {}", error.message()));
+    assert!(connected.paired_now);
+    connected.client
+}
+
+fn http_json(
+    endpoint: &Endpoint,
+    path: &str,
+    bearer: &str,
+    body: Value,
+) -> Result<Value, ureq::Error> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+    agent
+        .post(format!("{}{path}", endpoint.origin()))
+        .header("Origin", endpoint.origin())
+        .header("Authorization", format!("Bearer {bearer}"))
+        .send_json(body)?
+        .body_mut()
+        .read_json()
+}
+
+fn bearer_of(store: &ConfigStore, endpoint: &Endpoint) -> String {
+    store
+        .load(endpoint.origin())
+        .expect("a saved pairing")
+        .bearer
+}
+
+#[test]
+fn pairing_with_the_startup_link_is_saved_and_reused_after_the_server_restarts() {
+    let harness = Harness::new("pair-restart");
+    let first = harness.start(any_port());
+    let endpoint = first.endpoint().clone();
+    let client = pair(&harness, &first);
+    let settings = client
+        .request("server.getSettings", json!({}))
+        .recv_blocking()
+        .expect("a paired session reads settings");
+    assert!(settings.is_object());
+    assert!(client.scopes().holds("orchestration:operate"));
+    let saved = bearer_of(&harness.config(), &endpoint);
+    assert!(!saved.is_empty());
+    drop(client);
+    drop(first);
+
+    // The same state directory on the same address: the saved bearer still works.
+    let second = harness.start(endpoint.address());
+    assert_eq!(second.endpoint(), &endpoint);
+    let again = connect(&harness.config(), &endpoint, None, DEVICE_LABEL)
+        .unwrap_or_else(|error| panic!("reuse failed: {}", error.message()));
+    assert!(!again.paired_now);
+    assert_eq!(bearer_of(&harness.config(), &endpoint), saved);
+    again
+        .client
+        .request("server.getSettings", json!({}))
+        .recv_blocking()
+        .expect("the reused session reads settings");
+
+    // This start's fresh link is not needed while the saved session is good,
+    // and a spent link never replaces it.
+    let spent = second
+        .pairing_code()
+        .expect("a fresh pairing link")
+        .to_owned();
+    connect(&harness.config(), &endpoint, Some(&spent), DEVICE_LABEL)
+        .unwrap_or_else(|error| panic!("{}", error.message()));
+    let reused =
+        connect(&harness.config(), &endpoint, Some(&spent), DEVICE_LABEL).unwrap_or_else(|error| {
+            panic!(
+                "a spent link falls back to the saved session: {}",
+                error.message()
+            )
+        });
+    assert!(!reused.paired_now);
+}
+
+#[test]
+fn a_wrong_code_and_a_missing_pairing_ask_for_a_pairing_link() {
+    let harness = Harness::new("pair-refused");
+    let server = harness.start(any_port());
+    let endpoint = server.endpoint().clone();
+    let refused = |result: Result<_, ConnectError>| match result {
+        Err(ConnectError::NeedsPairing(reason)) => reason,
+        Err(ConnectError::Unreachable(reason)) => panic!("unreachable: {reason}"),
+        Ok(_) => panic!("this must not sign in"),
+    };
+    let reason = refused(connect(&harness.config(), &endpoint, None, DEVICE_LABEL));
+    assert!(reason.contains("pairing link"), "{reason}");
+    let reason = refused(connect(
+        &harness.config(),
+        &endpoint,
+        Some("NOTACODE0000"),
+        DEVICE_LABEL,
+    ));
+    assert!(reason.contains("refused the pairing code"), "{reason}");
+    assert_eq!(harness.config().load(endpoint.origin()), None);
+}
+
+#[test]
+fn a_revoked_session_is_forgotten_and_its_open_socket_closes() {
+    let harness = Harness::new("revoke");
+    let server = harness.start(any_port());
+    let endpoint = server.endpoint().clone();
+    let desktop = pair(&harness, &server);
+    let desktop_bearer = bearer_of(&harness.config(), &endpoint);
+
+    // A second device, paired from the desktop's own session, revokes the desktop.
+    let link = http_json(
+        &endpoint,
+        "/api/auth/pairing-token",
+        &desktop_bearer,
+        json!({}),
+    )
+    .expect("the desktop session may mint a pairing link");
+    let other = crate::rpc::exchange_pairing(
+        &endpoint,
+        link["credential"].as_str().expect("a credential"),
+        "Other device",
+    )
+    .expect("the other device pairs");
+    let session = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build();
+    let agent: ureq::Agent = session.into();
+    let mut state = agent
+        .get(format!("{}/api/auth/session", endpoint.origin()))
+        .header("Authorization", format!("Bearer {desktop_bearer}"))
+        .call()
+        .unwrap();
+    let state: Value = state.body_mut().read_json().unwrap();
+    let revoked = http_json(
+        &endpoint,
+        "/api/auth/clients/revoke",
+        &other.access_token,
+        json!({"sessionId": state["sessionId"]}),
+    )
+    .expect("the other device revokes the desktop");
+    assert_eq!(revoked, json!({"revoked": true}));
+
+    // The open socket ends, and the next start finds the saved pairing dead.
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let call = desktop.request("server.getSettings", json!({}));
+        let answer_by = std::time::Instant::now() + Duration::from_millis(500);
+        let answer = loop {
+            match call.try_recv() {
+                Some(answer) => break Some(answer),
+                None if std::time::Instant::now() > answer_by => break None,
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        if matches!(answer, Some(Err(RpcError::Closed))) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the revoked socket stayed open: {answer:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    match connect(&harness.config(), &endpoint, None, DEVICE_LABEL) {
+        Err(ConnectError::NeedsPairing(reason)) => {
+            assert!(reason.contains("no longer valid"), "{reason}");
+        }
+        Err(ConnectError::Unreachable(reason)) => panic!("unreachable: {reason}"),
+        Ok(_) => panic!("a revoked session signed in"),
+    }
+    assert_eq!(
+        harness.config().load(endpoint.origin()),
+        None,
+        "the dead pairing is forgotten"
+    );
+}
+
+fn thread_in_shell(session: &LiveSession, id: &str) -> Option<String> {
+    session.shell.thread(id).map(|thread| thread.title.clone())
+}
+
+#[test]
+fn the_sidebar_and_transcript_follow_commands_the_client_sends() {
+    let harness = Harness::new("live");
+    let server = harness.start(any_port());
+    harness.seed_project(PROJECT, "Alpha");
+    let client = pair(&harness, &server);
+    let mut session = LiveSession::open(client);
+    assert!(
+        session.wait_until(WAIT, |s| s.shell.synchronized),
+        "the shell stream never synchronized"
+    );
+    let project = session
+        .shell
+        .project(PROJECT)
+        .expect("the seeded project is listed")
+        .clone();
+    assert_eq!(project.title, "Alpha");
+    assert!(session.shell.threads().is_empty());
+
+    let actions = session.actions();
+    let thread_id = block_on(actions.create_thread(
+        &project.id,
+        project.default_model_selection.as_ref(),
+        None,
+    ))
+    .expect("thread.create is accepted");
+    assert!(
+        session.wait_until(WAIT, |s| thread_in_shell(s, &thread_id).is_some()),
+        "the new thread never reached the sidebar"
+    );
+    assert_eq!(
+        thread_in_shell(&session, &thread_id).as_deref(),
+        Some(commands::DEFAULT_THREAD_TITLE)
+    );
+    assert_eq!(session.shell.sidebar()[0].threads[0].id, thread_id);
+
+    session.select_thread(&thread_id);
+    assert!(session.wait_until(WAIT, |s| s.thread.as_ref().is_some_and(|t| t.synchronized)));
+    assert!(session.thread.as_ref().unwrap().rows().is_empty());
+
+    block_on(actions.send_message(&thread_id, "Explain the build\nin detail", true))
+        .expect("message.dispatch is accepted");
+    assert!(
+        session.wait_until(WAIT, |s| {
+            s.thread.as_ref().is_some_and(|thread| {
+                thread.rows().iter().any(|row| {
+                    row.kind == RowKind::User && row.text == "Explain the build\nin detail"
+                })
+            })
+        }),
+        "the sent message never reached the transcript: {:?}",
+        session.thread.as_ref().map(|thread| thread.rows())
+    );
+    assert!(
+        session
+            .wait_until(WAIT, |s| s.shell.thread(&thread_id).is_some_and(
+                |thread| thread.is_running() || thread.raw["itemCount"] == 1
+            )),
+        "the shell row never showed the run"
+    );
+
+    block_on(actions.rename_thread(&thread_id, "Build notes")).expect("rename is accepted");
+    assert!(
+        session.wait_until(WAIT, |s| thread_in_shell(s, &thread_id).as_deref()
+            == Some("Build notes"))
+    );
+    assert!(
+        session.wait_until(WAIT, |s| s.thread.as_ref().and_then(|t| t.title())
+            == Some("Build notes"))
+    );
+
+    block_on(actions.thread_action(ThreadAction::Pin, &thread_id)).expect("pin is accepted");
+    assert!(session.wait_until(WAIT, |s| {
+        s.shell.thread(&thread_id).is_some_and(|t| t.is_pinned())
+    }));
+    block_on(actions.thread_action(ThreadAction::Unpin, &thread_id)).expect("unpin is accepted");
+    assert!(session.wait_until(WAIT, |s| {
+        s.shell.thread(&thread_id).is_some_and(|t| !t.is_pinned())
+    }));
+
+    block_on(actions.thread_action(ThreadAction::Archive, &thread_id))
+        .expect("archive is accepted");
+    assert!(
+        session.wait_until(WAIT, |s| s.shell.threads().is_empty()),
+        "the archived thread never left the sidebar"
+    );
+    assert!(session.shell.sidebar()[0].threads.is_empty());
+    block_on(actions.thread_action(ThreadAction::Unarchive, &thread_id))
+        .expect("unarchive is accepted");
+    assert!(
+        session.wait_until(WAIT, |s| s.shell.archived_threads().is_empty()
+            && s.shell.threads().len() == 1)
+    );
+
+    assert!(
+        block_on(actions.thread_action(ThreadAction::MarkUnread, &thread_id)).is_err(),
+        "mark-unread needs a completed run, which nothing here produces"
+    );
+    assert!(
+        block_on(actions.thread_action(ThreadAction::Settle, &thread_id)).is_err(),
+        "a thread whose run is still starting cannot settle"
+    );
+    let idle = block_on(actions.create_thread(
+        &project.id,
+        project.default_model_selection.as_ref(),
+        None,
+    ))
+    .expect("a second thread is created");
+    assert!(session.wait_until(WAIT, |s| thread_in_shell(s, &idle).is_some()));
+    block_on(actions.thread_action(ThreadAction::Settle, &idle)).expect("an idle thread settles");
+    assert!(session.wait_until(WAIT, |s| s.shell.thread(&idle).is_some_and(|t| t.settled)));
+
+    block_on(actions.delete_thread(&thread_id)).expect("delete is accepted");
+    assert!(
+        session.wait_until(WAIT, |s| s.shell.thread(&thread_id).is_none()),
+        "the deleted thread stayed in the sidebar"
+    );
+}
+
+#[test]
+fn a_second_window_sees_what_the_first_one_sends_and_a_restart_keeps_it() {
+    let harness = Harness::new("two-windows");
+    let server = harness.start(any_port());
+    let endpoint = server.endpoint().clone();
+    harness.seed_project(PROJECT, "Alpha");
+    let mut first = LiveSession::open(pair(&harness, &server));
+    let mut second = LiveSession::open(
+        connect(&harness.config(), &endpoint, None, DEVICE_LABEL)
+            .unwrap_or_else(|error| panic!("{}", error.message()))
+            .client,
+    );
+    assert!(first.wait_until(WAIT, |s| s.shell.synchronized));
+    assert!(second.wait_until(WAIT, |s| s.shell.synchronized));
+
+    let thread_id = block_on(first.actions().start_thread_with_message(
+        PROJECT,
+        None,
+        "First question",
+    ))
+    .expect("the new-thread composer sends");
+    assert!(second.wait_until(WAIT, |s| s.shell.thread(&thread_id).is_some()));
+    assert!(
+        second.wait_until(WAIT, |s| {
+            s.shell
+                .thread(&thread_id)
+                .is_some_and(|thread| thread.title == "First question")
+        }),
+        "the title seed never reached the other window: {:?}",
+        second.shell.thread(&thread_id).map(|t| t.title.clone())
+    );
+    second.select_thread(&thread_id);
+    assert!(second.wait_until(WAIT, |s| {
+        s.thread
+            .as_ref()
+            .is_some_and(|thread| thread.rows().iter().any(|row| row.text == "First question"))
+    }));
+
+    // Killing the server ends both sessions; a restart on the same state still has the thread.
+    let address = endpoint.address();
+    drop(server);
+    assert!(
+        first.wait_until(WAIT, |s| s.ended.is_some()),
+        "the session never noticed the server stopped"
+    );
+    let restarted = harness.start(address);
+    let mut reopened = LiveSession::open(
+        connect(&harness.config(), restarted.endpoint(), None, DEVICE_LABEL)
+            .unwrap_or_else(|error| panic!("{}", error.message()))
+            .client,
+    );
+    assert!(reopened.wait_until(WAIT, |s| s.shell.thread(&thread_id).is_some()));
+    reopened.select_thread(&thread_id);
+    assert!(reopened.wait_until(WAIT, |s| {
+        s.thread
+            .as_ref()
+            .is_some_and(|thread| thread.rows().iter().any(|row| row.text == "First question"))
+    }));
+}
+
+#[test]
+fn a_project_added_through_projects_mutate_is_not_yet_in_the_shell() {
+    // Documents a server gap rather than desired behavior: the original's
+    // `projects.mutate` also writes the project into the orchestration
+    // projection, so the shell stream lists it and `message.dispatch` can
+    // find its workspace. The Rust server keeps the project only in its own
+    // JSON catalog. When this test fails, the gap is closed: delete it and
+    // let `add_project` drive the sidebar.
+    let harness = Harness::new("projects-mutate");
+    let server = harness.start(any_port());
+    let mut session = LiveSession::open(pair(&harness, &server));
+    assert!(session.wait_until(WAIT, |s| s.shell.synchronized));
+    let root = harness.work.join("workspace");
+    let project_id = block_on(
+        session
+            .actions()
+            .add_project("Added", &root.to_string_lossy()),
+    )
+    .expect("projects.mutate accepts the project");
+    assert!(
+        !session.wait_until(Duration::from_secs(2), |s| s
+            .shell
+            .project(&project_id)
+            .is_some()),
+        "the shell now lists projects.mutate projects; remove this test and its note in the docs"
+    );
+    let thread_id = block_on(session.actions().create_thread(&project_id, None, None)).unwrap();
+    let refused = block_on(session.actions().send_message(&thread_id, "hello", true));
+    assert_eq!(refused, Err("Project not found.".to_owned()));
+}

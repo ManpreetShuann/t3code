@@ -29,7 +29,7 @@ use async_channel::{Receiver, Sender, TrySendError};
 use serde_json::Value;
 use tungstenite::Message;
 
-pub(crate) use auth::Scopes;
+pub(crate) use auth::{Endpoint, Scopes, exchange_pairing};
 pub(crate) use frames::RpcError;
 
 use frames::Incoming;
@@ -92,6 +92,20 @@ impl Client {
     /// Sign in and open the socket. Blocking: call it from a background task.
     pub(crate) fn connect(server: SocketAddr, credential: &str) -> Result<Self, RpcError> {
         let (socket, scopes) = auth::connect(server, credential)?;
+        Self::start(socket, scopes)
+    }
+
+    /// Open the socket with a persisted bearer session. Blocking.
+    /// `RpcError::Unauthorized` means the session was revoked or expired.
+    pub(crate) fn connect_bearer(endpoint: &Endpoint, bearer: &str) -> Result<Self, RpcError> {
+        let (socket, scopes) = auth::connect_bearer(endpoint, bearer)?;
+        Self::start(socket, scopes)
+    }
+
+    fn start(
+        socket: tungstenite::WebSocket<std::net::TcpStream>,
+        scopes: Scopes,
+    ) -> Result<Self, RpcError> {
         let (commands, inbox) = async_channel::unbounded();
         thread::Builder::new()
             .name("t3-rpc".into())
@@ -324,4 +338,4 @@ fn send(socket: &mut tungstenite::WebSocket<std::net::TcpStream>, text: String) 
 }
 
 #[cfg(test)]
-mod live;
+pub(crate) mod live;

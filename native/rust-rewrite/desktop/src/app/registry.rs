@@ -5,9 +5,9 @@
 //! Adding it to the app is one line in `app/screens/mod.rs`; nothing else in
 //! the shell changes, so two people can add two screens without meeting.
 
-use gpui::{AnyView, Window};
+use gpui::{AnyView, Entity, Window};
 
-use crate::rpc::Client;
+use crate::{live::store::LiveStore, rpc::Client};
 
 /// What a screen is given when it opens. Cloning is cheap.
 #[derive(Clone)]
@@ -18,6 +18,8 @@ pub(crate) struct AppState {
     pub(crate) fixture_preview: bool,
     /// Only the explicit shell launcher can request the opt-in scratch editor.
     pub(crate) native_keybindings_scratch: bool,
+    /// Set by the live launch: the connection to a real server and what it streams.
+    pub(crate) live: Option<Entity<LiveStore>>,
 }
 
 /// One screen of the original web app.

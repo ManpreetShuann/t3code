@@ -32,7 +32,7 @@ fn rewrite_root() -> PathBuf {
 }
 
 /// Build the server once per test run, however many tests ask for it.
-fn server_binary() -> PathBuf {
+pub(crate) fn server_binary() -> PathBuf {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();
     BINARY
         .get_or_init(|| {
@@ -70,7 +70,7 @@ fn server_binary() -> PathBuf {
         .clone()
 }
 
-fn scratch(label: &str) -> PathBuf {
+pub(crate) fn scratch(label: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)

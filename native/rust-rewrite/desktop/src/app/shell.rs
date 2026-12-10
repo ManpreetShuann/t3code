@@ -7,14 +7,15 @@
 //! the screen's business, and screen files never edit this one.
 
 use gpui::{
-    AnyElement, Context, FocusHandle, FontWeight, KeyDownEvent, Render, SharedString, Subscription,
-    Window, div, prelude::*, px, rgba,
+    AnyElement, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, SharedString,
+    Subscription, Window, div, prelude::*, px, rgba,
 };
 
 use crate::appearance::{self, Appearance, LAYOUT};
 
 use super::{
     AppState, DEFAULT_SCREEN, SAMPLE_THREAD_SCREEN, Screen,
+    live::LiveMain,
     registry::OpenScreen,
     screens,
     theme::{self, METRICS, Theme},
@@ -126,6 +127,8 @@ pub(crate) struct Shell {
     maintenance_focus: FocusHandle,
     sample_focus: FocusHandle,
     _appearance_observer: Subscription,
+    live_main: Option<Entity<LiveMain>>,
+    _live_observer: Option<Subscription>,
     screen: Option<OpenScreen>,
     unknown: Option<String>,
     /// Resolved once here so that no render reads the machine's font list.
@@ -142,8 +145,23 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let sans = theme::family(cx, theme::SANS_STACK);
-        let (primary_id, navigation) = Navigation::initial(id, app.fixture_preview);
-        let screen = screens::open(primary_id, app, window, cx);
+        let (primary_id, navigation) = if app.live.is_some() {
+            Navigation::initial(DEFAULT_SCREEN, false)
+        } else {
+            Navigation::initial(id, app.fixture_preview)
+        };
+        let mut live_observer = None;
+        let live_main = app.live.as_ref().map(|store| {
+            live_observer = Some(cx.observe(store, |_, _, cx| cx.notify()));
+            cx.new(|cx| LiveMain::new(store.clone(), cx))
+        });
+        let screen = match &live_main {
+            Some(main) => Some(OpenScreen {
+                title: screens::home::View::TITLE,
+                view: main.clone().into(),
+            }),
+            None => screens::open(primary_id, app, window, cx),
+        };
         let unknown = screen.is_none().then(|| primary_id.to_owned());
         let sample_screen = if navigation.sample {
             screens::open(SAMPLE_THREAD_SCREEN, app, window, cx)
@@ -212,6 +230,8 @@ impl Shell {
             maintenance_focus,
             sample_focus,
             _appearance_observer: observer,
+            live_main,
+            _live_observer: live_observer,
             sans,
         }
     }
@@ -260,6 +280,11 @@ impl Shell {
     }
 
     fn toggle_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+        let opening = self.navigation.settings != Some(page);
+        if let Some(store) = &self.app.live {
+            self.app.client = store.read(cx).client();
+        }
+        let reconnect = opening && self.app.live.is_some();
         let entry = match page {
             SettingsPage::Appearance => &mut self.appearance_screen,
             SettingsPage::General => &mut self.general_screen,
@@ -268,7 +293,7 @@ impl Shell {
             SettingsPage::Worktrees => &mut self.worktrees_screen,
             SettingsPage::Maintenance => &mut self.maintenance_screen,
         };
-        if entry.is_none() {
+        if entry.is_none() || reconnect {
             *entry = screens::open(page.screen_id(), &self.app, window, cx);
         }
         if entry.is_some() {
@@ -324,6 +349,129 @@ impl Shell {
                 }
             }))
             .into_any_element()
+    }
+
+    fn open_thread(&mut self, id: String, cx: &mut Context<Self>) {
+        self.navigation.settings = None;
+        if let Some(store) = &self.app.live {
+            store.update(cx, |store, cx| store.select_thread(id, cx));
+        }
+        cx.notify();
+    }
+
+    fn new_thread_in(&mut self, project_id: Option<String>, cx: &mut Context<Self>) {
+        self.navigation.settings = None;
+        if let (Some(main), Some(project_id)) = (&self.live_main, project_id) {
+            main.update(cx, |main, cx| main.start_thread_in(project_id, cx));
+        }
+        cx.notify();
+    }
+
+    /// The sidebar's projects and their threads, from the live shell stream.
+    fn live_threads(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(store) = &self.app.live else {
+            return div().into_any_element();
+        };
+        let (groups, selected) = {
+            let store = store.read(cx);
+            let groups: Vec<_> = store
+                .shell
+                .sidebar()
+                .into_iter()
+                .map(|group| {
+                    let threads: Vec<_> = group
+                        .threads
+                        .iter()
+                        .map(|thread| {
+                            (
+                                thread.id.clone(),
+                                thread.title.clone(),
+                                thread.is_pinned(),
+                                thread.is_running(),
+                            )
+                        })
+                        .collect();
+                    (
+                        group.project.id.clone(),
+                        group.project.title.clone(),
+                        threads,
+                    )
+                })
+                .collect();
+            (groups, store.selected.clone())
+        };
+        let empty = groups.is_empty();
+        let list = div()
+            .id("live-sidebar")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_1()
+            .children(groups.into_iter().map(|(project_id, title, threads)| {
+                let new_id = project_id.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .px(px(LAYOUT.sidebar_row_inset))
+                            .h(px(28.))
+                            .text_size(px(METRICS.text_xs))
+                            .text_color(rgba(theme.sidebar_muted_foreground))
+                            .child(div().flex_1().min_w_0().overflow_hidden().child(title))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("new-thread-{project_id}")))
+                                    .cursor_pointer()
+                                    .px_1()
+                                    .hover(|style| style.text_color(rgba(theme.sidebar_foreground)))
+                                    .child("+")
+                                    .on_click(cx.listener(move |shell, _, _, cx| {
+                                        shell.new_thread_in(Some(new_id.clone()), cx);
+                                    })),
+                            ),
+                    )
+                    .children(threads.into_iter().map(|(id, title, pinned, running)| {
+                        let open = id.clone();
+                        let active = selected.as_deref() == Some(id.as_str())
+                            && self.navigation.settings.is_none();
+                        div()
+                            .id(SharedString::from(format!("thread-{id}")))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px(px(LAYOUT.sidebar_row_inset))
+                            .h(px(32.))
+                            .rounded(px(METRICS.radius_md))
+                            .text_size(px(METRICS.text_sm))
+                            .cursor_pointer()
+                            .when(active, |row| row.bg(rgba(theme.sidebar_row_selected)))
+                            .hover(|style| style.bg(rgba(theme.sidebar_row_hover)))
+                            .child(div().flex_1().min_w_0().overflow_hidden().child(title))
+                            .when(pinned, |row| row.child(div().text_xs().child("★")))
+                            .when(running, |row| row.child(div().text_xs().child("●")))
+                            .on_click(cx.listener(move |shell, _, _, cx| {
+                                shell.open_thread(open.clone(), cx);
+                            }))
+                    }))
+            }));
+        if empty {
+            list.child(
+                div()
+                    .px(px(LAYOUT.sidebar_row_inset))
+                    .py_2()
+                    .text_size(px(METRICS.text_xs))
+                    .text_color(rgba(theme.sidebar_muted_foreground))
+                    .child("No projects yet"),
+            )
+            .into_any_element()
+        } else {
+            list.into_any_element()
+        }
     }
 
     fn sidebar(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -383,7 +531,9 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .px(px(LAYOUT.sidebar_inset))
-                    .child(if self.app.fixture_preview {
+                    .child(if self.app.live.is_some() {
+                        self.live_threads(theme, cx)
+                    } else if self.app.fixture_preview {
                         div()
                             .id("sidebar-sample-thread")
                             .track_focus(&self.sample_focus)

@@ -20,6 +20,9 @@ pub(crate) enum RpcError {
     Interrupted,
     /// The socket ended before this call got its `Exit`.
     Closed,
+    /// The server refused the credential: a wrong or spent pairing code, or a
+    /// session that was revoked or expired. Pairing again is the only fix.
+    Unauthorized(String),
 }
 
 impl RpcError {
@@ -43,6 +46,9 @@ impl RpcError {
             Self::Died(defect) => defect.clone(),
             Self::Interrupted => "The request was interrupted.".into(),
             Self::Closed => "The connection closed before the reply arrived.".into(),
+            Self::Unauthorized(reason) => {
+                format!("The server refused this session ({reason}).")
+            }
         }
     }
 }
@@ -63,9 +69,18 @@ pub(crate) fn interrupt(id: u64) -> String {
 /// A frame the server sent, already matched to the call that asked for it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Incoming {
-    Chunk { id: u64, values: Vec<Value> },
-    Success { id: u64, value: Value },
-    Failure { id: u64, error: RpcError },
+    Chunk {
+        id: u64,
+        values: Vec<Value>,
+    },
+    Success {
+        id: u64,
+        value: Value,
+    },
+    Failure {
+        id: u64,
+        error: RpcError,
+    },
     /// A frame for another lane on this socket, or one this client does not read.
     Ignored,
 }
@@ -215,7 +230,10 @@ mod tests {
         );
         assert_eq!(
             incoming(&json!({"_tag": "Chunk", "requestId": "5", "values": [1, 2]}).to_string()),
-            Incoming::Chunk { id: 5, values: vec![json!(1), json!(2)] }
+            Incoming::Chunk {
+                id: 5,
+                values: vec![json!(1), json!(2)]
+            }
         );
     }
 

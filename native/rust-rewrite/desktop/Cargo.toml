@@ -18,6 +18,9 @@ unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4"] }
 ureq = { version = "3", default-features = false, features = ["json"] }
 
+[dev-dependencies]
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
+
 # GPUI 0.2.2 pulls xattr 0.2 through zed-async-tar. Linux libc no longer exports ENOATTR.
 [patch.crates-io]
 xattr = { path = "vendor/xattr" }
