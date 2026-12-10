@@ -11,6 +11,7 @@
 //! screens with no client, and each shows its own unreachable state.
 
 mod keybindings_fixture_check;
+mod live;
 pub(crate) mod registry;
 pub(crate) mod sample_attachment_fixture_check;
 pub(crate) mod sample_terminal_fixture_check;
@@ -24,6 +25,9 @@ use std::net::SocketAddr;
 use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};
 
 pub(crate) use registry::{AppState, Screen};
+
+pub(crate) use crate::live::store::LaunchPlan;
+use crate::live::store::LiveStore;
 
 use crate::{appearance::Appearance, rpc::Client};
 
@@ -112,11 +116,13 @@ pub(crate) fn run(
     screen: String,
     fixture_mode: bool,
     native_keybindings_scratch: bool,
+    live: Option<LaunchPlan>,
 ) {
-    let client = if matches!(
-        screen.as_str(),
-        SAMPLE_TERMINAL_SCREEN | SAMPLE_ATTACHMENTS_SCREEN
-    ) {
+    let client = if live.is_some()
+        || matches!(
+            screen.as_str(),
+            SAMPLE_TERMINAL_SCREEN | SAMPLE_ATTACHMENTS_SCREEN
+        ) {
         // A bundled display, not a server or terminal connection.
         None
     } else {
@@ -138,7 +144,10 @@ pub(crate) fn run(
         client,
         fixture_preview,
         native_keybindings_scratch,
+        live: None,
     };
+    let server_slot = LiveStore::new_server_slot();
+    let window_slot = server_slot.clone();
     Application::new().run(move |cx| {
         crate::appearance::install(cx, appearance);
         crate::composer::bind(cx);
@@ -161,6 +170,10 @@ pub(crate) fn run(
             move |window, cx| {
                 crate::appearance::follow_window(window, cx);
                 theme::install(cx, theme::Theme::of(appearance, window.appearance()));
+                let mut state = state.clone();
+                if let Some(plan) = live.clone() {
+                    state.live = Some(cx.new(|cx| LiveStore::start(plan, window_slot.clone(), cx)));
+                }
                 cx.new(|cx| shell::Shell::open(&state, &screen, window, cx))
             },
         );
@@ -172,6 +185,8 @@ pub(crate) fn run(
             }
         }
     });
+    // The window loop has ended; stop the server this process started, by the PID it captured.
+    drop(server_slot.lock().ok().and_then(|mut slot| slot.take()));
 }
 
 #[cfg(test)]

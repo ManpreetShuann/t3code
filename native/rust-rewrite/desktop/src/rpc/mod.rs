@@ -29,7 +29,7 @@ use async_channel::{Receiver, Sender, TrySendError};
 use serde_json::Value;
 use tungstenite::Message;
 
-pub(crate) use auth::{Endpoint, Paired, Scopes, exchange_pairing};
+pub(crate) use auth::{Endpoint, Scopes, exchange_pairing};
 pub(crate) use frames::RpcError;
 
 use frames::Incoming;

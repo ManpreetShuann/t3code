@@ -36,6 +36,7 @@ struct Document {
     servers: BTreeMap<String, StoredSession>,
 }
 
+#[derive(Clone, Debug)]
 pub(crate) struct ConfigStore {
     directory: PathBuf,
 }

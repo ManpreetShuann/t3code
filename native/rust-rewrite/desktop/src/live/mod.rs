@@ -1,11 +1,11 @@
 //! The desktop as a real client of the Rust server.
 //!
-//! Nothing here touches GPUI. `connect` turns a server address and an
+//! Only `store` touches GPUI. `connect` turns a server address and an
 //! optional pairing link into a signed-in `Client` (persisting the bearer in a
 //! client-owned config directory), `ShellModel` and `ThreadModel` fold the
 //! server's two live streams into what the sidebar and transcript draw, and
-//! `Actions` sends the commands the original web client sends. The GPUI shell
-//! holds these models and feeds them from `Subscription::next`; the headless
+//! `Actions` sends the commands the original web client sends. `store` is the
+//! GPUI entity that holds these models and feeds them from `Subscription::next`; the headless
 //! tests drive the same models against a real `t3-native-server`.
 
 pub(crate) mod commands;
@@ -13,6 +13,7 @@ pub(crate) mod config;
 pub(crate) mod connect;
 pub(crate) mod local_server;
 pub(crate) mod shell;
+pub(crate) mod store;
 pub(crate) mod thread;
 
 use std::time::{Duration, Instant};
@@ -45,6 +46,7 @@ pub(crate) fn reconnect_delay(attempt: u32) -> Duration {
 
 /// Everything a window needs from one connection, driven by polling. A window
 /// that prefers to await uses the models and `Subscription::next` directly.
+#[cfg(test)]
 pub(crate) struct LiveSession {
     pub(crate) client: Client,
     pub(crate) shell: ShellModel,
@@ -56,11 +58,13 @@ pub(crate) struct LiveSession {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg(test)]
 pub(crate) struct Pumped {
     pub(crate) shell: bool,
     pub(crate) thread: bool,
 }
 
+#[cfg(test)]
 impl LiveSession {
     pub(crate) fn open(client: Client) -> Self {
         let shell_stream = client.stream(SHELL_STREAM, shell_payload());
@@ -322,6 +326,7 @@ impl Actions {
 
 /// Drive a future to completion on this thread. The futures here only wait on
 /// channels that a reader thread fills, so parking until woken is enough.
+#[cfg(test)]
 pub(crate) fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
     use std::{
         pin::pin,
@@ -366,5 +371,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod launch_tests;
 #[cfg(test)]
 mod server_tests;

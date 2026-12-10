@@ -263,6 +263,26 @@ struct Args {
     /// Open the app straight on one screen. See tasks/UI-APP-CONTRACT.md.
     #[arg(long, value_name = "SCREEN_ID", requires = "app")]
     app_screen: Option<String>,
+    /// Connect to a server at this http URL instead of --server.
+    #[arg(
+        long,
+        value_name = "URL",
+        requires = "app",
+        conflicts_with = "spawn_server"
+    )]
+    server_url: Option<String>,
+    /// The pairingUrl the server printed, or its code. Saved once spent.
+    #[arg(long, value_name = "LINK_OR_CODE", requires = "app")]
+    pairing_link: Option<String>,
+    /// Start this t3-native-server as a child on --server, and pair with it.
+    #[arg(long, value_name = "PATH", requires = "app")]
+    spawn_server: Option<std::path::PathBuf>,
+    /// The spawned server's state directory (default: inside the client config directory).
+    #[arg(long, value_name = "DIR", requires = "spawn_server")]
+    state_dir: Option<std::path::PathBuf>,
+    /// The spawned server's workspace root (default: the current directory).
+    #[arg(long, value_name = "DIR", requires = "spawn_server")]
+    workspace_dir: Option<std::path::PathBuf>,
 }
 
 fn loopback(raw: &str) -> Result<SocketAddr, String> {
@@ -5113,6 +5133,36 @@ fn main() {
             }
             return;
         }
+        let explicit_live =
+            args.server_url.is_some() || args.pairing_link.is_some() || args.spawn_server.is_some();
+        let live = if !args.app_fixture
+            && !args.app_keybindings_scratch
+            && (explicit_live || credential.is_empty())
+        {
+            let Some(config) = live::config::ConfigStore::default_location() else {
+                eprintln!("No per-user config directory; set T3_NATIVE_DESKTOP_CONFIG_DIR.");
+                std::process::exit(1);
+            };
+            match app::LaunchPlan::from_request(
+                live::store::LaunchRequest {
+                    address: Some(args.server),
+                    server_url: args.server_url.clone(),
+                    pairing_link: args.pairing_link.clone(),
+                    spawn_binary: args.spawn_server.clone(),
+                    state_dir: args.state_dir.clone(),
+                    workspace_dir: args.workspace_dir.clone(),
+                },
+                config,
+            ) {
+                Ok(plan) => Some(plan),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(2);
+                }
+            }
+        } else {
+            None
+        };
         app::run(
             args.server,
             &credential,
@@ -5120,6 +5170,7 @@ fn main() {
             screen,
             args.app_fixture,
             args.app_keybindings_scratch,
+            live,
         );
         return;
     }
