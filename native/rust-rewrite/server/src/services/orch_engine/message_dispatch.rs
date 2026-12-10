@@ -11,7 +11,8 @@
 //!
 //! What needs a live provider runtime or a seam this server lacks is refused as
 //! not yet available: steering or restarting a live turn, continuations,
-//! notifications, delegated completions, goal commands, plan references,
+//! notifications, delegated completions, goal commands beside a live run,
+//! plan references,
 //! output schemas, subagent follow-ups, provider switches, fork and merge-back
 //! transfers, sessions a fresh context would detach, deferred starts, legacy
 //! imports, and a send behind a queue whose drain this server cannot run.
@@ -168,7 +169,6 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
         || matches!(mode, Mode::Defer)
         || relationship == Some("subagent")
         || field(stored_thread, "historyOrigin") == Some("v1_import")
-        || is_goal_command(text, command.field("attachments"))
     {
         return Err(unported());
     }
@@ -315,13 +315,39 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
         .clone()
         .or_else(|| thread.get("modelSelection").cloned())
         .ok_or_else(|| rejected(&input))?;
-    mode = resolve_message_dispatch(
-        state,
-        mode,
-        command.field("deliveryIntent"),
-        text,
-        &attachments,
-    );
+    // Native goal commands must not steer an existing turn. Running one beside
+    // a live run stops or queues it, which this server does not carry out.
+    let goal = parse_goal_command(text, Some(&attachments));
+    let goal_native = match goal {
+        None => false,
+        Some(_) => match goal_driver(
+            &input,
+            &policy.provider_instances,
+            field(&model_selection, "instanceId").unwrap_or_default(),
+        )? {
+            GoalDriver::Native => true,
+            GoalDriver::None => false,
+            GoalDriver::Unported => return Err(unported()),
+        },
+    };
+    if goal_native && state.runs.iter().any(is_active_run) {
+        return Err(unported());
+    }
+    mode = if goal_native {
+        resolve_delivery_intent(
+            state,
+            mode,
+            command.field("deliveryIntent").and_then(Value::as_str),
+        )
+    } else {
+        resolve_message_dispatch(
+            state,
+            mode,
+            command.field("deliveryIntent"),
+            text,
+            &attachments,
+        )
+    };
     if let Mode::Steer(target) | Mode::Restart(target) = &mode {
         let restart = matches!(mode, Mode::Restart(_));
         if let Some(target) = by_id(&state.runs, target)
@@ -431,6 +457,7 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
     let instance_id = field(&model_selection, "instanceId")
         .unwrap_or_default()
         .to_owned();
+    ensure_goal_command_supported(&input, goal, &instance_id)?;
     let worktree_setup_unresolved = worktree_setup_pending(state, &thread);
     let sent_by_user_from_client = created_by == "user"
         && matches!(creation_source, "web" | "mobile")
@@ -1337,15 +1364,94 @@ fn is_slash_command(text: &str, attachments: &Value) -> bool {
 /// `parseGoalCommand` (`packages/contracts/src/orchestrationV2.ts`) finds a
 /// command: `/^\/goal(?:\s+([\s\S]*))?$/u` on the trimmed text.
 pub(super) fn is_goal_command(text: &str, attachments: Option<&Value>) -> bool {
+    parse_goal_command(text, attachments).is_some()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Goal {
+    Show,
+    Clear,
+    Pause,
+    Resume,
+    Set,
+}
+
+/// `parseGoalCommand`: the argument of `/goal`, read by its first word.
+pub(super) fn parse_goal_command(text: &str, attachments: Option<&Value>) -> Option<Goal> {
     if attachments
         .and_then(Value::as_array)
         .is_some_and(|items| !items.is_empty())
     {
-        return false;
+        return None;
     }
-    js_trim(text)
-        .strip_prefix("/goal")
-        .is_some_and(|rest| rest.chars().next().is_none_or(is_js_whitespace))
+    let trimmed = js_trim(text);
+    let rest = trimmed.strip_prefix("/goal")?;
+    if !rest.chars().next().is_none_or(is_js_whitespace) {
+        return None;
+    }
+    Some(match js_trim(rest).to_lowercase().as_str() {
+        "" | "edit" => Goal::Show,
+        "clear" => Goal::Clear,
+        "pause" => Goal::Pause,
+        "resume" => Goal::Resume,
+        _ => Goal::Set,
+    })
+}
+
+enum GoalDriver {
+    /// The provider runs `/goal` itself.
+    Native,
+    None,
+    /// Whether it does depends on capabilities this server does not read.
+    Unported,
+}
+
+/// `goalDriverFor`.
+fn goal_driver(
+    input: &DecideInput<'_>,
+    instances: &ProviderInstances,
+    instance_id: &str,
+) -> Result<GoalDriver, Rejection> {
+    Ok(
+        match adapter_driver(input, instances, instance_id, AdapterMiss::Dispatch)?.as_str() {
+            "codex" | "claudeAgent" => GoalDriver::Native,
+            "opencode" | "antigravity" => GoalDriver::Unported,
+            _ => GoalDriver::None,
+        },
+    )
+}
+
+/// `ensureGoalCommandSupported`: a goal control a native provider cannot take
+/// would otherwise become a new objective.
+fn ensure_goal_command_supported(
+    input: &DecideInput<'_>,
+    goal: Option<Goal>,
+    instance_id: &str,
+) -> Result<(), Rejection> {
+    let Some(goal) = goal.filter(|goal| *goal != Goal::Set) else {
+        return Ok(());
+    };
+    let driver = match goal_driver(input, &input.policy.provider_instances, instance_id)? {
+        GoalDriver::Unported => {
+            return Err(Rejection::unported(
+                input.command.command_id(),
+                input.command.type_tag(),
+            ));
+        }
+        GoalDriver::None => return Ok(()),
+        GoalDriver::Native => adapter_driver(
+            input,
+            &input.policy.provider_instances,
+            instance_id,
+            AdapterMiss::Dispatch,
+        )?,
+    };
+    if driver == "claudeAgent" && matches!(goal, Goal::Pause | Goal::Resume) {
+        return Err(rejected(input).caused(
+            "Claude goals cannot be paused or resumed. Send /goal clear to remove the goal.",
+        ));
+    }
+    Ok(())
 }
 
 fn is_js_whitespace(c: char) -> bool {
