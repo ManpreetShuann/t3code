@@ -258,3 +258,246 @@ async fn shell_subscriptions_check_their_payload_and_scope() {
     let error = failure(&unscoped, "orchestration.subscribeShell", json!({})).await;
     assert_eq!(error["_tag"], "EnvironmentAuthorizationError");
 }
+
+fn pin(command_id: &str, thread: &str) -> Value {
+    json!({"type": "thread.pin", "commandId": command_id, "threadId": thread})
+}
+
+fn rename(command_id: &str, title: &str) -> Value {
+    json!({
+        "type": "thread.metadata.update", "commandId": command_id, "threadId": THREAD,
+        "title": title, "expectedBranch": null,
+    })
+}
+
+fn send(command_id: &str, message_id: &str, text: &str) -> Value {
+    json!({
+        "type": "message.dispatch", "commandId": command_id, "threadId": THREAD,
+        "messageId": message_id, "createdBy": "user", "creationSource": "web", "text": text,
+        "attachments": [], "dispatchMode": {"type": "start_immediately"},
+    })
+}
+
+#[tokio::test]
+async fn the_thread_stream_sends_the_snapshot_then_live_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let created = sequence(&ctx, create(THREAD, "cmd-create")).await;
+    sequence(&ctx, create(OTHER, "cmd-other")).await;
+
+    let mut stream = subscribe(
+        &ctx,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD, "requestCompletionMarker": true, "acceptBoundedSnapshot": true}),
+    )
+    .await;
+    assert_eq!(kinds(&stream.initial), ["snapshot", "synchronized"]);
+    let snapshot = &stream.initial[0];
+    assert_eq!(snapshot["snapshotSequence"], created);
+    assert_eq!(snapshot["projection"]["thread"]["id"], THREAD);
+    assert_eq!(snapshot["historyCursor"], Value::Null);
+    assert_eq!(snapshot["hasMoreHistory"], false);
+    stream.quiet().await;
+
+    // Another thread's events are not this thread's.
+    sequence(&ctx, pin("cmd-pin-other", OTHER)).await;
+    stream.quiet().await;
+
+    let pinned = sequence(&ctx, pin("cmd-pin", THREAD)).await;
+    let live = stream
+        .until(|item| item["kind"] == "event" && item["sequence"] == pinned)
+        .await;
+    let item = live.last().unwrap();
+    assert_eq!(item["event"]["type"], "thread.pinned");
+    assert_eq!(item["event"]["threadId"], THREAD);
+
+    let renamed = sequence(&ctx, rename("cmd-rename", "Renamed")).await;
+    let live = stream
+        .until(|item| item["kind"] == "event" && item["sequence"] == renamed)
+        .await;
+    assert_eq!(live.last().unwrap()["event"]["payload"]["title"], "Renamed");
+}
+
+#[tokio::test]
+async fn the_thread_stream_carries_a_dispatched_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    orch_engine::sqlite_store::shared(dir.path())
+        .unwrap()
+        .read(|sql| {
+            sql.execute(
+                "INSERT INTO projection_projects
+                 (project_id,title,workspace_root,scripts_json,created_at,updated_at)
+                 VALUES (?1,'Engine',?2,'[]','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')",
+                rusqlite::params![PROJECT, dir.path().to_str().unwrap()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    sequence(&ctx, create(THREAD, "cmd-create")).await;
+    let mut stream = subscribe(
+        &ctx,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD}),
+    )
+    .await;
+    assert_eq!(kinds(&stream.initial), ["snapshot"]);
+
+    let sent = sequence(&ctx, send("cmd-send", "msg-1", "hello")).await;
+    let live = stream
+        .until(|item| item["kind"] == "event" && item["sequence"] == sent)
+        .await;
+    assert!(
+        live.iter()
+            .any(|item| item["event"]["type"] == "message.updated"),
+        "the dispatched message reached the stream"
+    );
+}
+
+#[tokio::test]
+async fn a_thread_cursor_replays_only_the_missing_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let created = sequence(&ctx, create(THREAD, "cmd-create")).await;
+    let pinned = sequence(&ctx, pin("cmd-pin", THREAD)).await;
+    sequence(&ctx, create(OTHER, "cmd-other")).await;
+    let renamed = sequence(&ctx, rename("cmd-rename", "Renamed")).await;
+
+    let mut resumed = subscribe(
+        &ctx,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD, "afterSequence": created, "requestCompletionMarker": true}),
+    )
+    .await;
+    assert_eq!(kinds(&resumed.initial), ["event", "event", "synchronized"]);
+    assert_eq!(resumed.initial[0]["sequence"], pinned);
+    assert_eq!(resumed.initial[1]["sequence"], renamed);
+    resumed.quiet().await;
+
+    let after_pin = subscribe(
+        &ctx,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD, "afterSequence": pinned}),
+    )
+    .await;
+    assert_eq!(kinds(&after_pin.initial), ["event"]);
+    assert_eq!(after_pin.initial[0]["sequence"], renamed);
+
+    // At the head nothing replays; the marker alone arrives, then live events.
+    let mut at_head = subscribe(
+        &ctx,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD, "afterSequence": renamed, "requestCompletionMarker": true}),
+    )
+    .await;
+    assert_eq!(at_head.initial, [json!({"kind": "synchronized"})]);
+    let unpinned = sequence(
+        &ctx,
+        json!({"type": "thread.unpin", "commandId": "cmd-unpin", "threadId": THREAD}),
+    )
+    .await;
+    let live = at_head
+        .until(|item| item["kind"] == "event" && item["sequence"] == unpinned)
+        .await;
+    assert_eq!(live.last().unwrap()["event"]["type"], "thread.unpinned");
+
+    // A cursor from the future cannot be replayed: a snapshot instead.
+    let future = subscribe(
+        &ctx,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD, "afterSequence": unpinned + 100}),
+    )
+    .await;
+    assert_eq!(kinds(&future.initial), ["snapshot"]);
+    assert_eq!(future.initial[0]["snapshotSequence"], unpinned);
+}
+
+#[tokio::test]
+async fn a_second_thread_subscriber_sees_what_the_first_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    sequence(&ctx, create(THREAD, "cmd-create")).await;
+    let mut first = subscribe(
+        &ctx,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD}),
+    )
+    .await;
+    let mut second = subscribe(
+        &ctx,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD}),
+    )
+    .await;
+    assert_eq!(first.initial, second.initial);
+
+    let pinned = sequence(&ctx, pin("cmd-pin", THREAD)).await;
+    let seen_first = first.until(|item| item["sequence"] == pinned).await;
+    let seen_second = second.until(|item| item["sequence"] == pinned).await;
+    assert_eq!(seen_first, seen_second);
+}
+
+#[tokio::test]
+async fn thread_subscriptions_fail_like_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+
+    let missing = failure(
+        &ctx,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD}),
+    )
+    .await;
+    assert_eq!(missing["_tag"], "OrchestrationV2GetThreadProjectionError");
+    assert_eq!(missing["threadId"], THREAD);
+    assert_eq!(
+        missing["message"],
+        format!("Failed to load orchestration V2 thread {THREAD}")
+    );
+
+    for payload in [
+        json!({}),
+        json!({"threadId": "  "}),
+        json!({"threadId": THREAD, "afterSequence": -1}),
+        json!({"threadId": THREAD, "acceptTextDeltas": "yes"}),
+    ] {
+        let error = failure(&ctx, "orchestration.subscribeThread", payload).await;
+        assert!(error["_tag"].as_str().unwrap().ends_with("InvalidPayload"));
+    }
+
+    let unscoped = Lane {
+        state_dir: dir.path().to_owned(),
+        workspace_root: std::env::temp_dir(),
+    }
+    .context(&["orchestration:operate"]);
+    let error = failure(
+        &unscoped,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD}),
+    )
+    .await;
+    assert_eq!(error["_tag"], "EnvironmentAuthorizationError");
+}
+
+#[tokio::test]
+async fn a_deleted_thread_replays_from_its_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let created = sequence(&ctx, create(THREAD, "cmd-create")).await;
+    sequence(&ctx, pin("cmd-pin", THREAD)).await;
+    let deleted = sequence(
+        &ctx,
+        json!({"type": "thread.delete", "commandId": "cmd-delete", "threadId": THREAD}),
+    )
+    .await;
+
+    let resumed = subscribe(
+        &ctx,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD, "afterSequence": created}),
+    )
+    .await;
+    assert_eq!(kinds(&resumed.initial), ["event"]);
+    assert_eq!(resumed.initial[0]["sequence"], deleted);
+    assert_eq!(resumed.initial[0]["event"]["type"], "thread.deleted");
+}
