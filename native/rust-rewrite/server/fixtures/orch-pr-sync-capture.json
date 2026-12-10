@@ -1,0 +1,5748 @@
+[
+  {
+    "label": "link sync records the host's snapshot, stack and address",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-link.sync",
+      "commandId": "link-sync:thread:link-sync:3",
+      "threadId": "thread:link-sync",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "snapshot": {
+        "state": "open",
+        "title": "  Port the engine \t",
+        "headBranch": " feature/port\n",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-12-01T09:00:00.000Z",
+        "syncedAt": "2026-12-01T09:30:00.000Z",
+        "checksState": "pending",
+        "closedAt": null,
+        "author": {
+          "login": " octo ",
+          "name": null,
+          "avatarUrl": null,
+          "extra": 1
+        },
+        "additions": 4,
+        "reviewDecision": "approved",
+        "mergeability": "mergeable",
+        "unknown": "dropped"
+      },
+      "stack": {
+        "kind": "native",
+        "id": " stack-1 ",
+        "number": 7,
+        "url": "https://github.com/acme/app/pull/7",
+        "base": "main",
+        "layers": [
+          {
+            "number": 7,
+            "headBranch": "feature/port",
+            "state": "open"
+          },
+          {
+            "number": 8,
+            "headBranch": "feature/next",
+            "state": "merged"
+          }
+        ]
+      },
+      "url": "  https://github.com/acme/app/pull/7  "
+    },
+    "at": "2026-12-10T01:36:55.559Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:link-sync",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.532Z",
+            "snapshot": null,
+            "stack": null
+          },
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 8,
+            "url": "https://github.com/acme/app/pull/8",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.537Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:link-sync"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.517Z",
+        "updatedAt": "2026-12-10T01:36:55.537Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.537Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 3,
+    "events": [
+      {
+        "id": "event:thread:thread%3Alink-sync:command:link-sync%3Athread%3Alink-sync%3A3:cf565546-5c38-4116-9dc0-7d1fda456c77",
+        "threadId": "thread:link-sync",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.561Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T01:36:55.532Z",
+          "snapshot": {
+            "state": "open",
+            "title": "Port the engine",
+            "headBranch": "feature/port",
+            "baseBranch": "main",
+            "isDraft": false,
+            "updatedAt": "2026-12-01T09:00:00.000Z",
+            "syncedAt": "2026-12-01T09:30:00.000Z",
+            "closedAt": null,
+            "author": {
+              "login": "octo",
+              "name": null,
+              "avatarUrl": null
+            },
+            "additions": 4,
+            "reviewDecision": "approved",
+            "checksState": "pending",
+            "mergeability": "mergeable"
+          },
+          "stack": {
+            "kind": "native",
+            "id": "stack-1",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "base": "main",
+            "layers": [
+              {
+                "number": 7,
+                "headBranch": "feature/port",
+                "state": "open"
+              },
+              {
+                "number": 8,
+                "headBranch": "feature/next",
+                "state": "merged"
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "link sync of a pull request the thread does not link plans nothing",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Command produced no domain events."
+    },
+    "command": {
+      "type": "thread.pull-request-link.sync",
+      "commandId": "link-sync:thread:link-sync-none:4",
+      "threadId": "thread:link-sync-none",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "snapshot": {
+        "state": "open",
+        "title": "Port the engine",
+        "headBranch": "feature/port",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-12-01T09:00:00.000Z",
+        "syncedAt": "2026-12-01T09:30:00.000Z",
+        "checksState": "pending"
+      },
+      "stack": null
+    },
+    "at": "2026-12-10T01:36:55.587Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:link-sync-none",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:link-sync-none"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.583Z",
+        "updatedAt": "2026-12-10T01:36:55.583Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.583Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 5,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "link sync keeps the watch a link holds",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-link.sync",
+      "commandId": "link-sync:thread:link-sync-watched:7",
+      "threadId": "thread:link-sync-watched",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "snapshot": {
+        "state": "merged",
+        "title": "Port the engine",
+        "headBranch": "feature/port",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-12-01T09:00:00.000Z",
+        "syncedAt": "2026-12-01T09:30:00.000Z",
+        "checksState": "pending"
+      },
+      "stack": null
+    },
+    "at": "2026-12-10T01:36:55.602Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:link-sync-watched",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.592Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.596Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.596Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:link-sync-watched"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.590Z",
+        "updatedAt": "2026-12-10T01:36:55.596Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.596Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 8,
+    "events": [
+      {
+        "id": "event:thread:thread%3Alink-sync-watched:command:link-sync%3Athread%3Alink-sync-watched%3A7:2399fdbd-b0bb-4d1d-9898-31311bb8674f",
+        "threadId": "thread:link-sync-watched",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.603Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T01:36:55.592Z",
+          "snapshot": {
+            "state": "merged",
+            "title": "Port the engine",
+            "headBranch": "feature/port",
+            "baseBranch": "main",
+            "isDraft": false,
+            "updatedAt": "2026-12-01T09:00:00.000Z",
+            "syncedAt": "2026-12-01T09:30:00.000Z",
+            "checksState": "pending"
+          },
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T01:36:55.596Z",
+            "headSha": null,
+            "failedChecks": [],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T01:36:55.596Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "awaitingBaseline": "all"
+          }
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "link sync on an archived thread still records the snapshot",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-link.sync",
+      "commandId": "link-sync:thread:link-sync-archived:9",
+      "threadId": "thread:link-sync-archived",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "snapshot": {
+        "state": "open",
+        "title": "Port the engine",
+        "headBranch": "feature/port",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-12-01T09:00:00.000Z",
+        "syncedAt": "2026-12-01T09:30:00.000Z",
+        "checksState": "pending"
+      },
+      "stack": null
+    },
+    "at": "2026-12-10T01:36:55.628Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:link-sync-archived",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.610Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:link-sync-archived"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.607Z",
+        "updatedAt": "2026-12-10T01:36:55.618Z",
+        "archivedAt": "2026-12-10T01:36:55.618Z",
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": null,
+        "lastVisitedAt": null,
+        "titleRegeneration": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.618Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 12,
+    "events": [
+      {
+        "id": "event:thread:thread%3Alink-sync-archived:command:link-sync%3Athread%3Alink-sync-archived%3A9:32860db2-fc83-4559-99da-2b0c6a044624",
+        "threadId": "thread:link-sync-archived",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.629Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T01:36:55.610Z",
+          "snapshot": {
+            "state": "open",
+            "title": "Port the engine",
+            "headBranch": "feature/port",
+            "baseBranch": "main",
+            "isDraft": false,
+            "updatedAt": "2026-12-01T09:00:00.000Z",
+            "syncedAt": "2026-12-01T09:30:00.000Z",
+            "checksState": "pending"
+          },
+          "stack": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "link sync on a deleted thread is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:link-sync-deleted is deleted."
+    },
+    "command": {
+      "type": "thread.pull-request-link.sync",
+      "commandId": "link-sync:thread:link-sync-deleted:12",
+      "threadId": "thread:link-sync-deleted",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "snapshot": {
+        "state": "open",
+        "title": "Port the engine",
+        "headBranch": "feature/port",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-12-01T09:00:00.000Z",
+        "syncedAt": "2026-12-01T09:30:00.000Z",
+        "checksState": "pending"
+      },
+      "stack": null
+    },
+    "at": "2026-12-10T01:36:55.638Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:link-sync-deleted",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.633Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:link-sync-deleted"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.632Z",
+        "updatedAt": "2026-12-10T01:36:55.633Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": "2026-12-01T09:00:00.000Z"
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.633Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 15,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "link sync with a snapshot state the schema does not know is invalid",
+    "accepted": false,
+    "invalid": true,
+    "command": {
+      "type": "thread.pull-request-link.sync",
+      "commandId": "link-sync:thread:link-sync-invalid:13",
+      "threadId": "thread:link-sync-invalid",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "snapshot": {
+        "state": "draft",
+        "title": "Port the engine",
+        "headBranch": "feature/port",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-12-01T09:00:00.000Z",
+        "syncedAt": "2026-12-01T09:30:00.000Z",
+        "checksState": "pending"
+      },
+      "stack": null
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:link-sync-invalid",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:link-sync-invalid"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.640Z",
+        "updatedAt": "2026-12-10T01:36:55.640Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.640Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 16
+  },
+  {
+    "label": "link sync with a stack layer that is not a positive number is invalid",
+    "accepted": false,
+    "invalid": true,
+    "command": {
+      "type": "thread.pull-request-link.sync",
+      "commandId": "link-sync:thread:link-sync-invalid-stack:14",
+      "threadId": "thread:link-sync-invalid-stack",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "snapshot": {
+        "state": "open",
+        "title": "Port the engine",
+        "headBranch": "feature/port",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-12-01T09:00:00.000Z",
+        "syncedAt": "2026-12-01T09:30:00.000Z",
+        "checksState": "pending"
+      },
+      "stack": {
+        "kind": "native",
+        "id": "stack-1",
+        "number": 7,
+        "url": "https://github.com/acme/app/pull/7",
+        "base": "main",
+        "layers": [
+          {
+            "number": 0,
+            "headBranch": "feature/port",
+            "state": "open"
+          }
+        ]
+      }
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:link-sync-invalid-stack",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:link-sync-invalid-stack"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.645Z",
+        "updatedAt": "2026-12-10T01:36:55.645Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.645Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 17
+  },
+  {
+    "label": "watch sync records a read of the current watch",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:watch-sync:17",
+      "threadId": "thread:watch-sync",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T01:36:55.653Z",
+      "watch": {
+        "startedAt": "2026-12-10T01:36:55.653Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T01:36:55.653Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      }
+    },
+    "at": "2026-12-10T01:36:55.657Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:watch-sync",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.651Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.653Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.653Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:watch-sync"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.649Z",
+        "updatedAt": "2026-12-10T01:36:55.653Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.653Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 20,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awatch-sync:command:watch-sync%3Awatch-sync%3A17:7204535f-432e-45ea-8faf-9aec0597ddac",
+        "threadId": "thread:watch-sync",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.658Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T01:36:55.651Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T01:36:55.653Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T01:36:55.653Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "checksPending": false
+          }
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "watch sync of a watch that has since been replaced is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "The pull request watch ended or its thread settled while it was read."
+    },
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:watch-sync-stale:20",
+      "threadId": "thread:watch-sync-stale",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-01-01T00:00:00.000Z",
+      "watch": {
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T01:36:55.665Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      }
+    },
+    "at": "2026-12-10T01:36:55.669Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:watch-sync-stale",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.663Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.665Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.665Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:watch-sync-stale"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.662Z",
+        "updatedAt": "2026-12-10T01:36:55.665Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.665Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 24,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "watch sync that ends the watch keeps the ended state it names",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:watch-sync-end:23",
+      "threadId": "thread:watch-sync-end",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T01:36:55.680Z",
+      "watch": null,
+      "endedWatch": {
+        "startedAt": "2026-12-10T01:36:55.680Z",
+        "headSha": "def456",
+        "failedChecks": [],
+        "passed": true,
+        "passedChecks": [
+          "lint"
+        ],
+        "remarksThrough": "2026-12-10T01:36:55.680Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "awaitingBaseline": "all"
+      }
+    },
+    "at": "2026-12-10T01:36:55.684Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:watch-sync-end",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.678Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.680Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.680Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:watch-sync-end"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.676Z",
+        "updatedAt": "2026-12-10T01:36:55.680Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.680Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 27,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awatch-sync-end:command:watch-sync%3Awatch-sync-end%3A23:bea4ddcc-9a80-42be-9f39-31ce85023546",
+        "threadId": "thread:watch-sync-end",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.684Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T01:36:55.678Z",
+          "snapshot": null,
+          "stack": null,
+          "endedWatch": {
+            "startedAt": "2026-12-10T01:36:55.680Z",
+            "headSha": "def456",
+            "failedChecks": [],
+            "passed": true,
+            "passedChecks": [
+              "lint"
+            ],
+            "remarksThrough": "2026-12-10T01:36:55.680Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "awaitingBaseline": "all"
+          }
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "watch sync that ends the watch without a final state keeps the last one",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:watch-sync-end-plain:26",
+      "threadId": "thread:watch-sync-end-plain",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T01:36:55.690Z",
+      "watch": null
+    },
+    "at": "2026-12-10T01:36:55.695Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:watch-sync-end-plain",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.688Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.690Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.690Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:watch-sync-end-plain"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.687Z",
+        "updatedAt": "2026-12-10T01:36:55.690Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.690Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 31,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awatch-sync-end-plain:command:watch-sync%3Awatch-sync-end-plain%3A26:4e4ab3bc-daea-4846-8e05-ecd97f563aad",
+        "threadId": "thread:watch-sync-end-plain",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.696Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T01:36:55.688Z",
+          "snapshot": null,
+          "stack": null,
+          "endedWatch": {
+            "startedAt": "2026-12-10T01:36:55.690Z",
+            "headSha": null,
+            "failedChecks": [],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T01:36:55.690Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "awaitingBaseline": "all"
+          }
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "watch sync drops a checks answer a push cleared during the read",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:watch-sync-pushed:29",
+      "threadId": "thread:watch-sync-pushed",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T01:36:55.704Z",
+      "watch": {
+        "startedAt": "2026-12-10T01:36:55.704Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T01:36:55.704Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      },
+      "checksPendingBefore": true
+    },
+    "at": "2026-12-10T01:36:55.708Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:watch-sync-pushed",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.701Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.704Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.704Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:watch-sync-pushed"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.699Z",
+        "updatedAt": "2026-12-10T01:36:55.704Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.704Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 35,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awatch-sync-pushed:command:watch-sync%3Awatch-sync-pushed%3A29:bfc0ae4a-57cb-45bd-84a3-f6596ce870cd",
+        "threadId": "thread:watch-sync-pushed",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.709Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T01:36:55.701Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T01:36:55.704Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T01:36:55.704Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0
+          }
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "watch sync keeps the agent's until",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:watch-sync-until:32",
+      "threadId": "thread:watch-sync-until",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T01:36:55.715Z",
+      "watch": {
+        "startedAt": "2026-12-10T01:36:55.715Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T01:36:55.715Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      }
+    },
+    "at": "2026-12-10T01:36:55.719Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:watch-sync-until",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.713Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.715Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.715Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all",
+              "until": "merged"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:watch-sync-until"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.712Z",
+        "updatedAt": "2026-12-10T01:36:55.715Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.715Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 39,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awatch-sync-until:command:watch-sync%3Awatch-sync-until%3A32:257ce0d5-d6e8-469d-bf8b-83f8c2595df3",
+        "threadId": "thread:watch-sync-until",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.719Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T01:36:55.713Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T01:36:55.715Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T01:36:55.715Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "checksPending": false,
+            "until": "merged"
+          }
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "watch sync records others in the same command",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:watch-sync-others:37",
+      "threadId": "thread:watch-sync-others",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T01:36:55.726Z",
+      "watch": {
+        "startedAt": "2026-12-10T01:36:55.726Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T01:36:55.726Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      },
+      "others": [
+        {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 8,
+          "startedAt": "2026-12-10T01:36:55.731Z",
+          "watch": {
+            "startedAt": "2026-12-10T01:36:55.731Z",
+            "headSha": "fff000",
+            "failedChecks": [],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T01:36:55.731Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "awaitingBaseline": "all"
+          },
+          "includesRemarks": true
+        }
+      ]
+    },
+    "at": "2026-12-10T01:36:55.735Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:watch-sync-others",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.724Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.726Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.726Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          },
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 8,
+            "url": "https://github.com/acme/app/pull/8",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.729Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.731Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.731Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:watch-sync-others"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.722Z",
+        "updatedAt": "2026-12-10T01:36:55.731Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.731Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 45,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awatch-sync-others:command:watch-sync%3Awatch-sync-others%3A37:43d554fa-4a3f-44ef-bb2d-7268c1854d7d",
+        "threadId": "thread:watch-sync-others",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.736Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T01:36:55.724Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T01:36:55.726Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T01:36:55.726Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "checksPending": false
+          }
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awatch-sync-others:command:watch-sync%3Awatch-sync-others%3A37:18be3bd4-a771-40fd-9c21-5174732387bc",
+        "threadId": "thread:watch-sync-others",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.736Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 8,
+          "url": "https://github.com/acme/app/pull/8",
+          "source": "manual",
+          "linkedAt": "2026-12-10T01:36:55.729Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T01:36:55.731Z",
+            "headSha": "fff000",
+            "failedChecks": [],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T01:36:55.731Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "awaitingBaseline": "all"
+          }
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "watch sync whose wake is about a pull request that merged records the read alone",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:watch-sync-merged:42",
+      "threadId": "thread:watch-sync-merged",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T01:36:55.743Z",
+      "watch": {
+        "startedAt": "2026-12-10T01:36:55.743Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T01:36:55.743Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      },
+      "wake": {
+        "messageId": "message:wake:41",
+        "text": "Checks failed on the pull request.",
+        "notification": {
+          "source": {
+            "kind": "monitor"
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    },
+    "at": "2026-12-10T01:36:55.749Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:watch-sync-merged",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.741Z",
+            "snapshot": {
+              "state": "merged",
+              "title": "Port the engine",
+              "headBranch": "feature/port",
+              "baseBranch": "main",
+              "isDraft": false,
+              "updatedAt": "2026-12-01T09:00:00.000Z",
+              "syncedAt": "2026-12-01T09:30:00.000Z",
+              "checksState": "pending"
+            },
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.743Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.743Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:watch-sync-merged"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.739Z",
+        "updatedAt": "2026-12-10T01:36:55.743Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.743Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 51,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awatch-sync-merged:command:watch-sync%3Awatch-sync-merged%3A42:65c41698-b662-4521-9c64-9c3ecb6709a3",
+        "threadId": "thread:watch-sync-merged",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.749Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T01:36:55.741Z",
+          "snapshot": {
+            "state": "merged",
+            "title": "Port the engine",
+            "headBranch": "feature/port",
+            "baseBranch": "main",
+            "isDraft": false,
+            "updatedAt": "2026-12-01T09:00:00.000Z",
+            "syncedAt": "2026-12-01T09:30:00.000Z",
+            "checksState": "pending"
+          },
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T01:36:55.743Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T01:36:55.743Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "checksPending": false
+          }
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "watch sync with two pull requests and an outdated wake is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "The pull request watch ended or its thread settled while it was read."
+    },
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:watch-sync-split:49",
+      "threadId": "thread:watch-sync-split",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T01:36:55.755Z",
+      "watch": {
+        "startedAt": "2026-12-10T01:36:55.755Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T01:36:55.755Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      },
+      "others": [
+        {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 8,
+          "startedAt": "2026-12-10T01:36:55.763Z",
+          "watch": {
+            "startedAt": "2026-12-10T01:36:55.763Z",
+            "headSha": null,
+            "failedChecks": [],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T01:36:55.763Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "awaitingBaseline": "all"
+          }
+        }
+      ],
+      "wake": {
+        "messageId": "message:wake:48",
+        "text": "Checks failed on the pull request.",
+        "notification": {
+          "source": {
+            "kind": "monitor"
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    },
+    "at": "2026-12-10T01:36:55.768Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:watch-sync-split",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.753Z",
+            "snapshot": {
+              "state": "merged",
+              "title": "Port the engine",
+              "headBranch": "feature/port",
+              "baseBranch": "main",
+              "isDraft": false,
+              "updatedAt": "2026-12-01T09:00:00.000Z",
+              "syncedAt": "2026-12-01T09:30:00.000Z",
+              "checksState": "pending"
+            },
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.755Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.755Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          },
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 8,
+            "url": "https://github.com/acme/app/pull/8",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.761Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.763Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.763Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:watch-sync-split"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.752Z",
+        "updatedAt": "2026-12-10T01:36:55.763Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.763Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 58,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "watch sync with a wake on a departing thread is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "The pull request watch ended or its thread settled while it was read."
+    },
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:watch-sync-departing:54",
+      "threadId": "thread:watch-sync-departing",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T01:36:55.773Z",
+      "watch": {
+        "startedAt": "2026-12-10T01:36:55.773Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T01:36:55.773Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      },
+      "wake": {
+        "messageId": "message:wake:53",
+        "text": "Checks failed on the pull request.",
+        "notification": {
+          "source": {
+            "kind": "monitor"
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    },
+    "at": "2026-12-10T01:36:55.779Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:watch-sync-departing",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.771Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.773Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.773Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "handoff": {
+          "state": "departing",
+          "handoffId": "handoff-1",
+          "environmentId": "environment-2",
+          "label": "Studio Mac"
+        },
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:watch-sync-departing"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.770Z",
+        "updatedAt": "2026-12-10T01:36:55.773Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.773Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 61,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "watch sync with a wake that would send a message",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:watch-sync-wake:58",
+      "threadId": "thread:watch-sync-wake",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T01:36:55.784Z",
+      "watch": {
+        "startedAt": "2026-12-10T01:36:55.784Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T01:36:55.784Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      },
+      "wake": {
+        "messageId": "message:wake:57",
+        "text": "Checks failed on the pull request.",
+        "notification": {
+          "source": {
+            "kind": "monitor"
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    },
+    "at": "2026-12-10T01:36:55.788Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:watch-sync-wake",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.783Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.784Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.784Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:watch-sync-wake"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.781Z",
+        "updatedAt": "2026-12-10T01:36:55.784Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.784Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 64,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awatch-sync-wake:command:watch-sync%3Awatch-sync-wake%3A58:d8973113-99e7-4a52-9e83-eab3bc945a19",
+        "threadId": "thread:watch-sync-wake",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.789Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T01:36:55.783Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T01:36:55.784Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T01:36:55.784Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "checksPending": false
+          }
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awatch-sync-wake:command:watch-sync%3Awatch-sync-wake%3A58:4f97f278-8962-4523-b313-17665eee0eb9",
+        "threadId": "thread:watch-sync-wake",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.798Z",
+        "type": "thread.metadata-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:watch-sync-wake",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "linkedPullRequest": null,
+          "pullRequests": [
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "url": "https://github.com/acme/app/pull/7",
+              "source": "manual",
+              "linkedAt": "2026-12-10T01:36:55.783Z",
+              "snapshot": null,
+              "stack": null,
+              "watch": {
+                "startedAt": "2026-12-10T01:36:55.784Z",
+                "headSha": "abc123",
+                "failedChecks": [
+                  "lint"
+                ],
+                "passed": false,
+                "passedChecks": [],
+                "remarksThrough": "2026-12-10T01:36:55.784Z",
+                "remarkIds": [],
+                "conflicting": false,
+                "wakes": 0,
+                "checksPending": false
+              }
+            }
+          ],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:watch-sync-wake"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T01:36:55.781Z",
+          "updatedAt": "2026-12-10T01:36:55.784Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": "2026-12-10T01:36:55.797Z",
+          "deletedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awatch-sync-wake:command:watch-sync%3Awatch-sync-wake%3A58:2eb0ec90-42ab-47b2-a644-8ab384af82db",
+        "threadId": "thread:watch-sync-wake",
+        "driver": "codex",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.799Z",
+        "type": "provider-thread.updated",
+        "payload": {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:watch-sync-wake",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T01:36:55.799Z",
+          "updatedAt": "2026-12-10T01:36:55.799Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awatch-sync-wake:command:watch-sync%3Awatch-sync-wake%3A58:761e32b7-cc18-464e-a803-1081b9d0972b",
+        "threadId": "thread:watch-sync-wake",
+        "runId": "run:thread:thread%3Awatch-sync-wake:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.799Z",
+        "type": "run.created",
+        "payload": {
+          "id": "run:thread:thread%3Awatch-sync-wake:ordinal:1",
+          "threadId": "thread:watch-sync-wake",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1",
+          "userMessageId": "message:wake:57",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:attempt:1",
+          "status": "starting",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T01:36:55.799Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awatch-sync-wake:command:watch-sync%3Awatch-sync-wake%3A58:c3384b76-304a-44d0-854d-5d39367b9d8e",
+        "threadId": "thread:watch-sync-wake",
+        "runId": "run:thread:thread%3Awatch-sync-wake:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.799Z",
+        "type": "run-attempt.created",
+        "payload": {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Awatch-sync-wake:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awatch-sync-wake:command:watch-sync%3Awatch-sync-wake%3A58:e1a710ba-ac27-40ac-8457-b62470a719b8",
+        "threadId": "thread:watch-sync-wake",
+        "runId": "run:thread:thread%3Awatch-sync-wake:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.799Z",
+        "type": "node.updated",
+        "payload": {
+          "id": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+          "threadId": "thread:watch-sync-wake",
+          "runId": "run:thread:thread%3Awatch-sync-wake:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Awatch-sync-wake:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awatch-sync-wake:command:watch-sync%3Awatch-sync-wake%3A58:eec42dea-cfa4-4411-9f6d-3c0de2742571",
+        "threadId": "thread:watch-sync-wake",
+        "runId": "run:thread:thread%3Awatch-sync-wake:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.799Z",
+        "type": "checkpoint-scope.created",
+        "payload": {
+          "id": "checkpoint-scope:thread:thread%3Awatch-sync-wake:name:root",
+          "threadId": "thread:watch-sync-wake",
+          "runId": "run:thread:thread%3Awatch-sync-wake:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-pr-sync-HYW6fw",
+          "createdAt": "2026-12-10T01:36:55.799Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awatch-sync-wake:command:watch-sync%3Awatch-sync-wake%3A58:effdd026-1b3d-410e-9db0-200a70ed1a45",
+        "threadId": "thread:watch-sync-wake",
+        "runId": "run:thread:thread%3Awatch-sync-wake:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.799Z",
+        "type": "message.updated",
+        "payload": {
+          "notification": {
+            "source": {
+              "kind": "monitor",
+              "pullRequest": {
+                "host": "github.com",
+                "repository": "acme/app",
+                "number": 7,
+                "watchStartedAt": "2026-12-10T01:36:55.784Z",
+                "headSha": "abc123"
+              }
+            },
+            "outcome": "updated",
+            "summary": "Checks failed"
+          },
+          "createdBy": "agent",
+          "creationSource": "server",
+          "id": "message:wake:57",
+          "threadId": "thread:watch-sync-wake",
+          "runId": "run:thread:thread%3Awatch-sync-wake:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "Checks failed on the pull request.",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T01:36:55.799Z",
+          "updatedAt": "2026-12-10T01:36:55.799Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awatch-sync-wake:command:watch-sync%3Awatch-sync-wake%3A58:45128b42-6b99-4a7f-be55-0a419c267c28",
+        "threadId": "thread:watch-sync-wake",
+        "runId": "run:thread:thread%3Awatch-sync-wake:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.799Z",
+        "type": "turn-item.updated",
+        "payload": {
+          "id": "turn-item:message:message%3Awake%3A57",
+          "threadId": "thread:watch-sync-wake",
+          "runId": "run:thread:thread%3Awatch-sync-wake:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awatch-sync-wake%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T01:36:55.799Z",
+          "completedAt": "2026-12-10T01:36:55.799Z",
+          "updatedAt": "2026-12-10T01:36:55.799Z",
+          "type": "notification",
+          "source": {
+            "kind": "monitor",
+            "pullRequest": {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "watchStartedAt": "2026-12-10T01:36:55.784Z",
+              "headSha": "abc123"
+            }
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:watch-sync:watch-sync-wake:58:provider-turn.start:run:thread:thread%3Awatch-sync-wake:ordinal:1",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Awatch-sync-wake:ordinal:1"
+        }
+      }
+    ]
+  },
+  {
+    "label": "checks reopen clears the checks answer of every watch",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.checks-reopen",
+      "commandId": "reopen:63",
+      "threadId": "thread:reopen"
+    },
+    "at": "2026-12-10T01:36:55.826Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:reopen",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.817Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.819Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.819Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all",
+              "checksPending": true
+            }
+          },
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 8,
+            "url": "https://github.com/acme/app/pull/8",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.821Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.823Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.823Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:reopen"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.815Z",
+        "updatedAt": "2026-12-10T01:36:55.823Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.823Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 78,
+    "events": [
+      {
+        "id": "event:thread:thread%3Areopen:command:reopen%3A63:9b08e648-c02c-4a12-97d4-6946d5668140",
+        "threadId": "thread:reopen",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.826Z",
+        "type": "thread.pull-request-synced",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:reopen",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "linkedPullRequest": null,
+          "pullRequests": [
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "url": "https://github.com/acme/app/pull/7",
+              "source": "manual",
+              "linkedAt": "2026-12-10T01:36:55.817Z",
+              "snapshot": null,
+              "stack": null,
+              "watch": {
+                "startedAt": "2026-12-10T01:36:55.819Z",
+                "headSha": null,
+                "failedChecks": [],
+                "passed": false,
+                "passedChecks": [],
+                "remarksThrough": "2026-12-10T01:36:55.819Z",
+                "remarkIds": [],
+                "conflicting": false,
+                "wakes": 0,
+                "awaitingBaseline": "all"
+              }
+            },
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 8,
+              "url": "https://github.com/acme/app/pull/8",
+              "source": "manual",
+              "linkedAt": "2026-12-10T01:36:55.821Z",
+              "snapshot": null,
+              "stack": null,
+              "watch": {
+                "startedAt": "2026-12-10T01:36:55.823Z",
+                "headSha": null,
+                "failedChecks": [],
+                "passed": false,
+                "passedChecks": [],
+                "remarksThrough": "2026-12-10T01:36:55.823Z",
+                "remarkIds": [],
+                "conflicting": false,
+                "wakes": 0,
+                "awaitingBaseline": "all"
+              }
+            }
+          ],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:reopen"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T01:36:55.815Z",
+          "updatedAt": "2026-12-10T01:36:55.823Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "checks reopen with nothing to clear is accepted with no events",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.checks-reopen",
+      "commandId": "reopen-none:66",
+      "threadId": "thread:reopen-none"
+    },
+    "at": "2026-12-10T01:36:55.835Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:reopen-none",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.830Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.832Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.832Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:reopen-none"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.829Z",
+        "updatedAt": "2026-12-10T01:36:55.832Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.832Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 82,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "pull request sync records the branch's pull request",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request.sync",
+      "commandId": "pr-sync:pr-sync:67",
+      "threadId": "thread:pr-sync",
+      "projectId": "project-1",
+      "snapshotSequence": 1000,
+      "expected": {
+        "workspaceRoot": "/work/demo",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "branchPullRequest": null
+      },
+      "branchPullRequest": {
+        "projectId": "project-1",
+        "repository": "acme/app",
+        "number": 9,
+        "url": "https://github.com/acme/app/pull/9"
+      }
+    },
+    "at": "2026-12-10T01:36:55.839Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:pr-sync",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:pr-sync"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.837Z",
+        "updatedAt": "2026-12-10T01:36:55.837Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.837Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 83,
+    "events": [
+      {
+        "id": "event:thread:thread%3Apr-sync:command:pr-sync%3Apr-sync%3A67:e073c2da-bbcf-42dc-a46b-521395ed081a",
+        "threadId": "thread:pr-sync",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.840Z",
+        "type": "thread.pull-request-synced",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:pr-sync",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "branchPullRequest": {
+            "projectId": "project-1",
+            "repository": "acme/app",
+            "number": 9,
+            "url": "https://github.com/acme/app/pull/9"
+          },
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:pr-sync"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T01:36:55.837Z",
+          "updatedAt": "2026-12-10T01:36:55.837Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "pull request sync replaces the linked pull request",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request.sync",
+      "commandId": "pr-sync:pr-sync-linked:69",
+      "threadId": "thread:pr-sync-linked",
+      "projectId": "project-1",
+      "snapshotSequence": 1000,
+      "expected": {
+        "workspaceRoot": "/work/demo",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "branchPullRequest": null
+      },
+      "branchPullRequest": {
+        "projectId": "project-1",
+        "repository": "acme/app",
+        "number": 9,
+        "url": "https://github.com/acme/app/pull/9"
+      },
+      "linkedPullRequest": {
+        "projectId": " project-1 ",
+        "repository": "acme/app",
+        "number": 11,
+        "url": "https://github.com/acme/app/pull/11",
+        "stray": true
+      }
+    },
+    "at": "2026-12-10T01:36:55.874Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:pr-sync-linked",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.849Z",
+            "snapshot": null,
+            "stack": null
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:pr-sync-linked"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.847Z",
+        "updatedAt": "2026-12-10T01:36:55.849Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.849Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 86,
+    "events": [
+      {
+        "id": "event:thread:thread%3Apr-sync-linked:command:pr-sync%3Apr-sync-linked%3A69:13e012e4-df88-48e7-9eb6-b2bdf8cc5238",
+        "threadId": "thread:pr-sync-linked",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.875Z",
+        "type": "thread.pull-request-synced",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:pr-sync-linked",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "linkedPullRequest": {
+            "projectId": "project-1",
+            "repository": "acme/app",
+            "number": 11,
+            "url": "https://github.com/acme/app/pull/11"
+          },
+          "pullRequests": [
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "url": "https://github.com/acme/app/pull/7",
+              "source": "manual",
+              "linkedAt": "2026-12-10T01:36:55.849Z",
+              "snapshot": null,
+              "stack": null
+            },
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 11,
+              "url": "https://github.com/acme/app/pull/11",
+              "source": "manual",
+              "linkedAt": "2026-12-10T01:36:55.875Z",
+              "snapshot": null,
+              "stack": null
+            }
+          ],
+          "branchPullRequest": {
+            "projectId": "project-1",
+            "repository": "acme/app",
+            "number": 9,
+            "url": "https://github.com/acme/app/pull/9"
+          },
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:pr-sync-linked"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T01:36:55.847Z",
+          "updatedAt": "2026-12-10T01:36:55.849Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "pull request sync of a replacement after newer events is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:pr-sync-late changed before pull request discovery."
+    },
+    "command": {
+      "type": "thread.pull-request.sync",
+      "commandId": "pr-sync:pr-sync-late:70",
+      "threadId": "thread:pr-sync-late",
+      "projectId": "project-1",
+      "snapshotSequence": 0,
+      "expected": {
+        "workspaceRoot": "/work/demo",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "branchPullRequest": null
+      },
+      "branchPullRequest": {
+        "projectId": "project-1",
+        "repository": "acme/app",
+        "number": 9,
+        "url": "https://github.com/acme/app/pull/9"
+      },
+      "linkedPullRequest": {
+        "projectId": "project-1",
+        "repository": "acme/app",
+        "number": 11,
+        "url": "https://github.com/acme/app/pull/11"
+      }
+    },
+    "at": "2026-12-10T01:36:55.884Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:pr-sync-late",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:pr-sync-late"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.879Z",
+        "updatedAt": "2026-12-10T01:36:55.879Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.879Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 88,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "pull request sync after the branch changed is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:pr-sync-branch changed before pull request discovery."
+    },
+    "command": {
+      "type": "thread.pull-request.sync",
+      "commandId": "pr-sync:pr-sync-branch:71",
+      "threadId": "thread:pr-sync-branch",
+      "projectId": "project-1",
+      "snapshotSequence": 1000,
+      "expected": {
+        "workspaceRoot": "/work/demo",
+        "branch": "feature/old",
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "branchPullRequest": null
+      },
+      "branchPullRequest": {
+        "projectId": "project-1",
+        "repository": "acme/app",
+        "number": 9,
+        "url": "https://github.com/acme/app/pull/9"
+      }
+    },
+    "at": "2026-12-10T01:36:55.889Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:pr-sync-branch",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:pr-sync-branch"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.886Z",
+        "updatedAt": "2026-12-10T01:36:55.886Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.886Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 89,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "pull request sync for another workspace root is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:pr-sync-root changed before pull request discovery."
+    },
+    "command": {
+      "type": "thread.pull-request.sync",
+      "commandId": "pr-sync:pr-sync-root:72",
+      "threadId": "thread:pr-sync-root",
+      "projectId": "project-1",
+      "snapshotSequence": 1000,
+      "expected": {
+        "workspaceRoot": "/work/other",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "branchPullRequest": null
+      },
+      "branchPullRequest": {
+        "projectId": "project-1",
+        "repository": "acme/app",
+        "number": 9,
+        "url": "https://github.com/acme/app/pull/9"
+      }
+    },
+    "at": "2026-12-10T01:36:55.893Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:pr-sync-root",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:pr-sync-root"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.891Z",
+        "updatedAt": "2026-12-10T01:36:55.891Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.891Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 90,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "pull request sync for a missing project is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:pr-sync-project changed before pull request discovery."
+    },
+    "command": {
+      "type": "thread.pull-request.sync",
+      "commandId": "pr-sync:pr-sync-project:73",
+      "threadId": "thread:pr-sync-project",
+      "projectId": "project-9",
+      "snapshotSequence": 1000,
+      "expected": {
+        "workspaceRoot": "/work/demo",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "branchPullRequest": null
+      },
+      "branchPullRequest": {
+        "projectId": "project-1",
+        "repository": "acme/app",
+        "number": 9,
+        "url": "https://github.com/acme/app/pull/9"
+      }
+    },
+    "at": "2026-12-10T01:36:55.903Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:pr-sync-project",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:pr-sync-project"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.899Z",
+        "updatedAt": "2026-12-10T01:36:55.899Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.899Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 91,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "pull request sync on an archived thread is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:pr-sync-archived is archived."
+    },
+    "command": {
+      "type": "thread.pull-request.sync",
+      "commandId": "pr-sync:pr-sync-archived:74",
+      "threadId": "thread:pr-sync-archived",
+      "projectId": "project-1",
+      "snapshotSequence": 1000,
+      "expected": {
+        "workspaceRoot": "/work/demo",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "branchPullRequest": null
+      },
+      "branchPullRequest": {
+        "projectId": "project-1",
+        "repository": "acme/app",
+        "number": 9,
+        "url": "https://github.com/acme/app/pull/9"
+      }
+    },
+    "at": "2026-12-10T01:36:55.917Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:pr-sync-archived",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:pr-sync-archived"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.905Z",
+        "updatedAt": "2026-12-10T01:36:55.912Z",
+        "archivedAt": "2026-12-10T01:36:55.912Z",
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": null,
+        "lastVisitedAt": null,
+        "titleRegeneration": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.912Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 93,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "auto settle settles an idle thread at the time it names",
+    "accepted": true,
+    "command": {
+      "type": "thread.auto-settle",
+      "commandId": "auto-settle:auto-settle:77",
+      "threadId": "thread:auto-settle",
+      "snapshotAt": "2999-01-01T00:00:00.000Z",
+      "settledAt": "2026-12-01T12:00:00.000Z"
+    },
+    "at": "2026-12-10T01:36:55.926Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:auto-settle",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T01:36:55.921Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T01:36:55.923Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T01:36:55.923Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:auto-settle"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.919Z",
+        "updatedAt": "2026-12-10T01:36:55.923Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.923Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 96,
+    "events": [
+      {
+        "id": "event:thread:thread%3Aauto-settle:command:auto-settle%3Aauto-settle%3A77:432bc648-b924-40e0-ae0b-463b18ef69c7",
+        "threadId": "thread:auto-settle",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:55.928Z",
+        "type": "thread.settled",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:auto-settle",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "linkedPullRequest": null,
+          "pullRequests": [
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "url": "https://github.com/acme/app/pull/7",
+              "source": "manual",
+              "linkedAt": "2026-12-10T01:36:55.921Z",
+              "snapshot": null,
+              "stack": null,
+              "endedWatch": {
+                "startedAt": "2026-12-10T01:36:55.923Z",
+                "headSha": null,
+                "failedChecks": [],
+                "passed": false,
+                "passedChecks": [],
+                "remarksThrough": "2026-12-10T01:36:55.923Z",
+                "remarkIds": [],
+                "conflicting": false,
+                "wakes": 0,
+                "awaitingBaseline": "all"
+              }
+            }
+          ],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:auto-settle"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T01:36:55.919Z",
+          "updatedAt": "2026-12-10T01:36:55.928Z",
+          "archivedAt": null,
+          "settledOverride": "settled",
+          "settledAt": "2026-12-01T12:00:00.000Z",
+          "unsettledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "pinnedAt": null,
+          "pinOrderKey": null,
+          "activeOrderKey": null,
+          "activeOrderAt": null,
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "auto settle after the thread changed is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:auto-settle-changed changed before automatic settlement."
+    },
+    "command": {
+      "type": "thread.auto-settle",
+      "commandId": "auto-settle:auto-settle-changed:78",
+      "threadId": "thread:auto-settle-changed",
+      "snapshotAt": "2020-01-01T00:00:00.000Z"
+    },
+    "at": "2026-12-10T01:36:55.934Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:auto-settle-changed",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:auto-settle-changed"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.932Z",
+        "updatedAt": "2026-12-10T01:36:55.932Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.932Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 98,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "auto settle after the user chose to keep the thread active is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:auto-settle-active changed before automatic settlement."
+    },
+    "command": {
+      "type": "thread.auto-settle",
+      "commandId": "auto-settle:auto-settle-active:79",
+      "threadId": "thread:auto-settle-active",
+      "snapshotAt": "2999-01-01T00:00:00.000Z"
+    },
+    "at": "2026-12-10T01:36:55.940Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:auto-settle-active",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:auto-settle-active"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.936Z",
+        "updatedAt": "2026-12-10T01:36:55.937Z",
+        "archivedAt": null,
+        "settledOverride": "active",
+        "settledAt": null,
+        "unsettledAt": "2026-12-10T01:36:55.937Z",
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.937Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 100,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "auto settle with a queued run just after a run ended is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:auto-settle-queued has a queued run that may still start."
+    },
+    "command": {
+      "type": "thread.auto-settle",
+      "commandId": "auto-settle:auto-settle-queued:82",
+      "threadId": "thread:auto-settle-queued",
+      "snapshotAt": "2999-01-01T00:00:00.000Z"
+    },
+    "at": "2026-12-10T01:36:55.945Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:auto-settle-queued",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:auto-settle-queued"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.941Z",
+        "updatedAt": "2026-12-10T01:36:55.943Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:auto-settle-queued:1",
+          "threadId": "thread:auto-settle-queued",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": null,
+          "userMessageId": "message:run:thread:auto-settle-queued:1",
+          "rootNodeId": null,
+          "activeAttemptId": null,
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T01:36:55.942Z",
+          "startedAt": "2026-12-10T01:36:55.942Z",
+          "completedAt": "2026-12-10T01:36:55.942Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        },
+        {
+          "id": "run:thread:auto-settle-queued:2",
+          "threadId": "thread:auto-settle-queued",
+          "ordinal": 2,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": null,
+          "userMessageId": "message:run:thread:auto-settle-queued:2",
+          "rootNodeId": null,
+          "activeAttemptId": null,
+          "status": "queued",
+          "queuePosition": 1,
+          "requestedAt": "2026-12-10T01:36:55.943Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.943Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 101,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "auto settle of an archived thread is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:auto-settle-archived is archived."
+    },
+    "command": {
+      "type": "thread.auto-settle",
+      "commandId": "auto-settle:auto-settle-archived:83",
+      "threadId": "thread:auto-settle-archived",
+      "snapshotAt": "2999-01-01T00:00:00.000Z"
+    },
+    "at": "2026-12-10T01:36:55.955Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:auto-settle-archived",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:auto-settle-archived"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.947Z",
+        "updatedAt": "2026-12-10T01:36:55.950Z",
+        "archivedAt": "2026-12-10T01:36:55.950Z",
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "guestShare": null,
+        "lastVisitedAt": null,
+        "titleRegeneration": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.950Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 103,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "workspace move after the workspace changed is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "The thread's workspace changed. Try again."
+    },
+    "command": {
+      "type": "thread.workspace.move",
+      "commandId": "move:move-changed:84",
+      "threadId": "thread:move-changed",
+      "projectId": "project-2",
+      "worktreePath": null,
+      "expectedProjectId": "project-1",
+      "expectedWorktreePath": "/work/demo/tree"
+    },
+    "at": "2026-12-10T01:36:55.959Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:move-changed",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:move-changed"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.957Z",
+        "updatedAt": "2026-12-10T01:36:55.957Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.957Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      },
+      {
+        "id": "project-2",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 104,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "workspace move of a subagent thread is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Only active threads outside a subagent session can change workspace."
+    },
+    "command": {
+      "type": "thread.workspace.move",
+      "commandId": "move:move-subagent:86",
+      "threadId": "thread:move-subagent",
+      "projectId": "project-2",
+      "worktreePath": null,
+      "expectedProjectId": "project-1",
+      "expectedWorktreePath": null
+    },
+    "at": "2026-12-10T01:36:55.975Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:move-subagent",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": "subagent",
+          "rootThreadId": "thread:move-subagent"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.964Z",
+        "updatedAt": "2026-12-10T01:36:55.964Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.964Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      },
+      {
+        "id": "project-2",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 105,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "workspace move during a pending machine move is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Cancel the current machine move before changing workspace."
+    },
+    "command": {
+      "type": "thread.workspace.move",
+      "commandId": "move:move-pending:88",
+      "threadId": "thread:move-pending",
+      "projectId": "project-2",
+      "worktreePath": null,
+      "expectedProjectId": "project-1",
+      "expectedWorktreePath": null
+    },
+    "at": "2026-12-10T01:36:55.982Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:move-pending",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "handoff": {
+          "state": "pending",
+          "handoffId": "handoff-1",
+          "environmentId": "environment-2",
+          "label": "Studio Mac"
+        },
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:move-pending"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.977Z",
+        "updatedAt": "2026-12-10T01:36:55.977Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.977Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      },
+      {
+        "id": "project-2",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 106,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "workspace move of a thread that moved away is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorThreadMovedError",
+      "detail": "This thread moved to Studio Mac. Continue it there."
+    },
+    "command": {
+      "type": "thread.workspace.move",
+      "commandId": "move:move-departed:90",
+      "threadId": "thread:move-departed",
+      "projectId": "project-2",
+      "worktreePath": null,
+      "expectedProjectId": "project-1",
+      "expectedWorktreePath": null
+    },
+    "at": "2026-12-10T01:36:55.989Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:move-departed",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "handoff": {
+          "state": "departed",
+          "handoffId": "handoff-1",
+          "environmentId": "environment-2",
+          "label": "Studio Mac",
+          "threadId": "thread:remote"
+        },
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:move-departed"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.984Z",
+        "updatedAt": "2026-12-10T01:36:55.984Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.984Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      },
+      {
+        "id": "project-2",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 107,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "workspace move of a thread with unfinished work is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Finish or stop the thread's current work before moving it."
+    },
+    "command": {
+      "type": "thread.workspace.move",
+      "commandId": "move:move-busy:92",
+      "threadId": "thread:move-busy",
+      "projectId": "project-2",
+      "worktreePath": null,
+      "expectedProjectId": "project-1",
+      "expectedWorktreePath": null
+    },
+    "at": "2026-12-10T01:36:55.996Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:move-busy",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:move-busy"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.992Z",
+        "updatedAt": "2026-12-10T01:36:55.993Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:move-busy:1",
+          "threadId": "thread:move-busy",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": null,
+          "userMessageId": "message:run:thread:move-busy:1",
+          "rootNodeId": null,
+          "activeAttemptId": null,
+          "status": "queued",
+          "queuePosition": 1,
+          "requestedAt": "2026-12-10T01:36:55.993Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.993Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      },
+      {
+        "id": "project-2",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 108,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "workspace move into a folder that is checked on disk",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "The destination directory is unavailable: /nonexistent/t3-capture"
+    },
+    "command": {
+      "type": "thread.workspace.move",
+      "commandId": "move:move-disk:93",
+      "threadId": "thread:move-disk",
+      "projectId": "project-2",
+      "worktreePath": "/nonexistent/t3-capture",
+      "expectedProjectId": "project-1",
+      "expectedWorktreePath": null
+    },
+    "at": "2026-12-10T01:36:56.003Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:move-disk",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:move-disk"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:55.999Z",
+        "updatedAt": "2026-12-10T01:36:55.999Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:55.999Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      },
+      {
+        "id": "project-2",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 109,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "adopting a project rooted at the thread's folder moves the thread",
+    "accepted": true,
+    "command": {
+      "type": "thread.project.adopt-folder",
+      "commandId": "adopt:adopt:94",
+      "threadId": "thread:adopt",
+      "projectId": "project-2"
+    },
+    "at": "2026-12-10T01:36:56.010Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:adopt",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:adopt"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:56.006Z",
+        "updatedAt": "2026-12-10T01:36:56.006Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:56.006Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      },
+      {
+        "id": "project-2",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 110,
+    "events": [
+      {
+        "id": "event:thread:thread%3Aadopt:command:adopt%3Aadopt%3A94:5f5105bf-9d7d-403b-a1bd-7b7007ccb834",
+        "threadId": "thread:adopt",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:56.011Z",
+        "type": "thread.metadata-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:adopt",
+          "projectId": "project-2",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:adopt"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T01:36:56.006Z",
+          "updatedAt": "2026-12-10T01:36:56.011Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "adopting a project rooted elsewhere is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:adopt-elsewhere does not work in /work/other."
+    },
+    "command": {
+      "type": "thread.project.adopt-folder",
+      "commandId": "adopt:adopt-elsewhere:95",
+      "threadId": "thread:adopt-elsewhere",
+      "projectId": "project-3"
+    },
+    "at": "2026-12-10T01:36:56.018Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:adopt-elsewhere",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:adopt-elsewhere"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:56.014Z",
+        "updatedAt": "2026-12-10T01:36:56.014Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:56.014Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      },
+      {
+        "id": "project-3",
+        "workspaceRoot": "/work/other",
+        "archived": false
+      }
+    ],
+    "sequence": 112,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "adopting a missing project is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:adopt-missing cannot move to missing project project-9."
+    },
+    "command": {
+      "type": "thread.project.adopt-folder",
+      "commandId": "adopt:adopt-missing:96",
+      "threadId": "thread:adopt-missing",
+      "projectId": "project-9"
+    },
+    "at": "2026-12-10T01:36:56.023Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:adopt-missing",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:adopt-missing"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:56.020Z",
+        "updatedAt": "2026-12-10T01:36:56.020Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:56.020Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 113,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "adopting a project with work in progress is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Thread thread:adopt-busy still has work in progress. Finish or stop it first."
+    },
+    "command": {
+      "type": "thread.project.adopt-folder",
+      "commandId": "adopt:adopt-busy:98",
+      "threadId": "thread:adopt-busy",
+      "projectId": "project-2"
+    },
+    "at": "2026-12-10T01:36:56.031Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:adopt-busy",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:adopt-busy"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:56.026Z",
+        "updatedAt": "2026-12-10T01:36:56.028Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:adopt-busy:1",
+          "threadId": "thread:adopt-busy",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": null,
+          "userMessageId": "message:run:thread:adopt-busy:1",
+          "rootNodeId": null,
+          "activeAttemptId": null,
+          "status": "running",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T01:36:56.028Z",
+          "startedAt": "2026-12-10T01:36:56.028Z",
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:56.028Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      },
+      {
+        "id": "project-2",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 114,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "a worktree thread adopts a project rooted at its worktree",
+    "accepted": true,
+    "command": {
+      "type": "thread.project.adopt-folder",
+      "commandId": "adopt:adopt-worktree:99",
+      "threadId": "thread:adopt-worktree",
+      "projectId": "project-3"
+    },
+    "at": "2026-12-10T01:36:56.036Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:adopt-worktree",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": "feature/port",
+        "worktreePath": "/work/other",
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:adopt-worktree"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:56.033Z",
+        "updatedAt": "2026-12-10T01:36:56.033Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:56.033Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      },
+      {
+        "id": "project-3",
+        "workspaceRoot": "/work/other",
+        "archived": false
+      }
+    ],
+    "sequence": 115,
+    "events": [
+      {
+        "id": "event:thread:thread%3Aadopt-worktree:command:adopt%3Aadopt-worktree%3A99:ff832ebe-1cf3-4ba3-95aa-bfbfd0794426",
+        "threadId": "thread:adopt-worktree",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:56.036Z",
+        "type": "thread.metadata-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:adopt-worktree",
+          "projectId": "project-3",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": "feature/port",
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:adopt-worktree"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T01:36:56.033Z",
+          "updatedAt": "2026-12-10T01:36:56.036Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "adopting a moved thread lifts its link fence",
+    "accepted": true,
+    "command": {
+      "type": "thread.link-origin.adopt",
+      "commandId": "origin:101",
+      "threadId": "thread:origin"
+    },
+    "at": "2026-12-10T01:36:56.042Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:origin",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "linkOrigin": {
+          "sessionId": "session-1",
+          "label": "Studio Mac"
+        },
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:origin"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:56.038Z",
+        "updatedAt": "2026-12-10T01:36:56.038Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:56.038Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 117,
+    "events": [
+      {
+        "id": "event:thread:thread%3Aorigin:command:origin%3A101:ee60b337-841a-41fa-9684-5ad6588eb906",
+        "threadId": "thread:origin",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T01:36:56.043Z",
+        "type": "thread.metadata-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:origin",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "pullRequests": [],
+          "activeProviderThreadId": null,
+          "linkOrigin": {
+            "sessionId": "session-1",
+            "label": "Studio Mac",
+            "adopted": true
+          },
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:origin"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T01:36:56.038Z",
+          "updatedAt": "2026-12-10T01:36:56.043Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "adopting a thread already adopted plans nothing",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Command produced no domain events."
+    },
+    "command": {
+      "type": "thread.link-origin.adopt",
+      "commandId": "origin-adopted:103",
+      "threadId": "thread:origin-adopted"
+    },
+    "at": "2026-12-10T01:36:56.049Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:origin-adopted",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "linkOrigin": {
+          "sessionId": "session-1",
+          "label": "Studio Mac",
+          "adopted": true
+        },
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:origin-adopted"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:56.045Z",
+        "updatedAt": "2026-12-10T01:36:56.045Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:56.045Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 119,
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "adopting a thread with no link origin plans nothing",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "detail": "Command produced no domain events."
+    },
+    "command": {
+      "type": "thread.link-origin.adopt",
+      "commandId": "origin-none:104",
+      "threadId": "thread:origin-none"
+    },
+    "at": "2026-12-10T01:36:56.053Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:origin-none",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:origin-none"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T01:36:56.050Z",
+        "updatedAt": "2026-12-10T01:36:56.050Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T01:36:56.050Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 120,
+    "events": [],
+    "effects": []
+  }
+]
