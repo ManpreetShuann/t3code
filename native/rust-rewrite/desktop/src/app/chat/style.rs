@@ -8,7 +8,9 @@
 
 use gpui::{App, Global, SharedString};
 
-use crate::app::theme::{self, MONO_STACK, SANS_STACK};
+use crate::app::theme::{self, MONO_STACK, SANS_STACK, Theme};
+
+use super::markdown::Alert;
 
 pub(crate) struct MarkdownMetrics {
     pub(crate) h1: f32,
@@ -101,6 +103,35 @@ pub(crate) fn blend(over: u32, under: u32) -> u32 {
     (channel(24, alpha) << 24) | (channel(16, alpha) << 16) | (channel(8, alpha) << 8) | 0xff
 }
 
+/// Whether the active theme is the dark one: the surface it paints on is dark.
+pub(crate) fn is_dark(theme: &Theme) -> bool {
+    let channel = |shift: u32| f32::from(((theme.background >> shift) & 0xff) as u8) / 255.0;
+    0.2126 * channel(24) + 0.7152 * channel(16) + 0.0722 * channel(8) < 0.5
+}
+
+/// ChatMarkdown.tsx `GITHUB_ALERT_PRESENTATIONS`, as Tailwind 500/70 borders and
+/// 600 (light) / 400 (dark) titles. `Insight` is the theme's info colour.
+pub(crate) struct AlertColors {
+    pub(crate) border: u32,
+    pub(crate) title_light: u32,
+    pub(crate) title_dark: u32,
+}
+
+pub(crate) fn alert_colors(alert: Alert) -> AlertColors {
+    let colors = |border: u32, light: u32, dark: u32| AlertColors {
+        border: with_alpha(border, 0.7),
+        title_light: light,
+        title_dark: dark,
+    };
+    match alert {
+        Alert::Note => colors(0x3b82f6ff, 0x2563ebff, 0x60a5faff),
+        Alert::Tip => colors(0x10b981ff, 0x059669ff, 0x34d399ff),
+        Alert::Important => colors(0xa855f7ff, 0x9333eaff, 0xc084fcff),
+        Alert::Warning => colors(0xf59e0bff, 0xd97706ff, 0xf59e0bff),
+        Alert::Caution => colors(0xef4444ff, 0xdc2626ff, 0xf87171ff),
+    }
+}
+
 /// The two families the chat paints with, resolved once against the fonts installed.
 #[derive(Clone)]
 pub(crate) struct ChatFonts {
@@ -160,6 +191,20 @@ mod tests {
         assert_eq!(MARKDOWN.table_cell_max_width, number("table_cell_max_width"));
         assert_eq!(css["heading_weight"], 600);
         assert_eq!(css["strong_weight"], 700);
+    }
+
+    #[test]
+    fn the_theme_is_dark_by_the_luminance_of_its_background() {
+        assert!(is_dark(&theme::DARK));
+        assert!(!is_dark(&theme::LIGHT));
+    }
+
+    #[test]
+    fn alerts_use_tailwinds_500_border_at_70_and_600_400_titles() {
+        let note = alert_colors(Alert::Note);
+        assert_eq!(note.border, 0x3b82f6b3);
+        assert_eq!((note.title_light, note.title_dark), (0x2563ebff, 0x60a5faff));
+        assert_eq!(alert_colors(Alert::Warning).title_dark, 0xf59e0bff);
     }
 
     #[test]

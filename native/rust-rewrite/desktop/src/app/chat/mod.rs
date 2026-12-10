@@ -10,3 +10,5 @@ pub(crate) mod requests;
 pub(crate) mod work;
 pub(crate) mod time;
 pub(crate) mod timeline;
+pub(crate) mod markdown_view;
+pub(crate) mod widgets;
