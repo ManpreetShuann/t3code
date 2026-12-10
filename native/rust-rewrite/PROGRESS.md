@@ -23,7 +23,18 @@ real T3 user state are not changed by these passes.
   scheduled-task cleanup and the deleted-thread purge (the original's
   tombstone). With no provider runtime hosted here, session detach and title
   updates settle at once; title generation, device release and attachment
-  cleanup are not run yet. `message.dispatch` is not ported.
+  cleanup are not run yet.
+- **Sending a message:** `message.dispatch` is decided from projected state
+  (`orch_engine/message_dispatch.rs`, the original's `dispatchOnce` case and
+  `dispatchMessage`): the user message, starting on an idle thread with
+  `provider-turn.start`, queueing behind an active run with held-queue
+  release, title seeding, guest sends and the original's refusals. Intake
+  forces user provenance, swaps in a guest's own files, checks attachment
+  limits and per-project provider enablement. 18 cases match a capture from
+  the original (`tools/capture-orch-message.mjs`). Steering, continuations,
+  notifications, goal commands, provider switches, fork transfers, queue
+  draining and `thread.create` with an initial message are not ported, and
+  no provider runtime here runs the started turn yet.
 - **Guest share commands:** `thread.guest-share.open`, `.redeem`, `.close`,
   `thread.guest-message.submit` and `.dismiss` are decided by the engine
   with the original's refusals, expiry, pending and resolved limits and the
