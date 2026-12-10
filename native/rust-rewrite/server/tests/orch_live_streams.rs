@@ -259,6 +259,21 @@ async fn shell_subscriptions_check_their_payload_and_scope() {
     assert_eq!(error["_tag"], "EnvironmentAuthorizationError");
 }
 
+fn seed_project(ctx: &ServiceContext, root: &std::path::Path) {
+    orch_engine::sqlite_store::shared(&ctx.state_dir)
+        .unwrap()
+        .read(|sql| {
+            sql.execute(
+                "INSERT INTO projection_projects
+                 (project_id,title,workspace_root,scripts_json,created_at,updated_at)
+                 VALUES (?1,'Engine',?2,'[]','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')",
+                rusqlite::params![PROJECT, root.to_str().unwrap()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+}
+
 fn pin(command_id: &str, thread: &str) -> Value {
     json!({"type": "thread.pin", "commandId": command_id, "threadId": thread})
 }
@@ -322,18 +337,7 @@ async fn the_thread_stream_sends_the_snapshot_then_live_events() {
 async fn the_thread_stream_carries_a_dispatched_message() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = context(dir.path());
-    orch_engine::sqlite_store::shared(dir.path())
-        .unwrap()
-        .read(|sql| {
-            sql.execute(
-                "INSERT INTO projection_projects
-                 (project_id,title,workspace_root,scripts_json,created_at,updated_at)
-                 VALUES (?1,'Engine',?2,'[]','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')",
-                rusqlite::params![PROJECT, dir.path().to_str().unwrap()],
-            )?;
-            Ok(())
-        })
-        .unwrap();
+    seed_project(&ctx, dir.path());
     sequence(&ctx, create(THREAD, "cmd-create")).await;
     let mut stream = subscribe(
         &ctx,
@@ -500,4 +504,73 @@ async fn a_deleted_thread_replays_from_its_deletion() {
     assert_eq!(kinds(&resumed.initial), ["event"]);
     assert_eq!(resumed.initial[0]["sequence"], deleted);
     assert_eq!(resumed.initial[0]["event"]["type"], "thread.deleted");
+}
+
+/// Every item shape the two streams emit, written to `$T3_LIVE_STREAM_CAPTURE`
+/// for `tools/verify-orch-live-streams.mjs` to decode with the original codecs.
+#[tokio::test]
+async fn captured_stream_items_for_the_original_codecs() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    seed_project(&ctx, dir.path());
+    let created = sequence(&ctx, create(THREAD, "cmd-create")).await;
+
+    let marker = json!({"requestCompletionMarker": true});
+    let mut shell = subscribe(&ctx, "orchestration.subscribeShell", marker.clone()).await;
+    let mut thread = subscribe(
+        &ctx,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD, "requestCompletionMarker": true}),
+    )
+    .await;
+    let mut shell_items = shell.initial.clone();
+    let mut thread_items = thread.initial.clone();
+    shell_items.extend(shell.next().await);
+
+    sequence(&ctx, pin("cmd-pin", THREAD)).await;
+    sequence(&ctx, rename("cmd-rename", "Renamed")).await;
+    let sent = sequence(&ctx, send("cmd-send", "msg-1", "hello")).await;
+    thread_items.extend(
+        thread
+            .until(|item| item["kind"] == "event" && item["sequence"] == sent)
+            .await,
+    );
+    shell_items.extend(
+        shell
+            .until(|item| item["kind"] == "thread.updated" && item["sequence"] == sent)
+            .await,
+    );
+    let deleted = sequence(
+        &ctx,
+        json!({"type": "thread.delete", "commandId": "cmd-delete", "threadId": THREAD}),
+    )
+    .await;
+    shell_items.extend(shell.until(|item| item["kind"] == "thread.removed").await);
+
+    let resumed = subscribe(
+        &ctx,
+        "orchestration.subscribeThread",
+        json!({"threadId": THREAD, "afterSequence": created, "requestCompletionMarker": true}),
+    )
+    .await;
+    thread_items.extend(resumed.initial);
+    let replayed = subscribe(
+        &ctx,
+        "orchestration.subscribeShell",
+        json!({"afterSequence": created, "requestCompletionMarker": true}),
+    )
+    .await;
+    shell_items.extend(replayed.initial);
+    let required = subscribe(
+        &ctx,
+        "orchestration.subscribeShell",
+        json!({"afterSequence": deleted + 100, "httpSnapshotFallback": true}),
+    )
+    .await;
+    shell_items.extend(required.initial);
+
+    if let Ok(path) = std::env::var("T3_LIVE_STREAM_CAPTURE") {
+        let capture = json!({"shell": shell_items, "thread": thread_items});
+        std::fs::write(path, serde_json::to_string_pretty(&capture).unwrap()).unwrap();
+    }
 }
