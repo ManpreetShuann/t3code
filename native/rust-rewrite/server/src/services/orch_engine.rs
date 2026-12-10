@@ -309,11 +309,22 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
     } else {
         Default::default()
     };
+    let projects = match decide_thread::project_rows(store.as_ref(), &command) {
+        Ok(projects) => projects,
+        Err(_) => {
+            let failed = errors::Rejection::Dispatch {
+                command_id: command.command_id().clone(),
+                command_type: command.type_tag().to_owned(),
+            };
+            return Some(command_reply(&command, Err(failed)));
+        }
+    };
     let policy = decider::RuntimePolicy {
         granted_scopes: ctx.granted_scopes.clone(),
         thread_groups_enabled,
         provider_instances,
         project_workspace_root,
+        projects,
         ..decider::RuntimePolicy::default()
     };
     let outcome = execute(store.as_ref(), &command, &policy).await;
@@ -369,6 +380,22 @@ pub async fn execute(
             &with_source
         }
         None => policy,
+    };
+    let with_sequence;
+    let policy = if command.type_tag() == "thread.pull-request.sync" {
+        let sequence = store
+            .latest_sequence(Some(command.thread_id()))
+            .await
+            .map_err(|_| errors::Rejection::Projection {
+                thread_id: command.thread_id().clone(),
+            })?;
+        with_sequence = decider::RuntimePolicy {
+            thread_sequence: Some(sequence),
+            ..policy.clone()
+        };
+        &with_sequence
+    } else {
+        policy
     };
     let mut ids = ids::IdAllocator::random();
     let decided = dispatch::decide(decider::DecideInput {

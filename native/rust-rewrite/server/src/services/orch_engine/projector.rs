@@ -319,33 +319,10 @@ pub(super) fn apply_thread_visit(state: &mut ThreadState, payload: &Value) {
 
 /// `applyThreadPullRequestLinkUpdate`
 /// (`packages/source-control-core/src/shared/threadPullRequests.ts` line 425):
-/// replaces the link whose key matches, leaving the rest alone.
-///
-/// Gap, the same one `services/orchestration/shell.rs` records for
-/// `threadPullRequestsOf`: the original compares canonical keys from the
-/// source-control host registry, which resolves an authority out of the link's
-/// URL. Here the key is the stored `host`/`repository`/`number` triple,
-/// compared case-insensitively. A link stored under a non-canonical host
-/// therefore would not match. ORCH-THREAD owns the `thread.pull-request.*`
-/// commands and the registry port with them.
+/// replaces the first link whose key matches and drops any other spelling of
+/// the same key.
 pub(super) fn apply_pull_request_link(state: &mut ThreadState, payload: &Value) {
-    let Some(thread) = state.thread.as_mut().and_then(Value::as_object_mut) else {
-        return;
-    };
-    let Some(links) = thread.get_mut("pullRequests").and_then(Value::as_array_mut) else {
-        return;
-    };
-    let key = |link: &Value| {
-        (
-            field(link, "host").unwrap_or_default().to_lowercase(),
-            field(link, "repository").unwrap_or_default().to_lowercase(),
-            link.get("number").and_then(Value::as_i64),
-        )
-    };
-    let updated = key(payload);
-    for link in links.iter_mut() {
-        if key(link) == updated {
-            *link = payload.clone();
-        }
+    if let Some(thread) = state.thread.as_mut().and_then(Value::as_object_mut) {
+        super::thread_pull_requests::apply_link_update(thread, payload);
     }
 }

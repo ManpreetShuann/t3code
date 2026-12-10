@@ -52,6 +52,21 @@ pub struct RuntimePolicy {
     /// decide against their `sourceThreadId`'s aggregate too. Loaded, under
     /// the locks the original takes, only for those two commands.
     pub fork_source: Option<ThreadState>,
+    /// `ProjectStoreV2.get` for the projects `thread.pull-request.sync` and
+    /// `thread.project.adopt-folder` read. `get` leaves deleted projects
+    /// out, so a missing or deleted project has no row.
+    pub projects: Vec<ProjectRow>,
+    /// `eventSink.latestSequence({ threadId })`, read under the thread's lock
+    /// for `thread.pull-request.sync` only.
+    pub thread_sequence: Option<u64>,
+}
+
+/// The fields of a `ProjectStoreV2` row a decider reads.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProjectRow {
+    pub id: String,
+    pub workspace_root: String,
+    pub archived: bool,
 }
 
 impl RuntimePolicy {

@@ -535,3 +535,457 @@ pub fn stop_reached_latest_run(runs: &[Value], turn_items: &[Value]) -> bool {
             && text(item, "status") != Some("cancelled")
     })
 }
+
+/// `thread.pull-request-link.sync`: the host's snapshot and stack for a link
+/// the thread already has, and the address the host gives it. `None` where the
+/// original returns the thread unchanged; otherwise the link the
+/// `thread.pull-request-link-updated` event carries.
+pub fn link_sync(
+    thread: &Map<String, Value>,
+    host: &str,
+    repository: &str,
+    number: u64,
+    url: Option<&str>,
+    snapshot: Value,
+    stack: Value,
+) -> Option<Value> {
+    // A sync's url is the host's address for the link it names, not part of that key.
+    let key = normalize_key_of(host, repository, number);
+    let links = links_of(thread);
+    let existing = links.iter().position(|link| link_has_key(link, &key))?;
+    let (mut links, place) = fold_duplicates_into(existing, links);
+    let mut link = links[place].as_object().cloned().unwrap_or_default();
+    // An older spelling of the key (a Source companion) takes the canonical one.
+    link.insert("host".into(), json!(key.host));
+    link.insert("repository".into(), json!(key.repository));
+    if let Some(url) = url {
+        link.insert(
+            "url".into(),
+            json!(pull_request_keys::canonicalize_gitcafe_pull_request_url(
+                url
+            )),
+        );
+    }
+    link.insert("snapshot".into(), snapshot);
+    link.insert("stack".into(), stack);
+    links[place] = Value::Object(link);
+    link_named(links, host, repository, number)
+}
+
+/// The first link, dismissed or not, whose key is the command's: the one the
+/// original's `thread.pull-request-link-updated` event carries.
+fn link_named(links: Vec<Value>, host: &str, repository: &str, number: u64) -> Option<Value> {
+    let named = KeySource {
+        host,
+        repository,
+        number,
+        authority: None,
+        url: None,
+    };
+    links
+        .into_iter()
+        .find(|link| pull_request_keys::keys_equal(link_source(link), named))
+}
+
+/// One pull request a `thread.pull-request-watch.sync` records.
+pub struct WatchSyncEntry<'a> {
+    pub host: &'a str,
+    pub repository: &'a str,
+    pub number: u64,
+    pub started_at: &'a str,
+    /// `None` is `watch: null`: the read ended the watch.
+    pub watch: Option<&'a Value>,
+    pub checks_pending_before: bool,
+    pub ended_watch: Option<&'a Value>,
+}
+
+/// The visible link a watch sync entry names, in the thread as stored.
+pub fn visible_link(
+    thread: &Map<String, Value>,
+    host: &str,
+    repository: &str,
+    number: u64,
+) -> Option<Value> {
+    let key = normalize_key_of(host, repository, number);
+    links_of(thread)
+        .into_iter()
+        .find(|link| source_of(link) != "stack-dismissed" && link_has_key(link, &key))
+}
+
+/// When a link's current watch started.
+pub fn watch_started_at(link: &Value) -> Option<&str> {
+    watch_of(link).and_then(|watch| text(watch, "startedAt"))
+}
+
+/// `thread.pull-request-watch.sync` for one entry: the read a watch recorded.
+/// `None` where the original returns the thread unchanged; otherwise the link
+/// the `thread.pull-request-link-updated` event carries.
+pub fn watch_sync(thread: &Map<String, Value>, entry: &WatchSyncEntry<'_>) -> Option<Value> {
+    let mut links = links_of(thread);
+    let key = normalize_key_of(entry.host, entry.repository, entry.number);
+    let place = links
+        .iter()
+        .position(|link| source_of(link) != "stack-dismissed" && link_has_key(link, &key))?;
+    let existing = links[place].clone();
+    let current = watch_of(&existing)?;
+    if text(current, "startedAt") != Some(entry.started_at) {
+        return None;
+    }
+    let watch = synced_watch(current, entry);
+    let mut link = existing.clone();
+    if watch.is_none()
+        && let Some(ended) = entry.ended_watch
+    {
+        link["watch"] = ended.clone();
+    }
+    links[place] = with_watch(&link, watch.as_ref());
+    link_named(links, entry.host, entry.repository, entry.number)
+}
+
+/// `syncedPullRequestWatch`.
+fn synced_watch(existing: &Value, entry: &WatchSyncEntry<'_>) -> Option<Value> {
+    let watch = entry.watch?;
+    // Only the agent sets `until`, so a read in flight keeps what the watch has now.
+    let (mut watch, _) = with_until(
+        watch.clone(),
+        Some(text(existing, "until").unwrap_or("checks")),
+    );
+    // A push cleared the answer while this read was in flight, so its answer is the old head's.
+    if entry.checks_pending_before
+        && existing.get("checksPending").is_none()
+        && let Some(watch) = watch.as_object_mut()
+    {
+        watch.remove("checksPending");
+    }
+    Some(watch)
+}
+
+/// `thread.pull-request-watch.checks-reopen`: every watch forgets whether its
+/// checks were running. False where the original returns the thread unchanged.
+pub fn reopen_checks(thread: &mut Map<String, Value>) -> bool {
+    let answered =
+        |link: &Value| watch_of(link).is_some_and(|watch| watch.get("checksPending").is_some());
+    let links = links_of(thread);
+    if !links.iter().any(answered) {
+        return false;
+    }
+    let links = links
+        .into_iter()
+        .map(|mut link| {
+            if answered(&link)
+                && let Some(watch) = link.get_mut("watch").and_then(Value::as_object_mut)
+            {
+                watch.remove("checksPending");
+            }
+            link
+        })
+        .collect();
+    thread.insert("pullRequests".into(), Value::Array(links));
+    true
+}
+
+/// `thread.pull-request.sync`: the branch's pull request, and a replacement
+/// for the linked one when discovery found one. `updatedAt` is left alone.
+pub fn pull_request_sync(
+    thread: &mut Map<String, Value>,
+    branch: Value,
+    linked: Option<&Value>,
+    now: &Value,
+) {
+    thread.insert("branchPullRequest".into(), branch);
+    let Some(linked) = linked else { return };
+    let previous = thread
+        .get("linkedPullRequest")
+        .filter(|previous| !previous.is_null())
+        .and_then(legacy_key);
+    let replacement = legacy_key(linked);
+    let named = |link: &Value, key: &Option<PullRequestKey>| {
+        key.as_ref().is_some_and(|key| link_has_key(link, key))
+    };
+    let mut links: Vec<Value> = links_of(thread)
+        .into_iter()
+        .filter(|link| !named(link, &previous) && !named(link, &replacement))
+        .collect();
+    links.push(legacy_pull_request_link(thread, linked, now));
+    thread.insert("linkedPullRequest".into(), linked.clone());
+    thread.insert("pullRequests".into(), Value::Array(links));
+}
+
+/// `legacyPullRequestLink`.
+fn legacy_pull_request_link(thread: &Map<String, Value>, linked: &Value, now: &Value) -> Value {
+    let key = legacy_key(linked);
+    let links = links_of(thread);
+    let existing = key
+        .as_ref()
+        .and_then(|key| links.iter().find(|link| link_has_key(link, key)));
+    let mut link = Map::new();
+    if let Some(key) = &key {
+        link.insert("host".into(), json!(key.host));
+        link.insert("repository".into(), json!(key.repository));
+        link.insert("number".into(), json!(key.number));
+    }
+    link.insert(
+        "url".into(),
+        json!(pull_request_keys::canonicalize_gitcafe_pull_request_url(
+            text(linked, "url").unwrap_or_default()
+        )),
+    );
+    link.insert("source".into(), json!("manual"));
+    link.insert("linkedAt".into(), now.clone());
+    link.insert("snapshot".into(), Value::Null);
+    link.insert("stack".into(), Value::Null);
+    if let Some(web) = existing.and_then(|link| link.get("repositoryWebUrl")) {
+        link.insert("repositoryWebUrl".into(), web.clone());
+    }
+    if let Some(ended) = existing
+        .and_then(|link| link.get("endedWatch"))
+        .filter(|ended| !ended.is_null())
+    {
+        link.insert("endedWatch".into(), ended.clone());
+    }
+    with_watch(&Value::Object(link), existing.and_then(watch_of))
+}
+
+/// `Schema.toEquivalence(Schema.NullOr(ThreadLinkedPullRequest))`: the four
+/// declared fields, nothing else.
+pub fn linked_pull_requests_equal(left: &Value, right: &Value) -> bool {
+    match (left.is_null(), right.is_null()) {
+        (true, true) => true,
+        (false, false) => ["projectId", "repository", "number", "url"]
+            .iter()
+            .all(|field| left.get(*field) == right.get(*field)),
+        _ => false,
+    }
+}
+
+/// `pullRequestSnapshotEndsWatch`.
+pub fn snapshot_ends_watch(snapshot: Option<&Value>, watch_started_at: &str) -> bool {
+    let Some(snapshot) = snapshot.filter(|snapshot| !snapshot.is_null()) else {
+        return false;
+    };
+    let at = |value: &str| value.parse::<jiff::Timestamp>().ok();
+    match text(snapshot, "state") {
+        Some("merged") => true,
+        // A restarted watch can see a closed snapshot from before the PR reopened.
+        Some("closed") => matches!(
+            (text(snapshot, "syncedAt").and_then(at), at(watch_started_at)),
+            (Some(synced), Some(started)) if synced >= started
+        ),
+        _ => false,
+    }
+}
+
+/// `applyThreadPullRequestLinkUpdate`: the update stands for every link
+/// naming its pull request, in the first one's place.
+pub fn apply_link_update(thread: &mut Map<String, Value>, updated: &Value) {
+    let mut replaced = false;
+    let links = links_of(thread)
+        .into_iter()
+        .filter_map(|link| {
+            if !pull_request_keys::keys_equal(link_source(&link), link_source(updated)) {
+                return Some(link);
+            }
+            if replaced {
+                return None;
+            }
+            replaced = true;
+            Some(updated.clone())
+        })
+        .collect();
+    thread.insert("pullRequests".into(), Value::Array(links));
+}
+
+/// The client schemas `thread.pull-request-link.sync` and
+/// `thread.pull-request.sync` decode their payloads with: each check the
+/// schema makes, its trims, and the keys it drops. `None` is a payload the
+/// schema refuses.
+pub mod schema {
+    use serde_json::{Map, Value, json};
+
+    use crate::services::orchestration::decode::js_trim;
+
+    /// `TrimmedNonEmptyString`.
+    pub fn trimmed(value: &Value) -> Option<Value> {
+        let trimmed = js_trim(value.as_str()?);
+        (!trimmed.is_empty()).then(|| json!(trimmed))
+    }
+
+    /// `GitRefName`: ASCII whitespace only, so Unicode spaces stay.
+    pub fn git_ref(value: &Value) -> Option<Value> {
+        let trimmed = value
+            .as_str()?
+            .trim_matches(|c: char| c == ' ' || ('\u{9}'..='\u{d}').contains(&c));
+        (!trimmed.is_empty()).then(|| json!(trimmed))
+    }
+
+    fn string(value: &Value) -> Option<Value> {
+        value.is_string().then(|| value.clone())
+    }
+
+    fn boolean(value: &Value) -> Option<Value> {
+        value.is_boolean().then(|| value.clone())
+    }
+
+    /// `Schema.Int` (`Number.isSafeInteger`) at or above `min`.
+    pub fn int_at_least(value: &Value, min: i64) -> Option<Value> {
+        let number = value.as_f64()?;
+        (number.fract() == 0.0 && number.abs() <= 9_007_199_254_740_991.0 && number >= min as f64)
+            .then(|| json!(number as i64))
+    }
+
+    pub fn positive_int(value: &Value) -> Option<Value> {
+        int_at_least(value, 1)
+    }
+
+    pub fn non_negative_int(value: &Value) -> Option<Value> {
+        int_at_least(value, 0)
+    }
+
+    fn literal(options: &'static [&'static str]) -> impl Fn(&Value) -> Option<Value> {
+        move |value| {
+            value
+                .as_str()
+                .filter(|text| options.contains(text))
+                .map(|_| value.clone())
+        }
+    }
+
+    pub fn nullable(decode: impl Fn(&Value) -> Option<Value>) -> impl Fn(&Value) -> Option<Value> {
+        move |value| {
+            if value.is_null() {
+                Some(Value::Null)
+            } else {
+                decode(value)
+            }
+        }
+    }
+
+    /// A `Schema.Struct` decode: the declared keys only, each decoded.
+    struct Struct<'a> {
+        source: &'a Map<String, Value>,
+        out: Map<String, Value>,
+    }
+
+    impl<'a> Struct<'a> {
+        fn of(value: &'a Value) -> Option<Self> {
+            Some(Self {
+                source: value.as_object()?,
+                out: Map::new(),
+            })
+        }
+
+        fn required(mut self, key: &str, decode: impl Fn(&Value) -> Option<Value>) -> Option<Self> {
+            let decoded = decode(self.source.get(key)?)?;
+            self.out.insert(key.to_owned(), decoded);
+            Some(self)
+        }
+
+        fn optional(mut self, key: &str, decode: impl Fn(&Value) -> Option<Value>) -> Option<Self> {
+            if let Some(value) = self.source.get(key) {
+                let decoded = decode(value)?;
+                self.out.insert(key.to_owned(), decoded);
+            }
+            Some(self)
+        }
+
+        fn done(self) -> Option<Value> {
+            Some(Value::Object(self.out))
+        }
+    }
+
+    const STATES: &[&str] = &["open", "closed", "merged"];
+
+    /// `PullRequestActor`.
+    fn actor(value: &Value) -> Option<Value> {
+        Struct::of(value)?
+            .optional("isBot", boolean)?
+            .required("login", trimmed)?
+            .required("name", nullable(string))?
+            .required("avatarUrl", nullable(string))?
+            .done()
+    }
+
+    /// `ThreadPullRequestSnapshot`.
+    pub fn snapshot(value: &Value) -> Option<Value> {
+        Struct::of(value)?
+            .required("state", literal(STATES))?
+            .required("title", trimmed)?
+            .required("headBranch", git_ref)?
+            .required("baseBranch", git_ref)?
+            .required("isDraft", boolean)?
+            .required("updatedAt", nullable(string))?
+            .required("syncedAt", string)?
+            .optional("closedAt", nullable(string))?
+            .optional("mergedAt", nullable(string))?
+            .optional("author", nullable(actor))?
+            .optional("additions", non_negative_int)?
+            .optional("deletions", non_negative_int)?
+            .optional("changedFiles", non_negative_int)?
+            .optional(
+                "reviewDecision",
+                nullable(literal(&[
+                    "approved",
+                    "changes-requested",
+                    "review-required",
+                ])),
+            )?
+            .optional(
+                "checksState",
+                nullable(literal(&["passing", "failing", "pending"])),
+            )?
+            .optional(
+                "mergeability",
+                literal(&["mergeable", "conflicting", "unknown"]),
+            )?
+            .optional("rebaseRequired", boolean)?
+            .done()
+    }
+
+    fn stack_layer(value: &Value) -> Option<Value> {
+        Struct::of(value)?
+            .required("number", positive_int)?
+            .required("headBranch", git_ref)?
+            .required("state", literal(STATES))?
+            .done()
+    }
+
+    /// `ThreadPullRequestStack`.
+    pub fn stack(value: &Value) -> Option<Value> {
+        let layers = value
+            .get("layers")?
+            .as_array()?
+            .iter()
+            .map(stack_layer)
+            .collect::<Option<Vec<_>>>()?;
+        let mut decoded = Struct::of(value)?
+            .required("kind", literal(&["native"]))?
+            .required("id", trimmed)?
+            .required("number", positive_int)?
+            .required("url", trimmed)?
+            .required("base", git_ref)?
+            .done()?;
+        decoded["layers"] = Value::Array(layers);
+        Some(decoded)
+    }
+
+    /// `ThreadLinkedPullRequest`.
+    pub fn linked_pull_request(value: &Value) -> Option<Value> {
+        Struct::of(value)?
+            .required("projectId", trimmed)?
+            .required("repository", trimmed)?
+            .required("number", positive_int)?
+            .required("url", trimmed)?
+            .done()
+    }
+
+    /// The `expected` fields of `thread.pull-request.sync`.
+    pub fn expected_discovery(value: &Value) -> Option<Value> {
+        Struct::of(value)?
+            .required("workspaceRoot", trimmed)?
+            .required("branch", nullable(git_ref))?
+            .required("worktreePath", nullable(trimmed))?
+            .required("linkedPullRequest", nullable(linked_pull_request))?
+            .required("branchPullRequest", nullable(linked_pull_request))?
+            .done()
+    }
+}
