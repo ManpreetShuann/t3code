@@ -198,6 +198,39 @@ const capture = (label, threadId, prepare, command) =>
 const thread = (name) => ThreadId.make(`thread:${name}`);
 const firstRun = (threadId) => send(threadId, "first");
 
+const guestShare = contracts.GuestShareId.make("share:one");
+const guestMessage = (n) => contracts.GuestMessageId.make(`guest-message:${n}`);
+// Intake hands the orchestrator the guest's own files; the capture passes them itself.
+const guestImage = {
+  type: "image",
+  id: "guest-image-1",
+  name: "guest.png",
+  mimeType: "image/png",
+  sizeBytes: 1000,
+};
+const sharedWithGuest = (threadId) =>
+  Effect.gen(function* () {
+    yield* create(threadId);
+    const expiresAt = DateTime.formatIso(DateTime.makeUnsafe(clockMillis + 24 * 3_600_000));
+    for (const command of [
+      { type: "thread.guest-share.open", shareId: guestShare, host: "env.t3.test", expiresAt },
+      { type: "thread.guest-share.redeem", shareId: guestShare, guestName: "Sam" },
+      {
+        type: "thread.guest-message.submit",
+        shareId: guestShare,
+        guestMessageId: guestMessage(1),
+        text: "Why not keep the old cache?",
+        attachments: [guestImage],
+      },
+    ]) {
+      yield* dispatch({
+        ...command,
+        commandId: CommandId.make(`${command.type}:${threadId}`),
+        threadId,
+      });
+    }
+  });
+
 const cases = Effect.gen(function* () {
   return [
     yield* capture("a first message starts a run", thread("idle"), create, (threadId) =>
@@ -361,6 +394,36 @@ const cases = Effect.gen(function* () {
       (threadId) =>
         message(threadId, "ping", {
           notification: { source: { kind: "system" }, outcome: "updated", summary: "Ping" },
+        }),
+    ),
+    yield* capture(
+      "a guest message the owner sends starts a run in the guest's words",
+      thread("guest"),
+      sharedWithGuest,
+      (threadId) =>
+        message(threadId, "ignored", {
+          guestMessageId: guestMessage(1),
+          context: { version: 1, records: [], guest: { guestMessageId: "forged" } },
+          attachments: [guestImage],
+        }),
+    ),
+    yield* capture(
+      "a guest message that is not waiting is refused",
+      thread("guest-unknown"),
+      sharedWithGuest,
+      (threadId) => message(threadId, "ignored", { guestMessageId: guestMessage(9) }),
+    ),
+    yield* capture(
+      "a client cannot claim guest attribution",
+      thread("guest-forged"),
+      create,
+      (threadId) =>
+        message(threadId, "mine", {
+          context: {
+            version: 1,
+            records: [],
+            guest: { guestMessageId: "forged", name: "Sam", text: "mine", shareId: "share:x" },
+          },
         }),
     ),
   ];

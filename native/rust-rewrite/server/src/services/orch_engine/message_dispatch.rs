@@ -3,17 +3,17 @@
 //! Ported from `Orchestrator.ts`: the queue drain `dispatch` runs before a send
 //! (`requeueUnreadSteers`, `startNextQueuedRun`), the `message.dispatch` case of
 //! `dispatchOnce` (`refuseNativeSubagentMessage`, `refuseMovedThread`,
-//! `withoutGuestAttribution`), `dispatchMessage` through its queue and start
-//! paths, and `refuseAboveRuntimeModeCeiling`. The intake before the
-//! orchestrator (`withCreationProvenance`, `claimPendingAttachments`,
-//! `assertDispatchTargetEnabled`) is [`intake`].
+//! `emitGuestMessageSent`, `withoutGuestAttribution`), `dispatchMessage` through
+//! its queue and start paths, and `refuseAboveRuntimeModeCeiling`. The intake
+//! before the orchestrator (`withCreationProvenance`, `withGuestAttachments`,
+//! `claimPendingAttachments`, `assertDispatchTargetEnabled`) is [`intake`].
 //!
 //! What needs a live provider runtime or a seam this server lacks is refused as
 //! not yet available: steering or restarting a live turn, continuations,
 //! notifications, delegated completions, goal commands, plan references,
-//! output schemas, guest sends, subagent follow-ups, provider switches, fork
-//! and merge-back transfers, sessions a fresh context would detach, deferred
-//! starts, legacy imports, and starting a queue the send would wait behind.
+//! output schemas, subagent follow-ups, provider switches, fork and merge-back
+//! transfers, sessions a fresh context would detach, deferred starts, legacy
+//! imports, and starting a queue the send would wait behind.
 
 use serde_json::{Map, Value, json};
 
@@ -96,10 +96,48 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
         }
     }
 
-    let text = command
-        .field("text")
-        .and_then(Value::as_str)
-        .ok_or_else(|| rejected(&input))?;
+    let mut plan = Plan::accepted();
+    // `emitGuestMessageSent`: the share update commits before the message,
+    // and the message carries the guest's words and attribution.
+    let guest_send = match command.field("guestMessageId") {
+        None => None,
+        Some(guest_message_id) => {
+            let thread = stored_thread.as_object().ok_or_else(|| rejected(&input))?;
+            let sent = super::super::guest::decide_guest_message_send(
+                thread,
+                guest_message_id,
+                &input.now,
+            )
+            .map_err(|cause| rejected(&input).caused(cause))?;
+            push(
+                &mut plan,
+                &mut input,
+                "thread.guest-share-updated",
+                At {
+                    instance: field(stored_thread, "providerInstanceId"),
+                    ..At::default()
+                },
+                Value::Object(sent.thread.clone()),
+            );
+            Some(sent)
+        }
+    };
+    let guest_thread;
+    let stored_thread = match &guest_send {
+        Some(sent) => {
+            guest_thread = Value::Object(sent.thread.clone());
+            &guest_thread
+        }
+        None => stored_thread,
+    };
+
+    let text = match &guest_send {
+        Some(sent) => sent.text.as_str(),
+        None => command
+            .field("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| rejected(&input))?,
+    };
     ensure_within_input_limit(&input, text)?;
 
     // Each of these reads or drives work this server does not run yet.
@@ -112,7 +150,6 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
             && field(notice, "outcome") == Some("updated")
     });
     if [
-        "guestMessageId",
         "steerFollowUpOfRunId",
         "steerFollowUpAfterRunOrdinal",
         "manualContinuationOfRunId",
@@ -137,13 +174,16 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
         .field("attachments")
         .cloned()
         .ok_or_else(|| rejected(&input))?;
-    let context = command.field("context").map(|context| {
-        let mut context = context.clone();
-        if let Some(object) = context.as_object_mut() {
-            object.remove("guest");
-        }
-        context
-    });
+    let context = match &guest_send {
+        Some(sent) => Some(json!({"version": 1, "records": [], "guest": sent.guest})),
+        None => command.field("context").map(|context| {
+            let mut context = context.clone();
+            if let Some(object) = context.as_object_mut() {
+                object.remove("guest");
+            }
+            context
+        }),
+    };
     let created_by = command
         .field("createdBy")
         .and_then(Value::as_str)
@@ -162,7 +202,6 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
     let maintenance = is_native_maintenance(text, Some(&attachments));
     let now = input.now.as_str().to_owned();
     let mut thread = stored_thread.clone();
-    let mut plan = Plan::accepted();
     let thread_instance = field(stored_thread, "providerInstanceId").map(str::to_owned);
     fn at_thread(instance: &Option<String>) -> At<'_> {
         At {
@@ -890,16 +929,6 @@ pub(crate) async fn intake(
         command_id: command.command_id().clone(),
         command_type: command.type_tag().to_owned(),
     };
-    let mut payload = command.to_payload();
-    payload["createdBy"] = json!("user");
-    let command = ServerCommand::decode_client(&payload).map_err(|_| refused(command))?;
-    if command.field("guestMessageId").is_some() {
-        return Err(Rejection::unported(
-            command.command_id(),
-            command.type_tag(),
-        ));
-    }
-    checked_attachments(&command)?;
     let thread_id = command.thread_id().as_str();
     let thread = store
         .read(|connection| {
@@ -912,7 +941,35 @@ pub(crate) async fn intake(
                 )
                 .optional()?)
         })
-        .map_err(|_| refused(&command))?;
+        .map_err(|_| refused(command))?;
+    let mut payload = command.to_payload();
+    payload["createdBy"] = json!("user");
+    // `withGuestAttachments`: a guest send carries the files the guest
+    // attached, never ones a client names.
+    if let Some(guest_message_id) = command.field("guestMessageId") {
+        let Some((_, thread)) = &thread else {
+            return Err(Rejection::unported(
+                command.command_id(),
+                command.type_tag(),
+            ));
+        };
+        let thread: Value = serde_json::from_str(thread).unwrap_or(Value::Null);
+        payload["attachments"] = thread
+            .get("guestShare")
+            .and_then(|share| share.get("messages"))
+            .and_then(Value::as_array)
+            .and_then(|messages| {
+                messages.iter().find(|message| {
+                    message.get("id") == Some(guest_message_id)
+                        && field(message, "status") == Some("pending")
+                })
+            })
+            .and_then(|message| message.get("attachments"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+    }
+    let command = ServerCommand::decode_client(&payload).map_err(|_| refused(command))?;
+    checked_attachments(&command)?;
     // A missing thread is refused by the decider, as the orchestrator refuses it.
     let Some((project_id, payload)) = thread else {
         return Ok((command, None));

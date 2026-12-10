@@ -500,7 +500,7 @@ mod dispatch {
     fn message_plans_match_the_original_capture() {
         let cases: Vec<Value> =
             serde_json::from_str(include_str!("../fixtures/orch-message-capture.json")).unwrap();
-        assert_eq!(cases.len(), 15);
+        assert_eq!(cases.len(), 18);
         for case in cases.into_iter().map(expand) {
             let label = case["label"].as_str().unwrap();
             let state = if case["before"].is_null() {
@@ -604,7 +604,6 @@ mod dispatch {
     fn seams_without_a_runtime_are_not_available_yet() {
         let state = idle();
         for extra in [
-            json!({"guestMessageId": "guest-1"}),
             json!({"restartContinuationOfRunId": "run-0"}),
             json!({"manualContinuationOfRunId": "run-0"}),
             json!({"steerFollowUpOfRunId": "run-0"}),
@@ -675,6 +674,15 @@ mod dispatch {
                 &policy()
             )),
             "Delegated completion delivery must be a server-created queued message."
+        );
+        assert_eq!(
+            detail(decide(
+                &state,
+                &send(json!({"guestMessageId": "guest-1"})),
+                NOW,
+                &policy()
+            )),
+            "This thread has no guest link."
         );
 
         let no_project = RuntimePolicy {
