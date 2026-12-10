@@ -6,24 +6,23 @@ real T3 user state are not changed by these passes.
 - **Live orchestration dispatch:** `orchestration.dispatchCommand` is answered
   by the Rust engine on the services lane and commits events, receipts,
   projection rows and outbox effects to `statev2.sqlite` (schema at the
-  original's migration 133). Thread create (without an initial message),
-  visit (read state and open ranking), mark unread, delete, archive, unarchive, settle, snooze,
-  tool overrides (with no live session), runtime mode, group, metadata
-  rename/branch/worktree/title regeneration, pin, tags, issue links,
-  pull request link, unlink and watch (keyed through every built-in forge's
-  URLs; nothing polls a watch yet),
-  interaction mode, unsettle, unsnooze and queued-run edits work end to end;
-  archive, settle and delete detach live provider sessions, and a command
-  that plans no events fails as in the original. Every other command, and
-  the cases that need unported seams (side-chat and child-thread cascades,
-  cancelling queued or delegated work, limit recovery, pull request sync,
-  guest shares, attachment cleanup), is refused as not yet
-  available and not recorded, so a retry works once the seam lands. An
-  outbox worker, started by the first commit, runs terminal, preview and
-  scheduled-task cleanup and the deleted-thread purge (the original's
-  tombstone). With no provider runtime hosted here, session detach and title
-  updates settle at once; title generation, device release and attachment
-  cleanup are not run yet.
+  original's migration 133). Every one of the original's 82 commands has a
+  decider; the bullets below say what each slice covers. Thread lifecycle
+  and metadata commands (create without an initial message, visit, mark
+  unread, delete, archive, unarchive, settle, snooze, tool overrides,
+  runtime and interaction mode, group, rename, branch, worktree, title
+  regeneration, pin, tags, issue links, pull request link, unlink and
+  watch, queued-run edits) work end to end, and a command that plans no
+  events fails as in the original. A case that needs a seam this server
+  lacks (chiefly a live provider runtime, cross-thread cascades and queue
+  draining) is refused as not yet available and not recorded, so a retry
+  works once the seam lands. An outbox worker, started by the first commit,
+  runs terminal cleanup (with the thread's device sessions), preview,
+  scheduled-task and attachment cleanup, delegated task stops and the
+  deleted-thread purge (the original's tombstone). With no provider runtime
+  hosted here, session detach, model selection and title updates settle at
+  once; checkpoint capture, title generation and the provider turn effects
+  wait for a runtime.
 - **Sending a message:** `message.dispatch` is decided from projected state
   (`orch_engine/message_dispatch.rs`, the original's `dispatchOnce` case and
   `dispatchMessage`): the user message, starting on an idle thread with
@@ -58,6 +57,13 @@ real T3 user state are not changed by these passes.
   `thread.workspace.move` is ported up to its unfinished-work refusal; the
   checkpoint, project and disk checks after it, and a watch wake that sends
   a message, are not ported.
+- **Card records and moves:** `thread.created.record`,
+  `secret_request.record`, `feedback_request.record`,
+  `handoff_request.record`, `link_request.record` and
+  `thread.handoff.update` are decided with the original's refusals; 64
+  cases match a capture (`tools/capture-orch-records.mjs`). A link answer
+  that wakes the agent and clearing a pending move when a queued run could
+  start are refused as not yet available.
 - **Guest share commands:** `thread.guest-share.open`, `.redeem`, `.close`,
   `thread.guest-message.submit` and `.dismiss` are decided by the engine
   with the original's refusals, expiry, pending and resolved limits and the
