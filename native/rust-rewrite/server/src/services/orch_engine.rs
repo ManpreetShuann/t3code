@@ -101,6 +101,7 @@ mod continuation_terminal_scope_sqlite;
 pub mod decider;
 pub mod dispatch;
 pub(crate) mod dormant_shell_owner;
+pub mod acp_turn;
 pub mod effect_worker;
 #[cfg(unix)]
 pub(crate) mod original_thread_labels;
