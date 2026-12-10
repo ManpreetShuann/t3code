@@ -14,6 +14,8 @@ mod original_bound_stop_tests;
 #[cfg(all(test, unix))]
 mod original_bound_stream_tests;
 mod original_projects;
+#[allow(dead_code)]
+mod pairing;
 #[cfg(all(test, target_os = "linux"))]
 mod persisted_project_navigation_fixture;
 #[cfg(unix)]
@@ -26,6 +28,8 @@ mod project_acp_drafts;
 mod project_metadata;
 mod project_mutation_http;
 mod rpc;
+#[allow(dead_code)]
+mod sessions;
 mod voice_cloud_http;
 mod voice_credential_status_http;
 
