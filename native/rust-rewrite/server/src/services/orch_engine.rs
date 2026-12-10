@@ -142,6 +142,7 @@ pub mod purge_sqlite;
 mod thread_pull_requests;
 pub mod queued_start;
 pub mod reactor;
+pub mod request_records;
 pub mod root_launch_prepare;
 pub mod run_completion;
 pub mod run_completion_sqlite;
@@ -345,7 +346,8 @@ pub async fn execute(
     command: &command::ServerCommand,
     policy: &decider::RuntimePolicy,
 ) -> Result<commit::DispatchResult, errors::Rejection> {
-    let source = fork::source_thread_id(command);
+    let source = fork::source_thread_id(command)
+        .or_else(|| request_records::target_thread_id(command));
     let source_lock = match &source {
         Some(source) if fork::holds_source_lock(store, command, source).await => {
             Some(thread_lock(source.as_str()))

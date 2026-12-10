@@ -12,6 +12,9 @@
 //! is offered to the provider continuation service
 //! (`offerDelegatedCompletionDeliveries`); neither runs here, so both are
 //! refused as unported, which leaves nothing recorded.
+//!
+//! `thread.created.record` and the four `*_request.record` commands are routed
+//! here too and decided in `request_records.rs`.
 
 use serde_json::{Value, json};
 
@@ -27,6 +30,7 @@ use super::fork::provider_turn_for_run;
 use super::ids::{ProviderInstanceId, RunId};
 use super::plan::{Decided, Plan};
 use super::provider_registry::LookupError;
+use super::request_records;
 use super::state::{ThreadState, field, record_id};
 use crate::services::provider_instances::Availability;
 
@@ -40,6 +44,11 @@ pub const OWNED_COMMANDS: &[&str] = &[
     "delegated_task.remote.stop",
     "delegated_task.request",
     "delegated_task.wake-policy",
+    "thread.created.record",
+    "secret_request.record",
+    "feedback_request.record",
+    "handoff_request.record",
+    "link_request.record",
 ];
 
 pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
@@ -52,6 +61,11 @@ pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
         "delegated_task.wake-policy" => wake_policy(input),
         "delegated_task.completion-delivery.acknowledge"
         | "delegated_task.completion-delivery.dispose" => delivery_resolution(input),
+        "thread.created.record" => request_records::created_thread_record(input),
+        "secret_request.record" => request_records::secret_request_record(input),
+        "feedback_request.record" => request_records::feedback_request_record(input),
+        "handoff_request.record" => request_records::handoff_request_record(input),
+        "link_request.record" => request_records::link_request_record(input),
         _ => return None,
     })
 }
@@ -137,7 +151,7 @@ fn with(record: &Value, entries: impl IntoIterator<Item = (&'static str, Value)>
 }
 
 /// JavaScript's `\s`, which `String.prototype.trim` strips.
-fn js_space(ch: char) -> bool {
+pub(crate) fn js_space(ch: char) -> bool {
     matches!(ch,
         '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |
         '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' |

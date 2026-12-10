@@ -139,7 +139,7 @@ function catalogFromSource(path, declaration, label) {
       at += "type".length - 1;
       continue;
     }
-    const field = /^([A-Za-z][A-Za-z0-9_]*): (Schema\.optional\()?/.exec(rest);
+    const field = /^([A-Za-z][A-Za-z0-9_]*): (Schema\.optional(?:Key)?\()?/.exec(rest);
     if (field && member && source[at - 1] !== ".") {
       member.fields.push(`${field[1]}:${field[2] ? "opt" : "req"}`);
       at += field[1].length - 1;

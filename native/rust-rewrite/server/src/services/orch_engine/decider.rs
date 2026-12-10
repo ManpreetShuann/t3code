@@ -50,7 +50,8 @@ pub struct RuntimePolicy {
     pub project_workspace_root: Option<String>,
     /// `thread.fork` and `thread.merge_back` key on their target thread but
     /// decide against their `sourceThreadId`'s aggregate too. Loaded, under
-    /// the locks the original takes, only for those two commands.
+    /// the locks the original takes, only for those two commands, and for
+    /// `thread.created.record`, which reads its `targetThreadId`'s.
     pub fork_source: Option<ThreadState>,
     /// `ProjectStoreV2.get` for the projects `thread.pull-request.sync` and
     /// `thread.project.adopt-folder` read. `get` leaves deleted projects

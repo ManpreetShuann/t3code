@@ -18,6 +18,6 @@ runtime-request.delivery.fail	commandId:req,threadId:req,requestId:req
 thread.interrupt.unresponsive	commandId:req,threadId:req,providerThreadId:req,providerTurnId:req
 thread.background-work.settle	commandId:req,threadId:req,providerThreadId:req,providerTurnId:req,reason:opt,subagent:opt
 secret_request.record	commandId:req,threadId:req,runId:req,nodeId:req,turnItemId:req,label:req,reason:req,url:opt,placeholder:opt,delivery:opt,fields:opt,secretStatus:req
-feedback_request.record	commandId:req,threadId:req,runId:req,nodeId:req,turnItemId:req,preview:req,conversationTrace:req,feedbackStatus:req
+feedback_request.record	commandId:req,threadId:req,runId:req,nodeId:req,turnItemId:req,preview:req,conversationTrace:opt,feedbackStatus:req
 handoff_request.record	commandId:req,threadId:req,runId:req,nodeId:req,turnItemId:req,environmentId:opt,label:opt,projectId:opt,continuationPrompt:opt,handoffStatus:req,acceptedEnvironmentId:opt,acceptedLabel:opt
 link_request.record	commandId:req,threadId:req,runId:req,nodeId:req,turnItemId:req,url:opt,reason:req,environmentId:opt,label:opt,hint:opt,requestedAccess:opt,linkStatus:req,linkedEnvironmentId:opt,linkedLabel:opt,linkedAccess:opt,failure:opt,answeringTurnItemIds:opt,wake:opt
