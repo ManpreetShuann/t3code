@@ -31,6 +31,7 @@ use decode::Invalid;
 /// route, which serves a device's screenshot, and the agent's device tools,
 /// which drive a device through its agent daemon.
 pub use state::Service as DeviceServices;
+pub use state::existing as existing_device_services;
 pub use state::shared as device_services;
 
 const READ: &str = "orchestration:read";

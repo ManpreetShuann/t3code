@@ -337,6 +337,17 @@ pub fn shared(state_dir: &Path, workspace_root: &Path, base_dir: &Path) -> Arc<S
         .clone()
 }
 
+/// The service for this state directory if one was started. Sessions live in
+/// its memory, so a directory with none has no session to release.
+pub fn existing(state_dir: &Path) -> Option<Arc<Service>> {
+    REGISTRY
+        .get()?
+        .lock()
+        .expect("the device registry")
+        .get(state_dir)
+        .cloned()
+}
+
 impl Service {
     fn new(state_dir: &Path, workspace_root: &Path, base_dir: &Path) -> Self {
         let flags = settings::flags(state_dir).unwrap_or(settings::Flags {
