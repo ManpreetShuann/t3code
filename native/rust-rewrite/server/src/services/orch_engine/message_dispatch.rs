@@ -922,14 +922,35 @@ pub(crate) async fn intake(
 ) -> Result<(ServerCommand, Option<String>), Rejection> {
     use super::super::store::Store;
     use rusqlite::OptionalExtension;
-    if command.type_tag() != "message.dispatch" {
-        return Ok((command.clone(), None));
-    }
     let refused = |command: &ServerCommand| Rejection::Dispatch {
         command_id: command.command_id().clone(),
         command_type: command.type_tag().to_owned(),
     };
     let thread_id = command.thread_id().as_str();
+    match command.type_tag() {
+        "message.dispatch" => {}
+        // `RuntimePolicy.resolve` reads the project's root for the run's cwd.
+        "prepared-run.release" => {
+            let root = store
+                .read(|connection| {
+                    Ok(connection
+                        .query_row(
+                            "SELECT project.workspace_root
+                             FROM orchestration_v2_projection_threads AS thread
+                             JOIN projection_projects AS project
+                               ON project.project_id = thread.project_id
+                             WHERE thread.thread_id = ?1 AND project.deleted_at IS NULL",
+                            [thread_id],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()?)
+                })
+                .map_err(|_| refused(command))?;
+            return Ok((command.clone(), root));
+        }
+        "runtime-request.respond" => return respond_intake(command).map(|command| (command, None)),
+        _ => return Ok((command.clone(), None)),
+    }
     let thread = store
         .read(|connection| {
             Ok(connection
@@ -1009,6 +1030,35 @@ pub(crate) async fn intake(
         }
     }
     Ok((command, workspace_root))
+}
+
+/// `ThreadMessageIntake.dispatchCommand` for an answer that names files: it
+/// claims them and, for a live question, appends their paths to the answers.
+/// Neither is ported, so only an answer with no files goes on, with its
+/// answers defaulted to `{}` as the original's rewrite leaves them.
+fn respond_intake(command: &ServerCommand) -> Result<ServerCommand, Rejection> {
+    let Some(by_question) = command.field("attachmentsByQuestionId") else {
+        return Ok(command.clone());
+    };
+    let has_files = by_question.as_object().is_none_or(|by_question| {
+        by_question
+            .values()
+            .any(|files| files.as_array().is_none_or(|files| !files.is_empty()))
+    });
+    if has_files {
+        return Err(Rejection::unported(
+            command.command_id(),
+            command.type_tag(),
+        ));
+    }
+    let mut payload = command.to_payload();
+    if payload.get("answers").is_none_or(Value::is_null) {
+        payload["answers"] = json!({});
+    }
+    ServerCommand::decode_client(&payload).map_err(|_| Rejection::Dispatch {
+        command_id: command.command_id().clone(),
+        command_type: command.type_tag().to_owned(),
+    })
 }
 
 fn checked_attachments(command: &ServerCommand) -> Result<(), Rejection> {

@@ -30,6 +30,12 @@ pub const OWNED_COMMANDS: &[&str] = &[
     "queued-message.promote-to-steer",
     "queued-run.start",
     "thread.user-input.dismiss",
+    "prepared-run.release",
+    "prepared-run.progress",
+    "prepared-run.fail",
+    "prepared-run.retry",
+    "runtime-request.respond",
+    "runtime-request.delivery.fail",
 ];
 
 pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
@@ -47,6 +53,9 @@ pub fn decide(input: DecideInput<'_>) -> Option<Decided> {
         "queued-run.reorder" => Some(reorder(input)),
         "queued-run.edit" => Some(edit(input)),
         "queued-run.cancel" => Some(cancel(input)),
+        tag if tag.starts_with("prepared-run.") || tag.starts_with("runtime-request.") => {
+            super::decide_run::decide_prepared_or_request(input)
+        }
         _ => queue_control::decide(input),
     }
 }
