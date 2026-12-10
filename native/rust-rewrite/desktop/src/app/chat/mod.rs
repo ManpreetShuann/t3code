@@ -1,0 +1,7 @@
+//! The chat transcript and the panels that sit beside it.
+//!
+//! Each file names the original component it ports. The logic modules are
+//! pure and tested headless; the `*_view` modules are thin GPUI renderers.
+
+pub(crate) mod markdown;
+pub(crate) mod syntax;
