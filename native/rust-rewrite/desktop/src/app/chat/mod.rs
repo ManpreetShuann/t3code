@@ -5,3 +5,4 @@
 
 pub(crate) mod markdown;
 pub(crate) mod syntax;
+pub(crate) mod style;
