@@ -14,6 +14,32 @@ pub mod stop;
 #[path = "run_state.rs"]
 pub(crate) mod run_state;
 
+#[path = "prepared_run.rs"]
+pub mod prepared_run;
+
+#[path = "runtime_request.rs"]
+mod runtime_request;
+
+#[path = "provider_session_detach.rs"]
+mod provider_session_detach;
+
+pub(crate) use provider_session_detach::decide as decide_provider_session_detach;
+
+/// The prepared-run and runtime-request commands, which `dispatch.rs` routes
+/// to `decide_message`. `None` for any other command.
+pub(crate) fn decide_prepared_or_request(input: DecideInput<'_>) -> Option<Decided> {
+    match input.command.type_tag() {
+        "prepared-run.release"
+        | "prepared-run.progress"
+        | "prepared-run.fail"
+        | "prepared-run.retry" => Some(prepared_run::decide(input)),
+        "runtime-request.respond" | "runtime-request.delivery.fail" => {
+            Some(runtime_request::decide(input))
+        }
+        _ => None,
+    }
+}
+
 use serde_json::{Value, json};
 
 use super::super::{Dispatch, ServiceContext};
