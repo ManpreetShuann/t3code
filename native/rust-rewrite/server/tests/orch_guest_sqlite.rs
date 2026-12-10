@@ -139,7 +139,11 @@ async fn a_guest_share_is_opened_used_and_closed() {
         )
         .unwrap();
     assert_eq!(effect_type, "attachment.cleanup");
-    assert_eq!(status, "pending");
+    // The worker the dispatch woke may already be running it.
+    assert!(
+        ["pending", "running", "succeeded"].contains(&status.as_str()),
+        "{status}"
+    );
     assert_eq!(
         serde_json::from_str::<Value>(&payload).unwrap()["attachmentIds"],
         json!(["attachment-1"])

@@ -342,17 +342,27 @@ pub fn image_relative_path(attachment_id: &str, mime_type: &str, name: &str) -> 
 /// The stored file for an id, trying the id's own extension first and then
 /// every safe one, like the original's existence probe.
 pub fn resolve_path_by_id(dir: &Path, attachment_id: &str) -> Option<PathBuf> {
+    resolve_by_id(dir, attachment_id, Path::is_file)
+}
+
+/// `resolveAttachmentPathById` with its `existsSync` probe, which also finds
+/// a directory, for a caller that removes what it finds.
+pub fn probe_path_by_id(dir: &Path, attachment_id: &str) -> Option<PathBuf> {
+    resolve_by_id(dir, attachment_id, Path::exists)
+}
+
+fn resolve_by_id(dir: &Path, attachment_id: &str, present: fn(&Path) -> bool) -> Option<PathBuf> {
     let normalized = normalize_relative_path(attachment_id)?;
     if normalized.contains('/') || normalized.contains('.') {
         return None;
     }
     if let Some(extension) = parse_file_extension(&normalized) {
         let path = resolve_relative_path(dir, &format!("{normalized}.{extension}"))?;
-        return path.is_file().then_some(path);
+        return present(&path).then_some(path);
     }
     FILENAME_EXTENSIONS.iter().find_map(|extension| {
         let path = resolve_relative_path(dir, &format!("{normalized}{extension}"))?;
-        path.is_file().then_some(path)
+        present(&path).then_some(path)
     })
 }
 

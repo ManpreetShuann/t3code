@@ -40,7 +40,7 @@ pub fn run(
 /// error.
 pub fn cleanup_attachments(dir: &Path, attachment_ids: &[&str]) -> Result<(), String> {
     for attachment_id in attachment_ids {
-        let Some(path) = attachments::resolve_path_by_id(dir, attachment_id).or_else(|| {
+        let Some(path) = attachments::probe_path_by_id(dir, attachment_id).or_else(|| {
             attachments::parse_file_extension(attachment_id).and_then(|extension| {
                 attachments::resolve_relative_path(dir, &format!("{attachment_id}.{extension}"))
             })

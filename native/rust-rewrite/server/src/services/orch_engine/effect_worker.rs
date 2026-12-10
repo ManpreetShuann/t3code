@@ -23,7 +23,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 #[path = "attachment_cleanup.rs"]
-pub mod attachment_cleanup;
+mod attachment_cleanup;
 #[path = "delegated_stop.rs"]
 mod delegated_stop;
 
