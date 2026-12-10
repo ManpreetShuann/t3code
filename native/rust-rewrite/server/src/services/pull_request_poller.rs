@@ -31,8 +31,8 @@ pub mod threads;
 pub mod watch;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -153,6 +153,26 @@ impl PullRequestSyncReactor {
             Arc::new(|| jiff::Timestamp::now().as_millisecond()),
             Arc::new(|| uuid::Uuid::new_v4().to_string()),
         ))
+    }
+
+    /// Starts the poller for `state_dir` once per process; a later call for
+    /// the same directory does nothing. Must run inside the tokio runtime.
+    pub fn ensure_started(state_dir: &Path) -> Result<(), String> {
+        static STARTED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+        let mut started = STARTED
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if started.contains(state_dir) {
+            return Ok(());
+        }
+        let reactor = Arc::new(Self::for_state_dir(state_dir)?);
+        let store = sqlite_store::shared(state_dir).map_err(|error| error.to_string())?;
+        reactor.start(super::orch_engine::store::Store::subscribe_committed(
+            &*store,
+        ));
+        started.insert(state_dir.to_owned());
+        Ok(())
     }
 
     fn with<R>(&self, update: impl FnOnce(&mut State) -> R) -> R {
