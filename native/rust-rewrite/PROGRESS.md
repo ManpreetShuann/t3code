@@ -23,6 +23,46 @@ real T3 user state are not changed by these passes.
   hosted here, session detach, model selection and title updates settle at
   once; checkpoint capture, title generation and the provider turn effects
   wait for a runtime.
+- **Route parity audit:** `tools/verify-route-parity.mjs` lists the original's
+  routes and RPC methods against what the Rust server answers, and
+  `tests/route_parity.rs` sends all 274 RPC methods through the router and
+  fails when the answered set changes unexpectedly. Last count: 102 original
+  HTTP routes (26 routed, 72 missing; chiefly auth admin, OAuth, guest,
+  webhooks, voice, T3 Connect, preview, device hub and MCP) and 274 RPC
+  methods (218 handled, 19 named as unported, 12 absent). `tools.agentMcpServers`
+  is ported (`services/agent_mcp_servers.rs`).
+- **Pull request poller:** `services/pull_request_poller.rs` ports the
+  original's PR sync reactor (forge lookups, schedule, sibling URLs, watch and
+  snapshot reads). `PullRequestSyncReactor::ensure_started` is not called at
+  startup yet, and watch sync only reacts to "outdated" wakes.
+- **Live shell and thread streams:** the services lane serves
+  `orchestration.subscribeShell` and `subscribeThread` from the real
+  `statev2.sqlite`. Each sends a snapshot from the projection tables, then
+  live events read by cursor from the event log; the engine's commit
+  broadcast only wakes the tails, which also poll every 500ms. Cursor resume
+  mirrors the original (replay only the missing events, or fall back to a
+  snapshot or `snapshot-required`), and thread live updates are coalesced as
+  in the original. The descriptor advertises orchestration protocol 2. Shell
+  opt-in trims, bounded thread paging, the wire projection and live
+  `subscribeServerConfig` updates are not ported.
+- **ACP provider turns:** `orch_engine/acp_turn.rs` runs `provider-turn.start`
+  for ACP instances that have an adapter registered. It writes the original's
+  start records, sends the prompt over the Rust ACP adapter, ingests reply,
+  provider turn and assistant item events, and settles the run completed or
+  failed with the original's failure items; retries and the last-attempt
+  `failStartingRun` follow the original. `checkpoint.capture` is enqueued but
+  failed at once because no workspace runtime exists. Nothing registers an
+  adapter in production, so real servers keep these effects pending. Non-ACP
+  providers, queue draining, restart recovery, Stop, runtime requests,
+  checkpoint baseline and capture, and history injection are not ported.
+- **Real auth:** with `--workspace-services` the server persists pairing links
+  and sessions in `statev2.sqlite`, signs tokens with a key under `secrets/`,
+  stores pairing codes hashed, and prints a startup `pairingUrl`.
+  `/api/auth/session`, `/browser-session`, `/pairing-token`, `/oauth/token`,
+  the revoke routes and websocket tickets are live; cookie and bearer auth
+  work on HTTP and `/ws`, and revoked or expired sessions drop their sockets.
+  DPoP, T3 Connect devices, MCP approval, peer links and live
+  `subscribeAuthAccess` are not ported.
 - **Sending a message:** `message.dispatch` is decided from projected state
   (`orch_engine/message_dispatch.rs`, the original's `dispatchOnce` case and
   `dispatchMessage`): the user message, starting on an idle thread with
