@@ -19,24 +19,25 @@ use super::orchestration::decode::js_trim;
 use super::server_misc::invalid_payload;
 use super::{Dispatch, ServiceContext, missing_scope};
 
-const TAG: &str = "tools.agentMcpServers";
 /// `AuthProvidersManageScope`, from apps/server/src/auth/RpcAuthorization.ts.
 const SCOPE: &str = "providers:manage";
 
 pub async fn dispatch(ctx: &ServiceContext, tag: &str, payload: &Json) -> Option<Dispatch> {
-    if tag != TAG {
-        return None;
+    match tag {
+        "tools.agentMcpServers" => {
+            if !ctx.has_scope(SCOPE) {
+                return Some(missing_scope(SCOPE));
+            }
+            if !payload.is_object() {
+                return Some(invalid_payload(tag, "Expected an object"));
+            }
+            let listed = tokio::task::spawn_blocking(|| list(&Host::process())).await;
+            Some(Dispatch::Success(
+                listed.unwrap_or_else(|_| json!({"servers": []})),
+            ))
+        }
+        _ => None,
     }
-    if !ctx.has_scope(SCOPE) {
-        return Some(missing_scope(SCOPE));
-    }
-    if !payload.is_object() {
-        return Some(invalid_payload(tag, "Expected an object"));
-    }
-    let listed = tokio::task::spawn_blocking(|| list(&Host::process())).await;
-    Some(Dispatch::Success(
-        listed.unwrap_or_else(|_| json!({"servers": []})),
-    ))
 }
 
 /// The listing for a home directory and environment, which the RPC takes from

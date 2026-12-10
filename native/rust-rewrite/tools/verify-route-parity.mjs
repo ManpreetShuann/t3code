@@ -16,10 +16,13 @@
 // "handled" on the Rust side is a grep over server/src and protocol/src with
 // `#[cfg(test)]` items and `*_tests.rs` files removed: a route counts when its
 // path is registered by a `.route(path, verb(..))` call (constants resolved),
-// or written out as a path literal for a hand-matched handler; an RPC method
-// counts when its tag is a string literal. Lane-specific mounting (a route that
-// only some server modes serve) is not modelled, so "handled" means "some mode
-// of this server answers it".
+// or written out as a path literal for a hand-matched handler ("literal": often
+// only a client of the same path, so review it); an RPC method is "handled"
+// when its tag heads a match arm and "listed" when it only appears in a table
+// or in a lane that is not the services lane. Lane-specific mounting (a route
+// that only some server modes serve) is not modelled, so "routed" means "some
+// mode of this server answers it". `cargo test --test route_parity` is the
+// authority on which methods the services dispatch table really answers.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
