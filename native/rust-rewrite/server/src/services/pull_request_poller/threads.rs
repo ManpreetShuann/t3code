@@ -52,7 +52,7 @@ impl ThreadRow {
     }
 }
 
-pub type ThreadsRead<'a> = BoxFut<'a, Result<Vec<Arc<ThreadRow>>, String>>;
+pub type ThreadRead<'a> = BoxFut<'a, Result<Vec<Arc<ThreadRow>>, String>>;
 
 /// The projection read the poller sweeps. Archived and deleted threads are
 /// left out unless `include_archived` asks for the archived ones.
@@ -61,7 +61,7 @@ pub trait ThreadSource: Send + Sync {
         &'a self,
         thread_id: Option<&'a str>,
         include_archived: bool,
-    ) -> ThreadsRead<'a>;
+    ) -> ThreadRead<'a>;
 }
 
 /// `statev2.sqlite`, through the engine's own connection.
@@ -74,7 +74,7 @@ impl ThreadSource for SqliteThreads {
         &'a self,
         thread_id: Option<&'a str>,
         include_archived: bool,
-    ) -> ThreadsRead<'a> {
+    ) -> ThreadRead<'a> {
         Box::pin(async move {
             let payloads: Vec<String> = self
                 .store

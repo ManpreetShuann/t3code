@@ -15,7 +15,9 @@ use t3_native_server::services::pull_request_poller::forge::{
     Forge, ForgeFailure, ForgeRead, ForgeRef,
 };
 use t3_native_server::services::pull_request_poller::sink::{CommandSink, EngineSink};
-use t3_native_server::services::pull_request_poller::threads::SqliteThreads;
+use t3_native_server::services::pull_request_poller::threads::{
+    SqliteThreads, ThreadRead, ThreadRow, ThreadSource,
+};
 use t3_native_server::services::pull_request_poller::watch::{EndReason, PullRequestWatchReactor};
 use t3_native_server::services::pull_request_poller::{PullRequestSyncReactor, Scope};
 use t3_native_server::services::{self, Dispatch, Lane, ServiceContext};
@@ -767,4 +769,117 @@ async fn a_merge_ends_the_watch_and_the_thread_then_settles() {
     harness.advance(MINUTE);
     assert_eq!(harness.reactor.sweep(Scope::All).await.reads, 0);
     assert_eq!(harness.watches.pass().await, Default::default());
+}
+
+struct FixtureThreads(Vec<Arc<ThreadRow>>);
+
+impl ThreadSource for FixtureThreads {
+    fn threads_with_pull_requests<'a>(
+        &'a self,
+        thread_id: Option<&'a str>,
+        _include_archived: bool,
+    ) -> ThreadRead<'a> {
+        let threads = self
+            .0
+            .iter()
+            .filter(|thread| thread_id.is_none_or(|id| thread.id == id))
+            .cloned()
+            .collect();
+        Box::pin(async move { Ok(threads) })
+    }
+}
+
+/// Takes each command without carrying it out.
+#[derive(Default)]
+struct CapturingSink(Mutex<Vec<Value>>);
+
+impl CommandSink for CapturingSink {
+    fn dispatch<'a>(&'a self, command: Value) -> BoxFut<'a, Result<(), String>> {
+        self.0.lock().unwrap().push(command);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// The commands the original's reactor sends for 15 scenarios of threads and host answers,
+/// captured by `tools/capture-pull-request-sync.mjs` from its real sweep.
+#[tokio::test]
+async fn the_commands_match_the_originals_sweep() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/pull-request-sync-capture.json")).unwrap();
+    assert_eq!(cases.len(), 15);
+    for case in &cases {
+        let label = case["label"].as_str().unwrap();
+        let forge = Arc::new(FakeForge::default());
+        for (number, answer) in case["summaries"].as_object().unwrap() {
+            forge.answer(number.parse().unwrap(), Ok(answer.clone()));
+        }
+        for (number, answer) in case["stacks"].as_object().unwrap() {
+            forge.answer_stack(number.parse().unwrap(), Ok(Some(answer.clone())));
+        }
+        let threads: Vec<Arc<ThreadRow>> = case["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|thread| Arc::new(ThreadRow::from_payload(thread).unwrap()))
+            .collect();
+        let sink = Arc::new(CapturingSink::default());
+        let now = case["now"].as_i64().unwrap();
+        let counter = Arc::new(AtomicU64::new(0));
+        let reactor = PullRequestSyncReactor::new(
+            forge,
+            sink.clone(),
+            Arc::new(FixtureThreads(threads.clone())),
+            Arc::new(move || now),
+            Arc::new(move || format!("uuid-{}", counter.fetch_add(1, Ordering::SeqCst) + 1)),
+        );
+        reactor.sweep(Scope::All).await;
+        for number in case["requested"].as_array().unwrap() {
+            let link = threads
+                .iter()
+                .flat_map(|thread| thread.pull_requests.iter())
+                .find(|link| link["number"] == *number)
+                .unwrap();
+            reactor.request_sync(link);
+        }
+        reactor.drain_requested().await;
+        let normalize = |commands: Vec<Value>| -> Vec<Value> {
+            commands
+                .into_iter()
+                .map(|mut command| {
+                    if command["snapshot"].is_object() {
+                        command["snapshot"]["syncedAt"] = json!("<synced>");
+                    }
+                    command
+                })
+                .collect()
+        };
+        let sent = normalize(sink.0.lock().unwrap().clone());
+        let expected = normalize(case["dispatched"].as_array().unwrap().clone());
+        assert_eq!(sent, expected, "{label}");
+    }
+}
+
+/// `siblingChangeRequestUrl` over the original's registry. The two source hosts that spell the
+/// address differently (TanStack's `@` mark, Cursor's own origin) are not rebuilt.
+#[test]
+fn sibling_layer_urls_match_the_originals_hosts() {
+    use t3_native_server::services::pull_request_poller::snapshot::sibling_change_request_url;
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/pull-request-sibling-urls.json")).unwrap();
+    assert_eq!(cases.len(), 39);
+    let mut rebuilt = 0;
+    for case in &cases {
+        let url = case["url"].as_str().unwrap();
+        let Some(number) = case["number"].as_u64() else {
+            continue;
+        };
+        let got = sibling_change_request_url(url, number);
+        if url.contains("source.tanstack.com") || url.contains("origin.cursor.com") {
+            assert_eq!(got, None, "{url}");
+            continue;
+        }
+        assert_eq!(got.as_deref(), case["sibling"].as_str(), "{url} {number}");
+        rebuilt += usize::from(got.is_some());
+    }
+    assert_eq!(rebuilt, 10);
 }

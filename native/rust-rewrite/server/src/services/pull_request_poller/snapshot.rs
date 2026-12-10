@@ -271,16 +271,28 @@ pub fn host_url_for(link: &Value, summary: &Value) -> Option<String> {
 
 /// `siblingChangeRequestUrl`: another layer of the stack `url` belongs to, in
 /// its host's canonical shape. Hosts whose address is not the repository
-/// path plus a route and the number (Azure DevOps, Bitbucket Server, the two
-/// source hosts) are not rebuilt here.
+/// path plus a route and the number (TanStack Source, Cursor Origin) are not
+/// rebuilt here.
 pub fn sibling_change_request_url(url: &str, number: u64) -> Option<String> {
     if !(1..=9_007_199_254_740_991).contains(&number) {
         return None;
     }
     pull_request_keys::parse_change_request_url(url)?;
     let parsed = Url::parse(url).ok()?;
+    if matches!(
+        parsed.host_str(),
+        Some("source.tanstack.com" | "origin.cursor.com")
+    ) {
+        return None;
+    }
     let path = parsed.path();
-    for route in ["/-/merge_requests/", "/pull-requests/", "/pulls/", "/pull/"] {
+    for route in [
+        "/-/merge_requests/",
+        "/pull-requests/",
+        "/pullrequest/",
+        "/pulls/",
+        "/pull/",
+    ] {
         let Some(at) = path.find(route) else { continue };
         let digits = path[at + route.len()..]
             .split('/')
