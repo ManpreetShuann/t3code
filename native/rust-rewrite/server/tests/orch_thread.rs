@@ -123,6 +123,7 @@ fn thread_matrix_matches_full_wire_events_for_each_claimed_command() {
     for capture in [
         include_str!("../fixtures/orch-pr-sync-capture.json"),
         include_str!("../fixtures/orch-prepared-capture.json"),
+        include_str!("../fixtures/orch-records-capture.json"),
     ] {
         let cases: Vec<Value> = serde_json::from_str(capture).unwrap();
         covered.extend(

@@ -1243,14 +1243,9 @@ async fn dispatch_command_is_owned_and_unported_commands_are_refused() {
     assert_eq!(error["_tag"], "OrchestrationV2DispatchCommandError");
     assert_eq!(error["commandType"], "thread.archive");
 
-    // The not-yet-implemented slices remain inert. Implemented pure decisions
-    // are tested separately; their presence must not activate the RPC above.
-    for variant in command::catalog().variants().filter(|variant| {
-        matches!(
-            dispatch::owner(variant.tag),
-            Some(dispatch::Slice::Handoff | dispatch::Slice::Delegate) if !orch_engine::delegate::OWNED_COMMANDS.contains(&variant.tag)
-        ) && !orch_engine::handoff::OWNED_COMMANDS.contains(&variant.tag)
-    }) {
+    // Every command has a decider now; none falls through unanswered.
+    assert!(dispatch::command_path_ready());
+    for variant in command::catalog().variants() {
         let command = seeded_command(variant.tag, "command-1");
         let mut allocator = ids::IdAllocator::random();
         let empty = state::ThreadState::default();
@@ -1262,7 +1257,7 @@ async fn dispatch_command_is_owned_and_unported_commands_are_refused() {
             ids: &mut allocator,
             policy: &policy,
         });
-        assert!(decided.is_none(), "{} decided", variant.tag);
+        assert!(decided.is_some(), "{} is not decided", variant.tag);
     }
 }
 
