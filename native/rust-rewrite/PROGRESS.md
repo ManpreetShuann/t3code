@@ -35,6 +35,29 @@ real T3 user state are not changed by these passes.
   notifications, goal commands, provider switches, fork transfers, queue
   draining and `thread.create` with an initial message are not ported, and
   no provider runtime here runs the started turn yet.
+- **Delegated tasks:** the eight `delegated_task.*` commands are decided by
+  the engine (`orch_engine/delegate.rs`): remote task request, start,
+  completion and owed stops, wake policy, and completion-delivery
+  acknowledge and dispose, with the original's delivery planning and
+  refusals; 32 plans and refusals match a capture from the original
+  (`tools/capture-orch-delegate.mjs`). A local `delegated_task.request` is
+  checked against its parent and then refused as not yet available, since
+  it starts a turn in a child thread, as is any plan whose wake the
+  original offers to the provider continuation service.
+- **Prepared runs and runtime requests:** `prepared-run.progress`,
+  `.release`, `.fail` and `.retry`, `runtime-request.respond`,
+  `runtime-request.delivery.fail` and `provider-session.detach` are decided
+  by the engine with the original's refusals and effects; 32 plans and
+  refusals match a capture (`tools/capture-orch-prepared.mjs`). An accepted
+  retry, a question answered by message, and an answer carrying files wait
+  on the run-preparation, message and attachment seams.
+- **Pull request sync and workspace commands:** link sync, watch sync,
+  checks-reopen and branch pull request sync, auto-settle, adopt-folder and
+  link-origin adoption are decided by the thread slice; 46 cases match a
+  capture (`tools/capture-orch-pr-sync.mjs`). Nothing polls a forge yet.
+  `thread.workspace.move` is ported up to its unfinished-work refusal; the
+  checkpoint, project and disk checks after it, and a watch wake that sends
+  a message, are not ported.
 - **Guest share commands:** `thread.guest-share.open`, `.redeem`, `.close`,
   `thread.guest-message.submit` and `.dismiss` are decided by the engine
   with the original's refusals, expiry, pending and resolved limits and the

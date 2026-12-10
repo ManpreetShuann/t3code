@@ -119,6 +119,22 @@ fn thread_matrix_matches_full_wire_events_for_each_claimed_command() {
     }
     // Visit and delete do not replay the thread as their payload; tested below.
     covered.extend(["thread.delete".to_owned(), "thread.visit".to_owned()]);
+    // These are pinned against their own captures from the original.
+    for capture in [
+        include_str!("../fixtures/orch-pr-sync-capture.json"),
+        include_str!("../fixtures/orch-prepared-capture.json"),
+    ] {
+        let cases: Vec<Value> = serde_json::from_str(capture).unwrap();
+        covered.extend(
+            cases
+                .iter()
+                .map(|case| case["command"]["type"].as_str().unwrap().to_owned())
+                .filter(|tag| {
+                    OWNED_COMMANDS.contains(&tag.as_str())
+                        || handoff::OWNED_COMMANDS.contains(&tag.as_str())
+                }),
+        );
+    }
     assert_eq!(
         covered,
         OWNED_COMMANDS
@@ -192,7 +208,9 @@ fn refusal_paths_do_not_allocate_or_emit() {
             .extend(args.as_object().unwrap().clone());
         let (answer, allocations) = decide(&command, Some(thread), "should-not-use");
         assert!(
-            matches!(answer, Some(Err(Rejection::Dispatch { .. }))),
+            answer
+                .as_ref()
+                .is_some_and(|answer| answer.as_ref().is_err_and(dispatch_refusal)),
             "{tag}"
         );
         assert_eq!(allocations, 0, "{tag}");
@@ -225,7 +243,9 @@ fn issue_commands_refuse_invalid_keys_and_deleted_threads() {
         command[field] = invalid;
         let (answer, allocations) = decide(&command, Some(row["thread"].clone()), "unused");
         assert!(
-            matches!(answer, Some(Err(Rejection::Dispatch { .. }))),
+            answer
+                .as_ref()
+                .is_some_and(|answer| answer.as_ref().is_err_and(dispatch_refusal)),
             "{field}"
         );
         assert_eq!(allocations, 0);
@@ -234,7 +254,11 @@ fn issue_commands_refuse_invalid_keys_and_deleted_threads() {
     let mut deleted = row["thread"].clone();
     deleted["deletedAt"] = json!(NOW);
     let (answer, allocations) = decide(&row["command"], Some(deleted), "unused");
-    assert!(matches!(answer, Some(Err(Rejection::Dispatch { .. }))));
+    assert!(
+        answer
+            .as_ref()
+            .is_some_and(|answer| answer.as_ref().is_err_and(dispatch_refusal))
+    );
     assert_eq!(allocations, 0);
 }
 
@@ -401,7 +425,11 @@ fn mark_unread_needs_a_completed_run() {
         Some(cases()[0]["thread"].clone()),
         "unused",
     );
-    assert!(matches!(answer, Some(Err(Rejection::Dispatch { .. }))));
+    assert!(
+        answer
+            .as_ref()
+            .is_some_and(|answer| answer.as_ref().is_err_and(dispatch_refusal))
+    );
     assert_eq!(allocations, 0);
 }
 
@@ -417,7 +445,11 @@ fn watching_refuses_threads_that_cannot_watch() {
     let mut archived = base.clone();
     archived["archivedAt"] = json!(NOW);
     let (answer, _) = decide(&watch, Some(archived.clone()), "event-1");
-    assert!(matches!(answer, Some(Err(Rejection::Dispatch { .. }))));
+    assert!(
+        answer
+            .as_ref()
+            .is_some_and(|answer| answer.as_ref().is_err_and(dispatch_refusal))
+    );
     // Stopping a watch is still allowed there.
     let mut stop = watch.clone();
     stop["watching"] = json!(false);
@@ -723,7 +755,7 @@ fn a_selection_decodes_as_the_original_schema_does() {
         let command = json!({"type": "provider.switch", "commandId": "cmd-1", "threadId": "t1",
                              "modelSelection": bad});
         let (answer, _) = select(command, on_thread(ThreadState::default()), CLAUDE_AND_CODEX);
-        assert!(matches!(answer, Err(Rejection::Dispatch { .. })));
+        assert!(answer.as_ref().is_err_and(dispatch_refusal));
     }
     // A deleted thread refuses before any provider lookup.
     let mut deleted = cases()[0]["thread"].clone();
@@ -736,5 +768,14 @@ fn a_selection_decodes_as_the_original_schema_does() {
         },
         CLAUDE_AND_CODEX,
     );
-    assert!(matches!(answer, Err(Rejection::Dispatch { .. })));
+    assert!(answer.as_ref().is_err_and(dispatch_refusal));
+}
+
+/// A dispatch refusal, with or without the message its cause chain ends in.
+fn dispatch_refusal(rejection: &Rejection) -> bool {
+    match rejection {
+        Rejection::Dispatch { .. } => true,
+        Rejection::Caused { rejection, .. } => dispatch_refusal(rejection),
+        _ => false,
+    }
 }
