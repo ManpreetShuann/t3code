@@ -289,15 +289,18 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
             return Some(command_reply(&command, Err(failed)));
         }
     };
-    let thread_groups_enabled = super::settings::store::load(&ctx.state_dir)
+    let settings = super::settings::store::load(&ctx.state_dir)
         .ok()
-        .and_then(|loaded| {
-            loaded
-                .settings
-                .get("threadGroupsEnabled")
-                .and_then(Value::as_bool)
-        })
+        .map(|loaded| loaded.settings);
+    let thread_groups_enabled = settings
+        .as_ref()
+        .and_then(|settings| settings.get("threadGroupsEnabled"))
+        .and_then(Value::as_bool)
         .unwrap_or(false);
+    let starts_queue = matches!(
+        command.type_tag(),
+        "message.dispatch" | "queue.resume" | "queued-run.start"
+    );
     let (command, project_workspace_root) =
         match decide_message::message_intake(&ctx.state_dir, store.as_ref(), &command).await {
             Ok(checked) => checked,
@@ -308,6 +311,8 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
         "thread.model-selection.set"
             | "provider.switch"
             | "message.dispatch"
+            | "queue.resume"
+            | "queued-run.start"
             | "delegated_task.request"
     ) {
         super::provider_instances::load(&ctx.state_dir)
@@ -330,10 +335,11 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
         provider_instances,
         project_workspace_root,
         projects,
+        server_settings: settings.filter(|_| starts_queue),
         ..decider::RuntimePolicy::default()
     };
     let outcome = execute(store.as_ref(), &command, &policy).await;
-    if outcome.as_ref().is_ok_and(|result| !result.replayed) {
+    if outcome.is_ok() {
         effect_worker::wake(&ctx.state_dir);
     }
     Some(command_reply(&command, outcome))
@@ -362,8 +368,37 @@ pub async fn execute(
     let lock = thread_lock(command.thread_id().as_str());
     let _guard = lock.lock().await;
     if let Some(replayed) = commit::replay(store, command).await? {
+        if decide_message::queue_drain::drains_after(command) {
+            drain_after_commit(store, command, policy).await;
+        }
         return Ok(replayed);
     }
+    // The run-end release can lag behind a new send; start the queue first so
+    // the send waits behind it.
+    let drained_policy;
+    let policy = if decide_message::queue_drain::drains_before(command) {
+        let drained = decide_message::queue_drain::start_next_queued_run(
+            store,
+            policy,
+            command.thread_id(),
+            &decide_message::queue_drain::options_for(command),
+        )
+        .await
+        .map_err(|_| errors::Rejection::Projection {
+            thread_id: command.thread_id().clone(),
+        })?;
+        if drained.settled() {
+            drained_policy = decider::RuntimePolicy {
+                queue_drain_settled: true,
+                ..policy.clone()
+            };
+            &drained_policy
+        } else {
+            policy
+        }
+    } else {
+        policy
+    };
     let state = store
         .load_state(command.thread_id(), &state::StateFilter::default())
         .await
@@ -420,7 +455,13 @@ pub async fn execute(
             commit::record_rejection(store, command, &rejection).await?;
             Err(rejection)
         }
-        Some(Ok(plan)) => commit::commit_command(store, command, plan).await,
+        Some(Ok(plan)) => {
+            let committed = commit::commit_command(store, command, plan).await?;
+            if decide_message::queue_drain::drains_after(command) {
+                drain_after_commit(store, command, policy).await;
+            }
+            Ok(committed)
+        }
         // Not recorded, so the same command succeeds once its seam is ported.
         Some(Err(rejection @ errors::Rejection::Unsupported { .. })) => Err(rejection),
         Some(Err(rejection)) => {
@@ -431,6 +472,31 @@ pub async fn execute(
             command.command_id(),
             command.type_tag(),
         )),
+    }
+}
+
+/// `startNextQueuedRun` once `queue.resume` or `queued-run.start` has
+/// released the queue. The command has committed, so a drain that fails or
+/// starts nothing leaves it as the original's does: answered, with the queue
+/// waiting for the next trigger.
+async fn drain_after_commit(
+    store: &dyn store::Store,
+    command: &command::ServerCommand,
+    policy: &decider::RuntimePolicy,
+) {
+    let options = decide_message::queue_drain::options_for(command);
+    if let Err(error) = decide_message::queue_drain::start_next_queued_run(
+        store,
+        policy,
+        command.thread_id(),
+        &options,
+    )
+    .await
+    {
+        eprintln!(
+            "The queue did not start after {}: {error:?}",
+            command.type_tag()
+        );
     }
 }
 
