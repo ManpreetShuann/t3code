@@ -1586,7 +1586,7 @@ fn adapter_driver(
 fn multiple_threads_per_session(driver: &str) -> Option<bool> {
     match driver {
         "codex" => Some(true),
-        "claudeAgent" | "cursor" | "pi" | "muse" | "fx" | "kiro" => Some(false),
+        "claudeAgent" | "cursor" | "pi" | "muse" | "fx" | "kiro" | "acpRegistry" => Some(false),
         _ => None,
     }
 }
