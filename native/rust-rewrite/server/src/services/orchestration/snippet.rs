@@ -99,7 +99,7 @@ fn cluster_containing(
     None
 }
 
-fn cluster_end(text: &[u16], start: usize, limit: usize) -> usize {
+pub(crate) fn cluster_end(text: &[u16], start: usize, limit: usize) -> usize {
     if text.get(start) == Some(&0x0d) && text.get(start + 1) == Some(&0x0a) {
         return (start + 2).min(limit);
     }

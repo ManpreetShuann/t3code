@@ -303,7 +303,10 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
         };
     let provider_instances = if matches!(
         command.type_tag(),
-        "thread.model-selection.set" | "provider.switch" | "message.dispatch"
+        "thread.model-selection.set"
+            | "provider.switch"
+            | "message.dispatch"
+            | "delegated_task.request"
     ) {
         super::provider_instances::load(&ctx.state_dir)
     } else {

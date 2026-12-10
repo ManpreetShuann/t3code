@@ -1248,7 +1248,7 @@ async fn dispatch_command_is_owned_and_unported_commands_are_refused() {
     for variant in command::catalog().variants().filter(|variant| {
         matches!(
             dispatch::owner(variant.tag),
-            Some(dispatch::Slice::Handoff | dispatch::Slice::Delegate)
+            Some(dispatch::Slice::Handoff | dispatch::Slice::Delegate) if !orch_engine::delegate::OWNED_COMMANDS.contains(&variant.tag)
         ) && !orch_engine::handoff::OWNED_COMMANDS.contains(&variant.tag)
     }) {
         let command = seeded_command(variant.tag, "command-1");
