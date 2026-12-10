@@ -1212,7 +1212,6 @@ async fn dispatch_command_is_owned_and_unported_commands_are_refused() {
         "orchestration.forceStopThread",
         "orchestration.stopWorkflow",
         "orchestration.subscribeThread",
-        "orchestration.subscribeShell",
         "orchestration.subscribeCommandOutput",
         "orchestration.subscribePromptSuggestion",
         "orchestration.searchThreadStream",

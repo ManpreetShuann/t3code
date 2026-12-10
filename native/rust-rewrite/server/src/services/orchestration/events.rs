@@ -50,6 +50,15 @@ pub struct StoredEvent {
     pub event: Value,
 }
 
+/// One application event as a shell replay needs it.
+pub struct ShellEvent {
+    pub sequence: i64,
+    pub aggregate_kind: String,
+    pub stream_id: String,
+    pub event_type: String,
+    pub payload: Option<Value>,
+}
+
 /// Which rows a read wants.
 #[derive(Default)]
 pub struct ReadQuery {
@@ -86,6 +95,10 @@ impl<'a> EventStore<'a> {
         Self {
             sql: store.connection(),
         }
+    }
+
+    pub fn on_connection(sql: &'a Connection) -> Self {
+        Self { sql }
     }
 
     /// `appendAgentEvents`: one row per event, each taking the next
@@ -394,6 +407,64 @@ impl<'a> EventStore<'a> {
             )
             .optional()?;
         Ok(sequence)
+    }
+
+    /// The application stream (both aggregates) in `(after, through]`, as a
+    /// shell replay reads it: the payload comes back only for the two event
+    /// types the shell's subagent filter inspects.
+    pub fn read_shell_events(
+        &self,
+        after_sequence: i64,
+        through_sequence: i64,
+        limit: i64,
+    ) -> Stored<Vec<ShellEvent>> {
+        let mut statement = self.sql.prepare(
+            "SELECT sequence, aggregate_kind, stream_id, event_type,
+               CASE WHEN event_type IN ('thread.created', 'turn-item.updated')
+                 THEN payload_json END
+             FROM orchestration_events
+             INDEXED BY idx_orchestration_events_application_high_water
+             WHERE sequence > ?1 AND sequence <= ?2
+               AND (aggregate_kind = 'project'
+                 OR (application_event_version = 2 AND aggregate_kind = 'thread'))
+             ORDER BY sequence ASC LIMIT ?3",
+        )?;
+        let rows = statement
+            .query_map(params![after_sequence, through_sequence, limit], |row| {
+                Ok(ShellEvent {
+                    sequence: row.get(0)?,
+                    aggregate_kind: row.get(1)?,
+                    stream_id: row.get(2)?,
+                    event_type: row.get(3)?,
+                    payload: row
+                        .get::<_, Option<String>>(4)?
+                        .and_then(|text| serde_json::from_str(&text).ok()),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// `getReplayStats`: the application stream's event count and stored
+    /// payload bytes in `(after, through]`.
+    pub fn application_replay_stats(
+        &self,
+        after_sequence: i64,
+        through_sequence: i64,
+    ) -> Stored<(i64, i64)> {
+        let sql = format!(
+            "SELECT COUNT(*), COALESCE(SUM(octet_length({RESTORED_PAYLOAD_JSON})), 0)
+             FROM orchestration_events
+             INDEXED BY idx_orchestration_events_application_high_water
+             WHERE sequence > ?1 AND sequence <= ?2
+               AND (aggregate_kind = 'project'
+                 OR (application_event_version = 2 AND aggregate_kind = 'thread'))"
+        );
+        Ok(self
+            .sql
+            .query_row(&sql, params![after_sequence, through_sequence], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })?)
     }
 
     /// `getAgentReplayStats`: how much a thread's replay would read.

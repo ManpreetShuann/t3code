@@ -185,6 +185,10 @@ async fn deliver(
                 if batch.is_empty() {
                     continue;
                 }
+                if let Some(error) = crate::services::as_stream_failure(&batch) {
+                    let _ = replies.send(failure(id, error.clone()));
+                    return;
+                }
                 if replies.send(chunk(id, batch)).is_err() {
                     return;
                 }
