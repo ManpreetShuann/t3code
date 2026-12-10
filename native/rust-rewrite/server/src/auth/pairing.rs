@@ -93,6 +93,7 @@ impl SeededGrant {
     }
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub(super) struct IssuedLink {
     pub id: String,
     pub credential: String,
@@ -296,51 +297,4 @@ pub(super) fn revoke(conn: &Connection, id: &str, now: i64) -> rusqlite::Result<
                     (SELECT proof_key_thumbprint FROM auth_connect_devices))",
         params![id, iso(now)],
     )? > 0)
-}
-
-/// An active pairing link as `AuthPairingLink` shows it (no credential).
-pub(super) struct ActiveLink {
-    pub id: String,
-    pub scopes: Vec<&'static str>,
-    pub subject: String,
-    pub label: Option<String>,
-    pub created_at: String,
-    pub expires_at: String,
-}
-
-/// `PairingGrantStore.listActive` without T3 Connect requests.
-pub(super) fn list_active(conn: &Connection, now: i64) -> rusqlite::Result<Vec<ActiveLink>> {
-    let mut statement = conn.prepare(
-        "SELECT id, scopes, subject, label, created_at, expires_at FROM auth_pairing_links \
-         WHERE revoked_at IS NULL AND consumed_at IS NULL AND expires_at > ?1 \
-           AND requires_connect_approval = 0 \
-         ORDER BY created_at DESC, id DESC",
-    )?;
-    let rows = statement
-        .query_map([iso(now)], |row| {
-            let scopes: String = row.get(1)?;
-            Ok((
-                row.get::<_, String>(0)?,
-                decode_link_scopes(&scopes),
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(id, scopes, subject, label, created_at, expires_at)| {
-            Some(ActiveLink {
-                id,
-                scopes: scopes?,
-                subject,
-                label,
-                created_at,
-                expires_at,
-            })
-        })
-        .filter(|link| !link.subject.starts_with(MCP_APPROVAL_SUBJECT_PREFIX))
-        .collect())
 }

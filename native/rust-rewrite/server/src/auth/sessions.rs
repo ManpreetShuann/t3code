@@ -337,26 +337,6 @@ impl ClientMeta {
             ..Self::default()
         }
     }
-
-    pub(super) fn to_json(&self) -> serde_json::Value {
-        let mut out = serde_json::Map::new();
-        for (key, value) in [
-            ("label", &self.label),
-            ("ipAddress", &self.ip_address),
-            ("userAgent", &self.user_agent),
-        ] {
-            if let Some(value) = value {
-                out.insert(key.into(), value.clone().into());
-            }
-        }
-        out.insert("deviceType".into(), self.device_type.clone().into());
-        for (key, value) in [("os", &self.os), ("browser", &self.browser)] {
-            if let Some(value) = value {
-                out.insert(key.into(), value.clone().into());
-            }
-        }
-        out.into()
-    }
 }
 
 /// An `auth_sessions` row.
@@ -454,6 +434,7 @@ impl IssueInput {
     }
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub(super) struct Issued {
     pub session_id: String,
     pub token: String,
@@ -746,32 +727,6 @@ impl Connected {
             }
         }
     }
-
-    pub(super) fn forget(&self, ids: &[String]) {
-        let mut map = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for id in ids {
-            map.remove(id);
-        }
-    }
-
-    pub(super) fn ids(&self) -> Vec<String> {
-        let map = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        map.keys().cloned().collect()
-    }
-
-    pub(super) fn contains(&self, session_id: &str) -> bool {
-        let map = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        map.contains_key(session_id)
-    }
 }
 
 /// Signs fixed claims the way `signClaims` does; pinned against the original.
@@ -820,4 +775,220 @@ pub(super) fn sign_fixture_websocket(
         exp,
     };
     encode_token(signer, &claims).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::orchestration::db::Store;
+    use serde_json::Value;
+
+    fn fixtures() -> Value {
+        serde_json::from_str(include_str!("../../fixtures/auth-real-wire.json")).unwrap()
+    }
+
+    fn fixture_signer(fixtures: &Value) -> Signer {
+        Signer::from_bytes(&hex::decode(fixtures["signingKeyHex"].as_str().unwrap()).unwrap())
+    }
+
+    #[test]
+    fn tokens_match_the_ones_the_original_format_signs() {
+        let fixtures = fixtures();
+        let signer = fixture_signer(&fixtures);
+        let session = &fixtures["signed"]["session"];
+        let claims = &session["claims"];
+        assert_eq!(
+            sign_fixture_session(
+                &signer,
+                claims["sid"].as_str().unwrap(),
+                claims["sub"].as_str().unwrap(),
+                &["orchestration:read", "filesystem:read"],
+                claims["method"].as_str().unwrap(),
+                claims["iat"].as_i64().unwrap(),
+                claims["exp"].as_i64().unwrap(),
+            ),
+            session["token"].as_str().unwrap()
+        );
+        for (name, audience) in [
+            ("websocket", Some("rpc")),
+            ("websocketWithoutAudience", None),
+        ] {
+            let signed = &fixtures["signed"][name];
+            let claims = &signed["claims"];
+            assert_eq!(
+                sign_fixture_websocket(
+                    &signer,
+                    claims["sid"].as_str().unwrap(),
+                    audience,
+                    claims["iat"].as_i64().unwrap(),
+                    claims["exp"].as_i64().unwrap(),
+                ),
+                signed["token"].as_str().unwrap(),
+                "{name}"
+            );
+        }
+    }
+
+    fn insert(conn: &Connection, sid: &str, expires_at: &str) {
+        conn.execute(
+            "INSERT INTO auth_sessions (session_id, subject, scopes, method, client_device_type, \
+             issued_at, expires_at) VALUES (?1, 'one-time-token', \
+             '[\"orchestration:read\",\"filesystem:read\"]', 'bearer-access-token', 'unknown', \
+             '2026-01-01T00:00:00.000Z', ?2)",
+            params![sid, expires_at],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_signed_token_needs_a_live_row_and_takes_its_scopes_from_it() {
+        let fixtures = fixtures();
+        let signer = fixture_signer(&fixtures);
+        let store = Store::open_memory().unwrap();
+        let conn = store.connection();
+        let session = &fixtures["signed"]["session"];
+        let token = session["token"].as_str().unwrap();
+        let sid = session["claims"]["sid"].as_str().unwrap();
+        let (iat, exp) = (
+            session["claims"]["iat"].as_i64().unwrap(),
+            session["claims"]["exp"].as_i64().unwrap(),
+        );
+        assert!(matches!(
+            verify(conn, &signer, token, iat + 1),
+            Err(SessionError::Invalid(_))
+        ));
+        insert(conn, sid, &iso(exp));
+        let verified = verify(conn, &signer, token, iat + 1).unwrap();
+        assert_eq!(verified.scopes, ["orchestration:read", "filesystem:read"]);
+        assert_eq!(verified.method, METHOD_BEARER);
+        assert!(matches!(
+            verify(conn, &signer, token, exp),
+            Err(SessionError::Invalid(_))
+        ));
+        assert!(revoke(conn, sid, iat).unwrap());
+        assert!(!revoke(conn, sid, iat).unwrap());
+        assert!(matches!(
+            verify(conn, &signer, token, iat + 1),
+            Err(SessionError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn a_token_signed_with_another_key_or_cut_short_is_refused() {
+        let fixtures = fixtures();
+        let signer = fixture_signer(&fixtures);
+        let store = Store::open_memory().unwrap();
+        let conn = store.connection();
+        let session = &fixtures["signed"]["session"];
+        let token = session["token"].as_str().unwrap();
+        insert(
+            conn,
+            session["claims"]["sid"].as_str().unwrap(),
+            "2999-01-01T00:00:00.000Z",
+        );
+        let now = session["claims"]["iat"].as_i64().unwrap() + 1;
+        let other = Signer::from_bytes(&[9; 32]);
+        assert!(verify(conn, &other, token, now).is_err());
+        let (payload, _) = token.split_once('.').unwrap();
+        assert!(verify(conn, &signer, payload, now).is_err());
+        assert!(verify(conn, &signer, &format!("{token}x"), now).is_err());
+        assert!(verify(conn, &signer, "", now).is_err());
+        assert!(verify(conn, &signer, &format!("{token}.extra"), now).is_ok());
+    }
+
+    #[test]
+    fn a_websocket_ticket_follows_its_session_and_expires_in_five_minutes() {
+        let fixtures = fixtures();
+        let signer = fixture_signer(&fixtures);
+        let store = Store::open_memory().unwrap();
+        let conn = store.connection();
+        let ticket = &fixtures["signed"]["websocket"];
+        let token = ticket["token"].as_str().unwrap();
+        let sid = ticket["claims"]["sid"].as_str().unwrap();
+        let iat = ticket["claims"]["iat"].as_i64().unwrap();
+        insert(conn, sid, "2999-01-01T00:00:00.000Z");
+        let verified = verify_websocket_token(conn, &signer, token, iat + 1).unwrap();
+        assert_eq!(verified.audience.as_deref(), Some("rpc"));
+        assert!(
+            verify_websocket_token(conn, &signer, token, iat + WEBSOCKET_TOKEN_TTL_MS).is_err()
+        );
+        let (issued, expires) = issue_websocket_token(&signer, sid, Some("rpc"), iat).unwrap();
+        assert_eq!(issued, token);
+        assert_eq!(expires, iat + 300_000);
+        assert!(
+            verify(conn, &signer, token, iat + 1).is_err(),
+            "a ticket is not a session token"
+        );
+        assert!(revoke(conn, sid, iat).unwrap());
+        assert!(verify_websocket_token(conn, &signer, token, iat + 1).is_err());
+    }
+
+    #[test]
+    fn issuing_can_replace_the_previous_session_of_the_same_method() {
+        let signer = Signer::from_bytes(&[3; 32]);
+        let store = Store::open_memory().unwrap();
+        let conn = store.connection();
+        let scopes = vec!["orchestration:read"];
+        let first = issue(
+            conn,
+            &signer,
+            IssueInput::new("desktop-bootstrap", METHOD_BEARER, scopes.clone()),
+        )
+        .unwrap();
+        let mut again = IssueInput::new("desktop-bootstrap", METHOD_BEARER, scopes);
+        again.replace_active_for_subject = true;
+        let second = issue(conn, &signer, again).unwrap();
+        assert_eq!(second.replaced, [first.session_id.clone()]);
+        assert!(verify(conn, &signer, &first.token, now_ms()).is_err());
+        assert!(verify(conn, &signer, &second.token, now_ms()).is_ok());
+        assert_eq!(list_active(conn, now_ms(), &[]).unwrap().len(), 1);
+        assert_eq!(
+            revoke_all_except(conn, "nobody", now_ms()).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn iso_round_trips_and_orders_as_text() {
+        let ms = 1_767_225_600_123;
+        assert_eq!(iso(ms), "2026-01-01T00:00:00.123Z");
+        assert_eq!(parse_iso(&iso(ms)), Some(ms));
+        assert!(iso(ms) < iso(ms + 1));
+    }
+
+    #[test]
+    fn the_signing_key_is_created_once_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Signer::open(dir.path()).unwrap();
+        let second = Signer::open(dir.path()).unwrap();
+        assert_eq!(first.sign("payload"), second.sign("payload"));
+        let key = std::fs::read(dir.path().join("secrets/server-signing-key.bin")).unwrap();
+        assert_eq!(key.len(), 32);
+    }
+
+    #[test]
+    fn scope_tables_follow_the_contracts() {
+        assert_eq!(ALL_SCOPES.len(), 18);
+        assert_eq!(STANDARD_CLIENT_SCOPES.len(), 16);
+        assert_eq!(ADMINISTRATIVE_CLIENT_SCOPES.len(), 17);
+        assert_eq!(grant_scope("review:write"), None);
+        assert_eq!(scope_static("review:write"), Some("review:write"));
+        assert_eq!(
+            legacy_scopes(&ADMINISTRATIVE_CLIENT_SCOPES),
+            [
+                "orchestration:read",
+                "orchestration:operate",
+                "terminal:operate",
+                "relay:read",
+                "access:read",
+                "access:write",
+                "relay:write"
+            ]
+        );
+        let mut administrative = ADMINISTRATIVE_CLIENT_SCOPES.to_vec();
+        let mut owner = crate::services::OWNER_PERMISSIONS.to_vec();
+        administrative.sort_unstable();
+        owner.sort_unstable();
+        assert_eq!(administrative, owner);
+    }
 }
