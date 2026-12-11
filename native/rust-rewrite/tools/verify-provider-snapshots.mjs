@@ -11,7 +11,7 @@ const contracts = process.env.T3_CONTRACTS_DIR
   : fileURLToPath(new URL("../../../packages/contracts", import.meta.url));
 const require = createRequire(pathToFileURL(`${contracts}/package.json`));
 const Schema = await import(pathToFileURL(require.resolve("effect/Schema")).href);
-const { ServerProvider } = await import(pathToFileURL(`${contracts}/src/server.ts`).href);
+const { ServerProvider, ServerProviderUpdatedPayload } = await import(pathToFileURL(`${contracts}/src/server.ts`).href);
 
 const rows = JSON.parse(
   readFileSync(new URL("../server/fixtures/acp-provider-snapshot-wire.json", import.meta.url), "utf8"),
@@ -21,4 +21,6 @@ for (const row of rows) {
   const decoded = Schema.decodeUnknownSync(codec, { onExcessProperty: "error" })(row);
   assert.deepEqual(Schema.encodeSync(codec)(decoded), row, row.instanceId);
 }
+const payload = Schema.toCodecJson(ServerProviderUpdatedPayload);
+Schema.decodeUnknownSync(payload)({ providers: rows });
 console.log(`Checked ${rows.length} provider snapshots against the original ServerProvider codec.`);

@@ -44,10 +44,6 @@ const UNPORTED: &[(&str, &str)] = &[
         "stops a running workflow, which needs the workflow runtime",
     ),
     (
-        "server.refreshProviders",
-        "probes each provider's installation and account (only the disposable fixture lane refuses it)",
-    ),
-    (
         "provider.auth.subscribe",
         "streams a live provider login session's progress",
     ),
