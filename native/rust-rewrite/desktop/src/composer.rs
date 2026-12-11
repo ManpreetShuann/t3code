@@ -283,6 +283,7 @@ pub struct Composer {
     placeholder: SharedString,
     allow_empty: bool,
     multiline: bool,
+    file_editor: bool,
     send_shortcut: Option<SendShortcut>,
     text: String,
     anchor: usize,
@@ -314,6 +315,10 @@ pub enum PastedContent {
 impl EventEmitter<PastedContent> for Composer {}
 impl EventEmitter<HistoryRequested> for Composer {}
 
+pub(crate) const FILE_EDIT_LIMIT: usize = 128 * 1024;
+pub(crate) struct FileEditRejected;
+impl EventEmitter<FileEditRejected> for Composer {}
+
 impl Composer {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self::with_placeholder("Type a test message…", false, cx)
@@ -323,6 +328,13 @@ impl Composer {
     pub fn multiline(label: &'static str, cx: &mut Context<Self>) -> Self {
         let mut input = Self::with_placeholder(label, false, cx);
         input.multiline = true;
+        input
+    }
+
+    /// A plain-text file has its own size limit and keeps Enter for newlines.
+    pub(crate) fn file_editor(cx: &mut Context<Self>) -> Self {
+        let mut input = Self::multiline("Empty file", cx);
+        input.file_editor = true;
         input
     }
 
@@ -353,6 +365,7 @@ impl Composer {
             placeholder: label.into(),
             allow_empty,
             multiline: false,
+            file_editor: false,
             send_shortcut: None,
             text: String::new(),
             anchor: 0,
@@ -813,7 +826,13 @@ impl Composer {
     ) -> Range<usize> {
         self.pointer_selecting = false;
         let text = input_text(text, self.multiline);
-        let room = MAX_DRAFT_BYTES.saturating_sub(self.text.len() - range.len());
+        // A file paste must never silently replace a selection with a prefix.
+        let limit = if self.file_editor { FILE_EDIT_LIMIT } else { MAX_DRAFT_BYTES };
+        let room = limit.saturating_sub(self.text.len() - range.len());
+        if self.file_editor && (text.len() > room || text.contains('\0')) {
+            cx.emit(FileEditRejected);
+            return self.caret..self.caret;
+        }
         let mut bytes = room.min(text.len());
         while !text.is_char_boundary(bytes) {
             bytes -= 1;
@@ -1379,8 +1398,9 @@ impl Render for Composer {
             .tab_stop(true)
             .flex_1()
             .min_w_0()
-            .h(px(38.) + extra_height)
-            .when(self.multiline, |input| input.flex_shrink_0())
+            .when(self.file_editor, |input| input.min_h_0())
+            .when(!self.file_editor, |input| input.h(px(38.) + extra_height))
+            .when(self.multiline && !self.file_editor, |input| input.flex_shrink_0())
             .p_2()
             .overflow_hidden()
             .rounded(px(LAYOUT.composer_radius))
@@ -1447,7 +1467,9 @@ impl Render for Composer {
                 cx.stop_propagation();
             }))
             .on_action(cx.listener(|input, _: &Submit, _, cx| {
-                if input.can_send() {
+                if input.file_editor && input.take_selection_shortcut(cx) {
+                    input.replace(input.selection(), "\n", cx);
+                } else if !input.file_editor && input.can_send() {
                     cx.emit(SendRequested);
                 } else if input.marked.is_some() {
                     cx.propagate();
@@ -1610,7 +1632,11 @@ impl Render for Composer {
                             input.upstream_caret,
                             |(bytes, soft_end, _)| (bytes, *soft_end),
                         );
-                        let desired_rows = ranges.len().min(VISIBLE_CHAT_LINES);
+                        let desired_rows = if input.file_editor {
+                            (bounds.size.height / window.line_height()).floor().max(1.) as usize
+                        } else {
+                            ranges.len().min(VISIBLE_CHAT_LINES)
+                        }.min(ranges.len());
                         // The outer height changes next frame. Until then, follow
                         // the caret and expose hit/IME bounds only for allocated rows.
                         let visible_rows = desired_rows.min(input.display_rows);

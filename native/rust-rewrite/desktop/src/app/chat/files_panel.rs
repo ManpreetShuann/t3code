@@ -1,8 +1,10 @@
-//! The files tab: the workspace tree with search, and a read-only preview of
+//! The files tab: the workspace tree with search, and an editable preview of
 //! one file (FileBrowserPanel.tsx and FilePreviewPanel.tsx).
 //!
 //! Listings, searches and reads go to `projects.listEntries`,
 //! `projects.searchEntries` and `projects.readFile`; `files` holds the logic.
+
+mod editor;
 
 use std::rc::Rc;
 
@@ -55,6 +57,7 @@ pub(crate) struct FilesPanel {
     asked: String,
     results: Option<Results>,
     opened: Option<Opened>,
+    edit: Option<editor::Edit>,
     error: Option<String>,
     preview_scroll: UniformListScrollHandle,
     tasks: Vec<Task<()>>,
@@ -96,6 +99,7 @@ impl FilesPanel {
             asked: String::new(),
             results: None,
             opened: None,
+            edit: None,
             error: None,
             preview_scroll: UniformListScrollHandle::new(),
             tasks: Vec::new(),
@@ -110,6 +114,8 @@ impl FilesPanel {
         if current == self.workspace {
             return;
         }
+        self.remember_edit(cx);
+        self.edit = None;
         self.workspace = current;
         self.tree = Tree::default();
         self.results = None;
@@ -234,6 +240,8 @@ impl FilesPanel {
     }
 
     pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_edit(cx);
+        self.edit = None;
         self.close_file(cx);
         self.search.read(cx).focus(window);
     }
@@ -431,6 +439,8 @@ impl FilesPanel {
                     .border_color(rgba(with_alpha(theme.border, 0.6)))
                     .child(back)
                     .child(div().flex_1().min_w_0().child(self.crumbs(&title, theme)))
+                    .children(self.can_edit().then(|| widgets::ghost("edit-file", if self.has_draft(&title, cx) { "Resume draft" } else { "Edit" }, theme)
+                        .on_click(cx.listener(|panel, _, window, cx| panel.start_edit(window, cx)))))
                     .children((!meta.is_empty()).then(|| div().flex_shrink_0().text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground)).child(meta))),
             )
             .child(div().flex().flex_col().flex_1().min_h_0().py(px(4.)).bg(rgba(theme.background)).child(body))
@@ -451,6 +461,9 @@ impl Render for FilesPanel {
         let root = div().flex().flex_col().flex_1().min_h_0().min_w_0().bg(rgba(theme.background)).text_color(rgba(theme.foreground));
         if self.workspace.is_none() {
             return root.child(div().p(px(16.)).text_size(px(METRICS.text_sm)).text_color(rgba(theme.muted_foreground)).child("Open a thread to browse its files.")).into_any_element();
+        }
+        if let Some(editor) = self.editor_body(theme, &fonts, dark, cx) {
+            return root.child(editor).into_any_element();
         }
         if self.opened.is_some() {
             return root.child(self.preview_body(theme, dark, &fonts, cx)).into_any_element();

@@ -47,6 +47,10 @@ pub(crate) fn read_request(cwd: &str, relative_path: &str) -> (&'static str, Val
     ("projects.readFile", json!({"cwd": cwd, "relativePath": relative_path}))
 }
 
+pub(crate) fn write_request(cwd: &str, relative_path: &str, contents: &str) -> (&'static str, Value) {
+    ("projects.writeFile", json!({"cwd": cwd, "relativePath": relative_path, "contents": contents}))
+}
+
 /// Directories first, then names without regard to case, as the tree shows them.
 fn sort(entries: &mut [Entry]) {
     entries.sort_by(|a, b| {
@@ -215,8 +219,8 @@ pub(crate) fn parse_preview(path: &str, reply: &Value) -> Option<Preview> {
     Some(Preview {
         path: path.to_owned(),
         text: reply.get("contents")?.as_str()?.to_owned(),
-        bytes: reply.get("byteLength").and_then(Value::as_u64).unwrap_or(0),
-        truncated: reply.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+        bytes: reply.get("byteLength")?.as_u64()?,
+        truncated: reply.get("truncated")?.as_bool()?,
         read_only: reply.get("readOnly").and_then(Value::as_bool).unwrap_or(false),
     })
 }
